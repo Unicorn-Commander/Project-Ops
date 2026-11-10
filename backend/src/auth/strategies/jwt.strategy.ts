@@ -39,6 +39,7 @@ import {
 export class JwtStrategy extends PassportStrategy(Strategy) {
   private readonly logger = new Logger(JwtStrategy.name);
   private readonly realmIssuers: Set<string>;
+  private readonly oidcAllowlistConfigured: boolean;
   private readonly brigadeJwksByIss: Map<string, JwksClient>;
   private readonly localSecret: string;
   private readonly brigadeTrustedIssuers: Set<string>;
@@ -82,10 +83,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     // Default the allow-list to the PO Keycloak client id so dogfood keeps
     // working; tune via KEYCLOAK_EXPECTED_AUDIENCES (CSV) before flipping
     // enforcement off. See validate() for the claim semantics.
-    const keycloakEnforceAudience = JwtStrategy.readBoolEnv(
-      configService.get<string>('KEYCLOAK_ENFORCE_AUDIENCE'),
-      true,
-    );
+    const keycloakEnforceAudience =
+      configuredIssuers !== undefined ||
+      JwtStrategy.readBoolEnv(configService.get<string>('KEYCLOAK_ENFORCE_AUDIENCE'), true);
     const keycloakExpectedAudiences = JwtStrategy.buildKeycloakExpectedAudiences(configService);
     const keycloakMaxTokenLifetimeSeconds = JwtStrategy.readMaxTokenLifetime(
       configService.get<string>('KEYCLOAK_MAX_TOKEN_LIFETIME_SECONDS'),
@@ -198,6 +198,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
     this.localSecret = localSecret;
     this.realmIssuers = realmIssuers;
+    this.oidcAllowlistConfigured = configuredIssuers !== undefined;
     this.brigadeJwksByIss = brigadeJwksByIss;
     this.brigadeTrustedIssuers = new Set(brigadeJwksByIss.keys());
     this.brigadeExpectedAudience = brigadeExpectedAudience;
@@ -483,7 +484,10 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
           );
           const actorId = readActorClientId(payload);
           const machineFederationActor =
-            !isHumanSessionPayload(payload) && !!actorId && this.federationActors.has(actorId);
+            !this.oidcAllowlistConfigured &&
+            !isHumanSessionPayload(payload) &&
+            !!actorId &&
+            this.federationActors.has(actorId);
           if (!matchesPo && !machineFederationActor) {
             this.logger.warn(
               `Rejected Keycloak realm token: azp=${JSON.stringify(payload?.azp)} aud=${JSON.stringify(payload?.aud)} matches none of [${[...this.keycloakExpectedAudiences].join(', ')}] and is not an allow-listed machine actor`,

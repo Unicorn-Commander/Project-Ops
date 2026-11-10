@@ -280,7 +280,9 @@ export class AuthService {
       // ->STAFF; MANAGER/CLIENT are refined in-app).
       user = await this.usersService.create({
         email,
-        username: profile.preferred_username || profile.username || email,
+        username: additionalOidcIssuer
+          ? email
+          : profile.preferred_username || profile.username || email,
         firstName: profile.given_name || profile.firstName || '',
         lastName: profile.family_name || profile.lastName || '',
         keycloakId,

@@ -111,6 +111,7 @@ services:
       REDIS_URL: redis://:${REDIS_PASSWORD}@project-ops-redis:6379
       KEYCLOAK_URL: ${KEYCLOAK_URL:-https://auth.unicorncommander.ai}
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-uchub}
+      OIDC_TRUSTED_ISSUERS: ${OIDC_TRUSTED_ISSUERS:-}
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-project-ops}
       KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET}
       KEYCLOAK_CALLBACK_URL: https://${API_DOMAIN}/api/v1/auth/keycloak/callback
