@@ -242,12 +242,16 @@ The root [`.env.example`](.env.example) links to [the self-host template](infras
 | `PROJECT_OPS_ACCESS_LIST` | First-login email/domain rules and assigned roles for OIDC users. |
 | `KEYCLOAK_URL` | Base URL of your Keycloak service. |
 | `KEYCLOAK_REALM` | Realm used for authentication. |
+| `OIDC_TRUSTED_ISSUERS` | Optional comma-separated exact issuer allowlist for bearer tokens. Unset keeps the single `KEYCLOAK_URL`/`KEYCLOAK_REALM` verifier. When set, include that existing issuer if it must remain trusted; each issuer's JWKS is resolved from its own OIDC discovery document. |
+| `OIDC_ISSUER_AUDIENCES` | Optional JSON object mapping a trusted issuer URL to its accepted `azp`/`aud` strings. Unlisted issuers use `KEYCLOAK_CLIENT_ID` and `KEYCLOAK_EXPECTED_AUDIENCES`. |
 | `KEYCLOAK_CLIENT_ID` | Client registered for Project-Ops. |
 | `KEYCLOAK_CLIENT_SECRET` | Credential for that OIDC client. |
 | `MINIO_ENDPOINT`, `MINIO_PORT`, `MINIO_USE_SSL` | S3-compatible endpoint reached by the backend. |
 | `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY` | Object-storage credentials. |
 | `MINIO_BUCKET_NAME` | Bucket used for document storage. |
 | `MINIO_PUBLIC_ENDPOINT`, `MINIO_PUBLIC_PORT`, `MINIO_PUBLIC_USE_SSL` | Browser-reachable endpoint used for signed downloads. |
+
+When `OIDC_TRUSTED_ISSUERS` is set, include every accepted issuer exactly as it appears in the token's `iss` claim. Discovery and JWKS must use HTTPS on that issuer's origin. `KEYCLOAK_ENFORCE_AUDIENCE` remains the audience-check switch for every trusted OIDC issuer. When enabled (the default), an issuer without an `OIDC_ISSUER_AUDIENCES` entry uses `KEYCLOAK_CLIENT_ID` and `KEYCLOAK_EXPECTED_AUDIENCES`; an issuer with an entry uses only that entry's audiences. For example: `OIDC_ISSUER_AUDIENCES='{"https://auth2.example.com/realms/uchub":["project-ops-dev"]}'`. Machine federation actors, local session JWTs, and PATs keep their existing authentication paths. The existing `KEYCLOAK_URL`/`KEYCLOAK_REALM` subject mapping remains unchanged; subjects from additional issuers receive issuer-qualified keys. An account already linked to another issuer cannot be claimed by matching its email, even when the email is verified. Cross-realm account merging requires an explicit identity mapping.
 
 The [backend template](backend/.env.example) also documents settings for custom and suite deployments. These are **backend process settings**; adding them to the root `.env` does not automatically pass them through the self-host Compose file. Supply them through your deployment's backend environment.
 

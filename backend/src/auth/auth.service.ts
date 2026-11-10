@@ -177,7 +177,26 @@ export class AuthService {
     keycloakId: string,
     profile: any,
     accessToken?: string,
+    issuer?: string,
   ): Promise<User> {
+    // Keep existing realm users' keycloakId values stable. Additional issuers
+    // occupy a disjoint, reversible namespace in the same unique column.
+    // Email fallback below refuses an account already bound to another key.
+    const primaryBase = (this.configService.get<string>('KEYCLOAK_URL') || '').replace(/\/$/, '');
+    const primaryRealm = this.configService.get<string>('KEYCLOAK_REALM');
+    const primaryIssuer =
+      primaryBase && primaryRealm ? `${primaryBase}/realms/${primaryRealm}` : null;
+    const configuredIssuers =
+      this.configService.get?.<string>('OIDC_TRUSTED_ISSUERS')?.trim() || undefined;
+    const additionalOidcIssuer =
+      !!issuer &&
+      issuer !== primaryIssuer &&
+      configuredIssuers?.split(',').some((trusted) => trusted.trim() === issuer);
+    if (issuer && additionalOidcIssuer) {
+      keycloakId = `oidc:${Buffer.from(issuer).toString('base64url')}:${Buffer.from(keycloakId).toString('base64url')}`;
+    } else if (configuredIssuers !== undefined && keycloakId.startsWith('oidc:')) {
+      throw new UnauthorizedException('Invalid subject for primary identity');
+    }
     const email = profile.email;
     const getEnv = (k: string) => this.configService.get<string>(k);
 
@@ -261,7 +280,9 @@ export class AuthService {
       // ->STAFF; MANAGER/CLIENT are refined in-app).
       user = await this.usersService.create({
         email,
-        username: profile.preferred_username || profile.username || email,
+        username: additionalOidcIssuer
+          ? email
+          : profile.preferred_username || profile.username || email,
         firstName: profile.given_name || profile.firstName || '',
         lastName: profile.family_name || profile.lastName || '',
         keycloakId,
@@ -499,7 +520,13 @@ export class AuthService {
     //   3. Locally-signed (browser session token, HS256):
     //      no `iss`, `sub` = project-ops user id.
     const issuer: string | undefined = payload?.iss;
-    const isKeycloakRealmToken = typeof issuer === 'string' && issuer.includes('/realms/');
+    const configuredIssuers =
+      this.configService.get?.<string>('OIDC_TRUSTED_ISSUERS')?.trim() || undefined;
+    const isKeycloakRealmToken =
+      typeof issuer === 'string' &&
+      (configuredIssuers === undefined
+        ? issuer.includes('/realms/')
+        : configuredIssuers.split(',').some((trusted) => trusted.trim() === issuer));
     const isBrigadeFederationToken =
       typeof issuer === 'string' && AuthService.brigadeTrustedIssuers().includes(issuer);
 
@@ -574,7 +601,7 @@ export class AuthService {
         displayName: payload.displayName,
         slug: payload.slug,
       };
-      return this.validateKeycloakUser(payload.sub, profile, accessToken);
+      return this.validateKeycloakUser(payload.sub, profile, accessToken, issuer);
     }
 
     // Locally-signed token: existing behavior.

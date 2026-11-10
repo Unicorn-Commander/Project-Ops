@@ -38,14 +38,14 @@ import {
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
   private readonly logger = new Logger(JwtStrategy.name);
-  private readonly jwks?: JwksClient;
-  private readonly realmIssuer: string | null;
+  private readonly realmIssuers: Set<string>;
   private readonly brigadeJwksByIss: Map<string, JwksClient>;
   private readonly localSecret: string;
   private readonly brigadeTrustedIssuers: Set<string>;
   private readonly brigadeExpectedAudience: string;
   private readonly keycloakEnforceAudience: boolean;
   private readonly keycloakExpectedAudiences: Set<string>;
+  private readonly oidcIssuerAudiences: Map<string, Set<string>>;
   private readonly keycloakMaxTokenLifetimeSeconds: number;
   private readonly federationActors: Set<string>;
 
@@ -56,6 +56,19 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     const localSecret = configService.get<string>('JWT_SECRET') || '';
     const realmJwksUri = JwtStrategy.buildJwksUri(configService);
     const realmIssuer = JwtStrategy.buildRealmIssuer(configService);
+    const configuredIssuers =
+      configService.get<string>('OIDC_TRUSTED_ISSUERS')?.trim() || undefined;
+    const realmIssuers = new Set(
+      configuredIssuers === undefined
+        ? realmIssuer
+          ? [realmIssuer]
+          : []
+        : configuredIssuers
+            .split(',')
+            .map((issuer) => issuer.trim())
+            .filter(Boolean),
+    );
+    const discoveredClients = new Map<string, Promise<JwksClient>>();
     const brigadeJwksByIss = JwtStrategy.buildBrigadeJwksClients(configService);
     // Audience-binding inputs (ported from the retired BrigadeJwtVerifier):
     // PO only accepts a federation token minted FOR project-ops. A token whose
@@ -75,6 +88,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       true,
     );
     const keycloakExpectedAudiences = JwtStrategy.buildKeycloakExpectedAudiences(configService);
+    const oidcIssuerAudiences = JwtStrategy.buildOidcIssuerAudiences(configService, realmIssuers);
     const keycloakMaxTokenLifetimeSeconds = JwtStrategy.readMaxTokenLifetime(
       configService.get<string>('KEYCLOAK_MAX_TOKEN_LIFETIME_SECONDS'),
     );
@@ -125,7 +139,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
           // A token claiming to be from Keycloak must be asymmetric. This is
           // the algorithm-confusion fence between the local HS256 secret and
           // the realm's RS256 JWKS.
-          if (realmIssuer && iss === realmIssuer && alg !== 'RS256') {
+          if (iss && realmIssuers.has(iss) && alg !== 'RS256') {
             done(new Error('Keycloak tokens must use RS256'));
             return;
           }
@@ -143,25 +157,27 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
             return;
           }
 
-          // RS256 + valid kid -> Keycloak realm JWKS (default RS256 branch)
-          if (alg === 'RS256' && kid && jwks) {
-            if (!iss || (realmIssuer && iss !== realmIssuer)) {
+          // An exact issuer match chooses its own discovery document and JWKS.
+          if (alg === 'RS256' && kid) {
+            if (typeof iss !== 'string' || !realmIssuers.has(iss)) {
               done(new Error('Untrusted JWT issuer'));
               return;
             }
-            jwks.getSigningKey(kid, (err, key) => {
-              if (err || !key) {
-                done(err || new Error('signing key not found'));
-                return;
-              }
-              JwtStrategy.verifyPinned(
-                token,
-                key.getPublicKey(),
-                ['RS256'],
-                realmIssuer || undefined,
-                done,
-              );
-            });
+            const clientPromise =
+              configuredIssuers === undefined
+                ? Promise.resolve(jwks)
+                : JwtStrategy.discoverJwks(iss, discoveredClients);
+            clientPromise
+              .then((client) =>
+                client?.getSigningKey(kid, (err, key) => {
+                  if (err || !key) {
+                    done(err || new Error('signing key not found'));
+                    return;
+                  }
+                  JwtStrategy.verifyPinned(token, key.getPublicKey(), ['RS256'], iss, done);
+                }),
+              )
+              .catch(done);
             return;
           }
 
@@ -179,25 +195,25 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     });
 
     this.localSecret = localSecret;
-    this.jwks = jwks;
-    this.realmIssuer = realmIssuer;
+    this.realmIssuers = realmIssuers;
     this.brigadeJwksByIss = brigadeJwksByIss;
     this.brigadeTrustedIssuers = new Set(brigadeJwksByIss.keys());
     this.brigadeExpectedAudience = brigadeExpectedAudience;
     this.keycloakEnforceAudience = keycloakEnforceAudience;
     this.keycloakExpectedAudiences = keycloakExpectedAudiences;
+    this.oidcIssuerAudiences = oidcIssuerAudiences;
     this.keycloakMaxTokenLifetimeSeconds = keycloakMaxTokenLifetimeSeconds;
     this.federationActors = federationActors;
 
-    if (realmJwksUri) {
-      this.logger.log(`Keycloak realm JWT validation enabled via ${realmJwksUri}`);
+    if (realmIssuers.size) {
+      this.logger.log(`OIDC JWT validation enabled for ${realmIssuers.size} issuer(s)`);
       if (this.keycloakEnforceAudience) {
         this.logger.log(
-          `Keycloak audience binding ENFORCED: a realm token's azp/aud must match one of [${[...this.keycloakExpectedAudiences].join(', ')}] (KEYCLOAK_EXPECTED_AUDIENCES)`,
+          `Keycloak audience binding ENFORCED: default azp/aud list [${[...this.keycloakExpectedAudiences].join(', ')}], ${this.oidcIssuerAudiences.size} issuer override(s)`,
         );
       } else {
         this.logger.warn(
-          'Keycloak audience binding DISABLED (KEYCLOAK_ENFORCE_AUDIENCE=false): any realm-signed token in the shared uchub realm is accepted regardless of its target client',
+          'Keycloak audience binding DISABLED (KEYCLOAK_ENFORCE_AUDIENCE=false): trusted OIDC tokens are accepted regardless of target client',
         );
       }
     } else {
@@ -219,6 +235,54 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     const realm = config.get<string>('KEYCLOAK_REALM');
     if (!base || !realm) return null;
     return `${base}/realms/${encodeURIComponent(realm)}/protocol/openid-connect/certs`;
+  }
+
+  private static discoverJwks(
+    issuer: string,
+    clients: Map<string, Promise<JwksClient>>,
+  ): Promise<JwksClient> {
+    const cached = clients.get(issuer);
+    if (cached) return cached;
+    const pending = (async () => {
+      const issuerUrl = new URL(issuer);
+      if (
+        issuerUrl.protocol !== 'https:' ||
+        issuerUrl.search ||
+        issuerUrl.hash ||
+        issuerUrl.username ||
+        issuerUrl.password
+      ) {
+        throw new Error('Invalid trusted OIDC issuer URL');
+      }
+      const response = await fetch(`${issuer.replace(/\/$/, '')}/.well-known/openid-configuration`);
+      if (!response.ok) throw new Error('OIDC discovery failed');
+      const document: unknown = await response.json();
+      if (!document || typeof document !== 'object')
+        throw new Error('Invalid OIDC discovery document');
+      const metadata = document as { issuer?: unknown; jwks_uri?: unknown };
+      if (metadata.issuer !== issuer || typeof metadata.jwks_uri !== 'string') {
+        throw new Error('OIDC discovery issuer mismatch');
+      }
+      const jwksUrl = new URL(metadata.jwks_uri);
+      if (
+        jwksUrl.protocol !== 'https:' ||
+        jwksUrl.origin !== issuerUrl.origin ||
+        jwksUrl.username ||
+        jwksUrl.password
+      ) {
+        throw new Error('Invalid OIDC JWKS URL');
+      }
+      return jwksClient({
+        jwksUri: jwksUrl.href,
+        cache: true,
+        cacheMaxAge: 10 * 60 * 1000,
+        rateLimit: true,
+        jwksRequestsPerMinute: 12,
+      });
+    })();
+    clients.set(issuer, pending);
+    pending.catch(() => clients.delete(issuer));
+    return pending;
   }
 
   /**
@@ -289,6 +353,37 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       }
     }
     return set;
+  }
+
+  /** Optional exact-issuer audience overrides. Unlisted issuers use the legacy list. */
+  private static buildOidcIssuerAudiences(
+    config: ConfigService,
+    trustedIssuers: Set<string>,
+  ): Map<string, Set<string>> {
+    const raw = config.get<string>('OIDC_ISSUER_AUDIENCES')?.trim();
+    const audiences = new Map<string, Set<string>>();
+    if (!raw) return audiences;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error('OIDC_ISSUER_AUDIENCES must be a JSON object');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('OIDC_ISSUER_AUDIENCES must be a JSON object');
+    }
+    for (const [issuer, values] of Object.entries(parsed)) {
+      if (
+        !trustedIssuers.has(issuer) ||
+        !Array.isArray(values) ||
+        values.length === 0 ||
+        values.some((value) => typeof value !== 'string' || !value.trim())
+      ) {
+        throw new Error(`Invalid OIDC_ISSUER_AUDIENCES entry for ${issuer}`);
+      }
+      audiences.set(issuer, new Set(values));
+    }
+    return audiences;
   }
 
   private static readMaxTokenLifetime(value: string | undefined): number {
@@ -408,21 +503,22 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         // allow-list unreachable. A HUMAN token from a sibling client is
         // still rejected.
         typeof issuer === 'string' &&
-        this.realmIssuer != null &&
-        issuer === this.realmIssuer
+        this.realmIssuers.has(issuer)
       ) {
         if (this.keycloakEnforceAudience) {
+          const expectedAudiences =
+            this.oidcIssuerAudiences.get(issuer) ?? this.keycloakExpectedAudiences;
           const matchesPo = JwtStrategy.keycloakAudienceMatches(
             payload?.aud,
             payload?.azp,
-            this.keycloakExpectedAudiences,
+            expectedAudiences,
           );
           const actorId = readActorClientId(payload);
           const machineFederationActor =
             !isHumanSessionPayload(payload) && !!actorId && this.federationActors.has(actorId);
           if (!matchesPo && !machineFederationActor) {
             this.logger.warn(
-              `Rejected Keycloak realm token: azp=${JSON.stringify(payload?.azp)} aud=${JSON.stringify(payload?.aud)} matches none of [${[...this.keycloakExpectedAudiences].join(', ')}] and is not an allow-listed machine actor`,
+              `Rejected Keycloak realm token: azp=${JSON.stringify(payload?.azp)} aud=${JSON.stringify(payload?.aud)} matches none of [${[...expectedAudiences].join(', ')}] and is not an allow-listed machine actor`,
             );
             throw new UnauthorizedException('Token is not authorized for project-ops');
           }
@@ -462,17 +558,23 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         String(payload?.preferred_username || '').startsWith('service-account-');
       const localSession = !issuer;
       const realmSession =
-        issuer === this.realmIssuer &&
+        typeof issuer === 'string' &&
+        this.realmIssuers.has(issuer) &&
         !!(payload?.sid || payload?.session_state) &&
         JwtStrategy.keycloakAudienceMatches(
           payload?.aud,
           payload?.azp,
-          this.keycloakExpectedAudiences,
+          this.oidcIssuerAudiences.get(issuer) ?? this.keycloakExpectedAudiences,
         );
       (augmented as any).__invitationSession = !machine && (localSession || realmSession);
       augmented.__workspaceClaim = payload?.workspace_id ?? payload?.tenant_id ?? null;
       // The acting uchub subject for app.uc_uid attribution + Membership key.
-      augmented.__ucUid = typeof payload?.sub === 'string' ? payload.sub : null;
+      augmented.__ucUid =
+        issuer && user.keycloakId
+          ? user.keycloakId
+          : typeof payload?.sub === 'string'
+            ? payload.sub
+            : null;
       return user;
     } catch (error) {
       if (error instanceof UnauthorizedException || error instanceof ForbiddenException) {

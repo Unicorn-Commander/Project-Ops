@@ -5,19 +5,31 @@ export type JwksClient = {
 };
 
 let publicKey = '';
+const keysByUri = new Map<string, Map<string, string>>();
 
 export function setJwksPublicKey(value: string): void {
   publicKey = value;
 }
 
-export default function jwksClient(_options: unknown): JwksClient {
+export function setJwksKeyForUri(uri: string, kid: string, key: string): void {
+  if (!keysByUri.has(uri)) keysByUri.set(uri, new Map());
+  keysByUri.get(uri)!.set(kid, key);
+}
+
+export function clearJwksKeysForUri(): void {
+  keysByUri.clear();
+}
+
+export default function jwksClient(options: { jwksUri: string }): JwksClient {
   return {
-    getSigningKey: (_kid, callback) => {
-      if (!publicKey) {
+    getSigningKey: (kid, callback) => {
+      const uriKeys = keysByUri.get(options.jwksUri);
+      const key = uriKeys ? uriKeys.get(kid) : publicKey;
+      if (!key) {
         callback(new Error('test JWKS public key is not configured'));
         return;
       }
-      callback(null, { getPublicKey: () => publicKey });
+      callback(null, { getPublicKey: () => key });
     },
   };
 }
