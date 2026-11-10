@@ -2,6 +2,8 @@ import { Module, forwardRef } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
+import { AuditModule } from '../audit/audit.module';
+import { AgentActorService } from './agent-actor.service';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { JwtStrategy } from './strategies/jwt.strategy';
@@ -18,6 +20,7 @@ import { EmailModule } from '../email/email.module';
   imports: [
     forwardRef(() => UsersModule),
     EmailModule,
+    AuditModule,
     PassportModule.register({ defaultStrategy: 'jwt' }),
     JwtModule.registerAsync({
       imports: [ConfigModule],
@@ -33,6 +36,7 @@ import { EmailModule } from '../email/email.module';
   controllers: [AuthController, PatController],
   providers: [
     AuthService,
+    AgentActorService,
     JwtStrategy,
     KeycloakStrategy,
     JwtAuthGuard,

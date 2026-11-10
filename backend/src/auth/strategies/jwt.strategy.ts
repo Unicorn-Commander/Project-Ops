@@ -1,4 +1,10 @@
-import { ForbiddenException, Injectable, UnauthorizedException, Logger } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+  UnauthorizedException,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
@@ -7,6 +13,9 @@ import type { Algorithm, VerifyOptions } from 'jsonwebtoken';
 import jwksClient, { JwksClient } from 'jwks-rsa';
 import { AuthService, JwtPayload } from '../auth.service';
 import { User } from '@prisma/client';
+import { AgentActorService } from '../agent-actor.service';
+import { hasAgentActorClaim } from '../agent-actor.policy';
+import { isMcpRequest } from '../oauth-discovery/mcp-auth-header';
 import {
   FEDERATION_ACTORS_ENV,
   isHumanSessionPayload,
@@ -52,6 +61,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(
     configService: ConfigService,
     private authService: AuthService,
+    @Optional() private readonly agentActors?: AgentActorService,
   ) {
     const localSecret = configService.get<string>('JWT_SECRET') || '';
     const realmJwksUri = JwtStrategy.buildJwksUri(configService);
@@ -141,6 +151,19 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
           // the realm's RS256 JWKS.
           if (iss && realmIssuers.has(iss) && alg !== 'RS256') {
             done(new Error('Keycloak tokens must use RS256'));
+            return;
+          }
+
+          // Agent actors can only use the existing asymmetric Brigade trust.
+          // Never let a locally signed token claim to be a Brigade person.
+          if (
+            iss &&
+            brigadeJwksByIss.has(iss) &&
+            alg !== 'RS256' &&
+            (hasAgentActorClaim(decoded?.payload) ||
+              configService.get<string>('PROJECT_OPS_AGENT_ACTOR_ENABLED') === 'true')
+          ) {
+            done(new Error('Brigade agent actors must use RS256'));
             return;
           }
 
@@ -482,7 +505,20 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       // HS256 + Keycloak-realm tokens have a non-Brigade `iss` and are
       // unaffected — they carry no app-scoped `aud`.)
       const issuer: string | undefined = payload?.iss;
-      if (typeof issuer === 'string' && this.brigadeTrustedIssuers.has(issuer)) {
+      const brigadeIssuer = typeof issuer === 'string' && this.brigadeTrustedIssuers.has(issuer);
+      // Reserve the agent shape on every route, including when the flag is off.
+      // While enabled, all Brigade MCP requests must satisfy the pilot contract;
+      // missing/malformed act must not fall through to legacy human resolution.
+      if (
+        hasAgentActorClaim(payload) ||
+        (brigadeIssuer && this.agentActors?.isEnabled() && request && isMcpRequest(request))
+      ) {
+        if (!brigadeIssuer || !this.agentActors) {
+          throw new ForbiddenException('Untrusted or disabled agent actor');
+        }
+        return await this.agentActors.authorize(request, payload);
+      }
+      if (brigadeIssuer) {
         if (!JwtStrategy.audienceMatches(payload?.aud, this.brigadeExpectedAudience)) {
           this.logger.warn(
             `Rejected Brigade token: aud=${JSON.stringify(payload?.aud)} != ${this.brigadeExpectedAudience}`,

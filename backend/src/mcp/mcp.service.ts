@@ -26,6 +26,7 @@ import { z } from 'zod';
 import { PrismaService } from '../prisma/prisma.service';
 import { MinioService } from '../documents/minio.service';
 import { MCP_ID_PREFIX_HINT, ProjectOpsTools, TimeTrackingDeps, Wave2Deps } from './mcp.tools';
+import { AgentActorUser, agentActorToolAllowed } from '../auth/agent-actor.policy';
 import { MCP_TOOL_SCOPE_MAP } from '../auth/pat/pat.constants';
 import { TriageService } from '../triage/triage.service';
 import {
@@ -208,7 +209,11 @@ export class McpService {
     // Resolve this caller's agent identity ONCE (PAT / federation / user) for
     // activity capture. Cheap + pure. Capture itself is best-effort and never
     // blocks or fails a tool call.
-    const recorder = this.agentEvents;
+    const agentActor = (user as AgentActorUser).__agentActor;
+    // The dedicated admission audit records agent/person separately. Avoid
+    // misclassifying these scoped bearers as PATs in legacy activity capture.
+    const recorder = agentActor ? undefined : this.agentEvents;
+    let agentCallDispatched = false;
     // grantedScopes != null ⇒ the caller is PAT-auth'd (the controller only sets
     // it for PATs). That's the stable signal we have without the controller
     // threading the PAT id/name; `patIdentity` (if provided) enriches the label.
@@ -225,6 +230,26 @@ export class McpService {
       handler: (args: any) => Promise<any> | any,
     ) => {
       const gated = async (args: any) => {
+        if (agentActor) {
+          if (
+            agentCallDispatched ||
+            name !== agentActor.tool ||
+            addressedWorkspaceId !== agentActor.workspaceId ||
+            boundWorkspaceId !== agentActor.workspaceId ||
+            !agentActorToolAllowed(name, agentActor.scopes)
+          ) {
+            return {
+              isError: true,
+              content: [
+                {
+                  type: 'text' as const,
+                  text: JSON.stringify({ statusCode: 403, error: 'agent_actor_denied' }),
+                },
+              ],
+            };
+          }
+          agentCallDispatched = true;
+        }
         // Workspace chokepoint: if this PAT is bound to a workspace, the
         // acting user's resolved workspace MUST still equal it. The guard
         // resolves them in lock-step, so a mismatch here means something

@@ -25,6 +25,7 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUUID,
   Min,
   MinLength,
   validateSync,
@@ -62,6 +63,20 @@ const toIntStrict = ({ value }: { value: unknown }): unknown => {
 };
 
 export class EnvironmentVariables {
+  // Deliberately exact: the agent pilot only enables for the literal "true".
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  PROJECT_OPS_AGENT_ACTOR_ENABLED: string = 'false';
+
+  @ValidateIf((o: EnvironmentVariables) => o.PROJECT_OPS_AGENT_ACTOR_ENABLED === 'true')
+  @IsUUID()
+  PROJECT_OPS_AGENT_ACTOR_WORKSPACE_ID?: string;
+
+  @ValidateIf((o: EnvironmentVariables) => o.PROJECT_OPS_AGENT_ACTOR_ENABLED === 'true')
+  @IsString()
+  @IsNotEmpty()
+  PROJECT_OPS_AGENT_ACTOR_AGENTS?: string;
+
   @IsOptional()
   @IsIn(Object.values(NodeEnv))
   NODE_ENV: NodeEnv = NodeEnv.Production;
