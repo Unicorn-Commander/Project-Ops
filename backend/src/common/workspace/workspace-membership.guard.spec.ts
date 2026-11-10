@@ -1,7 +1,10 @@
 import { ExecutionContext, ForbiddenException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { ProblemDocumentException } from '../http/problem-document';
 import { WorkspaceMembershipGuard } from './workspace-membership.guard';
 import { MembershipService } from './membership.service';
+import { WORKSPACE_WRITE_POLICY } from './workspace-write-policy.decorator';
+import { SKIP_WORKSPACE_MEMBERSHIP_KEY } from './skip-workspace-membership.decorator';
 
 /**
  * Guard-level contract (SUITE-IDENTITY §D4):
@@ -105,6 +108,71 @@ describe('WorkspaceMembershipGuard', () => {
       const req: any = { user: { id: 'u' } };
       await expect(g.canActivate(ctxFor(req))).resolves.toBe(true);
       expect(resolveAndAuthorize).toHaveBeenCalledWith(req.user, null);
+    });
+  });
+
+  describe('suspended and archived workspaces', () => {
+    let assertWorkspaceWritable: jest.Mock;
+    let assertCanWrite: jest.Mock;
+    let lifecycleGuard: WorkspaceMembershipGuard;
+
+    const reflectorFor = (policy?: string) =>
+      ({
+        getAllAndOverride: (key: string) => {
+          if (key === SKIP_WORKSPACE_MEMBERSHIP_KEY) return false;
+          if (key === WORKSPACE_WRITE_POLICY) return policy;
+          return undefined;
+        },
+      }) as unknown as Reflector;
+
+    beforeEach(() => {
+      assertWorkspaceWritable = jest.fn().mockResolvedValue(undefined);
+      assertCanWrite = jest.fn().mockResolvedValue(undefined);
+      lifecycleGuard = new WorkspaceMembershipGuard(
+        {
+          resolveAndAuthorize,
+          assertWorkspaceWritable,
+          assertCanWrite,
+        } as unknown as MembershipService,
+        reflectorFor(),
+      );
+    });
+
+    it('allows a read when the workspace is suspended', async () => {
+      const req: any = { method: 'GET', user: { id: 'u' } };
+      await expect(lifecycleGuard.canActivate(ctxFor(req))).resolves.toBe(true);
+      expect(assertWorkspaceWritable).not.toHaveBeenCalled();
+      expect(req.workspaceId).toBe(RESOLVED);
+    });
+
+    it('returns the problem document for a write when the workspace is suspended', async () => {
+      const problem = new ProblemDocumentException({
+        type: 'https://example.com/problems/workspace-not-writable',
+        title: 'Workspace is not writable',
+        status: 403,
+        detail: 'Workspace WS-RESOLVED is suspended. Reads are allowed; writes are refused.',
+        workspace_id: RESOLVED,
+        workspace_status: 'suspended',
+      });
+      assertWorkspaceWritable.mockRejectedValue(problem);
+      const req: any = { method: 'POST', user: { id: 'u', role: 'STAFF' } };
+      await expect(lifecycleGuard.canActivate(ctxFor(req))).rejects.toBe(problem);
+      expect(assertCanWrite).not.toHaveBeenCalled();
+    });
+
+    it('does not apply the lifecycle refusal to a personal write', async () => {
+      lifecycleGuard = new WorkspaceMembershipGuard(
+        {
+          resolveAndAuthorize,
+          assertWorkspaceWritable,
+          assertCanWrite,
+        } as unknown as MembershipService,
+        reflectorFor('personal'),
+      );
+      const req: any = { method: 'POST', user: { id: 'u' } };
+      await expect(lifecycleGuard.canActivate(ctxFor(req))).resolves.toBe(true);
+      expect(assertWorkspaceWritable).not.toHaveBeenCalled();
+      expect(assertCanWrite).not.toHaveBeenCalled();
     });
   });
 });

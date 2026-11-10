@@ -21,12 +21,16 @@ import { NoWorkspaceAccessException } from '../../auth/no-workspace-access.excep
  *   path param `workspaceId`/`workspace_id` → `X-Workspace-Id` header →
  *   `workspace_id` claim (surfaced as req.user.__workspaceClaim).
  *
- * Behavior is gated by PROJECT_OPS_TENANCY_ENABLED (default OFF) inside
- * MembershipService.resolveAndAuthorize:
- *   - OFF: no-op (resolves to default; never throws) — today's behavior.
+ * Membership checks are gated by PROJECT_OPS_TENANCY_ENABLED (default OFF)
+ * inside MembershipService.resolveAndAuthorize:
+ *   - OFF: resolves to the requested or default workspace and does not throw.
  *   - ON : 403 unless the user has an active Membership in the resolved
  *          workspace; the resolved id is stashed on `req.workspaceId` for
  *          handlers / the GUC chokepoint to consume.
+ *
+ * A non-GET write is also refused with a problem document when the workspace
+ * row is suspended, archived, or deleting, including while tenancy is off.
+ * `@WorkspaceWritePolicy('personal')` stays allowed.
  *
  * GLOBAL by default (registered as an APP_GUARD in AppModule) so a new
  * controller cannot silently skip the membership 403 by forgetting to wire it.
@@ -118,6 +122,12 @@ export class WorkspaceMembershipGuard implements CanActivate {
         WORKSPACE_WRITE_POLICY,
         [context.getHandler(), context.getClass()],
       );
+      // Personal account actions (password, notification prefs) stay available.
+      // Every other write is refused while the workspace is suspended, archived,
+      // or deleting, whether or not tenancy is on. Reads are unchanged.
+      if (policy !== 'personal') {
+        await this.membership.assertWorkspaceWritable(resolved);
+      }
       if (policy === 'client-portal') {
         if (user.role !== UserRole.CLIENT)
           throw new ForbiddenException('Client portal participation requires a client identity.');
