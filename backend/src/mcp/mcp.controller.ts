@@ -15,12 +15,13 @@ import { All, Controller, Logger, Req, Res, UseGuards } from '@nestjs/common';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { Request, Response } from 'express';
+import { AgentActorUser } from '../auth/agent-actor.policy';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { McpService } from './mcp.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { readDelegationHeader } from '../common/workspace/federation-delegation';
 import { THROTTLER_MCP } from '../config/throttler.config';
-import { User, UserRole, PersonalAccessToken } from '@prisma/client';
+import { UserRole, PersonalAccessToken } from '@prisma/client';
 
 @ApiTags('mcp')
 @ApiBearerAuth()
@@ -50,7 +51,8 @@ export class McpController {
       'MCP Streamable HTTP endpoint. Auth as a Project Ops user; agent acts on their behalf.',
   })
   async handle(@Req() req: Request, @Res() res: Response) {
-    const user = req.user as User | undefined;
+    const user = req.user as AgentActorUser | undefined;
+    const agentActor = user?.__agentActor;
     if (!user) {
       res.status(401).json({ error: 'unauthenticated' });
       return;
@@ -68,12 +70,12 @@ export class McpController {
     // tools the agent can invoke; JWT-auth'd callers (no `pat` on the
     // request) get the full RBAC-gated tool set.
     const pat = (req as any).pat as PersonalAccessToken | undefined;
-    const grantedScopes = pat ? pat.scopes : null;
+    const grantedScopes = agentActor?.scopes ?? (pat ? pat.scopes : null);
     // The PAT's bound workspace. The guard already 403'd any explicit
     // X-Workspace-Id that disagreed with it; we thread it into the MCP
     // server so every tool call additionally fails closed if the acting
     // user's resolved workspace ever drifts from the PAT's workspace.
-    const patWorkspaceId = pat ? (pat.workspaceId ?? null) : null;
+    const patWorkspaceId = agentActor?.workspaceId ?? (pat ? (pat.workspaceId ?? null) : null);
 
     // The workspace this REQUEST addressed, resolved by the global
     // WorkspaceMembershipGuard with the SUITE-IDENTITY §D4 precedence
@@ -91,7 +93,9 @@ export class McpController {
     // rollup → Accounting-Ops) can act on the user's behalf.
     const authHeader = req.headers.authorization;
     const bearerToken =
-      authHeader && /^Bearer\s+/i.test(authHeader) ? authHeader.replace(/^Bearer\s+/i, '') : null;
+      !agentActor && authHeader && /^Bearer\s+/i.test(authHeader)
+        ? authHeader.replace(/^Bearer\s+/i, '')
+        : null;
 
     const transport = new StreamableHTTPServerTransport({
       // Stateless — no session ID assignment, MCP clients send their own.
