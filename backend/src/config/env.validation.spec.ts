@@ -95,6 +95,24 @@ describe('validateEnv', () => {
     ).not.toThrow();
   });
 
+  it('accepts the provisioning and self sign-up flags as booleans and rejects junk', () => {
+    expect(() =>
+      validateEnv({
+        ...baseProd,
+        PROVISIONING_ENABLED: 'false',
+        SELF_SIGNUP_DISABLED: 'true',
+        PROVISIONING_JWT_SECRET: 'fictional-provisioning-secret',
+        PROVISIONING_JWT_AUDIENCE: 'project-ops',
+      }),
+    ).not.toThrow();
+    expect(() => validateEnv({ ...baseProd, PROVISIONING_ENABLED: 'sometimes' })).toThrow(
+      /PROVISIONING_ENABLED/,
+    );
+    expect(() => validateEnv({ ...baseProd, SELF_SIGNUP_DISABLED: 'sometimes' })).toThrow(
+      /SELF_SIGNUP_DISABLED/,
+    );
+  });
+
   it('rejects a non-boolean PROJECT_OPS_USE_ORG_ROUTE', () => {
     expect(() => validateEnv({ ...baseProd, PROJECT_OPS_USE_ORG_ROUTE: 'sometimes' })).toThrow(
       /PROJECT_OPS_USE_ORG_ROUTE/,

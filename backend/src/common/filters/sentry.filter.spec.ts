@@ -1,4 +1,5 @@
 import { ArgumentsHost } from '@nestjs/common';
+import { ProblemDocumentException } from '../http/problem-document';
 import { SentryFilter } from './sentry.filter';
 
 describe('SentryFilter', () => {
@@ -24,5 +25,40 @@ describe('SentryFilter', () => {
       expect.stringContaining('POST /api/v1/triage/ingest 500 - boom requestId=req-1'),
       expect.any(String),
     );
+  });
+
+  it('writes a suspended-workspace refusal as a problem document', () => {
+    const filter = new SentryFilter();
+    const exception = new ProblemDocumentException({
+      type: 'https://example.com/problems/workspace-not-writable',
+      title: 'Workspace is not writable',
+      status: 403,
+      detail: 'Workspace ws-1 is suspended. Reads are allowed; writes are refused.',
+      workspace_id: 'ws-1',
+      workspace_status: 'suspended',
+    });
+    const response = {
+      status: jest.fn().mockReturnThis(),
+      setHeader: jest.fn().mockReturnThis(),
+      send: jest.fn(),
+    };
+    const host = {
+      switchToHttp: () => ({
+        getRequest: () => ({ method: 'POST', originalUrl: '/api/v1/projects' }),
+        getResponse: () => response,
+      }),
+    } as unknown as ArgumentsHost;
+
+    filter.catch(exception, host);
+
+    expect(response.status).toHaveBeenCalledWith(403);
+    expect(response.setHeader).toHaveBeenCalledWith(
+      'Content-Type',
+      'application/problem+json; charset=utf-8',
+    );
+    const body = JSON.parse(response.send.mock.calls[0][0]);
+    expect(body.status).toBe(403);
+    expect(body.workspace_status).toBe('suspended');
+    expect(body.title).toBe('Workspace is not writable');
   });
 });

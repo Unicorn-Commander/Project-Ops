@@ -1,4 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
+import { ProblemDocumentException } from '../http/problem-document';
 import { ConfigService } from '@nestjs/config';
 import { MembershipStatus, User, WorkspaceRole } from '@prisma/client';
 import { MembershipService } from './membership.service';
@@ -305,5 +306,43 @@ describe('MembershipService', () => {
 
       await expect(svc.getActiveMembershipRole(owner, 'ws-1')).resolves.toBeNull();
     });
+  });
+
+  describe('workspace lifecycle', () => {
+    function svcFor(status: string | null) {
+      return make(
+        {},
+        {
+          workspace: {
+            findUnique: jest.fn().mockResolvedValue(status === null ? null : { status }),
+          },
+        },
+      );
+    }
+
+    it('allows writes when the workspace is active or missing', async () => {
+      await expect(svcFor('active').assertWorkspaceWritable('ws-1')).resolves.toBeUndefined();
+      await expect(svcFor(null).assertWorkspaceWritable('ws-1')).resolves.toBeUndefined();
+    });
+
+    it.each(['suspended', 'archived', 'deleting'])(
+      'refuses writes with a problem document when the workspace is %s',
+      async (status) => {
+        const err = await svcFor(status)
+          .assertWorkspaceWritable('ws-1')
+          .then(
+            () => null,
+            (caught: unknown) => caught,
+          );
+        expect(err).toBeInstanceOf(ProblemDocumentException);
+        const body = (err as ProblemDocumentException).getResponse() as {
+          status: number;
+          workspace_status: string;
+        };
+        expect((err as ProblemDocumentException).getStatus()).toBe(403);
+        expect(body.status).toBe(403);
+        expect(body.workspace_status).toBe(status);
+      },
+    );
   });
 });

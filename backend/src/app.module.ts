@@ -1,5 +1,5 @@
 import { InternalApprovalsModule } from './internal-approvals/internal-approvals.module';
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { EventEmitterModule } from '@nestjs/event-emitter';
@@ -48,6 +48,8 @@ import { AgentsModule } from './agents/agents.module';
 // Quotes & Proposals seam (QUOTES-CONTRACT-v1 §3): Customer-Ops → Project-Ops
 // federation ingress + the Quote panel (read-through, degrade-clean).
 import { QuotesModule } from './quotes/quotes.module';
+import { ProvisioningModule } from './provisioning/provisioning.module';
+import { SelfSignupDisabledMiddleware } from './auth/self-signup.middleware';
 
 @Module({
   imports: [
@@ -106,6 +108,7 @@ import { QuotesModule } from './quotes/quotes.module';
     ReportingModule,
     AgentsModule,
     QuotesModule,
+    ProvisioningModule,
   ],
   providers: [
     // MembershipService is needed to construct the GLOBAL WorkspaceMembershipGuard
@@ -128,7 +131,9 @@ import { QuotesModule } from './quotes/quotes.module';
     //   3. WorkspaceMembershipGuard  — membership-gate by default so a new
     //                                  controller can't silently skip the 403.
     //                                  Routes opt out with @SkipWorkspaceMembership().
-    //                                  Inert (never throws) while tenancy is OFF.
+    //                                  Membership checks are inert while tenancy is OFF.
+    //                                  Suspended, archived, and deleting workspaces
+    //                                  still refuse non-personal writes.
     {
       provide: APP_GUARD,
       useClass: JwtAuthGuard,
@@ -141,6 +146,12 @@ import { QuotesModule } from './quotes/quotes.module';
       provide: APP_GUARD,
       useClass: WorkspaceMembershipGuard,
     },
+    SelfSignupDisabledMiddleware,
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    // No-op while SELF_SIGNUP_DISABLED is off (the default).
+    consumer.apply(SelfSignupDisabledMiddleware).forRoutes('*');
+  }
+}

@@ -1,5 +1,15 @@
 import { WorkspaceWriteException } from '../common/workspace/workspace-write-policy.decorator';
-import { Controller, Post, Body, UseGuards, Get, Req, Res, Param } from '@nestjs/common';
+import {
+  Controller,
+  Post,
+  Body,
+  UseGuards,
+  Get,
+  Req,
+  Res,
+  Param,
+  NotFoundException,
+} from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { ConfigService } from '@nestjs/config';
@@ -13,6 +23,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Public } from '../common/decorators/public.decorator';
 import { SkipWorkspaceMembership } from '../common/workspace/skip-workspace-membership.decorator';
 import { User } from '@prisma/client';
+import { selfSignupDisabled } from '../common/workspace/feature-flags';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -107,6 +118,9 @@ export class AuthController {
   @ApiResponse({ status: 404, description: 'Invalid invitation token' })
   @ApiResponse({ status: 410, description: 'Invitation has expired' })
   async clientSignup(@Param('token') token: string, @Body() dto: ClientSignupDto) {
+    if (selfSignupDisabled((key) => this.configService.get<string>(key))) {
+      throw new NotFoundException();
+    }
     return this.authService.clientSignup(token, dto);
   }
 }

@@ -1,4 +1,5 @@
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { workspaceNotWritableProblem } from '../http/problem-document';
 import { ConfigService } from '@nestjs/config';
 import { Membership, MembershipStatus, User, WorkspaceRole } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
@@ -126,6 +127,29 @@ export class MembershipService {
       });
     }
     return result;
+  }
+
+  /**
+   * Lifecycle of a workspace row, or null when the row is not local.
+   * Provisioning writes `active`, `suspended`, `archived`, or `deleting`.
+   */
+  async getWorkspaceStatus(workspaceId: string): Promise<string | null> {
+    const workspace = await this.prisma.workspace.findUnique({
+      where: { id: workspaceId },
+      select: { status: true },
+    });
+    return workspace?.status ?? null;
+  }
+
+  /**
+   * Suspended, archived, and deleting workspaces are read-only. Reads stay
+   * on the caller. Writes receive a problem document (403).
+   */
+  async assertWorkspaceWritable(workspaceId: string): Promise<void> {
+    const status = await this.getWorkspaceStatus(workspaceId);
+    if (status === 'suspended' || status === 'archived' || status === 'deleting') {
+      throw workspaceNotWritableProblem(workspaceId, status);
+    }
   }
 
   /** True iff the user has an ACTIVE membership in `workspaceId`. */

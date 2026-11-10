@@ -1,7 +1,19 @@
 import { ExecutionContext, ForbiddenException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
+import { ProblemDocumentException } from '../http/problem-document';
+import { PrismaService } from '../../prisma/prisma.service';
 import { WorkspaceMembershipGuard } from './workspace-membership.guard';
 import { MembershipService } from './membership.service';
+import {
+  billableRollupLive,
+  provisioningEnabled,
+  selfSignupDisabled,
+  tenancyEnabled,
+  timeTrackingEnabled,
+} from './feature-flags';
+import { WORKSPACE_WRITE_POLICY } from './workspace-write-policy.decorator';
+import { SKIP_WORKSPACE_MEMBERSHIP_KEY } from './skip-workspace-membership.decorator';
 
 /**
  * Guard-level contract (SUITE-IDENTITY §D4):
@@ -106,5 +118,133 @@ describe('WorkspaceMembershipGuard', () => {
       await expect(g.canActivate(ctxFor(req))).resolves.toBe(true);
       expect(resolveAndAuthorize).toHaveBeenCalledWith(req.user, null);
     });
+  });
+
+  describe('suspended and archived workspaces', () => {
+    let assertWorkspaceWritable: jest.Mock;
+    let assertCanWrite: jest.Mock;
+    let lifecycleGuard: WorkspaceMembershipGuard;
+
+    const reflectorFor = (policy?: string) =>
+      ({
+        getAllAndOverride: (key: string) => {
+          if (key === SKIP_WORKSPACE_MEMBERSHIP_KEY) return false;
+          if (key === WORKSPACE_WRITE_POLICY) return policy;
+          return undefined;
+        },
+      }) as unknown as Reflector;
+
+    beforeEach(() => {
+      assertWorkspaceWritable = jest.fn().mockResolvedValue(undefined);
+      assertCanWrite = jest.fn().mockResolvedValue(undefined);
+      lifecycleGuard = new WorkspaceMembershipGuard(
+        {
+          resolveAndAuthorize,
+          assertWorkspaceWritable,
+          assertCanWrite,
+        } as unknown as MembershipService,
+        reflectorFor(),
+      );
+    });
+
+    it('allows a read when the workspace is suspended', async () => {
+      const req: any = { method: 'GET', user: { id: 'u' } };
+      await expect(lifecycleGuard.canActivate(ctxFor(req))).resolves.toBe(true);
+      expect(assertWorkspaceWritable).not.toHaveBeenCalled();
+      expect(req.workspaceId).toBe(RESOLVED);
+    });
+
+    it('returns the problem document for a write when the workspace is suspended', async () => {
+      const problem = new ProblemDocumentException({
+        type: 'https://example.com/problems/workspace-not-writable',
+        title: 'Workspace is not writable',
+        status: 403,
+        detail: 'Workspace WS-RESOLVED is suspended. Reads are allowed; writes are refused.',
+        workspace_id: RESOLVED,
+        workspace_status: 'suspended',
+      });
+      assertWorkspaceWritable.mockRejectedValue(problem);
+      const req: any = { method: 'POST', user: { id: 'u', role: 'STAFF' } };
+      await expect(lifecycleGuard.canActivate(ctxFor(req))).rejects.toBe(problem);
+      expect(assertCanWrite).not.toHaveBeenCalled();
+    });
+
+    it('does not apply the lifecycle refusal to a personal write', async () => {
+      lifecycleGuard = new WorkspaceMembershipGuard(
+        {
+          resolveAndAuthorize,
+          assertWorkspaceWritable,
+          assertCanWrite,
+        } as unknown as MembershipService,
+        reflectorFor('personal'),
+      );
+      const req: any = { method: 'POST', user: { id: 'u' } };
+      await expect(lifecycleGuard.canActivate(ctxFor(req))).resolves.toBe(true);
+      expect(assertWorkspaceWritable).not.toHaveBeenCalled();
+      expect(assertCanWrite).not.toHaveBeenCalled();
+    });
+  });
+
+  it('allows an active workspace write when every flag is off', async () => {
+    const flagKeys = [
+      'PROJECT_OPS_TENANCY_ENABLED',
+      'PROVISIONING_ENABLED',
+      'SELF_SIGNUP_DISABLED',
+      'TIME_TRACKING_ENABLED',
+      'BILLABLE_ROLLUP_LIVE',
+    ] as const;
+    const previous = new Map(flagKeys.map((key) => [key, process.env[key]]));
+    for (const key of flagKeys) process.env[key] = 'false';
+
+    try {
+      expect(tenancyEnabled()).toBe(false);
+      expect(provisioningEnabled()).toBe(false);
+      expect(selfSignupDisabled()).toBe(false);
+      expect(timeTrackingEnabled()).toBe(false);
+      expect(billableRollupLive()).toBe(false);
+
+      const workspaceId = '11111111-1111-4111-8111-111111111111';
+      const findUnique = jest.fn().mockResolvedValue({ status: 'active' });
+      const membershipLookup = jest.fn(() => {
+        throw new Error('tenancy-off write must not consult membership');
+      });
+      const config = {
+        get: (key: string, fallback?: string) =>
+          key === 'PROJECT_OPS_TENANCY_ENABLED' ? 'false' : fallback,
+      } as unknown as ConfigService;
+      const membership = new MembershipService(
+        {
+          workspace: { findUnique },
+          membership: {
+            findUnique: membershipLookup,
+            findMany: membershipLookup,
+            findFirst: membershipLookup,
+          },
+        } as unknown as PrismaService,
+        config,
+      );
+      const activeGuard = new WorkspaceMembershipGuard(membership, {
+        getAllAndOverride: () => undefined,
+      } as unknown as Reflector);
+      const req: any = {
+        method: 'POST',
+        user: { id: 'u', role: 'STAFF' },
+        headers: { 'x-workspace-id': workspaceId },
+      };
+
+      await expect(activeGuard.canActivate(ctxFor(req))).resolves.toBe(true);
+      expect(req.workspaceId).toBe(workspaceId);
+      expect(findUnique).toHaveBeenCalledWith({
+        where: { id: workspaceId },
+        select: { status: true },
+      });
+      expect(membershipLookup).not.toHaveBeenCalled();
+    } finally {
+      for (const key of flagKeys) {
+        const value = previous.get(key);
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 });
