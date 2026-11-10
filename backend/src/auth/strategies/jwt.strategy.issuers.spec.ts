@@ -106,7 +106,7 @@ describe('OIDC issuer allowlist', () => {
     expect(validate).not.toHaveBeenCalled();
   });
 
-  it('enforces audience even when the legacy escape hatch is disabled', async () => {
+  it('keeps KEYCLOAK_ENFORCE_AUDIENCE as the switch with an allowlist', async () => {
     const values: Record<string, string> = {
       JWT_SECRET: 'fictional-local-secret',
       OIDC_TRUSTED_ISSUERS: `${issuerA},${issuerB}`,
@@ -115,11 +115,11 @@ describe('OIDC issuer allowlist', () => {
       BRIGADE_TRUSTED_ISSUERS: '',
     };
     const config = { get: (key: string) => values[key] } as ConfigService;
-    const enforced = new JwtStrategy(config, {
+    const unenforced = new JwtStrategy(config, {
       validateJwtPayload: validate,
     } as unknown as AuthService);
     await expect(
-      enforced.validate({
+      unenforced.validate({
         iss: issuerB,
         sub: 'same-sub',
         azp: 'sibling',
@@ -127,8 +127,80 @@ describe('OIDC issuer allowlist', () => {
         iat: 1,
         exp: 2,
       } as any),
-    ).rejects.toThrow();
-    expect(validate).not.toHaveBeenCalled();
+    ).resolves.toMatchObject({ id: 'fictional-user' });
+    expect(validate).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses an optional exact-issuer audience list without changing the primary realm', async () => {
+    const values: Record<string, string> = {
+      JWT_SECRET: 'fictional-local-secret',
+      KEYCLOAK_URL: 'https://a.example.com',
+      KEYCLOAK_REALM: 'uchub',
+      KEYCLOAK_CLIENT_ID: 'project-ops',
+      OIDC_TRUSTED_ISSUERS: `${issuerA},${issuerB}`,
+      OIDC_ISSUER_AUDIENCES: JSON.stringify({ [issuerB]: ['dev-project-ops'] }),
+      BRIGADE_TRUSTED_ISSUERS: '',
+    };
+    const config = { get: (key: string) => values[key] } as ConfigService;
+    const perIssuer = new JwtStrategy(config, {
+      validateJwtPayload: validate,
+    } as unknown as AuthService);
+    expect(await authenticate(perIssuer, token(issuerA, keyA, 'kid-a'))).toBe('success');
+    expect(
+      await authenticate(perIssuer, token(issuerB, keyB, 'kid-b', { azp: 'dev-project-ops' })),
+    ).toBe('success');
+    expect(await authenticate(perIssuer, token(issuerB, keyB, 'kid-b'))).toBe('error');
+    expect(validate).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps allow-listed Keycloak machine federation actors accepted', async () => {
+    const values: Record<string, string> = {
+      JWT_SECRET: 'fictional-local-secret',
+      KEYCLOAK_URL: 'https://a.example.com',
+      KEYCLOAK_REALM: 'uchub',
+      KEYCLOAK_CLIENT_ID: 'project-ops',
+      OIDC_TRUSTED_ISSUERS: `${issuerA},${issuerB}`,
+      PROJECT_OPS_FEDERATION_ACTORS: 'meeting-ops',
+      BRIGADE_TRUSTED_ISSUERS: '',
+    };
+    const config = { get: (key: string) => values[key] } as ConfigService;
+    const auth = new AuthService({} as any, {} as any, config, {} as any, {} as any, {} as any);
+    const resolvedActor = jest.spyOn(auth, 'validateJwtPayload');
+    const withActor = new JwtStrategy(config, auth);
+    expect(
+      await authenticate(
+        withActor,
+        token(issuerA, keyA, 'kid-a', {
+          azp: 'meeting-ops',
+          preferred_username: 'service-account-meeting-ops',
+        }),
+      ),
+    ).toBe('success');
+    expect(resolvedActor).toHaveBeenCalledTimes(1);
+    await expect(resolvedActor.mock.results[0].value).resolves.toMatchObject({
+      id: 'federation:meeting-ops',
+      __isFederationActor: true,
+    });
+  });
+
+  it('keeps locally signed session and unrelated-issuer service JWTs accepted', async () => {
+    const session = jwt.sign({ sub: 'fictional-user' }, 'fictional-local-secret', {
+      algorithm: 'HS256',
+    });
+    const service = jwt.sign(
+      { sub: 'fictional-service', iss: 'https://service.example.com' },
+      'fictional-local-secret',
+      { algorithm: 'HS256' },
+    );
+    const spoofedOidc = jwt.sign(
+      { sub: 'fictional-user', iss: issuerB },
+      'fictional-local-secret',
+      { algorithm: 'HS256' },
+    );
+    expect(await authenticate(strategy, session)).toBe('success');
+    expect(await authenticate(strategy, service)).toBe('success');
+    expect(await authenticate(strategy, spoofedOidc)).toBe('fail');
+    expect(validate).toHaveBeenCalledTimes(2);
   });
 
   it('ignores token-supplied key URLs and rejects future and wrong-audience tokens', async () => {

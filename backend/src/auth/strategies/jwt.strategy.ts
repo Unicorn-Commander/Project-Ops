@@ -39,13 +39,13 @@ import {
 export class JwtStrategy extends PassportStrategy(Strategy) {
   private readonly logger = new Logger(JwtStrategy.name);
   private readonly realmIssuers: Set<string>;
-  private readonly oidcAllowlistConfigured: boolean;
   private readonly brigadeJwksByIss: Map<string, JwksClient>;
   private readonly localSecret: string;
   private readonly brigadeTrustedIssuers: Set<string>;
   private readonly brigadeExpectedAudience: string;
   private readonly keycloakEnforceAudience: boolean;
   private readonly keycloakExpectedAudiences: Set<string>;
+  private readonly oidcIssuerAudiences: Map<string, Set<string>>;
   private readonly keycloakMaxTokenLifetimeSeconds: number;
   private readonly federationActors: Set<string>;
 
@@ -83,10 +83,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     // Default the allow-list to the PO Keycloak client id so dogfood keeps
     // working; tune via KEYCLOAK_EXPECTED_AUDIENCES (CSV) before flipping
     // enforcement off. See validate() for the claim semantics.
-    const keycloakEnforceAudience =
-      configuredIssuers !== undefined ||
-      JwtStrategy.readBoolEnv(configService.get<string>('KEYCLOAK_ENFORCE_AUDIENCE'), true);
+    const keycloakEnforceAudience = JwtStrategy.readBoolEnv(
+      configService.get<string>('KEYCLOAK_ENFORCE_AUDIENCE'),
+      true,
+    );
     const keycloakExpectedAudiences = JwtStrategy.buildKeycloakExpectedAudiences(configService);
+    const oidcIssuerAudiences = JwtStrategy.buildOidcIssuerAudiences(configService, realmIssuers);
     const keycloakMaxTokenLifetimeSeconds = JwtStrategy.readMaxTokenLifetime(
       configService.get<string>('KEYCLOAK_MAX_TOKEN_LIFETIME_SECONDS'),
     );
@@ -185,10 +187,6 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
             done(new Error('Unsupported JWT algorithm'));
             return;
           }
-          if (iss && configuredIssuers !== undefined) {
-            done(new Error('Locally signed tokens cannot claim an issuer'));
-            return;
-          }
           JwtStrategy.verifyPinned(token, localSecret, ['HS256'], undefined, done);
         } catch (err) {
           done(err);
@@ -198,12 +196,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
     this.localSecret = localSecret;
     this.realmIssuers = realmIssuers;
-    this.oidcAllowlistConfigured = configuredIssuers !== undefined;
     this.brigadeJwksByIss = brigadeJwksByIss;
     this.brigadeTrustedIssuers = new Set(brigadeJwksByIss.keys());
     this.brigadeExpectedAudience = brigadeExpectedAudience;
     this.keycloakEnforceAudience = keycloakEnforceAudience;
     this.keycloakExpectedAudiences = keycloakExpectedAudiences;
+    this.oidcIssuerAudiences = oidcIssuerAudiences;
     this.keycloakMaxTokenLifetimeSeconds = keycloakMaxTokenLifetimeSeconds;
     this.federationActors = federationActors;
 
@@ -211,11 +209,11 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       this.logger.log(`OIDC JWT validation enabled for ${realmIssuers.size} issuer(s)`);
       if (this.keycloakEnforceAudience) {
         this.logger.log(
-          `Keycloak audience binding ENFORCED: a realm token's azp/aud must match one of [${[...this.keycloakExpectedAudiences].join(', ')}] (KEYCLOAK_EXPECTED_AUDIENCES)`,
+          `Keycloak audience binding ENFORCED: default azp/aud list [${[...this.keycloakExpectedAudiences].join(', ')}], ${this.oidcIssuerAudiences.size} issuer override(s)`,
         );
       } else {
         this.logger.warn(
-          'Keycloak audience binding DISABLED (KEYCLOAK_ENFORCE_AUDIENCE=false): any realm-signed token in the shared uchub realm is accepted regardless of its target client',
+          'Keycloak audience binding DISABLED (KEYCLOAK_ENFORCE_AUDIENCE=false): trusted OIDC tokens are accepted regardless of target client',
         );
       }
     } else {
@@ -357,6 +355,37 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     return set;
   }
 
+  /** Optional exact-issuer audience overrides. Unlisted issuers use the legacy list. */
+  private static buildOidcIssuerAudiences(
+    config: ConfigService,
+    trustedIssuers: Set<string>,
+  ): Map<string, Set<string>> {
+    const raw = config.get<string>('OIDC_ISSUER_AUDIENCES')?.trim();
+    const audiences = new Map<string, Set<string>>();
+    if (!raw) return audiences;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error('OIDC_ISSUER_AUDIENCES must be a JSON object');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('OIDC_ISSUER_AUDIENCES must be a JSON object');
+    }
+    for (const [issuer, values] of Object.entries(parsed)) {
+      if (
+        !trustedIssuers.has(issuer) ||
+        !Array.isArray(values) ||
+        values.length === 0 ||
+        values.some((value) => typeof value !== 'string' || !value.trim())
+      ) {
+        throw new Error(`Invalid OIDC_ISSUER_AUDIENCES entry for ${issuer}`);
+      }
+      audiences.set(issuer, new Set(values));
+    }
+    return audiences;
+  }
+
   private static readMaxTokenLifetime(value: string | undefined): number {
     if (value == null || value.trim() === '') return 86400;
     const parsed = Number(value);
@@ -477,20 +506,19 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         this.realmIssuers.has(issuer)
       ) {
         if (this.keycloakEnforceAudience) {
+          const expectedAudiences =
+            this.oidcIssuerAudiences.get(issuer) ?? this.keycloakExpectedAudiences;
           const matchesPo = JwtStrategy.keycloakAudienceMatches(
             payload?.aud,
             payload?.azp,
-            this.keycloakExpectedAudiences,
+            expectedAudiences,
           );
           const actorId = readActorClientId(payload);
           const machineFederationActor =
-            !this.oidcAllowlistConfigured &&
-            !isHumanSessionPayload(payload) &&
-            !!actorId &&
-            this.federationActors.has(actorId);
+            !isHumanSessionPayload(payload) && !!actorId && this.federationActors.has(actorId);
           if (!matchesPo && !machineFederationActor) {
             this.logger.warn(
-              `Rejected Keycloak realm token: azp=${JSON.stringify(payload?.azp)} aud=${JSON.stringify(payload?.aud)} matches none of [${[...this.keycloakExpectedAudiences].join(', ')}] and is not an allow-listed machine actor`,
+              `Rejected Keycloak realm token: azp=${JSON.stringify(payload?.azp)} aud=${JSON.stringify(payload?.aud)} matches none of [${[...expectedAudiences].join(', ')}] and is not an allow-listed machine actor`,
             );
             throw new UnauthorizedException('Token is not authorized for project-ops');
           }
@@ -536,7 +564,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         JwtStrategy.keycloakAudienceMatches(
           payload?.aud,
           payload?.azp,
-          this.keycloakExpectedAudiences,
+          this.oidcIssuerAudiences.get(issuer) ?? this.keycloakExpectedAudiences,
         );
       (augmented as any).__invitationSession = !machine && (localSession || realmSession);
       augmented.__workspaceClaim = payload?.workspace_id ?? payload?.tenant_id ?? null;

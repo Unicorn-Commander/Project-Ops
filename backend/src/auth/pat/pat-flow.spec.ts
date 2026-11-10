@@ -15,6 +15,7 @@
 
 import { ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { ModuleRef, Reflector } from '@nestjs/core';
+import { ConfigService } from '@nestjs/config';
 import { PersonalAccessToken, User, UserRole } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { MembershipService } from '../../common/workspace/membership.service';
@@ -120,11 +121,11 @@ function makeReflector(isPublic = false): Reflector {
   return { getAllAndOverride: () => isPublic } as unknown as Reflector;
 }
 
-function makeGuard(patService: PatService): JwtAuthGuard {
+function makeGuard(patService: PatService, config?: ConfigService): JwtAuthGuard {
   const moduleRef = {
     get: () => patService,
   } as unknown as ModuleRef;
-  const guard = new JwtAuthGuard(makeReflector(false), moduleRef);
+  const guard = new JwtAuthGuard(makeReflector(false), moduleRef, config);
   // Stub the underlying Passport JWT canActivate so a missing JWT
   // doesn't crash the test (we only care about the PAT branch here).
   (guard as any).__proto__.__proto__.canActivate = jest.fn(() => false);
@@ -159,6 +160,21 @@ describe('PAT auth flow', () => {
     // so the GUC chokepoint scopes every query to it.
     expect(req.user.__workspaceClaim).toBe(BOOTSTRAP_WS);
     expect(req.workspaceId).toBe(BOOTSTRAP_WS);
+  });
+
+  it('accepts a PAT when the OIDC issuer allowlist is configured', async () => {
+    const created = await service.create(user, { name: 'API access' });
+    const config = {
+      get: (key: string) =>
+        key === 'OIDC_TRUSTED_ISSUERS'
+          ? 'https://auth.example.com/realms/uchub,https://dev.example.com/realms/uchub'
+          : undefined,
+    } as ConfigService;
+    const guard = makeGuard(service, config);
+    const ctx = makeContext(`Bearer ${created.plaintext}`);
+    await expect(guard.canActivate(ctx)).resolves.toBe(true);
+    expect((ctx.switchToHttp().getRequest() as any).user.id).toBe(user.id);
+    expect((ctx.switchToHttp().getRequest() as any).pat.id).toBe(created.id);
   });
 
   // ── Acceptance 9.6: a PAT for W1 cannot act on W2 ────────────────────────
