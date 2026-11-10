@@ -165,6 +165,38 @@ export class EnvironmentVariables {
   @IsString()
   OPS_CENTER_SERVICE_TOKEN?: string;
 
+  // --- Ops-Center workspace provisioning (P2). Default OFF: the routes 404. ---
+  // Does not change the Keycloak audience list. The service JWT is verified
+  // with PROVISIONING_JWT_SECRET (HS256) and/or PROVISIONING_JWT_PUBLIC_KEY
+  // (RS256). Audience defaults to project-ops when unset.
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  PROVISIONING_ENABLED?: boolean;
+
+  @IsOptional()
+  @IsString()
+  PROVISIONING_JWT_SECRET?: string;
+
+  @IsOptional()
+  @IsString()
+  PROVISIONING_JWT_PUBLIC_KEY?: string;
+
+  @IsOptional()
+  @IsString()
+  PROVISIONING_JWT_AUDIENCE?: string;
+
+  @IsOptional()
+  @IsString()
+  PROVISIONING_JWT_ISSUER?: string;
+
+  // Customer-ring self sign-up kill switch. Default OFF: no behaviour change.
+  // When true, POST /auth/register and POST /auth/client-signup/:token return 404.
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  SELF_SIGNUP_DISABLED?: boolean;
+
   // --- uc-registry (Phase E) — OPTIONAL. When unset the registry client is a
   // pure no-op (workspace creation behaves exactly as today). When set, PO
   // registers each workspace it creates with uc-registry (the suite SoR). Just

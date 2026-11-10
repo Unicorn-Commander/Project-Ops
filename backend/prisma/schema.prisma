@@ -175,6 +175,7 @@ enum MembershipStatus {
 model Workspace {
   invitations WorkspaceInvitation[]
   id                String       @id // == uc-registry workspace_id (uuidv7). NO @default.
+  orgId             String?      @unique // Ops-Center org UUID; provisioning upserts on it
   slug              String       @unique
   displayName       String
   parentWorkspaceId String?

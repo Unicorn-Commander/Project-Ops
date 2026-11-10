@@ -47,3 +47,22 @@ export function billableRollupLive(getEnv: EnvGetter = defaultGetter): boolean {
 export function tenancyEnabled(getEnv: EnvGetter = defaultGetter): boolean {
   return truthy(getEnv('PROJECT_OPS_TENANCY_ENABLED'), false);
 }
+
+/**
+ * Ops-Center workspace provisioning API (POST/GET/PATCH
+ * /api/v1/provisioning/workspaces). Default OFF: the routes answer 404 and
+ * nothing else in the app changes. This does not touch the Keycloak audience
+ * list.
+ */
+export function provisioningEnabled(getEnv: EnvGetter = defaultGetter): boolean {
+  return truthy(getEnv('PROVISIONING_ENABLED'), false);
+}
+
+/**
+ * Customer-ring self sign-up kill switch. Default OFF: invitation signup and
+ * the open register route keep today's behavior. When ON, those POST routes
+ * answer 404.
+ */
+export function selfSignupDisabled(getEnv: EnvGetter = defaultGetter): boolean {
+  return truthy(getEnv('SELF_SIGNUP_DISABLED'), false);
+}

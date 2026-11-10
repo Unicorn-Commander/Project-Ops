@@ -25,7 +25,8 @@ import {
 } from '@nestjs/common';
 import * as Sentry from '@sentry/node';
 import { BaseExceptionFilter, HttpAdapterHost } from '@nestjs/core';
-import { Request } from 'express';
+import { Request, Response } from 'express';
+import { ProblemDocumentException } from '../http/problem-document';
 
 @Catch()
 export class SentryFilter extends BaseExceptionFilter implements ExceptionFilter {
@@ -45,6 +46,14 @@ export class SentryFilter extends BaseExceptionFilter implements ExceptionFilter
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const req = ctx.getRequest<Request>();
+
+    if (exception instanceof ProblemDocumentException) {
+      const response = ctx.getResponse<Response>();
+      response.status(exception.getStatus());
+      response.setHeader('Content-Type', 'application/problem+json; charset=utf-8');
+      response.send(JSON.stringify(exception.getResponse()));
+      return;
+    }
 
     const status =
       exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
