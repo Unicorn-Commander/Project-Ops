@@ -18,6 +18,12 @@ see the [root README](../README.md); for the per-release record, see the
 |---|---|
 | [`MCP_FOR_CODING_AGENTS.md`](MCP_FOR_CODING_AGENTS.md) | Connect a coding agent / API client to the MCP server — tool list, token minting, per-client config. |
 
+## Security
+
+| Doc | What |
+|---|---|
+| [`security/task-comment-access.md`](security/task-comment-access.md) | Who can read, write, edit and delete task comments, as the code enforces it. |
+
 ## Operations & tenancy
 
 | Doc | What |
