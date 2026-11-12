@@ -185,10 +185,28 @@ suite('task comments RBAC: real HTTP/PostgreSQL', () => {
   }
 
   const token = (user: User) => jwt.sign({ sub: user.id, email: user.email }, { expiresIn: '1h' });
-  const http = (user: User, workspaceId: string) =>
-    request(app.getHttpServer())
-      .set('Authorization', `Bearer ${token(user)}`)
-      .set('X-Workspace-Id', workspaceId);
+  const http = (user: User, workspaceId: string) => ({
+    get: (path: string) =>
+      request(app.getHttpServer())
+        .get(path)
+        .set('Authorization', `Bearer ${token(user)}`)
+        .set('X-Workspace-Id', workspaceId),
+    post: (path: string) =>
+      request(app.getHttpServer())
+        .post(path)
+        .set('Authorization', `Bearer ${token(user)}`)
+        .set('X-Workspace-Id', workspaceId),
+    patch: (path: string) =>
+      request(app.getHttpServer())
+        .patch(path)
+        .set('Authorization', `Bearer ${token(user)}`)
+        .set('X-Workspace-Id', workspaceId),
+    delete: (path: string) =>
+      request(app.getHttpServer())
+        .delete(path)
+        .set('Authorization', `Bearer ${token(user)}`)
+        .set('X-Workspace-Id', workspaceId),
+  });
 
   it('allows an active workspace member to list and post comments', async () => {
     const f = await fixture();
