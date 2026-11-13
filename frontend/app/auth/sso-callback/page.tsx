@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useAuthStore } from "@/lib/store";
 import api from "@/lib/api";
 import { logger } from "@/lib/logger";
+import { postSignInTarget, ssoErrorHref } from "@/lib/login-redirect";
 
 function SsoCallbackInner() {
   const router = useRouter();
@@ -46,7 +47,7 @@ function SsoCallbackInner() {
         localStorage.setItem("userRole", user.role || "CLIENT");
         setUser(user);
 
-        router.replace("/dashboard");
+        router.replace(postSignInTarget(sessionStorage));
       } catch (err) {
         logger.error("SSO callback failed:", err);
         localStorage.removeItem("access_token");
@@ -62,7 +63,7 @@ function SsoCallbackInner() {
       <>
         <p className="text-destructive font-medium">{error}</p>
         <button
-          onClick={() => router.replace("/auth/login")}
+          onClick={() => router.replace(ssoErrorHref(error))}
           className="text-primary hover:underline"
         >
           Back to sign in

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
@@ -18,7 +18,15 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuthStore } from "@/lib/store";
 import api from "@/lib/api";
 import { logger } from "@/lib/logger";
-import { ssoLoginUrl } from "@/lib/landing-redirect";
+import {
+  SSO_ATTEMPT_LOGIN_STORAGE_KEY,
+  ssoLoginUrl,
+} from "@/lib/landing-redirect";
+import {
+  postSignInTarget,
+  recordLoginSsoAttempt,
+  resolveLoginAutoSso,
+} from "@/lib/login-redirect";
 import { Eye, EyeOff } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
 
@@ -30,9 +38,35 @@ export default function LoginPage() {
   const router = useRouter();
   const { toast } = useToast();
   const setUser = useAuthStore((state) => state.setUser);
+  const [ssoError, setSsoError] = useState<string | null>(null);
+  const autoSsoHandled = useRef(false);
 
   // Log when component mounts to verify React is running
   logger.log("🚀 LoginPage React component rendering, email:", email);
+
+  // A deep-link redirect carries the requested screen in `?next=`. The
+  // visitor is already signed in to Unicorn Commander, so instead of showing
+  // the extra sign-in screen, start the same SSO flow the button below uses
+  // once per 2-minute window (see resolveLoginAutoSso). On a bounce back with
+  // an SSO error the page shows that error and never starts automatically.
+  useEffect(() => {
+    if (autoSsoHandled.current) return;
+    autoSsoHandled.current = true;
+    const decision = resolveLoginAutoSso(
+      window.location.search,
+      sessionStorage.getItem(SSO_ATTEMPT_LOGIN_STORAGE_KEY),
+      Date.now(),
+    );
+    if (decision.error) {
+      setSsoError(decision.error);
+      return;
+    }
+    if (decision.navigate) {
+      const next = new URLSearchParams(window.location.search).get("next");
+      recordLoginSsoAttempt(sessionStorage, next ?? "", Date.now());
+      window.location.assign(decision.navigate);
+    }
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     logger.log("🎯 FORM SUBMIT HANDLER CALLED!");
@@ -71,7 +105,7 @@ export default function LoginPage() {
       if (user.forcePasswordChange === true) {
         router.replace("/auth/change-password");
       } else {
-        router.replace("/dashboard");
+        router.replace(postSignInTarget(sessionStorage));
       }
     } catch (error: any) {
       logger.error("Login failed", error.response?.status);
@@ -121,6 +155,14 @@ export default function LoginPage() {
           <CardDescription>Sign in to continue.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {ssoError && (
+            <div
+              role="alert"
+              className="border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+            >
+              {ssoError}
+            </div>
+          )}
           {process.env.NEXT_PUBLIC_AUTH_MODE !== "local" && (
             <>
               <Button

@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { useAuthStore } from "@/lib/store";
 import { logger } from "@/lib/logger";
+import { loginRedirectHref } from "@/lib/login-redirect";
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -59,7 +60,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // Redirect to login if not authenticated and trying to access protected route
         if (pathname?.startsWith("/dashboard")) {
           logger.log("🔄 Redirecting to login - no auth");
-          router.replace("/auth/login");
+          router.replace(loginRedirectHref(pathname));
         }
       }
     }, 50); // Small delay to ensure localStorage is available
