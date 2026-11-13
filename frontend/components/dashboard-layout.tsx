@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useAuthStore } from "@/lib/store";
 import { useHydrated } from "@/lib/use-hydrated";
+import { loginRedirectHref } from "@/lib/login-redirect";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { WorkspaceSwitcher } from "@/components/workspace-switcher";
 import { AssistantPanel } from "@/components/assistant-panel";
@@ -180,7 +181,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
 
   const handleLogout = () => {
     logout();
-    router.push("/auth/login");
+    router.push(loginRedirectHref(pathname));
   };
 
   const isManager = user?.role === "ADMIN" || user?.role === "MANAGER";

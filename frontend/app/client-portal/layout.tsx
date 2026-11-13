@@ -5,6 +5,7 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { loginRedirectHref } from "@/lib/login-redirect";
 import {
   LayoutDashboard,
   FolderOpen,
@@ -29,7 +30,7 @@ export default function ClientPortalLayout({ children }: ClientPortalLayoutProps
     const userData = localStorage.getItem("user");
 
     if (!token || !userData) {
-      router.push("/auth/login");
+      router.push(loginRedirectHref(pathname));
       return;
     }
 
@@ -45,7 +46,7 @@ export default function ClientPortalLayout({ children }: ClientPortalLayoutProps
   const handleLogout = () => {
     localStorage.removeItem("access_token");
     localStorage.removeItem("user");
-    router.push("/auth/login");
+    router.push(loginRedirectHref(pathname));
   };
 
   // Friendly, plain-language labels — the portal speaks to a client, not staff.

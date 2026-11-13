@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  isSsoAttemptBlocked,
   resolveLandingTarget,
   ssoLoginUrl,
   SSO_ATTEMPT_STORAGE_KEY,
@@ -21,9 +22,9 @@ import {
  * local session, so the redirect above never fires. When the URL carries
  * `sso=1` and there is no session, we start the existing "Sign in with SSO"
  * flow right away (a full navigation to the backend Keycloak entry point, since
- * it is cross-origin). A sessionStorage marker caps this at one automatic
- * attempt per tab, so a visitor who comes back still signed out is not looped
- * and simply sees the page as before.
+ * it is cross-origin). A timestamp in sessionStorage caps this at one
+ * automatic attempt per 2-minute window, so a visitor who comes back still
+ * signed out is not looped and simply sees the page as before.
  */
 export function AuthedRedirect() {
   const router = useRouter();
@@ -32,8 +33,10 @@ export function AuthedRedirect() {
   useEffect(() => {
     const ssoRequested =
       new URLSearchParams(window.location.search).get("sso") === "1";
-    const ssoAttempted =
-      sessionStorage.getItem(SSO_ATTEMPT_STORAGE_KEY) === "1";
+    const ssoAttempted = isSsoAttemptBlocked(
+      sessionStorage.getItem(SSO_ATTEMPT_STORAGE_KEY),
+      Date.now(),
+    );
     const target = resolveLandingTarget(
       pathname ?? "/",
       {
@@ -44,7 +47,7 @@ export function AuthedRedirect() {
     );
     if (!target) return;
     if (target === ssoLoginUrl()) {
-      sessionStorage.setItem(SSO_ATTEMPT_STORAGE_KEY, "1");
+      sessionStorage.setItem(SSO_ATTEMPT_STORAGE_KEY, String(Date.now()));
       window.location.assign(target);
     } else {
       router.replace(target);

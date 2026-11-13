@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { WORKSPACE_HEADER_NAME, getStoredWorkspaceId } from './workspace';
+import { loginRedirectHref } from './login-redirect';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api/v1';
 
@@ -42,7 +43,7 @@ api.interceptors.response.use(
       localStorage.removeItem('access_token');
       localStorage.removeItem('refresh_token');
       localStorage.removeItem('user');
-      window.location.href = '/auth/login';
+      window.location.href = loginRedirectHref(window.location.pathname);
     }
     return Promise.reject(error);
   }
