@@ -1,7 +1,9 @@
-import { equal } from "node:assert/strict";
+import { equal, ok } from "node:assert/strict";
 import { test } from "node:test";
 import {
   APP_DEFAULT_ROUTE,
+  isSafeReturnPath,
+  isSsoAttemptBlocked,
   resolveLandingTarget,
   ssoLoginUrl,
 } from "./landing-redirect.ts";
@@ -56,5 +58,35 @@ test("a signed-in visitor with sso=1 still lands on the dashboard, not SSO", () 
 });
 
 test("without sso=1 a signed-out visitor is unchanged", () => {
-  equal(resolveLandingTarget("/", signedOut, { requested: false, attempted: false }), null);
+  equal(
+    resolveLandingTarget("/", signedOut, { requested: false, attempted: false }),
+    null,
+  );
+});
+
+test("isSafeReturnPath accepts a same-site absolute path", () => {
+  ok(isSafeReturnPath("/dashboard/my-tasks"));
+});
+
+test("isSafeReturnPath rejects empty, relative and off-site values", () => {
+  equal(isSafeReturnPath(null), false);
+  equal(isSafeReturnPath(""), false);
+  equal(isSafeReturnPath("dashboard"), false);
+  equal(isSafeReturnPath("//evil.example.com"), false);
+  equal(isSafeReturnPath("/\\evil"), false);
+  equal(isSafeReturnPath("/\t/evil.example.com"), false);
+  equal(isSafeReturnPath("/\n/x"), false);
+  equal(isSafeReturnPath("https://evil.example.com"), false);
+});
+
+test("isSsoAttemptBlocked ignores absent and non-numeric markers", () => {
+  const now = 1_700_000_000_000;
+  equal(isSsoAttemptBlocked(null, now), false);
+  equal(isSsoAttemptBlocked("abc", now), false);
+});
+
+test("isSsoAttemptBlocked is true inside the 2-minute window, false past it", () => {
+  const now = 1_700_000_000_000;
+  ok(isSsoAttemptBlocked(String(now - 1000), now));
+  equal(isSsoAttemptBlocked(String(now - 2 * 60 * 1000), now), false);
 });
