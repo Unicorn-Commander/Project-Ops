@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { AuthedRedirect } from "@/components/landing/authed-redirect";
 import { KanbanShowcase } from "@/components/landing/kanban-showcase";
 import { RotatingHeadline } from "@/components/landing/rotating-headline";
 import { ZoomableShot } from "@/components/landing/zoomable-shot";
@@ -110,6 +111,7 @@ export default function Home() {
   return (
     // MU shared surface tokens (public/surfaces.css): solid canvas.
     <div className="mu-canvas min-h-screen text-foreground">
+      <AuthedRedirect />
       <header className="mu-chrome sticky top-0 z-40">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-5 py-3.5 sm:px-6">
           <Link href="/" className="flex items-center gap-3">
