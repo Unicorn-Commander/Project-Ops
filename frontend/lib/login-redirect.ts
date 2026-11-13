@@ -7,7 +7,7 @@ import {
   isSafeReturnPath,
   isSsoAttemptBlocked,
   ssoLoginUrl,
-} from "@/lib/landing-redirect";
+} from "./landing-redirect.ts";
 
 const LOGIN_RETURN_PARAM = "next";
 const SSO_ERROR_PARAM = "sso_error";
