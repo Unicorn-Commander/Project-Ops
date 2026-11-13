@@ -23,7 +23,9 @@ export function ssoLoginUrl(): string {
 export const SSO_RETURN_PATH_KEY = "po_sso_return_path";
 
 /** A return path is a same-site absolute path, e.g. `/dashboard/my-tasks`. */
-export function isSafeReturnPath(value: string | null): value is string {
+export function isSafeReturnPath(
+  value: string | null | undefined,
+): value is string {
   if (!value || !value.startsWith("/") || value.startsWith("//")) {
     return false;
   }

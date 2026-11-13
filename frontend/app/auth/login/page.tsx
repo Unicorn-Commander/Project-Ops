@@ -154,15 +154,15 @@ export default function LoginPage() {
           <CardTitle className="text-2xl">Welcome back</CardTitle>
           <CardDescription>Sign in to continue.</CardDescription>
         </CardHeader>
-        {ssoError && (
-          <div
-            role="alert"
-            className="border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
-          >
-            {ssoError}
-          </div>
-        )}
         <CardContent className="space-y-4">
+          {ssoError && (
+            <div
+              role="alert"
+              className="border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+            >
+              {ssoError}
+            </div>
+          )}
           {process.env.NEXT_PUBLIC_AUTH_MODE !== "local" && (
             <>
               <Button
