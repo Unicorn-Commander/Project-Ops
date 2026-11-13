@@ -58,7 +58,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         logout();
         logger.log("⚠️ No token/user found in localStorage");
         // Redirect to login if not authenticated and trying to access protected route
-         if (pathname?.startsWith("/dashboard")) {
+        if (pathname?.startsWith("/dashboard")) {
           logger.log("🔄 Redirecting to login - no auth");
           router.replace(loginRedirectHref(pathname));
         }

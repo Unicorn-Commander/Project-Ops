@@ -29,7 +29,9 @@ export function isSafeReturnPath(
   if (!value || !value.startsWith("/") || value.startsWith("//")) {
     return false;
   }
-  return !value.includes("\\");
+  // Browsers drop tab/newline from URLs, so "/\t/evil.com" would become
+  // the protocol-relative "//evil.com": reject every control character.
+  return !value.includes("\\") && !/[\u0000-\u001f\u007f]/.test(value);
 }
 
 /**

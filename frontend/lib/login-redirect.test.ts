@@ -117,6 +117,9 @@ test("guards redirect to the login page carrying the return path", () => {
 test("guards never carry unsafe or already-present return paths", () => {
   equal(loginRedirectHref("https://evil.example.com"), "/auth/login");
   equal(loginRedirectHref("//evil.example.com"), "/auth/login");
+  equal(loginRedirectHref("/\t/evil.example.com"), "/auth/login");
+  equal(loginRedirectHref("/\n/evil.example.com"), "/auth/login");
+  equal(resolveLoginAutoSso("?next=%2F%09%2Fevil.example.com", null, T0).navigate, null);
   equal(
     loginRedirectHref("/dashboard", "?next=%2Fother"),
     "/auth/login?next=%2Fother",
