@@ -18,6 +18,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuthStore } from "@/lib/store";
 import api from "@/lib/api";
 import { logger } from "@/lib/logger";
+import { ssoLoginUrl } from "@/lib/landing-redirect";
 import { Eye, EyeOff } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
 
@@ -129,7 +130,7 @@ export default function LoginPage() {
                 disabled={isLoading}
               >
                 <a
-                  href={`${process.env.NEXT_PUBLIC_API_URL || "/api/v1"}/auth/keycloak`}
+                  href={ssoLoginUrl()}
                   className="flex items-center justify-center gap-2"
                 >
                   <Image
