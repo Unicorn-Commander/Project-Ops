@@ -1,9 +1,6 @@
 "use client";
 
-import {
-  AcceptWorkspaceInvitation,
-  ManualWorkspaceInvitation,
-} from "@/components/workspace-invitations";
+import { AcceptWorkspaceInvitation, ManualWorkspaceInvitation } from "@/components/workspace-invitations";
 import { useCallback, useEffect, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -63,13 +60,7 @@ const ASSIGNABLE_ROLES: WorkspaceRole[] = [
   "ADMIN",
 ];
 // All roles selectable in the change-role control (an OWNER may add co-owners).
-const ALL_ROLES: WorkspaceRole[] = [
-  "VIEWER",
-  "MEMBER",
-  "MANAGER",
-  "ADMIN",
-  "OWNER",
-];
+const ALL_ROLES: WorkspaceRole[] = ["VIEWER", "MEMBER", "MANAGER", "ADMIN", "OWNER"];
 
 /**
  * "Workspaces" settings card — the in-app surface for the workspace & member
@@ -86,13 +77,8 @@ const ALL_ROLES: WorkspaceRole[] = [
  */
 export function WorkspacesCard() {
   const { toast } = useToast();
-  const {
-    workspaces,
-    activeWorkspaceId,
-    switchWorkspace,
-    refreshWorkspaces,
-    addWorkspace,
-  } = useWorkspace();
+  const { workspaces, activeWorkspaceId, switchWorkspace, refreshWorkspaces, addWorkspace } =
+    useWorkspace();
   const [showCreate, setShowCreate] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
@@ -241,7 +227,9 @@ function WorkspaceRow({
         </div>
       </div>
 
-      {isExpanded && <MembersPanel workspace={workspace} myRole={myRole} />}
+      {isExpanded && (
+        <MembersPanel workspace={workspace} myRole={myRole} />
+      )}
     </li>
   );
 }
@@ -292,13 +280,10 @@ function MembersPanel({
   }, [refresh]);
 
   const ownerCount =
-    members?.filter((m) => m.role === "OWNER" && m.status === "ACTIVE")
-      .length ?? 0;
+    members?.filter((m) => m.role === "OWNER" && m.status === "ACTIVE").length ??
+    0;
 
-  async function handleChangeRole(
-    member: WorkspaceMember,
-    role: WorkspaceRole,
-  ) {
+  async function handleChangeRole(member: WorkspaceMember, role: WorkspaceRole) {
     if (role === member.role) return;
     setBusyKey(member.userKey);
     try {
@@ -362,20 +347,14 @@ function MembersPanel({
 
   return (
     <div className="border-t bg-muted/20 p-4">
-      {myRole === "OWNER" && (
-        <ManualWorkspaceInvitation workspaceId={workspaceId} />
-      )}
+      {myRole === "OWNER" && <ManualWorkspaceInvitation workspaceId={workspaceId} />}
       <div className="mb-3 flex items-center justify-between">
         <div className="flex items-center gap-2 text-sm font-medium">
           <Users className="h-4 w-4 text-muted-foreground" />
           Members
         </div>
         {canManageMembers && (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setShowInvite(true)}
-          >
+          <Button size="sm" variant="outline" onClick={() => setShowInvite(true)}>
             <UserPlus className="mr-2 h-4 w-4" />
             Invite
           </Button>
@@ -435,11 +414,13 @@ function MembersPanel({
                               Paused
                             </Badge>
                           )}
-                          <div className="text-xs text-muted-foreground">
-                            {m.liveTokenCount} live{" "}
-                            {m.liveTokenCount === 1 ? "token" : "tokens"} for
-                            this workspace
-                          </div>
+                          {isOwner && m.liveTokenCount !== undefined && (
+                            <div className="text-xs text-muted-foreground">
+                              {m.liveTokenCount} live{" "}
+                              {m.liveTokenCount === 1 ? "token" : "tokens"} for
+                              this workspace
+                            </div>
+                          )}
                         </div>
                       )}
                     </td>
@@ -837,6 +818,8 @@ function ConfirmRemoveModal({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const removalTokenCount = member.removalTokenCount ?? 0;
+  const boundTokenCount = member.boundTokenCount ?? 0;
   const label = member.pending
     ? "this pending invite"
     : (member.user?.name ?? member.user?.email ?? "this member");
@@ -857,11 +840,11 @@ function ConfirmRemoveModal({
             <>
               <span className="font-medium text-foreground">{label}</span> will
               lose access to this workspace immediately. This cannot be undone.{" "}
-              This also revokes {member.removalTokenCount} access{" "}
-              {member.removalTokenCount === 1 ? "token" : "tokens"}:{" "}
-              {member.boundTokenCount} bound to this workspace
-              {member.removalTokenCount > member.boundTokenCount
-                ? ` and ${member.removalTokenCount - member.boundTokenCount} legacy unbound`
+              This also revokes {removalTokenCount} access{" "}
+              {removalTokenCount === 1 ? "token" : "tokens"}:{" "}
+              {boundTokenCount} bound to this workspace
+              {removalTokenCount > boundTokenCount
+                ? ` and ${removalTokenCount - boundTokenCount} legacy unbound`
                 : ""}
               {"."} To stop someone for now, pause them instead. To change what
               they can do, change their role.
