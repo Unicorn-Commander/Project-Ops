@@ -1,4 +1,16 @@
-import { Body, Controller, Get, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
 import { Public } from '../common/decorators/public.decorator';
@@ -7,6 +19,9 @@ import {
   CreateProvisionedWorkspaceDto,
   GetProvisionedWorkspaceQuery,
   PatchProvisionedWorkspaceDto,
+  PatchProvisionedWorkspaceStateDto,
+  ProvisionedMemberParams,
+  ProvisionedWorkspaceParams,
 } from './dto/provision-workspace.dto';
 import { ProvisioningAccessGuard } from './provisioning-access.guard';
 import { ProvisionedWorkspace, ProvisioningService } from './provisioning.service';
@@ -16,14 +31,24 @@ import { ProvisionedWorkspace, ProvisioningService } from './provisioning.servic
  *
  * Flag PROVISIONING_ENABLED defaults OFF. While it is off every method
  * returns 404. While it is on, callers present an Ops-Center service JWT
- * (`aud` defaults to `project-ops`, `exp` required). This does not change
- * the Keycloak audience list.
+ * (HS256 or RS256, `iss` ops-center, `aud` project-ops, `iat`, `exp` at most
+ * 60 seconds after `iat`, a `jti` used once). This does not change the
+ * Keycloak audience list.
  *
  * ```
  * POST /api/v1/provisioning/workspaces
- * { "org_id", "workspace_id"?, "slug", "display_name", "status"? }
+ * { "org_id", "slug", "display_name", "plan_tier"?, "entitlements"?,
+ *   "owner"?: { "subject", "email" }, "timezone"?, "workspace_id"?, "status"? }
  * → 201 first time, 200 when the org already has a workspace (same workspace_id)
  *
+ * GET /api/v1/provisioning/workspaces/{workspace_id}
+ * PATCH /api/v1/provisioning/workspaces/{workspace_id} { "state" }
+ * → 200 with the workspace
+ *
+ * DELETE /api/v1/provisioning/workspaces/{workspace_id}/members/{subject}
+ * → 204; ends the membership and revokes that person's PATs for the workspace
+ *
+ * Earlier org_id forms, unchanged:
  * GET /api/v1/provisioning/workspaces?org_id=
  * → 200 even when status is suspended or archived
  *
@@ -72,6 +97,36 @@ export class ProvisioningController {
   @ApiResponse({ status: 200, description: 'Workspace, including suspended and archived' })
   async get(@Query() query: GetProvisionedWorkspaceQuery) {
     return toWire(await this.provisioning.getByOrg(query.org_id));
+  }
+
+  @Get(':workspaceId')
+  @ApiOperation({ summary: 'Read a provisioned workspace by id' })
+  @ApiResponse({ status: 200, description: 'Workspace, including suspended and archived' })
+  @ApiResponse({ status: 404, description: 'Unknown workspace or provisioning disabled' })
+  async getById(@Param() params: ProvisionedWorkspaceParams) {
+    return toWire(await this.provisioning.getById(params.workspaceId));
+  }
+
+  @Patch(':workspaceId')
+  @ApiOperation({ summary: 'Set the lifecycle state of a provisioned workspace' })
+  @ApiResponse({ status: 200, description: 'Workspace in its new state' })
+  @ApiResponse({ status: 404, description: 'Unknown workspace or provisioning disabled' })
+  async patchState(
+    @Param() params: ProvisionedWorkspaceParams,
+    @Body() dto: PatchProvisionedWorkspaceStateDto,
+  ) {
+    return toWire(await this.provisioning.setState(params.workspaceId, dto.state));
+  }
+
+  @Delete(':workspaceId/members/:subject')
+  @HttpCode(204)
+  @ApiOperation({
+    summary: 'Remove a person from a workspace and revoke their personal access tokens for it',
+  })
+  @ApiResponse({ status: 204, description: 'Removed, or was not a member' })
+  @ApiResponse({ status: 404, description: 'Unknown workspace or provisioning disabled' })
+  async removeMember(@Param() params: ProvisionedMemberParams): Promise<void> {
+    await this.provisioning.removeMember(params.workspaceId, params.subject);
   }
 
   @Patch()

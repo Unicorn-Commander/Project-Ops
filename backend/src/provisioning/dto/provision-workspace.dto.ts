@@ -1,13 +1,47 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsIn, IsOptional, IsString, IsUUID, MinLength } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  IsArray,
+  IsIn,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  MaxLength,
+  MinLength,
+  ValidateNested,
+} from 'class-validator';
 
 export const PROVISIONED_STATUSES = ['active', 'suspended', 'archived'] as const;
 export type ProvisionedStatus = (typeof PROVISIONED_STATUSES)[number];
+
+/** Same shape the control plane checks on the workspace_id it gets back. */
+export const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,254}$/;
+
+/**
+ * The workspace owner as Ops-Center sends it. Accepted and validated, not
+ * stored: membership is created just in time when the person signs in, and
+ * the email is never stored or logged here.
+ */
+export class ProvisionedOwnerDto {
+  @ApiProperty({ description: 'Identity-provider subject' })
+  @IsString()
+  @MinLength(1)
+  subject!: string;
+
+  @ApiProperty()
+  @IsString()
+  email!: string;
+}
 
 /**
  * Wire body for POST /api/v1/provisioning/workspaces.
  * Snake case matches the cross-app Ops-Center contract. A second POST with
  * the same org_id returns the existing workspace id.
+ *
+ * plan_tier, entitlements, owner and timezone are the Ops-Center contract
+ * fields. They are accepted so the body validates; this app reads plan and
+ * entitlements at sign-in from the control plane and has no column for them.
  */
 export class CreateProvisionedWorkspaceDto {
   @ApiProperty({ format: 'uuid' })
@@ -36,6 +70,50 @@ export class CreateProvisionedWorkspaceDto {
   @IsOptional()
   @IsIn(PROVISIONED_STATUSES)
   status?: ProvisionedStatus;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  plan_tier?: string;
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  entitlements?: string[];
+
+  @ApiPropertyOptional({ type: ProvisionedOwnerDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ProvisionedOwnerDto)
+  owner?: ProvisionedOwnerDto;
+
+  @ApiPropertyOptional({ example: 'America/New_York' })
+  @IsOptional()
+  @IsString()
+  timezone?: string;
+}
+
+/** Path parameters for the by-id routes. */
+export class ProvisionedWorkspaceParams {
+  @ApiProperty()
+  @Matches(WORKSPACE_ID_PATTERN)
+  workspaceId!: string;
+}
+
+export class ProvisionedMemberParams extends ProvisionedWorkspaceParams {
+  @ApiProperty({ description: 'Identity-provider subject (same value as owner.subject)' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(255)
+  subject!: string;
+}
+
+/** Body for PATCH /api/v1/provisioning/workspaces/{workspace_id}. */
+export class PatchProvisionedWorkspaceStateDto {
+  @ApiProperty({ enum: PROVISIONED_STATUSES })
+  @IsIn(PROVISIONED_STATUSES)
+  state!: ProvisionedStatus;
 }
 
 export class GetProvisionedWorkspaceQuery {
