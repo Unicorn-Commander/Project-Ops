@@ -13,6 +13,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { MembershipService } from '../common/workspace/membership.service';
 import { UcRegistryService } from '../common/registry/uc-registry.service';
 import { AuditService } from '../audit/audit.service';
+import { endWorkspaceMembership } from '../auth/pat/pat.service';
 import { AddMemberDto } from './dto/add-member.dto';
 
 /**
@@ -468,7 +469,8 @@ export class WorkspacesService {
   /**
    * Remove a member (hard-delete the membership row). OWNER only. Blocks
    * removing the last active OWNER. Pending `invite:<token>` rows can always be
-   * removed (revoking an outstanding invite).
+   * removed (revoking an outstanding invite). The removed person's personal
+   * access tokens that could reach this workspace are revoked with it.
    */
   async removeMember(user: User, workspaceId: string, targetUserKey: string) {
     await this.requireRole(user, workspaceId, WorkspaceRole.OWNER);
@@ -487,9 +489,12 @@ export class WorkspacesService {
       }
     }
 
-    await this.prisma.membership.delete({
-      where: { userKey_workspaceId: { userKey: targetUserKey, workspaceId } },
-    });
+    // Same revocation as the Ops-Center removal route: the membership row and
+    // every personal access token of theirs that could reach this workspace
+    // end together.
+    const ended = await this.prisma.$transaction((tx) =>
+      endWorkspaceMembership(tx, targetUserKey, workspaceId),
+    );
 
     await this.audit.log({
       workspaceId,
@@ -497,7 +502,11 @@ export class WorkspacesService {
       action: 'DELETE',
       resource: 'Membership',
       resourceId: targetUserKey,
-      details: { role: target.role, pending: targetUserKey.startsWith('invite:') },
+      details: {
+        role: target.role,
+        pending: targetUserKey.startsWith('invite:'),
+        tokensRevoked: ended.tokensRevoked,
+      },
     });
     this.logger.log(
       `Member removed: ${targetUserKey} (${target.role}) @${workspaceId} by ${user.email}`,
