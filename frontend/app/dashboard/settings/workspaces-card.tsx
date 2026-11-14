@@ -475,14 +475,16 @@ function MembersPanel({
                     <td className="px-3 py-3 text-right">
                       {isOwner && !isLastOwner ? (
                         <div className="flex flex-wrap justify-end gap-1">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={rowBusy || m.pending}
-                            onClick={() => handlePause(m)}
-                          >
-                            {m.status === "SUSPENDED" ? "Resume" : "Pause"}
-                          </Button>
+                          {!m.pending && m.status !== "REVOKED" && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={rowBusy}
+                              onClick={() => handlePause(m)}
+                            >
+                              {m.status === "SUSPENDED" ? "Resume" : "Pause"}
+                            </Button>
+                          )}
                           <Button
                             variant="ghost"
                             size="sm"
