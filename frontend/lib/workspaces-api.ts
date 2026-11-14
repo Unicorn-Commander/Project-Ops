@@ -1,5 +1,5 @@
-import api from './api';
-import type { WorkspaceMembership } from './workspace';
+import api from "./api";
+import type { WorkspaceMembership } from "./workspace";
 
 /**
  * Workspace & member management API ("easy sharing"). Wraps the backend
@@ -10,16 +10,19 @@ import type { WorkspaceMembership } from './workspace';
  */
 
 /** Canonical suite roles, ranked viewer < member < manager < admin < owner. */
-export type WorkspaceRole = 'VIEWER' | 'MEMBER' | 'MANAGER' | 'ADMIN' | 'OWNER';
+export type WorkspaceRole = "VIEWER" | "MEMBER" | "MANAGER" | "ADMIN" | "OWNER";
 
 export interface WorkspaceMember {
   /** uchub sub / keycloakId / local id — or `invite:<token>` for a pending invite. */
   userKey: string;
   role: WorkspaceRole;
-  status: 'ACTIVE' | 'SUSPENDED' | 'REVOKED';
+  status: "ACTIVE" | "SUSPENDED" | "REVOKED";
   isDefault: boolean;
   /** True for an outstanding `invite:<token>` row (no user account yet). */
   pending: boolean;
+  liveTokenCount: number;
+  boundTokenCount: number;
+  removalTokenCount: number;
   createdAt: string;
   user: {
     id: string;
@@ -33,14 +36,14 @@ export interface WorkspaceMember {
 /** Result of adding a member: either an existing user joined, or an invite was issued. */
 export type AddMemberResult =
   | {
-      kind: 'member';
+      kind: "member";
       userKey: string;
       role: WorkspaceRole;
       email: string;
       invited: false;
     }
   | {
-      kind: 'invite';
+      kind: "invite";
       email: string;
       role: WorkspaceRole;
       invited: true;
@@ -52,7 +55,7 @@ export type AddMemberResult =
 export const createWorkspace = async (
   displayName: string,
 ): Promise<WorkspaceMembership> => {
-  const response = await api.post('/workspaces', { displayName });
+  const response = await api.post("/workspaces", { displayName });
   return response.data;
 };
 
@@ -86,12 +89,32 @@ export const updateWorkspaceMemberRole = async (
   return response.data;
 };
 
+/** Pause or resume access without revoking tokens. OWNER only. */
+export const setWorkspaceMemberPaused = async (
+  workspaceId: string,
+  userKey: string,
+  paused: boolean,
+): Promise<Pick<WorkspaceMember, "userKey" | "role" | "status">> => {
+  const action = paused ? "pause" : "resume";
+  const response = await api.post(
+    `/workspaces/${workspaceId}/members/${encodeURIComponent(userKey)}/${action}`,
+  );
+  return response.data;
+};
+
+export interface RemoveMemberResult {
+  removed: boolean;
+  userKey: string;
+  tokensRevoked: number;
+}
+
 /** Remove a member (or revoke a pending invite). OWNER only. */
 export const removeWorkspaceMember = async (
   workspaceId: string,
   userKey: string,
-): Promise<void> => {
-  await api.delete(
+): Promise<RemoveMemberResult> => {
+  const response = await api.delete(
     `/workspaces/${workspaceId}/members/${encodeURIComponent(userKey)}`,
   );
+  return response.data;
 };
