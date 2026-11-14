@@ -176,9 +176,10 @@ describe('WorkspacesService', () => {
       await expect(svc.listMembers(owner, WS)).rejects.toThrow(NotFoundException);
     });
 
-    it('lists members + flags pending invites for a member', async () => {
+    it('lists members and token counts for an owner', async () => {
       const { svc, prisma } = make({
         membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
           'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
           'invite:abc': membershipRow(WorkspaceRole.VIEWER, 'invite:abc'),
         },
@@ -199,7 +200,7 @@ describe('WorkspacesService', () => {
         ])
         .mockResolvedValueOnce([{ userId: 'u-member', workspaceId: WS, _count: { _all: 2 } }]);
 
-      const rows = await svc.listMembers(member, WS);
+      const rows = await svc.listMembers(owner, WS);
       const real = rows.find((r) => r.userKey === 'kc-member');
       const invite = rows.find((r) => r.userKey === 'invite:abc');
       expect(real?.pending).toBe(false);
@@ -212,12 +213,30 @@ describe('WorkspacesService', () => {
       expect(invite?.user).toBeNull();
     });
 
+    it('omits token counts and skips token queries for a non-owner', async () => {
+      const { svc, prisma } = make({
+        membershipByKey: { 'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member') },
+      });
+      (prisma.user as any).findMany.mockResolvedValue([member]);
+
+      const rows = await svc.listMembers(member, WS);
+      expect(rows[0]).not.toHaveProperty('liveTokenCount');
+      expect(rows[0]).not.toHaveProperty('boundTokenCount');
+      expect(rows[0]).not.toHaveProperty('removalTokenCount');
+      expect((prisma.personalAccessToken as any).groupBy).not.toHaveBeenCalled();
+    });
+
     it('excludes legacy tokens from the removal count when another active workspace remains', async () => {
       const original = process.env.PROJECT_OPS_TENANCY_ENABLED;
       process.env.PROJECT_OPS_TENANCY_ENABLED = 'true';
       try {
         const row = membershipRow(WorkspaceRole.MEMBER, 'kc-member');
-        const { svc, prisma } = make({ membershipByKey: { 'kc-member': row } });
+        const { svc, prisma } = make({
+          membershipByKey: {
+            'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+            'kc-member': row,
+          },
+        });
         (prisma.membership as any).findMany
           .mockResolvedValueOnce([row])
           .mockResolvedValueOnce([
@@ -238,9 +257,10 @@ describe('WorkspacesService', () => {
             { userId: 'u-member', workspaceId: null, _count: { _all: 2 } },
           ])
           .mockResolvedValueOnce([{ userId: 'u-member', workspaceId: WS, _count: { _all: 1 } }]);
-        const listed = await svc.listMembers(member, WS);
-        expect(listed[0].liveTokenCount).toBe(1);
-        expect(listed[0].removalTokenCount).toBe(1);
+        const listed = await svc.listMembers(owner, WS);
+        const counted = listed.find((m) => m.userKey === 'kc-member');
+        expect(counted?.liveTokenCount).toBe(1);
+        expect(counted?.removalTokenCount).toBe(1);
       } finally {
         if (original === undefined) delete process.env.PROJECT_OPS_TENANCY_ENABLED;
         else process.env.PROJECT_OPS_TENANCY_ENABLED = original;

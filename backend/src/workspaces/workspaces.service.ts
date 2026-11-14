@@ -111,7 +111,7 @@ export class WorkspacesService {
   }
 
   /** View gate: workspace must exist + caller must be an ACTIVE member. */
-  private async requireMember(user: User, workspaceId: string): Promise<Workspace> {
+  private async requireMember(user: User, workspaceId: string): Promise<Membership> {
     const workspace = await this.prisma.workspace.findUnique({
       where: { id: workspaceId },
     });
@@ -122,7 +122,7 @@ export class WorkspacesService {
     if (!membership) {
       throw new ForbiddenException('You are not a member of this workspace');
     }
-    return workspace;
+    return membership;
   }
 
   /** Count of ACTIVE OWNER memberships in a workspace (last-owner guard). */
@@ -268,7 +268,8 @@ export class WorkspacesService {
    * pending `invite:<token>` rows as invites (no user yet).
    */
   async listMembers(user: User, workspaceId: string) {
-    await this.requireMember(user, workspaceId);
+    const callerMembership = await this.requireMember(user, workspaceId);
+    const showTokenCounts = callerMembership.role === WorkspaceRole.OWNER;
 
     const memberships = await this.prisma.membership.findMany({
       where: { workspaceId },
@@ -299,29 +300,31 @@ export class WorkspacesService {
       byKey.set(u.id, u);
     }
     const userIds = users.map((u) => u.id);
-    const removalTokens = userIds.length
-      ? await this.prisma.personalAccessToken.groupBy({
-          by: ['userId', 'workspaceId'],
-          where: {
-            userId: { in: userIds },
-            revokedAt: null,
-            OR: [{ workspaceId }, { workspaceId: null }],
-          },
-          _count: { _all: true },
-        })
-      : [];
-    const liveTokens = userIds.length
-      ? await this.prisma.personalAccessToken.groupBy({
-          by: ['userId', 'workspaceId'],
-          where: {
-            userId: { in: userIds },
-            workspaceId,
-            revokedAt: null,
-            OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-          },
-          _count: { _all: true },
-        })
-      : [];
+    const removalTokens =
+      showTokenCounts && userIds.length
+        ? await this.prisma.personalAccessToken.groupBy({
+            by: ['userId', 'workspaceId'],
+            where: {
+              userId: { in: userIds },
+              revokedAt: null,
+              OR: [{ workspaceId }, { workspaceId: null }],
+            },
+            _count: { _all: true },
+          })
+        : [];
+    const liveTokens =
+      showTokenCounts && userIds.length
+        ? await this.prisma.personalAccessToken.groupBy({
+            by: ['userId', 'workspaceId'],
+            where: {
+              userId: { in: userIds },
+              workspaceId,
+              revokedAt: null,
+              OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+            },
+            _count: { _all: true },
+          })
+        : [];
     const tokenCounts = new Map(
       liveTokens
         .filter((row) => row.workspaceId === workspaceId)
@@ -338,7 +341,7 @@ export class WorkspacesService {
         .map((row) => [row.userId, row._count._all]),
     );
     const otherActive =
-      tenancyEnabled() && realKeys.length
+      showTokenCounts && tenancyEnabled() && realKeys.length
         ? await this.prisma.membership.findMany({
             where: {
               userKey: { in: realKeys },
@@ -359,12 +362,16 @@ export class WorkspacesService {
         status: m.status,
         isDefault: m.isDefault,
         pending,
-        liveTokenCount: u ? (tokenCounts.get(u.id) ?? 0) : 0,
-        boundTokenCount: u ? (removalCounts.get(u.id) ?? 0) : 0,
-        removalTokenCount: u
-          ? (removalCounts.get(u.id) ?? 0) +
-            (hasOtherActive.has(m.userKey) ? 0 : (legacyCounts.get(u.id) ?? 0))
-          : 0,
+        ...(showTokenCounts
+          ? {
+              liveTokenCount: u ? (tokenCounts.get(u.id) ?? 0) : 0,
+              boundTokenCount: u ? (removalCounts.get(u.id) ?? 0) : 0,
+              removalTokenCount: u
+                ? (removalCounts.get(u.id) ?? 0) +
+                  (hasOtherActive.has(m.userKey) ? 0 : (legacyCounts.get(u.id) ?? 0))
+                : 0,
+            }
+          : {}),
         createdAt: m.createdAt,
         user: u
           ? {

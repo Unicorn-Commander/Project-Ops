@@ -620,6 +620,51 @@ describe('provisioning workspaces API', () => {
         .delete(`/api/v1/provisioning/workspaces/${id}/members/${encodeURIComponent(subject)}`)
         .set(auth());
 
+    it('revokes bound and unbound tokens without a membership row when tenancy is off', async () => {
+      const { id, dana, here, elsewhere } = await setUpDana();
+      const legacy = await pats.create(dana, { name: 'Dana legacy' });
+      db.tokens.find((t) => t.id === legacy.id)!.workspaceId = null;
+      db.members.splice(0, db.members.length);
+
+      await remove(id, DANA_SUBJECT).expect(204);
+      expect(db.tokens.find((t) => t.id === here.id)?.revokedAt).toBeInstanceOf(Date);
+      expect(db.tokens.find((t) => t.id === legacy.id)?.revokedAt).toBeInstanceOf(Date);
+      expect(db.tokens.find((t) => t.id === elsewhere.id)?.revokedAt).toBeNull();
+    });
+
+    it('revokes only the bound token without a membership row when another active membership exists', async () => {
+      const { id, dana, here, elsewhere } = await setUpDana();
+      const legacy = await pats.create(dana, { name: 'Dana legacy' });
+      db.tokens.find((t) => t.id === legacy.id)!.workspaceId = null;
+      db.members.splice(0, db.members.length);
+      db.members.push({
+        userKey: DANA_SUBJECT,
+        workspaceId: OTHER_WORKSPACE,
+        role: 'MEMBER',
+        status: 'ACTIVE',
+      });
+      env.PROJECT_OPS_TENANCY_ENABLED = 'true';
+      process.env.PROJECT_OPS_TENANCY_ENABLED = 'true';
+
+      await remove(id, DANA_SUBJECT).expect(204);
+      expect(db.tokens.find((t) => t.id === here.id)?.revokedAt).toBeInstanceOf(Date);
+      expect(db.tokens.find((t) => t.id === legacy.id)?.revokedAt).toBeNull();
+      expect(db.tokens.find((t) => t.id === elsewhere.id)?.revokedAt).toBeNull();
+    });
+
+    it('revokes nothing more on a repeated rowless removal', async () => {
+      const { id, dana, here } = await setUpDana();
+      const legacy = await pats.create(dana, { name: 'Dana legacy' });
+      db.tokens.find((t) => t.id === legacy.id)!.workspaceId = null;
+      db.members.splice(0, db.members.length);
+
+      await remove(id, DANA_SUBJECT).expect(204);
+      const firstRevocations = db.tokens.map((t) => t.revokedAt?.getTime() ?? null);
+      expect(db.tokens.find((t) => t.id === here.id)?.revokedAt).toBeInstanceOf(Date);
+      await remove(id, DANA_SUBJECT).expect(204);
+      expect(db.tokens.map((t) => t.revokedAt?.getTime() ?? null)).toEqual(firstRevocations);
+    });
+
     it("ends the membership and stops that person's token for the workspace", async () => {
       const { id, here, elsewhere } = await setUpDana();
       const probe = () =>

@@ -293,8 +293,9 @@ export interface EndMembershipResult {
  *
  * `userKey` is the membership key (User.keycloakId, the identity-provider
  * subject, or User.id for a person with no subject; see
- * MembershipService.membershipKey). Idempotent: an unknown key or a second
- * call removes and revokes nothing. Pass a transaction client.
+ * MembershipService.membershipKey). Tokens are revoked even if an older
+ * release already deleted the membership row. Unknown keys and repeat calls
+ * change nothing. Pass a transaction client.
  */
 export async function endWorkspaceMembership(
   tx: Prisma.TransactionClient,
@@ -302,7 +303,6 @@ export async function endWorkspaceMembership(
   workspaceId: string,
 ): Promise<EndMembershipResult> {
   const removed = await tx.membership.deleteMany({ where: { userKey, workspaceId } });
-  if (removed.count === 0) return { membershipRemoved: false, tokensRevoked: 0 };
   const hasOtherActiveMembership = tenancyEnabled()
     ? Boolean(
         await tx.membership.findFirst({ where: { userKey, status: MembershipStatus.ACTIVE } }),
