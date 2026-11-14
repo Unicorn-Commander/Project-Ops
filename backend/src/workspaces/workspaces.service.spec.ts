@@ -67,7 +67,11 @@ describe('WorkspacesService', () => {
           Promise.resolve({ ...membershipByKey[where.userKey_workspaceId.userKey], ...data }),
         ),
         delete: jest.fn().mockResolvedValue({}),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
         create: jest.fn(({ data }: any) => Promise.resolve(data)),
+      },
+      personalAccessToken: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       workspace: {
         findUnique: jest.fn().mockResolvedValue(workspace),
@@ -324,7 +328,36 @@ describe('WorkspacesService', () => {
       });
       const res = await svc.removeMember(owner, WS, 'kc-member');
       expect(res.removed).toBe(true);
-      expect((prisma.membership as any).delete).toHaveBeenCalled();
+      expect((prisma.membership as any).deleteMany).toHaveBeenCalledWith({
+        where: { userKey: 'kc-member', workspaceId: WS },
+      });
+    });
+
+    it("revokes the removed member's tokens for this workspace in the same transaction", async () => {
+      const memberUser = { id: 'u-member', keycloakId: 'kc-member' };
+      const { svc, prisma, audit } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+        },
+      });
+      (prisma.user as any).findFirst = jest.fn().mockResolvedValue(memberUser);
+      (prisma.personalAccessToken as any).updateMany.mockResolvedValue({ count: 2 });
+
+      await svc.removeMember(owner, WS, 'kc-member');
+
+      expect((prisma as any).$transaction).toHaveBeenCalledTimes(1);
+      expect((prisma.personalAccessToken as any).updateMany).toHaveBeenCalledWith({
+        where: {
+          userId: 'u-member',
+          revokedAt: null,
+          OR: [{ workspaceId: WS }, { workspaceId: null }],
+        },
+        data: { revokedAt: expect.any(Date) },
+      });
+      expect((audit as any).log).toHaveBeenCalledWith(
+        expect.objectContaining({ details: expect.objectContaining({ tokensRevoked: 2 }) }),
+      );
     });
 
     it('removes a pending invite', async () => {
@@ -336,7 +369,7 @@ describe('WorkspacesService', () => {
       });
       const res = await svc.removeMember(owner, WS, 'invite:tok');
       expect(res.removed).toBe(true);
-      expect((prisma.membership as any).delete).toHaveBeenCalled();
+      expect((prisma.membership as any).deleteMany).toHaveBeenCalled();
     });
   });
 });

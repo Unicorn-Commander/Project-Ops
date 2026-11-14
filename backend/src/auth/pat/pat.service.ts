@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { PersonalAccessToken, User } from '@prisma/client';
+import { PersonalAccessToken, Prisma, User } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { MembershipService } from '../../common/workspace/membership.service';
 import { PAT_AVAILABLE_SCOPES, PAT_PREFIX, PatScope } from './pat.constants';
@@ -277,4 +277,45 @@ export class PatService {
     }
     return d;
   }
+}
+
+export interface EndMembershipResult {
+  membershipRemoved: boolean;
+  tokensRevoked: number;
+}
+
+/**
+ * End one person's membership of one workspace and, in the same transaction,
+ * revoke every personal access token of theirs that could reach it: tokens
+ * bound to that workspace and legacy tokens bound to no workspace at all.
+ * Tokens bound to another workspace keep working.
+ *
+ * `userKey` is the membership key (User.keycloakId, the identity-provider
+ * subject, or User.id for a person with no subject; see
+ * MembershipService.membershipKey). Idempotent: an unknown key or a second
+ * call removes and revokes nothing. Pass a transaction client.
+ */
+export async function endWorkspaceMembership(
+  tx: Prisma.TransactionClient,
+  userKey: string,
+  workspaceId: string,
+): Promise<EndMembershipResult> {
+  const removed = await tx.membership.deleteMany({ where: { userKey, workspaceId } });
+  const user = await tx.user.findFirst({
+    where: { OR: [{ keycloakId: userKey }, { id: userKey, keycloakId: null }] },
+    select: { id: true },
+  });
+  let tokensRevoked = 0;
+  if (user) {
+    const revoked = await tx.personalAccessToken.updateMany({
+      where: {
+        userId: user.id,
+        revokedAt: null,
+        OR: [{ workspaceId }, { workspaceId: null }],
+      },
+      data: { revokedAt: new Date() },
+    });
+    tokensRevoked = revoked.count;
+  }
+  return { membershipRemoved: removed.count > 0, tokensRevoked };
 }

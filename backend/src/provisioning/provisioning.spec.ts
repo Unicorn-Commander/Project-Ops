@@ -1,11 +1,18 @@
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { Controller, Get, INestApplication, Post, UseGuards, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { HttpAdapterHost } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
-import { Prisma } from '@prisma/client';
+import { PersonalAccessToken, Prisma, User, UserRole } from '@prisma/client';
+import { randomUUID } from 'crypto';
 import jsonwebtoken from 'jsonwebtoken';
 import request from 'supertest';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PatService } from '../auth/pat/pat.service';
 import { SentryFilter } from '../common/filters/sentry.filter';
+import { MembershipService } from '../common/workspace/membership.service';
+import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
+import { PrismaService } from '../prisma/prisma.service';
+import { JtiReplayStore } from './jti-replay-store';
 import { ProvisioningController } from './provisioning.controller';
 import { ProvisioningAccessGuard } from './provisioning-access.guard';
 import { ProvisioningService } from './provisioning.service';
@@ -15,6 +22,8 @@ const ORG = '11111111-1111-4111-8111-111111111111';
 const WORKSPACE = '22222222-2222-4222-8222-222222222222';
 const OTHER_WORKSPACE = '33333333-3333-4333-8333-333333333333';
 const LEGACY_ORG = '44444444-4444-4444-8444-444444444444';
+const OTHER_ORG = '55555555-5555-4555-8555-555555555555';
+const DANA_SUBJECT = 'idp-subject-dana';
 
 interface Row {
   id: string;
@@ -25,6 +34,13 @@ interface Row {
   syncedAt?: Date;
 }
 
+interface MemberRow {
+  userKey: string;
+  workspaceId: string;
+  role: string;
+  status: string;
+}
+
 function uniqueError(): Prisma.PrismaClientKnownRequestError {
   return new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
     code: 'P2002',
@@ -32,10 +48,17 @@ function uniqueError(): Prisma.PrismaClientKnownRequestError {
   });
 }
 
+/** Only the Prisma calls these routes, PatService and the two guards make. */
 function memoryPrisma() {
   const rows: Row[] = [];
-  return {
+  const members: MemberRow[] = [];
+  const users: User[] = [];
+  const tokens: PersonalAccessToken[] = [];
+  const db = {
     rows,
+    members,
+    users,
+    tokens,
     workspace: {
       findUnique: async ({ where }: { where: { orgId?: string; id?: string; slug?: string } }) => {
         if (where.orgId) return rows.find((row) => row.orgId === where.orgId) ?? null;
@@ -74,35 +97,136 @@ function memoryPrisma() {
         return row;
       },
     },
+    membership: {
+      deleteMany: async ({ where }: { where: { userKey: string; workspaceId: string } }) => {
+        let count = 0;
+        for (let i = members.length - 1; i >= 0; i -= 1) {
+          if (
+            members[i].userKey === where.userKey &&
+            members[i].workspaceId === where.workspaceId
+          ) {
+            members.splice(i, 1);
+            count += 1;
+          }
+        }
+        return { count };
+      },
+    },
+    user: {
+      findFirst: async ({ where }: { where: { OR: Array<Record<string, unknown>> } }) =>
+        users.find((user) =>
+          where.OR.some((clause) =>
+            Object.entries(clause).every(([key, value]) => (user as never)[key] === value),
+          ),
+        ) ?? null,
+    },
+    personalAccessToken: {
+      create: async ({ data }: { data: Partial<PersonalAccessToken> }) => {
+        const row = {
+          id: `pat-${tokens.length + 1}`,
+          workspaceId: data.workspaceId ?? null,
+          userId: data.userId,
+          name: data.name,
+          prefix: data.prefix ?? 'po_pat_',
+          tokenHash: data.tokenHash,
+          scopes: data.scopes ?? [],
+          lastUsedAt: null,
+          expiresAt: data.expiresAt ?? null,
+          createdAt: new Date(),
+          revokedAt: null,
+        } as PersonalAccessToken;
+        tokens.push(row);
+        return row;
+      },
+      findMany: async ({ where }: { where: { revokedAt: null } }) =>
+        tokens
+          .filter((token) => (where.revokedAt === null ? token.revokedAt === null : true))
+          .map((token) => ({ ...token, user: users.find((user) => user.id === token.userId) })),
+      update: async ({ where, data }: { where: { id: string }; data: object }) => {
+        const token = tokens.find((item) => item.id === where.id);
+        if (!token) throw new Error('missing token');
+        return Object.assign(token, data);
+      },
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: { userId: string; revokedAt: null; OR: Array<{ workspaceId: string | null }> };
+        data: Partial<PersonalAccessToken>;
+      }) => {
+        const hits = tokens.filter(
+          (token) =>
+            token.userId === where.userId &&
+            token.revokedAt === null &&
+            where.OR.some((clause) => clause.workspaceId === token.workspaceId),
+        );
+        hits.forEach((token) => Object.assign(token, data));
+        return { count: hits.length };
+      },
+    },
+    $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(db),
   };
+  return db;
 }
 
-function sign(options: jsonwebtoken.SignOptions = {}): string {
-  return jsonwebtoken.sign({ sub: 'ops-center' }, SECRET, {
+function sign(
+  options: jsonwebtoken.SignOptions = {},
+  payload: Record<string, unknown> = { jti: randomUUID() },
+): string {
+  return jsonwebtoken.sign({ sub: 'ops-center', ...payload }, SECRET, {
     algorithm: 'HS256',
     audience: 'project-ops',
-    expiresIn: '5m',
+    issuer: 'ops-center',
+    expiresIn: 60,
     ...options,
   });
+}
+
+/** A workspace-scoped user route, behind the app's real auth and workspace guards. */
+@Controller('probe/workspaces/:workspaceId')
+@UseGuards(JwtAuthGuard, WorkspaceMembershipGuard)
+class ProbeController {
+  @Get()
+  read() {
+    return { ok: true };
+  }
+
+  @Post()
+  write() {
+    return { ok: true };
+  }
 }
 
 describe('provisioning workspaces API', () => {
   const env: Record<string, string> = {};
   const db = memoryPrisma();
-  const service = new ProvisioningService(db as never);
+  const config = {
+    get: (key: string, fallback?: unknown) => env[key] ?? fallback,
+  } as unknown as ConfigService;
+  const membership = new MembershipService(db as never, config);
+  const pats = new PatService(db as never, membership);
   let app: INestApplication;
+
+  const server = () => app.getHttpServer();
+  const auth = (token = sign()) => ({ Authorization: `Bearer ${token}` });
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
-      controllers: [ProvisioningController],
+      controllers: [ProvisioningController, ProbeController],
       providers: [
         ProvisioningAccessGuard,
-        { provide: ProvisioningService, useValue: service },
-        { provide: ConfigService, useValue: { get: (key: string) => env[key] } },
+        ProvisioningService,
+        JwtAuthGuard,
+        WorkspaceMembershipGuard,
+        { provide: JtiReplayStore, useFactory: () => new JtiReplayStore() },
+        { provide: PrismaService, useValue: db },
+        { provide: MembershipService, useValue: membership },
+        { provide: PatService, useValue: pats },
+        { provide: ConfigService, useValue: config },
       ],
     }).compile();
 
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication({ logger: false });
     app.setGlobalPrefix('api/v1');
     app.useGlobalPipes(
       new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
@@ -118,141 +242,424 @@ describe('provisioning workspaces API', () => {
 
   beforeEach(() => {
     db.rows.splice(0, db.rows.length);
+    db.members.splice(0, db.members.length);
+    db.users.splice(0, db.users.length);
+    db.tokens.splice(0, db.tokens.length);
     for (const key of Object.keys(env)) delete env[key];
+    env.PROVISIONING_ENABLED = 'true';
     env.PROVISIONING_JWT_SECRET = SECRET;
     env.PROVISIONING_JWT_AUDIENCE = 'project-ops';
   });
 
-  const body = {
+  /** What Ops-Center sends (backend/provisioning/targets.py). */
+  const contractBody = {
+    org_id: ORG,
+    slug: 'acme',
+    display_name: 'Acme',
+    plan_tier: 'team',
+    entitlements: ['project-ops', 'project-ops.time-tracking'],
+    owner: { subject: DANA_SUBJECT, email: 'dana@example.com' },
+    timezone: 'America/New_York',
+  };
+
+  const legacyBody = {
     org_id: ORG,
     workspace_id: WORKSPACE,
     slug: 'acme',
     display_name: 'Acme',
   };
 
-  it('returns 404 for every method while the flag is off, even with a valid service JWT', async () => {
-    env.PROVISIONING_ENABLED = 'false';
-    const token = sign();
-    for (const method of ['post', 'get', 'patch'] as const) {
-      const call = request(app.getHttpServer())
-        [method]('/api/v1/provisioning/workspaces')
-        .set('Authorization', `Bearer ${token}`);
-      const response = method === 'get' ? await call.query({ org_id: ORG }) : await call.send(body);
-      expect(response.status).toBe(404);
-    }
-    expect(db.rows).toHaveLength(0);
-  });
-
-  it('returns 401 problem documents for the wrong audience and an expired exp', async () => {
-    env.PROVISIONING_ENABLED = 'true';
-    const wrongAudience = await request(app.getHttpServer())
+  async function provision(body: object = contractBody): Promise<string> {
+    const created = await request(server())
       .post('/api/v1/provisioning/workspaces')
-      .set('Authorization', `Bearer ${sign({ audience: 'email-ops' })}`)
-      .send(body);
-    expect(wrongAudience.status).toBe(401);
-    expect(wrongAudience.headers['content-type']).toMatch(/application\/problem\+json/);
-    expect(wrongAudience.body.status).toBe(401);
-    expect(wrongAudience.body.detail).toMatch(/audience/i);
-
-    const expired = await request(app.getHttpServer())
-      .post('/api/v1/provisioning/workspaces')
-      .set('Authorization', `Bearer ${sign({ expiresIn: -10 })}`)
-      .send(body);
-    expect(expired.status).toBe(401);
-    expect(expired.headers['content-type']).toMatch(/application\/problem\+json/);
-    expect(expired.body.detail).toMatch(/expired/i);
-    expect(db.rows).toHaveLength(0);
-  });
-
-  it('returns the same workspace id on a second create for the same org', async () => {
-    env.PROVISIONING_ENABLED = 'true';
-    const token = sign();
-    const first = await request(app.getHttpServer())
-      .post('/api/v1/provisioning/workspaces')
-      .set('Authorization', `Bearer ${token}`)
-      .send(body);
-    expect(first.status).toBe(201);
-    expect(first.body).toMatchObject({
-      workspace_id: WORKSPACE,
-      org_id: ORG,
-      slug: 'acme',
-      display_name: 'Acme',
-      status: 'active',
-    });
-
-    const second = await request(app.getHttpServer())
-      .post('/api/v1/provisioning/workspaces')
-      .set('Authorization', `Bearer ${token}`)
-      .send({ ...body, workspace_id: OTHER_WORKSPACE, display_name: 'Acme Updated' });
-    expect(second.status).toBe(200);
-    expect(second.body.workspace_id).toBe(WORKSPACE);
-    expect(second.body.display_name).toBe('Acme Updated');
-    expect(db.rows).toHaveLength(1);
-  });
-
-  it('reads a suspended workspace with 200 and still accepts a provisioning patch', async () => {
-    env.PROVISIONING_ENABLED = 'true';
-    const token = sign();
-    await request(app.getHttpServer())
-      .post('/api/v1/provisioning/workspaces')
-      .set('Authorization', `Bearer ${token}`)
+      .set(auth())
+      .set('Idempotency-Key', `${ORG}:project-ops`)
       .send(body)
       .expect(201);
+    return created.body.workspace_id;
+  }
 
-    const suspended = await request(app.getHttpServer())
-      .patch('/api/v1/provisioning/workspaces')
-      .set('Authorization', `Bearer ${token}`)
-      .send({ org_id: ORG, status: 'suspended' });
-    expect(suspended.status).toBe(200);
-    expect(suspended.body.status).toBe('suspended');
-    expect(suspended.body.workspace_id).toBe(WORKSPACE);
+  function addDana(): User {
+    const dana = {
+      id: 'user-dana',
+      email: 'dana@example.com',
+      username: 'dana',
+      firstName: 'Dana',
+      lastName: 'Example',
+      role: UserRole.CLIENT,
+      keycloakId: DANA_SUBJECT,
+      isActive: true,
+    } as User;
+    db.users.push(dana);
+    return dana;
+  }
 
-    const read = await request(app.getHttpServer())
-      .get('/api/v1/provisioning/workspaces')
-      .query({ org_id: ORG })
-      .set('Authorization', `Bearer ${token}`);
-    expect(read.status).toBe(200);
-    expect(read.body.status).toBe('suspended');
+  describe('flag off', () => {
+    it('answers 404 on every route, old and new, even with a valid service token', async () => {
+      env.PROVISIONING_ENABLED = 'false';
+      const base = '/api/v1/provisioning/workspaces';
+      const calls = [
+        () => request(server()).post(base).send(contractBody),
+        () => request(server()).post(base).send(legacyBody),
+        () => request(server()).get(base).query({ org_id: ORG }),
+        () => request(server()).patch(base).send({ org_id: ORG, status: 'suspended' }),
+        () => request(server()).get(`${base}/${WORKSPACE}`),
+        () => request(server()).patch(`${base}/${WORKSPACE}`).send({ state: 'suspended' }),
+        () => request(server()).delete(`${base}/${WORKSPACE}/members/${DANA_SUBJECT}`),
+      ];
+      for (const call of calls) {
+        const response = await call().set(auth());
+        expect(response.status).toBe(404);
+      }
+      // Unset is the same as off.
+      delete env.PROVISIONING_ENABLED;
+      const unset = await request(server()).post(base).set(auth()).send(contractBody);
+      expect(unset.status).toBe(404);
+      expect(db.rows).toHaveLength(0);
+    });
   });
 
-  it('returns 409 when the slug already belongs to another organization', async () => {
-    env.PROVISIONING_ENABLED = 'true';
-    const token = sign();
-    await request(app.getHttpServer())
-      .post('/api/v1/provisioning/workspaces')
-      .set('Authorization', `Bearer ${token}`)
-      .send({ ...body, org_id: LEGACY_ORG, workspace_id: LEGACY_ORG })
-      .expect(201);
+  describe('POST', () => {
+    it('accepts the full Ops-Center body and answers a healthy workspace', async () => {
+      const response = await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .set('Idempotency-Key', `${ORG}:project-ops`)
+        .send(contractBody);
+      expect(response.status).toBe(201);
+      expect(response.body.workspace_id).toMatch(/^[A-Za-z0-9][A-Za-z0-9_-]{0,254}$/);
+      expect(response.body.status).toBe('active');
+      expect(response.body).toMatchObject({ org_id: ORG, slug: 'acme', display_name: 'Acme' });
+      expect(db.rows).toHaveLength(1);
+      // The owner's email is not stored anywhere.
+      expect(JSON.stringify(db.rows)).not.toContain('dana@example.com');
+      expect(JSON.stringify(response.body)).not.toContain('dana@example.com');
+    });
 
-    const conflict = await request(app.getHttpServer())
-      .post('/api/v1/provisioning/workspaces')
-      .set('Authorization', `Bearer ${token}`)
-      .send(body);
-    expect(conflict.status).toBe(409);
-    expect(conflict.headers['content-type']).toMatch(/application\/problem\+json/);
-    expect(conflict.body.status).toBe(409);
-    expect(conflict.body.detail).toMatch(/slug/i);
-    expect(db.rows).toHaveLength(1);
+    it('returns the same workspace when the same org is sent again, even with a changed body', async () => {
+      const first = await provision();
+      // A second workspace that already holds the slug the replay asks for.
+      await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .send({ ...contractBody, org_id: OTHER_ORG, slug: 'taken' })
+        .expect(201);
+
+      const again = await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .set('Idempotency-Key', `${ORG}:project-ops`)
+        .send({
+          ...contractBody,
+          slug: 'taken',
+          display_name: 'Acme Renamed',
+          plan_tier: 'business',
+          entitlements: [],
+        });
+      expect(again.status).toBe(200);
+      expect(again.body.workspace_id).toBe(first);
+      expect(again.body.status).toBe('active');
+      expect(again.body.slug).toBe('acme');
+      expect(again.body.display_name).toBe('Acme Renamed');
+      expect(db.rows).toHaveLength(2);
+    });
+
+    it('still accepts the earlier body with workspace_id and keeps the first id', async () => {
+      const first = await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .send(legacyBody);
+      expect(first.status).toBe(201);
+      expect(first.body.workspace_id).toBe(WORKSPACE);
+
+      const second = await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .send({ ...legacyBody, workspace_id: OTHER_WORKSPACE, display_name: 'Acme Updated' });
+      expect(second.status).toBe(200);
+      expect(second.body.workspace_id).toBe(WORKSPACE);
+      expect(second.body.display_name).toBe('Acme Updated');
+    });
+
+    it('still refuses a property outside the contract', async () => {
+      const response = await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .send({ ...contractBody, surprise: true });
+      expect(response.status).toBe(400);
+      expect(db.rows).toHaveLength(0);
+    });
+
+    it('returns 409 when a new org asks for a slug another org holds', async () => {
+      await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .send({ ...legacyBody, org_id: LEGACY_ORG, workspace_id: LEGACY_ORG })
+        .expect(201);
+      const conflict = await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .send(legacyBody);
+      expect(conflict.status).toBe(409);
+      expect(conflict.headers['content-type']).toMatch(/application\/problem\+json/);
+      expect(conflict.body.detail).toMatch(/slug/i);
+    });
+
+    it('adopts an entitled workspace whose id is the org UUID instead of minting another', async () => {
+      db.rows.push({
+        id: LEGACY_ORG,
+        orgId: null,
+        slug: 'legacy',
+        displayName: 'Legacy',
+        status: 'active',
+      });
+      const adopted = await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .send({ ...contractBody, org_id: LEGACY_ORG, slug: 'legacy' });
+      expect(adopted.status).toBe(200);
+      expect(adopted.body.workspace_id).toBe(LEGACY_ORG);
+      expect(adopted.body.org_id).toBe(LEGACY_ORG);
+      expect(db.rows).toHaveLength(1);
+    });
   });
 
-  it('adopts an entitled workspace whose id is the org UUID instead of minting another', async () => {
-    env.PROVISIONING_ENABLED = 'true';
-    db.rows.push({
-      id: LEGACY_ORG,
-      orgId: null,
-      slug: 'legacy',
-      displayName: 'Legacy',
-      status: 'active',
+  describe('GET and PATCH by id', () => {
+    it('sets and reads back each of the three states', async () => {
+      const id = await provision();
+      for (const state of ['suspended', 'archived', 'active'] as const) {
+        const patched = await request(server())
+          .patch(`/api/v1/provisioning/workspaces/${id}`)
+          .set(auth())
+          .send({ state });
+        expect(patched.status).toBe(200);
+        expect(patched.body).toMatchObject({ workspace_id: id, status: state });
+
+        const read = await request(server())
+          .get(`/api/v1/provisioning/workspaces/${id}`)
+          .set(auth());
+        expect(read.status).toBe(200);
+        expect(read.body).toMatchObject({ workspace_id: id, status: state });
+      }
     });
-    const result = await service.upsert({
-      orgId: LEGACY_ORG,
-      workspaceId: OTHER_WORKSPACE,
-      slug: 'legacy',
-      displayName: 'Legacy Org',
+
+    it('refuses an unknown state and a status field on the by-id PATCH', async () => {
+      const id = await provision();
+      for (const body of [{ state: 'deleting' }, { status: 'suspended' }, {}]) {
+        const response = await request(server())
+          .patch(`/api/v1/provisioning/workspaces/${id}`)
+          .set(auth())
+          .send(body);
+        expect(response.status).toBe(400);
+      }
+      expect(db.rows[0].status).toBe('active');
     });
-    expect(result.created).toBe(false);
-    expect(result.workspace.id).toBe(LEGACY_ORG);
-    expect(result.workspace.orgId).toBe(LEGACY_ORG);
-    expect(db.rows).toHaveLength(1);
+
+    it('answers 404 for an unknown workspace and for a workspace with no org', async () => {
+      db.rows.push({
+        id: OTHER_WORKSPACE,
+        orgId: null,
+        slug: 'operator',
+        displayName: 'Operator',
+        status: 'active',
+      });
+      for (const id of [WORKSPACE, OTHER_WORKSPACE]) {
+        const read = await request(server())
+          .get(`/api/v1/provisioning/workspaces/${id}`)
+          .set(auth());
+        expect(read.status).toBe(404);
+        const patched = await request(server())
+          .patch(`/api/v1/provisioning/workspaces/${id}`)
+          .set(auth())
+          .send({ state: 'suspended' });
+        expect(patched.status).toBe(404);
+      }
+      expect(db.rows[0].status).toBe('active');
+    });
+
+    it('keeps the earlier org_id query and body forms working', async () => {
+      await provision();
+      const patched = await request(server())
+        .patch('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .send({ org_id: ORG, status: 'suspended' });
+      expect(patched.status).toBe(200);
+      expect(patched.body.status).toBe('suspended');
+      const read = await request(server())
+        .get('/api/v1/provisioning/workspaces')
+        .query({ org_id: ORG })
+        .set(auth());
+      expect(read.status).toBe(200);
+      expect(read.body.status).toBe('suspended');
+    });
+
+    it('refuses a user write and allows a user read while the workspace is suspended', async () => {
+      const id = await provision();
+      const dana = addDana();
+      const pat = await pats.create(dana, { name: 'Dana laptop', workspaceId: id });
+
+      const writeBefore = await request(server())
+        .post(`/api/v1/probe/workspaces/${id}`)
+        .set('Authorization', `Bearer ${pat.plaintext}`);
+      expect(writeBefore.status).toBe(201);
+
+      await request(server())
+        .patch(`/api/v1/provisioning/workspaces/${id}`)
+        .set(auth())
+        .send({ state: 'suspended' })
+        .expect(200);
+
+      const write = await request(server())
+        .post(`/api/v1/probe/workspaces/${id}`)
+        .set('Authorization', `Bearer ${pat.plaintext}`);
+      expect(write.status).toBe(403);
+      expect(write.headers['content-type']).toMatch(/application\/problem\+json/);
+      expect(write.body.workspace_status).toBe('suspended');
+
+      const read = await request(server())
+        .get(`/api/v1/probe/workspaces/${id}`)
+        .set('Authorization', `Bearer ${pat.plaintext}`);
+      expect(read.status).toBe(200);
+    });
+  });
+
+  describe('service token', () => {
+    async function expect401(token: string, detail: RegExp) {
+      const response = await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth(token))
+        .send(contractBody);
+      expect(response.status).toBe(401);
+      expect(response.headers['content-type']).toMatch(/application\/problem\+json/);
+      expect(response.body.detail).toMatch(detail);
+    }
+
+    it('accepts the token shape Ops-Center sends', async () => {
+      await provision();
+    });
+
+    it('rejects the wrong issuer', async () => {
+      await expect401(sign({ issuer: 'someone-else' }), /issuer/i);
+    });
+
+    it('rejects the wrong audience', async () => {
+      await expect401(sign({ audience: 'email-ops' }), /audience/i);
+    });
+
+    it('rejects an expired token', async () => {
+      const iat = Math.floor(Date.now() / 1000) - 120;
+      await expect401(sign({}, { jti: randomUUID(), iat }), /expired/i);
+    });
+
+    it('rejects a lifetime over 60 seconds', async () => {
+      await expect401(sign({ expiresIn: 61 }), /lifetime/i);
+    });
+
+    it('rejects a token with no jti', async () => {
+      await expect401(sign({}, {}), /jti/i);
+    });
+
+    it('accepts a jti once and rejects the replay', async () => {
+      const token = sign();
+      await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth(token))
+        .send(contractBody)
+        .expect(201);
+      await expect401(token, /already used/i);
+      expect(db.rows).toHaveLength(1);
+    });
+
+    it('rejects a missing bearer', async () => {
+      const response = await request(server())
+        .get(`/api/v1/provisioning/workspaces/${WORKSPACE}`)
+        .send();
+      expect(response.status).toBe(401);
+    });
+
+    it('fails closed with 503 when the jti store is full', async () => {
+      const store = app.get(JtiReplayStore);
+      const claim = jest.spyOn(store, 'claim').mockReturnValueOnce('full');
+      const response = await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .send(contractBody);
+      claim.mockRestore();
+      expect(response.status).toBe(503);
+      expect(db.rows).toHaveLength(0);
+    });
+  });
+
+  describe('DELETE member', () => {
+    async function setUpDana() {
+      const id = await provision();
+      const dana = addDana();
+      db.members.push({ userKey: DANA_SUBJECT, workspaceId: id, role: 'MEMBER', status: 'ACTIVE' });
+      const here = await pats.create(dana, { name: 'Dana laptop', workspaceId: id });
+      const elsewhere = await pats.create(dana, {
+        name: 'Dana other workspace',
+        workspaceId: OTHER_WORKSPACE,
+      });
+      return { id, dana, here, elsewhere };
+    }
+
+    const remove = (id: string, subject: string) =>
+      request(server())
+        .delete(`/api/v1/provisioning/workspaces/${id}/members/${encodeURIComponent(subject)}`)
+        .set(auth());
+
+    it("ends the membership and stops that person's token for the workspace", async () => {
+      const { id, here, elsewhere } = await setUpDana();
+      const probe = () =>
+        request(server())
+          .get(`/api/v1/probe/workspaces/${id}`)
+          .set('Authorization', `Bearer ${here.plaintext}`);
+
+      expect((await probe()).status).toBe(200);
+
+      const removed = await remove(id, DANA_SUBJECT);
+      expect(removed.status).toBe(204);
+      expect(removed.text).toBe('');
+
+      expect((await probe()).status).toBe(401);
+      expect(db.members).toHaveLength(0);
+      // A token bound to a different workspace is not this workspace's to revoke.
+      expect(db.tokens.find((t) => t.id === elsewhere.id)?.revokedAt).toBeNull();
+    });
+
+    it('also revokes a legacy token bound to no workspace', async () => {
+      const { id, dana } = await setUpDana();
+      const legacy = await pats.create(dana, { name: 'Dana legacy' });
+      const row = db.tokens.find((t) => t.id === legacy.id)!;
+      row.workspaceId = null;
+
+      await remove(id, DANA_SUBJECT).expect(204);
+      expect(row.revokedAt).toBeInstanceOf(Date);
+    });
+
+    it('answers 204 and changes nothing for an unknown subject', async () => {
+      const { id } = await setUpDana();
+      const before = JSON.stringify({ members: db.members, tokens: db.tokens });
+      const response = await remove(id, 'idp-subject-nobody');
+      expect(response.status).toBe(204);
+      expect(JSON.stringify({ members: db.members, tokens: db.tokens })).toBe(before);
+    });
+
+    it('answers 404 for an unknown workspace', async () => {
+      await setUpDana();
+      const response = await remove(OTHER_ORG, DANA_SUBJECT);
+      expect(response.status).toBe(404);
+      expect(db.members).toHaveLength(1);
+      expect(db.tokens.every((t) => t.revokedAt === null)).toBe(true);
+    });
+
+    it('changes nothing the second time', async () => {
+      const { id } = await setUpDana();
+      await remove(id, DANA_SUBJECT).expect(204);
+      const after = JSON.stringify({ members: db.members, tokens: db.tokens });
+      const again = await remove(id, DANA_SUBJECT);
+      expect(again.status).toBe(204);
+      expect(JSON.stringify({ members: db.members, tokens: db.tokens })).toBe(after);
+    });
   });
 });

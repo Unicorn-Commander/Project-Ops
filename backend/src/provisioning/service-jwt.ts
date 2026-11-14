@@ -5,16 +5,27 @@ import jsonwebtoken, { Algorithm, VerifyOptions } from 'jsonwebtoken';
  *
  * Separate from the Keycloak audience list (lane H3). A token is accepted
  * only when its `alg` is HS256 (shared secret) or RS256 (PEM public key),
- * its `aud` matches the configured audience (default `project-ops`), and
- * `exp` is present and in the future. `none` and every other algorithm are
- * rejected. The issuer is checked only when PROVISIONING_JWT_ISSUER is set.
+ * its `aud` matches the configured audience (default `project-ops`), its
+ * `iss` matches the configured issuer (default `ops-center`; the setting can
+ * change the value, never switch the check off), `iat` is present and not in
+ * the future, `exp` is present, in the future and at most 60 seconds after
+ * `iat`, and `jti` is a non-empty string. `none` and every other algorithm are
+ * rejected. Single use of `jti` is enforced by the caller (JtiReplayStore).
  */
 export interface ProvisioningJwtConfig {
   secret?: string | null;
   publicKey?: string | null;
   audience: string;
   issuer?: string | null;
+  /** Seconds since the epoch; tests pass a fixed clock. */
+  now?: number;
 }
+
+export const DEFAULT_PROVISIONING_ISSUER = 'ops-center';
+/** Longest accepted exp - iat, in seconds. */
+export const MAX_TOKEN_LIFETIME_SECONDS = 60;
+/** Clock skew tolerated on iat, in seconds, so two hosts a moment apart still agree. */
+export const IAT_FUTURE_LEEWAY_SECONDS = 5;
 
 export type ServiceJwtResult =
   { ok: true; payload: Record<string, unknown> } | { ok: false; detail: string };
@@ -65,14 +76,15 @@ export function verifyProvisioningServiceJwt(
   const audience = config.audience.trim();
   if (!audience) return { ok: false, detail: INVALID };
 
+  const now = config.now ?? Math.floor(Date.now() / 1000);
   const verifyOptions: VerifyOptions = {
     algorithms,
     audience,
+    issuer: blankToUndefined(config.issuer) ?? DEFAULT_PROVISIONING_ISSUER,
     ignoreExpiration: false,
     clockTolerance: 0,
+    clockTimestamp: now,
   };
-  const issuer = blankToUndefined(config.issuer);
-  if (issuer) verifyOptions.issuer = issuer;
 
   try {
     const verified = jsonwebtoken.verify(token, key, verifyOptions);
@@ -82,6 +94,18 @@ export function verifyProvisioningServiceJwt(
     const payload = verified as jsonwebtoken.JwtPayload;
     if (typeof payload.exp !== 'number') {
       return { ok: false, detail: 'The token is missing exp.' };
+    }
+    if (typeof payload.iat !== 'number') {
+      return { ok: false, detail: 'The token is missing iat.' };
+    }
+    if (payload.iat > now + IAT_FUTURE_LEEWAY_SECONDS) {
+      return { ok: false, detail: 'The token iat is in the future.' };
+    }
+    if (payload.exp - payload.iat > MAX_TOKEN_LIFETIME_SECONDS) {
+      return { ok: false, detail: 'The token lifetime is too long.' };
+    }
+    if (typeof payload.jti !== 'string' || !payload.jti.trim()) {
+      return { ok: false, detail: 'The token is missing jti.' };
     }
     return { ok: true, payload: payload as Record<string, unknown> };
   } catch (err) {

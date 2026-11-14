@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { conflictProblem } from '../common/http/problem-document';
+import { endWorkspaceMembership } from '../auth/pat/pat.service';
 import { ProvisionedStatus } from './dto/provision-workspace.dto';
 
 export interface ProvisionedWorkspace {
@@ -61,9 +62,11 @@ export class ProvisioningService {
 
     const existing = await this.findForOrg(orgId);
     if (existing) {
+      // A replay with a changed body is not an error: a slug another
+      // workspace already holds is left as it was.
       const workspace = await this.apply(existing, {
         orgId,
-        slug,
+        slug: (await this.slugAvailableFor(slug, existing.id)) ? slug : undefined,
         displayName,
         status: input.status,
       });
@@ -115,6 +118,40 @@ export class ProvisioningService {
       displayName: input.displayName?.trim(),
       status: input.status,
     });
+  }
+
+  /**
+   * Read a workspace by its id. Only workspaces bound to an Ops-Center org
+   * (orgId set, by POST or adoption) are addressable here, so the control
+   * plane cannot reach the operator's own bootstrap workspace by id.
+   */
+  async getById(workspaceId: string): Promise<ProvisionedWorkspace> {
+    const workspace = await this.prisma.workspace.findUnique({ where: { id: workspaceId } });
+    if (!workspace || !workspace.orgId) throw new NotFoundException('Workspace not found.');
+    return workspace;
+  }
+
+  async setState(workspaceId: string, state: ProvisionedStatus): Promise<ProvisionedWorkspace> {
+    const existing = await this.getById(workspaceId);
+    return this.prisma.workspace.update({
+      where: { id: existing.id },
+      data: { status: state, syncedAt: new Date() },
+    });
+  }
+
+  /**
+   * End `subject`'s membership of the workspace and revoke their personal
+   * access tokens that could reach it, in one transaction. An unknown subject
+   * or a repeat call changes nothing. Throws 404 for an unknown workspace.
+   */
+  async removeMember(workspaceId: string, subject: string): Promise<void> {
+    const workspace = await this.getById(workspaceId);
+    await this.prisma.$transaction((tx) => endWorkspaceMembership(tx, subject, workspace.id));
+  }
+
+  private async slugAvailableFor(slug: string, workspaceId: string): Promise<boolean> {
+    const holder = await this.prisma.workspace.findUnique({ where: { slug } });
+    return !holder || holder.id === workspaceId;
   }
 
   private async findForOrg(orgId: string): Promise<ProvisionedWorkspace | null> {
