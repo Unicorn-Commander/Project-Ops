@@ -13,12 +13,23 @@
  * these values in step with .mu-surface-light when syncing with
  * Ops-Center. */
 html:not(.dark):not(.vibrant) {
-  --mu-canvas: #f6f6f8;
+  --mu-canvas: #f5f7fb;
   --mu-panel: rgb(255 255 255 / 0.94);
   --mu-chrome: rgb(255 255 255 / 0.96);
-  --mu-border: rgb(20 20 35 / 0.12);
+  --mu-border: rgb(11 18 32 / 0.10);
   --mu-panel-solid: rgb(255 255 255 / 0.98);
   --mu-chrome-solid: rgb(255 255 255 / 0.99);
+}
+
+/* Dark surfaces for this app: flat ink instead of the shared file's
+ * purple-tinted navy, and solid panels (no blur) so cards read as clean
+ * surfaces. Unlayered for the same cascade reason as the block above. */
+html.dark:not(.vibrant) {
+  --mu-canvas: #07090d;
+  --mu-panel: #111823;
+  --mu-chrome: #0b0f16;
+  --mu-border: rgb(255 255 255 / 0.09);
+  --mu-backdrop: none;
 }
 
 /* Tailwind 4: extend the `dark:` variant to ALSO match `.vibrant`. The
@@ -36,34 +47,34 @@ html:not(.dark):not(.vibrant) {
   /* Legacy brand-named tokens — kept (not removed) so any stragglers
    * referencing them still compile. Now matched to the indigo primary
    * so anything that snuck through to these still reads correctly. */
-  --color-primary-blue: #4f46e5;
-  --color-primary-blue-hover: #4338ca;
+  --color-primary-blue: #2f6fe0;
+  --color-primary-blue-hover: #2459bd;
   --color-dark-navy: #0b0b0d;
   --color-accent-bronze: #f59e0b;
-  --color-light-bg: #f4f4f5;
-  --color-border: #e4e4e7;
-  --color-text-dark: #171717;
-  --color-text-light: #71717a;
+  --color-light-bg: #edf1f7;
+  --color-border: #dfe5ee;
+  --color-text-dark: #0b1220;
+  --color-text-light: #5b6678;
 
   /* Semantic theme colors (light mode defaults) */
-  --color-background: #fafaf9;          /* warm off-white, not pure white */
-  --color-foreground: #171717;
+  --color-background: #f5f7fb;          /* cool near-white, the reference site's ink-blue family */
+  --color-foreground: #0b1220;
   --color-card: #ffffff;                /* cards stay pure white so they
                                             lift gently off the off-white bg */
-  --color-card-foreground: #171717;
-  --color-primary: #4f46e5;             /* indigo-600 — modern SaaS CTA */
-  --color-primary-foreground: #fafafa;
-  --color-secondary: #f4f4f5;
-  --color-secondary-foreground: #171717;
-  --color-muted: #f4f4f5;
-  --color-muted-foreground: #71717a;
+  --color-card-foreground: #0b1220;
+  --color-primary: #2f6fe0;             /* the reference site's blue, darkened for contrast on white */
+  --color-primary-foreground: #ffffff;
+  --color-secondary: #edf1f7;
+  --color-secondary-foreground: #0b1220;
+  --color-muted: #edf1f7;
+  --color-muted-foreground: #5b6678;
   --color-accent: #f59e0b;              /* amber — only used by .btn-accent */
   --color-destructive: #dc2626;
   --color-destructive-foreground: #ffffff;
-  --color-input: #e4e4e7;
-  --color-ring: #171717;
+  --color-input: #dfe5ee;
+  --color-ring: #2f6fe0;
   --color-popover: #ffffff;
-  --color-popover-foreground: #171717;
+  --color-popover-foreground: #0b1220;
 
   --radius-default: 0.5rem;
   --radius-sm: 0.375rem;
@@ -89,21 +100,22 @@ html:not(.dark):not(.vibrant) {
   }
 
   .dark {
-    --color-background: #08080a;        /* deeper near-black so cards visibly lift */
-    --color-foreground: #fafafa;
-    --color-card: #17171c;              /* zinc-900-ish, clearly elevated above bg */
-    --color-card-foreground: #fafafa;
-    --color-border: #2e2e33;            /* zinc-700-ish, distinct enough to read at a glance */
-    --color-input: #2e2e33;
-    --color-popover: #1a1a20;
-    --color-popover-foreground: #fafafa;
-    --color-primary: #6366f1;           /* indigo-500 — same hue as light, brighter for dark bg */
-    --color-primary-foreground: #fafafa;
-    --color-secondary: #1f1f25;
-    --color-secondary-foreground: #fafafa;
-    --color-muted: #1f1f25;
-    --color-muted-foreground: #b4b4bd;  /* brighter for legibility */
-    --color-ring: #fafafa;
+    /* Ink-blue dark, matched to the reference site (magicunicorn.dev). */
+    --color-background: #07090d;
+    --color-foreground: #f7f8fb;
+    --color-card: #111823;              /* clearly lifted off the ink background */
+    --color-card-foreground: #f7f8fb;
+    --color-border: #232c3a;
+    --color-input: #232c3a;
+    --color-popover: #141c29;
+    --color-popover-foreground: #f7f8fb;
+    --color-primary: #6fa9f5;           /* the reference site's blue */
+    --color-primary-foreground: #07090d;
+    --color-secondary: #18212e;
+    --color-secondary-foreground: #f7f8fb;
+    --color-muted: #18212e;
+    --color-muted-foreground: #a9b0bd;
+    --color-ring: #6fa9f5;
   }
 
   /* Vibrant — the brand-forward theme. Deep aubergine background, violet
