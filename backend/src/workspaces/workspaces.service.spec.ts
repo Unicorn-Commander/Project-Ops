@@ -20,12 +20,20 @@ import { AuditService } from '../audit/audit.service';
 describe('WorkspacesService', () => {
   const WS = 'ws-1';
 
-  const owner = { id: 'u-owner', email: 'owner@x.com', keycloakId: 'kc-owner' } as User;
-  const admin = { id: 'u-admin', email: 'admin@x.com', keycloakId: 'kc-admin' } as User;
-  const member = { id: 'u-member', email: 'member@x.com', keycloakId: 'kc-member' } as User;
-  const stranger = { id: 'u-stranger', email: 'stranger@x.com', keycloakId: 'kc-stranger' } as User;
+  const owner = { id: 'u-owner', email: 'owner@example.com', keycloakId: 'kc-owner' } as User;
+  const admin = { id: 'u-admin', email: 'admin@example.com', keycloakId: 'kc-admin' } as User;
+  const member = { id: 'u-member', email: 'member@example.com', keycloakId: 'kc-member' } as User;
+  const stranger = {
+    id: 'u-stranger',
+    email: 'stranger@example.com',
+    keycloakId: 'kc-stranger',
+  } as User;
 
-  function membershipRow(role: WorkspaceRole, userKey: string, status = MembershipStatus.ACTIVE) {
+  function membershipRow(
+    role: WorkspaceRole,
+    userKey: string,
+    status: MembershipStatus = MembershipStatus.ACTIVE,
+  ) {
     return { userKey, workspaceId: WS, role, status, isDefault: false, createdAt: new Date() };
   }
 
@@ -61,6 +69,7 @@ describe('WorkspacesService', () => {
           return Promise.resolve(membershipByKey[key] ?? null);
         }),
         findMany: jest.fn().mockResolvedValue(Object.values(membershipByKey)),
+        findFirst: jest.fn().mockResolvedValue(null),
         count: jest.fn().mockResolvedValue(ownerCount),
         upsert: jest.fn(({ create }: any) => Promise.resolve(create)),
         update: jest.fn(({ where, data }: any) =>
@@ -72,6 +81,7 @@ describe('WorkspacesService', () => {
       },
       personalAccessToken: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        groupBy: jest.fn().mockResolvedValue([]),
       },
       workspace: {
         findUnique: jest.fn().mockResolvedValue(workspace),
@@ -166,9 +176,10 @@ describe('WorkspacesService', () => {
       await expect(svc.listMembers(owner, WS)).rejects.toThrow(NotFoundException);
     });
 
-    it('lists members + flags pending invites for a member', async () => {
+    it('lists members and token counts for an owner', async () => {
       const { svc, prisma } = make({
         membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
           'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
           'invite:abc': membershipRow(WorkspaceRole.VIEWER, 'invite:abc'),
         },
@@ -177,19 +188,83 @@ describe('WorkspacesService', () => {
         {
           id: 'u-member',
           keycloakId: 'kc-member',
-          email: 'member@x.com',
+          email: 'member@example.com',
           firstName: 'Mem',
           lastName: 'Ber',
         },
       ]);
+      (prisma.personalAccessToken as any).groupBy
+        .mockResolvedValueOnce([
+          { userId: 'u-member', workspaceId: WS, _count: { _all: 3 } },
+          { userId: 'u-member', workspaceId: null, _count: { _all: 1 } },
+        ])
+        .mockResolvedValueOnce([{ userId: 'u-member', workspaceId: WS, _count: { _all: 2 } }]);
 
-      const rows = await svc.listMembers(member, WS);
+      const rows = await svc.listMembers(owner, WS);
       const real = rows.find((r) => r.userKey === 'kc-member');
       const invite = rows.find((r) => r.userKey === 'invite:abc');
       expect(real?.pending).toBe(false);
       expect(real?.user?.name).toBe('Mem Ber');
+      expect(real?.liveTokenCount).toBe(2);
+      expect(real?.boundTokenCount).toBe(3);
+      expect(real?.removalTokenCount).toBe(4);
+      expect(invite?.liveTokenCount).toBe(0);
       expect(invite?.pending).toBe(true);
       expect(invite?.user).toBeNull();
+    });
+
+    it('omits token counts and skips token queries for a non-owner', async () => {
+      const { svc, prisma } = make({
+        membershipByKey: { 'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member') },
+      });
+      (prisma.user as any).findMany.mockResolvedValue([member]);
+
+      const rows = await svc.listMembers(member, WS);
+      expect(rows[0]).not.toHaveProperty('liveTokenCount');
+      expect(rows[0]).not.toHaveProperty('boundTokenCount');
+      expect(rows[0]).not.toHaveProperty('removalTokenCount');
+      expect((prisma.personalAccessToken as any).groupBy).not.toHaveBeenCalled();
+    });
+
+    it('excludes legacy tokens from the removal count when another active workspace remains', async () => {
+      const original = process.env.PROJECT_OPS_TENANCY_ENABLED;
+      process.env.PROJECT_OPS_TENANCY_ENABLED = 'true';
+      try {
+        const row = membershipRow(WorkspaceRole.MEMBER, 'kc-member');
+        const { svc, prisma } = make({
+          membershipByKey: {
+            'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+            'kc-member': row,
+          },
+        });
+        (prisma.membership as any).findMany
+          .mockResolvedValueOnce([row])
+          .mockResolvedValueOnce([
+            { userKey: 'kc-member', workspaceId: 'other', status: MembershipStatus.ACTIVE },
+          ]);
+        (prisma.user as any).findMany.mockResolvedValue([
+          {
+            id: 'u-member',
+            keycloakId: 'kc-member',
+            email: 'member@example.com',
+            firstName: 'Mem',
+            lastName: 'Ber',
+          },
+        ]);
+        (prisma.personalAccessToken as any).groupBy
+          .mockResolvedValueOnce([
+            { userId: 'u-member', workspaceId: WS, _count: { _all: 1 } },
+            { userId: 'u-member', workspaceId: null, _count: { _all: 2 } },
+          ])
+          .mockResolvedValueOnce([{ userId: 'u-member', workspaceId: WS, _count: { _all: 1 } }]);
+        const listed = await svc.listMembers(owner, WS);
+        const counted = listed.find((m) => m.userKey === 'kc-member');
+        expect(counted?.liveTokenCount).toBe(1);
+        expect(counted?.removalTokenCount).toBe(1);
+      } finally {
+        if (original === undefined) delete process.env.PROJECT_OPS_TENANCY_ENABLED;
+        else process.env.PROJECT_OPS_TENANCY_ENABLED = original;
+      }
     });
   });
 
@@ -199,7 +274,7 @@ describe('WorkspacesService', () => {
         membershipByKey: { 'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member') },
       });
       await expect(
-        svc.addMember(member, WS, { email: 'new@x.com', role: WorkspaceRole.MEMBER }),
+        svc.addMember(member, WS, { email: 'new@example.com', role: WorkspaceRole.MEMBER }),
       ).rejects.toThrow(ForbiddenException);
     });
 
@@ -207,12 +282,12 @@ describe('WorkspacesService', () => {
       const { svc, prisma } = make({
         membershipByKey: { 'kc-admin': membershipRow(WorkspaceRole.ADMIN, 'kc-admin') },
         userByEmail: {
-          'new@x.com': { id: 'u-new', email: 'new@x.com', keycloakId: 'kc-new' },
+          'new@example.com': { id: 'u-new', email: 'new@example.com', keycloakId: 'kc-new' },
         },
       });
 
       const result = await svc.addMember(admin, WS, {
-        email: 'New@X.com',
+        email: 'New@EXAMPLE.COM',
         role: WorkspaceRole.MEMBER,
       });
       expect(result.kind).toBe('member');
@@ -223,12 +298,26 @@ describe('WorkspacesService', () => {
       expect(upsertArg.create.role).toBe(WorkspaceRole.MEMBER);
     });
 
+    it('does not reactivate a paused member through add', async () => {
+      const { svc, prisma } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member', MembershipStatus.SUSPENDED),
+        },
+        userByEmail: { 'member@example.com': member },
+      });
+      await expect(
+        svc.addMember(owner, WS, { email: 'member@example.com', role: WorkspaceRole.MEMBER }),
+      ).rejects.toThrow(BadRequestException);
+      expect((prisma.membership as any).upsert).not.toHaveBeenCalled();
+    });
+
     it('refuses the incomplete client-portal path for a new workspace user', async () => {
       const { svc: service, prisma } = make({
         membershipByKey: { 'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner') },
       });
       await expect(
-        service.addMember(owner, WS, { email: 'new@example.test', role: WorkspaceRole.MEMBER }),
+        service.addMember(owner, WS, { email: 'new@example.com', role: WorkspaceRole.MEMBER }),
       ).rejects.toThrow('manual invitation');
       expect(prisma.membership.upsert).not.toHaveBeenCalled();
     });
@@ -238,7 +327,7 @@ describe('WorkspacesService', () => {
         membershipByKey: { 'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner') },
       });
       await expect(
-        svc.addMember(owner, WS, { email: 'new@x.com', role: WorkspaceRole.OWNER }),
+        svc.addMember(owner, WS, { email: 'new@example.com', role: WorkspaceRole.OWNER }),
       ).rejects.toThrow(BadRequestException);
     });
   });
@@ -328,6 +417,7 @@ describe('WorkspacesService', () => {
       });
       const res = await svc.removeMember(owner, WS, 'kc-member');
       expect(res.removed).toBe(true);
+      expect(res.tokensRevoked).toBe(0);
       expect((prisma.membership as any).deleteMany).toHaveBeenCalledWith({
         where: { userKey: 'kc-member', workspaceId: WS },
       });
@@ -370,6 +460,68 @@ describe('WorkspacesService', () => {
       const res = await svc.removeMember(owner, WS, 'invite:tok');
       expect(res.removed).toBe(true);
       expect((prisma.membership as any).deleteMany).toHaveBeenCalled();
+    });
+  });
+
+  describe('pause and resume', () => {
+    const rows = {
+      'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+      'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+    };
+
+    it('refuses a non-owner and the last active owner', async () => {
+      const { svc } = make({
+        membershipByKey: {
+          ...rows,
+          'kc-admin': membershipRow(WorkspaceRole.ADMIN, 'kc-admin'),
+        },
+      });
+      await expect(svc.setMemberPaused(admin, WS, 'kc-member', true)).rejects.toThrow(
+        ForbiddenException,
+      );
+      await expect(svc.setMemberPaused(owner, WS, 'kc-owner', true)).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('refuses a pending invite', async () => {
+      const { svc } = make({ membershipByKey: rows });
+      await expect(svc.setMemberPaused(owner, WS, 'invite:token', true)).rejects.toThrow(
+        BadRequestException,
+      );
+      await expect(svc.setMemberPaused(owner, WS, 'invite:token', false)).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('pauses and resumes without revoking a token and audits both', async () => {
+      const { svc, prisma, audit } = make({ membershipByKey: rows });
+      const gate = new MembershipService(prisma, {
+        get: (key: string, fallback?: unknown) =>
+          key === 'PROJECT_OPS_TENANCY_ENABLED' ? 'true' : fallback,
+      } as unknown as ConfigService);
+      (prisma.membership as any).findMany.mockImplementation(({ where }: any) =>
+        Promise.resolve(
+          Object.values(rows).filter(
+            (row) => row.userKey === where.userKey && row.status === where.status,
+          ),
+        ),
+      );
+      (prisma.membership as any).update.mockImplementation(({ where, data }: any) => {
+        Object.assign(rows[where.userKey_workspaceId.userKey as 'kc-member'], data);
+        return Promise.resolve(rows[where.userKey_workspaceId.userKey as 'kc-member']);
+      });
+      await expect(gate.resolveAndAuthorize(member, WS)).resolves.toBe(WS);
+      expect((await svc.setMemberPaused(owner, WS, 'kc-member', true)).status).toBe(
+        MembershipStatus.SUSPENDED,
+      );
+      await expect(gate.resolveAndAuthorize(member, WS)).rejects.toThrow(ForbiddenException);
+      expect((await svc.setMemberPaused(owner, WS, 'kc-member', false)).status).toBe(
+        MembershipStatus.ACTIVE,
+      );
+      await expect(gate.resolveAndAuthorize(member, WS)).resolves.toBe(WS);
+      expect((prisma.personalAccessToken as any).updateMany).not.toHaveBeenCalled();
+      expect((audit as any).log).toHaveBeenCalledTimes(2);
     });
   });
 });

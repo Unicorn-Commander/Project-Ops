@@ -77,6 +77,26 @@ export class WorkspacesController {
     return this.workspaces.updateMemberRole(user, workspaceId, userKey, dto.role);
   }
 
+  @Post(':workspaceId/members/:userKey/pause')
+  @ApiOperation({ summary: 'Pause a member (OWNER only)' })
+  pauseMember(
+    @CurrentUser() user: User,
+    @Param('workspaceId') workspaceId: string,
+    @Param('userKey') userKey: string,
+  ) {
+    return this.workspaces.setMemberPaused(user, workspaceId, userKey, true);
+  }
+
+  @Post(':workspaceId/members/:userKey/resume')
+  @ApiOperation({ summary: 'Resume a member (OWNER only)' })
+  resumeMember(
+    @CurrentUser() user: User,
+    @Param('workspaceId') workspaceId: string,
+    @Param('userKey') userKey: string,
+  ) {
+    return this.workspaces.setMemberPaused(user, workspaceId, userKey, false);
+  }
+
   @Delete(':workspaceId/members/:userKey')
   @ApiOperation({ summary: 'Remove a member (OWNER only)' })
   @ApiResponse({ status: 200, description: 'Member removed' })

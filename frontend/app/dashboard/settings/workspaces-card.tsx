@@ -23,6 +23,7 @@ import {
   createWorkspace,
   getWorkspaceMembers,
   removeWorkspaceMember,
+  setWorkspaceMemberPaused,
   updateWorkspaceMemberRole,
   type AddMemberResult,
   type WorkspaceMember,
@@ -304,9 +305,12 @@ function MembersPanel({
   async function handleRemove(member: WorkspaceMember) {
     setBusyKey(member.userKey);
     try {
-      await removeWorkspaceMember(workspaceId, member.userKey);
+      const result = await removeWorkspaceMember(workspaceId, member.userKey);
       toast({
         title: member.pending ? "Invite revoked" : "Member removed",
+        description: member.pending
+          ? undefined
+          : `${result.tokensRevoked} access tokens revoked.`,
       });
       setPendingRemove(null);
       await refresh();
@@ -314,6 +318,25 @@ function MembersPanel({
       const e = err as { response?: { data?: { message?: string } } };
       toast({
         title: "Couldn't remove",
+        description: e?.response?.data?.message ?? "Try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handlePause(member: WorkspaceMember) {
+    const paused = member.status !== "SUSPENDED";
+    setBusyKey(member.userKey);
+    try {
+      await setWorkspaceMemberPaused(workspaceId, member.userKey, paused);
+      toast({ title: paused ? "Member paused" : "Member resumed" });
+      await refresh();
+    } catch (err) {
+      const e = err as { response?: { data?: { message?: string } } };
+      toast({
+        title: paused ? "Couldn't pause member" : "Couldn't resume member",
         description: e?.response?.data?.message ?? "Try again.",
         variant: "destructive",
       });
@@ -386,11 +409,26 @@ function MembersPanel({
                               {m.user.email}
                             </div>
                           )}
+                          {m.status === "SUSPENDED" && (
+                            <Badge className="bg-amber-100 text-amber-900">
+                              Paused
+                            </Badge>
+                          )}
+                          {isOwner && m.liveTokenCount !== undefined && (
+                            <div className="text-xs text-muted-foreground">
+                              {m.liveTokenCount} live{" "}
+                              {m.liveTokenCount === 1 ? "token" : "tokens"} for
+                              this workspace
+                            </div>
+                          )}
                         </div>
                       )}
                     </td>
                     <td className="px-3 py-3">
-                      {isOwner && !isLastOwner ? (
+                      {isOwner &&
+                      !isLastOwner &&
+                      m.status === "ACTIVE" &&
+                      !m.pending ? (
                         <Select
                           value={m.role}
                           onValueChange={(v) =>
@@ -417,21 +455,33 @@ function MembersPanel({
                     </td>
                     <td className="px-3 py-3 text-right">
                       {isOwner && !isLastOwner ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          disabled={rowBusy}
-                          onClick={() => setPendingRemove(m)}
-                        >
-                          {rowBusy ? (
-                            <Loader2 className="h-4 w-4 animate-spin" />
-                          ) : (
-                            <>
-                              <Trash2 className="mr-1 h-4 w-4" />
-                              {m.pending ? "Revoke" : "Remove"}
-                            </>
+                        <div className="flex flex-wrap justify-end gap-1">
+                          {!m.pending && m.status !== "REVOKED" && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={rowBusy}
+                              onClick={() => handlePause(m)}
+                            >
+                              {m.status === "SUSPENDED" ? "Resume" : "Pause"}
+                            </Button>
                           )}
-                        </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={rowBusy}
+                            onClick={() => setPendingRemove(m)}
+                          >
+                            {rowBusy ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <>
+                                <Trash2 className="mr-1 h-4 w-4" />
+                                {m.pending ? "Revoke" : "Remove"}
+                              </>
+                            )}
+                          </Button>
+                        </div>
                       ) : (
                         <span className="text-xs text-muted-foreground">
                           {isLastOwner ? "Sole owner" : "—"}
@@ -768,6 +818,8 @@ function ConfirmRemoveModal({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const removalTokenCount = member.removalTokenCount ?? 0;
+  const boundTokenCount = member.boundTokenCount ?? 0;
   const label = member.pending
     ? "this pending invite"
     : (member.user?.name ?? member.user?.email ?? "this member");
@@ -787,7 +839,15 @@ function ConfirmRemoveModal({
           ) : (
             <>
               <span className="font-medium text-foreground">{label}</span> will
-              lose access to this workspace immediately. This cannot be undone.
+              lose access to this workspace immediately. This cannot be undone.{" "}
+              This also revokes {removalTokenCount} access{" "}
+              {removalTokenCount === 1 ? "token" : "tokens"}:{" "}
+              {boundTokenCount} bound to this workspace
+              {removalTokenCount > boundTokenCount
+                ? ` and ${removalTokenCount - boundTokenCount} legacy unbound`
+                : ""}
+              {"."} To stop someone for now, pause them instead. To change what
+              they can do, change their role.
             </>
           )}
         </p>

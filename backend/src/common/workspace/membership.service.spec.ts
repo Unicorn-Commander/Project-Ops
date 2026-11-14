@@ -345,4 +345,22 @@ describe('MembershipService', () => {
       },
     );
   });
+
+  it('does not reactivate a paused membership during entitled sign-in', async () => {
+    const upsert = jest.fn().mockResolvedValue({ status: MembershipStatus.SUSPENDED });
+    const prisma = {
+      workspace: {
+        findUnique: jest.fn().mockResolvedValue({ id: 'org-example', slug: 'org-example' }),
+      },
+      membership: {
+        findFirst: jest.fn().mockResolvedValue({ status: MembershipStatus.SUSPENDED }),
+        upsert,
+      },
+    };
+    const svc = make({ PROJECT_OPS_TENANCY_ENABLED: 'true' }, prisma);
+    await expect(svc.ensureEntitledWorkspace(owner, 'example', 'CLIENT')).resolves.toBe(
+      'org-example',
+    );
+    expect(upsert.mock.calls[0][0].update).toEqual({});
+  });
 });

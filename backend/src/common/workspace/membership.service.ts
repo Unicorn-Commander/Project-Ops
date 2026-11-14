@@ -397,7 +397,9 @@ export class MembershipService {
     const hasAny = await this.prisma.membership.findFirst({ where: { userKey } });
     await this.prisma.membership.upsert({
       where: { userKey_workspaceId: { userKey, workspaceId: workspace.id } },
-      update: { status: MembershipStatus.ACTIVE },
+      // Authentication may create a missing membership, but only an explicit
+      // owner resume may reactivate a suspended one.
+      update: {},
       create: {
         userKey,
         workspaceId: workspace.id,

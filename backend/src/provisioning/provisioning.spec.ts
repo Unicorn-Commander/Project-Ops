@@ -98,6 +98,14 @@ function memoryPrisma() {
       },
     },
     membership: {
+      findFirst: async ({ where }: { where: { userKey: string; status?: string } }) =>
+        members.find(
+          (m) => m.userKey === where.userKey && (!where.status || m.status === where.status),
+        ) ?? null,
+      findMany: async ({ where }: { where: { userKey: string; status?: string } }) =>
+        members.filter(
+          (m) => m.userKey === where.userKey && (!where.status || m.status === where.status),
+        ),
       deleteMany: async ({ where }: { where: { userKey: string; workspaceId: string } }) => {
         let count = 0;
         for (let i = members.length - 1; i >= 0; i -= 1) {
@@ -198,6 +206,7 @@ class ProbeController {
 }
 
 describe('provisioning workspaces API', () => {
+  const originalTenancy = process.env.PROJECT_OPS_TENANCY_ENABLED;
   const env: Record<string, string> = {};
   const db = memoryPrisma();
   const config = {
@@ -238,6 +247,8 @@ describe('provisioning workspaces API', () => {
 
   afterAll(async () => {
     await app.close();
+    if (originalTenancy === undefined) delete process.env.PROJECT_OPS_TENANCY_ENABLED;
+    else process.env.PROJECT_OPS_TENANCY_ENABLED = originalTenancy;
   });
 
   beforeEach(() => {
@@ -249,6 +260,7 @@ describe('provisioning workspaces API', () => {
     env.PROVISIONING_ENABLED = 'true';
     env.PROVISIONING_JWT_SECRET = SECRET;
     env.PROVISIONING_JWT_AUDIENCE = 'project-ops';
+    delete process.env.PROJECT_OPS_TENANCY_ENABLED;
   });
 
   /** What Ops-Center sends (backend/provisioning/targets.py). */
@@ -608,6 +620,51 @@ describe('provisioning workspaces API', () => {
         .delete(`/api/v1/provisioning/workspaces/${id}/members/${encodeURIComponent(subject)}`)
         .set(auth());
 
+    it('revokes bound and unbound tokens without a membership row when tenancy is off', async () => {
+      const { id, dana, here, elsewhere } = await setUpDana();
+      const legacy = await pats.create(dana, { name: 'Dana legacy' });
+      db.tokens.find((t) => t.id === legacy.id)!.workspaceId = null;
+      db.members.splice(0, db.members.length);
+
+      await remove(id, DANA_SUBJECT).expect(204);
+      expect(db.tokens.find((t) => t.id === here.id)?.revokedAt).toBeInstanceOf(Date);
+      expect(db.tokens.find((t) => t.id === legacy.id)?.revokedAt).toBeInstanceOf(Date);
+      expect(db.tokens.find((t) => t.id === elsewhere.id)?.revokedAt).toBeNull();
+    });
+
+    it('revokes only the bound token without a membership row when another active membership exists', async () => {
+      const { id, dana, here, elsewhere } = await setUpDana();
+      const legacy = await pats.create(dana, { name: 'Dana legacy' });
+      db.tokens.find((t) => t.id === legacy.id)!.workspaceId = null;
+      db.members.splice(0, db.members.length);
+      db.members.push({
+        userKey: DANA_SUBJECT,
+        workspaceId: OTHER_WORKSPACE,
+        role: 'MEMBER',
+        status: 'ACTIVE',
+      });
+      env.PROJECT_OPS_TENANCY_ENABLED = 'true';
+      process.env.PROJECT_OPS_TENANCY_ENABLED = 'true';
+
+      await remove(id, DANA_SUBJECT).expect(204);
+      expect(db.tokens.find((t) => t.id === here.id)?.revokedAt).toBeInstanceOf(Date);
+      expect(db.tokens.find((t) => t.id === legacy.id)?.revokedAt).toBeNull();
+      expect(db.tokens.find((t) => t.id === elsewhere.id)?.revokedAt).toBeNull();
+    });
+
+    it('revokes nothing more on a repeated rowless removal', async () => {
+      const { id, dana, here } = await setUpDana();
+      const legacy = await pats.create(dana, { name: 'Dana legacy' });
+      db.tokens.find((t) => t.id === legacy.id)!.workspaceId = null;
+      db.members.splice(0, db.members.length);
+
+      await remove(id, DANA_SUBJECT).expect(204);
+      const firstRevocations = db.tokens.map((t) => t.revokedAt?.getTime() ?? null);
+      expect(db.tokens.find((t) => t.id === here.id)?.revokedAt).toBeInstanceOf(Date);
+      await remove(id, DANA_SUBJECT).expect(204);
+      expect(db.tokens.map((t) => t.revokedAt?.getTime() ?? null)).toEqual(firstRevocations);
+    });
+
     it("ends the membership and stops that person's token for the workspace", async () => {
       const { id, here, elsewhere } = await setUpDana();
       const probe = () =>
@@ -625,6 +682,8 @@ describe('provisioning workspaces API', () => {
       expect(db.members).toHaveLength(0);
       // A token bound to a different workspace is not this workspace's to revoke.
       expect(db.tokens.find((t) => t.id === elsewhere.id)?.revokedAt).toBeNull();
+      db.members.push({ userKey: DANA_SUBJECT, workspaceId: id, role: 'MEMBER', status: 'ACTIVE' });
+      expect((await probe()).status).toBe(401);
     });
 
     it('also revokes a legacy token bound to no workspace', async () => {
@@ -632,7 +691,64 @@ describe('provisioning workspaces API', () => {
       const legacy = await pats.create(dana, { name: 'Dana legacy' });
       const row = db.tokens.find((t) => t.id === legacy.id)!;
       row.workspaceId = null;
+      db.members.push({
+        userKey: DANA_SUBJECT,
+        workspaceId: OTHER_WORKSPACE,
+        role: 'MEMBER',
+        status: 'ACTIVE',
+      });
 
+      await remove(id, DANA_SUBJECT).expect(204);
+      expect(row.revokedAt).toBeInstanceOf(Date);
+    });
+
+    it('keeps a legacy token when another active membership remains under tenancy', async () => {
+      const { id, dana, elsewhere } = await setUpDana();
+      const legacy = await pats.create(dana, { name: 'Dana legacy' });
+      const row = db.tokens.find((t) => t.id === legacy.id)!;
+      row.workspaceId = null;
+      db.members.push({
+        userKey: DANA_SUBJECT,
+        workspaceId: OTHER_WORKSPACE,
+        role: 'MEMBER',
+        status: 'ACTIVE',
+      });
+      db.rows.push({
+        id: OTHER_WORKSPACE,
+        orgId: OTHER_ORG,
+        slug: 'other',
+        displayName: 'Other',
+        status: 'active',
+      });
+      env.PROJECT_OPS_TENANCY_ENABLED = 'true';
+      process.env.PROJECT_OPS_TENANCY_ENABLED = 'true';
+
+      await remove(id, DANA_SUBJECT).expect(204);
+      expect(row.revokedAt).toBeNull();
+      expect(
+        (
+          await request(server())
+            .get(`/api/v1/probe/workspaces/${id}`)
+            .set('Authorization', `Bearer ${legacy.plaintext}`)
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await request(server())
+            .get(`/api/v1/probe/workspaces/${OTHER_WORKSPACE}`)
+            .set('Authorization', `Bearer ${legacy.plaintext}`)
+        ).status,
+      ).toBe(200);
+      expect(db.tokens.find((t) => t.id === elsewhere.id)?.revokedAt).toBeNull();
+    });
+
+    it('revokes a legacy token when the removed membership was the last active one', async () => {
+      const { id, dana } = await setUpDana();
+      const legacy = await pats.create(dana, { name: 'Dana legacy' });
+      const row = db.tokens.find((t) => t.id === legacy.id)!;
+      row.workspaceId = null;
+      env.PROJECT_OPS_TENANCY_ENABLED = 'true';
+      process.env.PROJECT_OPS_TENANCY_ENABLED = 'true';
       await remove(id, DANA_SUBJECT).expect(204);
       expect(row.revokedAt).toBeInstanceOf(Date);
     });

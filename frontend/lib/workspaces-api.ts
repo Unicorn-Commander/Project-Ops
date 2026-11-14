@@ -20,6 +20,10 @@ export interface WorkspaceMember {
   isDefault: boolean;
   /** True for an outstanding `invite:<token>` row (no user account yet). */
   pending: boolean;
+  /** Owner-only token counts; omitted for other members. */
+  liveTokenCount?: number;
+  boundTokenCount?: number;
+  removalTokenCount?: number;
   createdAt: string;
   user: {
     id: string;
@@ -86,12 +90,32 @@ export const updateWorkspaceMemberRole = async (
   return response.data;
 };
 
+/** Pause or resume access without revoking tokens. OWNER only. */
+export const setWorkspaceMemberPaused = async (
+  workspaceId: string,
+  userKey: string,
+  paused: boolean,
+): Promise<Pick<WorkspaceMember, 'userKey' | 'role' | 'status'>> => {
+  const action = paused ? 'pause' : 'resume';
+  const response = await api.post(
+    `/workspaces/${workspaceId}/members/${encodeURIComponent(userKey)}/${action}`,
+  );
+  return response.data;
+};
+
+export interface RemoveMemberResult {
+  removed: boolean;
+  userKey: string;
+  tokensRevoked: number;
+}
+
 /** Remove a member (or revoke a pending invite). OWNER only. */
 export const removeWorkspaceMember = async (
   workspaceId: string,
   userKey: string,
-): Promise<void> => {
-  await api.delete(
+): Promise<RemoveMemberResult> => {
+  const response = await api.delete(
     `/workspaces/${workspaceId}/members/${encodeURIComponent(userKey)}`,
   );
+  return response.data;
 };
