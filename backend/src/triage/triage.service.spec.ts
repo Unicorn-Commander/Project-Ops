@@ -361,3 +361,89 @@ describe('TriageService review decisions', () => {
     );
   });
 });
+
+describe('TriageService list visibility', () => {
+  function makeService(manages = false) {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const workspaceContext = {
+      runForUser: jest.fn((_user, callback) => callback({ triageProposal: { findMany } })),
+    } as any;
+    const membership = { hasManagementRole: jest.fn(async () => manages) } as any;
+    const service = new TriageService(
+      { get: jest.fn() } as any,
+      {} as any,
+      workspaceContext,
+      {} as any,
+      {} as any,
+      undefined,
+      membership,
+    );
+    return { service, findMany, membership };
+  }
+  const staff = { id: 'staff-1', role: 'STAFF' } as any;
+  const client = { id: 'client-1', role: 'CLIENT' } as any;
+  const staffScope = {
+    OR: [
+      {
+        proposedProject: {
+          is: {
+            OR: [
+              { assignedToId: 'staff-1' },
+              { createdById: 'staff-1' },
+              { tasks: { some: { assignedToId: 'staff-1' } } },
+            ],
+          },
+        },
+      },
+      { proposedProjectId: null, createdById: 'staff-1' },
+    ],
+  };
+
+  it('narrows listProposals for STAFF to projects they can read', async () => {
+    const { service, findMany, membership } = makeService();
+    await service.listProposals('ws-1', staff, { status: 'PENDING' });
+    expect(membership.hasManagementRole).toHaveBeenCalledWith(staff, 'ws-1');
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      AND: [{ status: 'PENDING_REVIEW' }, staffScope],
+    });
+  });
+
+  it('narrows the unassigned inbox for STAFF to their own submissions', async () => {
+    const { service, findMany } = makeService();
+    await service.listInbox('ws-1', staff);
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      AND: [
+        { status: 'PENDING_REVIEW', agentKeep: true, proposedProjectId: null, dedupeNote: null },
+        staffScope,
+      ],
+    });
+  });
+
+  it('never returns an unscoped list to a CLIENT even if a caller skips the route guard', async () => {
+    const { service, findMany } = makeService();
+    await service.listProposals('ws-1', client);
+    const where = findMany.mock.calls[0][0].where;
+    expect(where.AND[1]).toEqual({
+      OR: [
+        {
+          proposedProject: {
+            is: { OR: [{ createdById: 'client-1' }, { contact: { userId: 'client-1' } }] },
+          },
+        },
+        { proposedProjectId: null, createdById: 'client-1' },
+      ],
+    });
+  });
+
+  it('does not narrow for ADMIN, MANAGER, or STAFF with a workspace management role', async () => {
+    for (const [role, manages] of [
+      ['ADMIN', false],
+      ['MANAGER', false],
+      ['STAFF', true],
+    ] as const) {
+      const { service, findMany } = makeService(manages);
+      await service.listProposals('ws-1', { id: 'u', role } as any);
+      expect(findMany.mock.calls[0][0].where).toEqual({ AND: [{}, {}] });
+    }
+  });
+});

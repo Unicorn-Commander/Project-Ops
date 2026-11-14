@@ -887,6 +887,18 @@ describe('ProjectOpsTools — triage review tools', () => {
     });
   });
 
+  it('refuses to list proposals for a CLIENT before touching the service', async () => {
+    const listProposals = jest.fn(async () => []);
+    const { tools, workspace } = makeTools({ listProposals });
+
+    await expect(
+      tools.listTriageProposals(baseUser({ role: UserRole.CLIENT }), {}),
+    ).rejects.toThrow(/not available to client accounts/);
+
+    expect(workspace.resolveAuthorized).not.toHaveBeenCalled();
+    expect(listProposals).not.toHaveBeenCalled();
+  });
+
   it('rules proposals through the shared service and gates CLIENT writes', async () => {
     const applyDecisions = jest.fn(async () => [{ id: 'proposal-1', ok: true, taskId: 'task-1' }]);
     const { tools } = makeTools({ applyDecisions });

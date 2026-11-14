@@ -2718,6 +2718,11 @@ export class ProjectOpsTools {
     if (!this.triage) {
       throw new Error('Triage is not enabled on this server');
     }
+    // Same gate as GET /triage/proposals: a CLIENT has no triage surface. The
+    // per-project narrowing for STAFF happens inside triage.listProposals.
+    if (user.role === UserRole.CLIENT) {
+      throw new ForbiddenException('Triage proposals are not available to client accounts.');
+    }
     const workspaceId = await this.requireWorkspace().resolveAuthorized(
       user,
       this.requestWorkspaceId,

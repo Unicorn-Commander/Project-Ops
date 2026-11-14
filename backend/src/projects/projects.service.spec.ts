@@ -201,7 +201,7 @@ describe('ProjectsService.findOne — CLIENT-role quote metadata masking', () =>
   });
 
   it('strips quote foreign ids + commercial columns for a CLIENT caller', async () => {
-    const tx = { project: { findUnique: jest.fn(async () => projectRow()) } };
+    const tx = { project: { findFirst: jest.fn(async () => projectRow()) } };
     const { svc } = makeService({ tx });
     const out: any = await svc.findOne('ws1', client, 'p1');
     expect(out.quote).toEqual({
@@ -218,11 +218,77 @@ describe('ProjectsService.findOne — CLIENT-role quote metadata masking', () =>
   });
 
   it('leaves quote foreign ids + commercial columns for a STAFF caller', async () => {
-    const tx = { project: { findUnique: jest.fn(async () => projectRow()) } };
+    const tx = { project: { findFirst: jest.fn(async () => projectRow()) } };
     const { svc } = makeService({ tx });
     const out: any = await svc.findOne('ws1', staff, 'p1');
     expect(out.quote).toEqual(PROJECT_META.quote);
     expect(out.defaultBillRate).toBe('150.0000');
+  });
+});
+
+describe('ProjectsService.findOne — visibility (a project id is not a pass)', () => {
+  function serviceFor(row: any, manages = false) {
+    const findFirst = jest.fn(async () => row);
+    const workspaceContext = {
+      runForUser: jest.fn(async (_u: any, fn: any) => fn({ project: { findFirst } })),
+    };
+    const membership = { hasManagementRole: jest.fn(async () => manages) };
+    const svc = new ProjectsService(
+      {} as any,
+      { log: jest.fn() } as any,
+      workspaceContext as any,
+      { emit: jest.fn() } as any,
+      undefined,
+      membership as any,
+    );
+    return { svc, findFirst, membership };
+  }
+  const whereOf = (findFirst: jest.Mock) => findFirst.mock.calls[0][0].where;
+
+  it('refuses a STAFF user who is not on the project with 404, not the row', async () => {
+    const { svc, findFirst } = serviceFor(null);
+    const staff = { id: 's1', role: 'STAFF' } as any;
+    await expect(svc.findOne('ws1', staff, 'p1')).rejects.toBeInstanceOf(NotFoundException);
+    expect(whereOf(findFirst)).toEqual({
+      AND: [
+        { id: 'p1' },
+        {
+          OR: [
+            { assignedToId: 's1' },
+            { createdById: 's1' },
+            { tasks: { some: { assignedToId: 's1' } } },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('refuses a CLIENT user who is not the contact or creator', async () => {
+    const { svc, findFirst } = serviceFor(null);
+    const client = { id: 'c1', role: 'CLIENT' } as any;
+    await expect(svc.findOne('ws1', client, 'p1')).rejects.toBeInstanceOf(NotFoundException);
+    expect(whereOf(findFirst)).toEqual({
+      AND: [{ id: 'p1' }, { OR: [{ createdById: 'c1' }, { contact: { userId: 'c1' } }] }],
+    });
+  });
+
+  it('does not narrow for ADMIN, MANAGER, or STAFF with a workspace management role', async () => {
+    for (const [role, manages] of [
+      ['ADMIN', false],
+      ['MANAGER', false],
+      ['STAFF', true],
+    ] as const) {
+      const { svc, findFirst } = serviceFor({ id: 'p1', metadata: {} }, manages);
+      await svc.findOne('ws1', { id: 'u', role } as any, 'p1');
+      expect(whereOf(findFirst)).toEqual({ AND: [{ id: 'p1' }, {}] });
+    }
+  });
+
+  it('asks the membership service about the ACTIVE workspace', async () => {
+    const { svc, membership } = serviceFor({ id: 'p1', metadata: {} });
+    const staff = { id: 's1', role: 'STAFF' } as any;
+    await svc.findOne('ws-active', staff, 'p1');
+    expect(membership.hasManagementRole).toHaveBeenCalledWith(staff, 'ws-active');
   });
 });
 
@@ -323,7 +389,7 @@ describe('ProjectsService — safe User selects (never the full User row)', () =
       createdBy: {},
       assignedTo: {},
     }));
-    const tx = { project: { findUnique } };
+    const tx = { project: { findFirst: findUnique } };
     const { svc } = makeService({ tx });
     await svc.findOne('ws1', user, 'p1');
     const args = (findUnique as jest.Mock).mock.calls[0][0];
