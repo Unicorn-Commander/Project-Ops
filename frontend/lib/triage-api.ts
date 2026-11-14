@@ -1,4 +1,5 @@
 import api from './api';
+import { normalizeProposal, normalizeProposals } from './triage-normalize';
 
 // Priority enum string-union mirrors the backend Prisma enum and the
 // `priorityBadgeClass` / `priorityTextClass` helpers in lib/badge-styles.ts.
@@ -98,7 +99,7 @@ export interface CreateProjectFromProposalsResponse {
 // include their `proposedProject` summary.
 export const getTriageProposals = async (): Promise<TriageProposal[]> => {
   const response = await api.get('/triage/proposals');
-  return response.data;
+  return normalizeProposals(response.data) as TriageProposal[];
 };
 
 // Approve a proposal — creates the task in `targetProjectId` (override) or, when
@@ -108,7 +109,7 @@ export const approveProposal = async (
   data: ApproveProposalData = {}
 ): Promise<TriageProposal> => {
   const response = await api.post(`/triage/proposals/${id}/approve`, data);
-  return response.data;
+  return normalizeProposal(response.data) as TriageProposal;
 };
 
 // Reject a proposal — marks it REJECTED. Optional reason for the audit trail.
@@ -117,7 +118,7 @@ export const rejectProposal = async (
   data: RejectProposalData = {}
 ): Promise<TriageProposal> => {
   const response = await api.post(`/triage/proposals/${id}/reject`, data);
-  return response.data;
+  return normalizeProposal(response.data) as TriageProposal;
 };
 
 // Apply the same decision to up to 200 proposals. The backend returns a result
