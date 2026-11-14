@@ -277,10 +277,10 @@ function KanbanColumn({ id, title, tasks, onTaskClick, onAddTask }: KanbanColumn
 
       <div
         ref={setNodeRef}
-        className={`p-3 min-h-[calc(100vh-380px)] max-h-[calc(100vh-380px)] overflow-y-auto rounded-b-lg border-2 border-t-0 transition-colors ${
+        className={`p-3 min-h-[calc(100vh-380px)] max-h-[calc(100vh-380px)] overflow-y-auto rounded-b-lg border border-t-0 transition-colors ${
           isOver
             ? 'border-foreground/30 border-dashed bg-foreground/[0.04]'
-            : `${statusColors[id].split(' ')[1]} bg-card`
+            : 'border-border bg-muted/30'
         }`}
       >
         {tasks.length === 0 ? (
