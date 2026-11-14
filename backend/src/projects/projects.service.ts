@@ -10,6 +10,7 @@ import {
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
+import { projectReadWhere } from '../common/workspace/project-visibility';
 import { MembershipService } from '../common/workspace/membership.service';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
@@ -1141,11 +1142,17 @@ export class ProjectsService {
   }
 
   async findOne(workspaceId: string, user: User, id: string): Promise<Project> {
+    // Same visibility rule as the lists: a project the caller may not read is
+    // reported as not found, so an id cannot be used to probe for existence.
+    const visibility = projectReadWhere(
+      user,
+      (await this.membership?.hasManagementRole(user, workspaceId)) ?? false,
+    );
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const projectData = await tx.project.findUnique({
-          where: { id },
+        const projectData = await tx.project.findFirst({
+          where: { AND: [{ id }, visibility] },
           include: {
             contact: {
               select: {

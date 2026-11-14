@@ -74,6 +74,7 @@ export class TriageController {
 
   /** The "Unassigned / needs a project" inbox. */
   @Get('inbox')
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @ApiOperation({ summary: 'Unassigned proposals that need a project' })
   inbox(@CurrentWorkspace() workspaceId: string, @CurrentUser() user: User) {
     return this.triage.listInbox(workspaceId, user);
@@ -81,6 +82,7 @@ export class TriageController {
 
   /** All pending proposals (assigned + unassigned). */
   @Get('proposals')
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @ApiOperation({ summary: 'List pending triage proposals' })
   proposals(
     @CurrentWorkspace() workspaceId: string,

@@ -36,10 +36,12 @@ import {
   Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { TaskPriority, User } from '@prisma/client';
+import { Prisma, TaskPriority, User } from '@prisma/client';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { ucUidOf } from '../common/workspace/workspace.util';
+import { MembershipService } from '../common/workspace/membership.service';
+import { canReadAllProjects, projectReadWhere } from '../common/workspace/project-visibility';
 import { ProjectsService } from '../projects/projects.service';
 import { TasksService } from '../tasks/tasks.service';
 import {
@@ -127,6 +129,7 @@ export class TriageService {
     @Optional()
     @Inject(ORG_GATEWAY_KEY_PROVIDER)
     private readonly orgGatewayKeyProvider?: OrgGatewayKeyProvider,
+    @Optional() private readonly membership?: MembershipService,
   ) {}
 
   // ---------- config (env with LAN defaults) ----------
@@ -649,17 +652,43 @@ export class TriageService {
     }
   }
 
+  /**
+   * Which proposals this caller may read. A proposal carries raw meeting text,
+   * so it follows the project it is routed to: managers see everything in the
+   * workspace; everyone else sees only proposals routed to a project they can
+   * read, plus unassigned ones they submitted themselves.
+   */
+  private async proposalReadWhere(
+    workspaceId: string,
+    user: User,
+  ): Promise<Prisma.TriageProposalWhereInput> {
+    const manages = (await this.membership?.hasManagementRole(user, workspaceId)) ?? false;
+    if (canReadAllProjects(user, manages)) return {};
+    return {
+      OR: [
+        { proposedProject: { is: projectReadWhere(user, manages) } },
+        { proposedProjectId: null, createdById: user.id },
+      ],
+    };
+  }
+
   /** The "Unassigned / needs a project" inbox: kept, no project, not a dup, still pending. */
-  listInbox(workspaceId: string, user: User) {
+  async listInbox(workspaceId: string, user: User) {
+    const readable = await this.proposalReadWhere(workspaceId, user);
     return this.workspaceContext.runForUser(
       user,
       (tx) =>
         tx.triageProposal.findMany({
           where: {
-            status: 'PENDING_REVIEW',
-            agentKeep: true,
-            proposedProjectId: null,
-            dedupeNote: null,
+            AND: [
+              {
+                status: 'PENDING_REVIEW',
+                agentKeep: true,
+                proposedProjectId: null,
+                dedupeNote: null,
+              },
+              readable,
+            ],
           },
           orderBy: { createdAt: 'desc' },
         }),
@@ -671,13 +700,14 @@ export class TriageService {
     return this.listProposals(workspaceId, user, { status: 'PENDING_REVIEW' });
   }
 
-  listProposals(workspaceId: string, user: User, options: TriageListOptions = {}) {
+  async listProposals(workspaceId: string, user: User, options: TriageListOptions = {}) {
     const status = this.resolveListStatus(options.status);
+    const readable = await this.proposalReadWhere(workspaceId, user);
     return this.workspaceContext.runForUser(
       user,
       (tx) =>
         tx.triageProposal.findMany({
-          where: status ? { status } : {},
+          where: { AND: [status ? { status } : {}, readable] },
           orderBy: { createdAt: 'desc' },
           ...(options.offset !== undefined ? { skip: options.offset } : {}),
           ...(options.limit !== undefined ? { take: options.limit } : {}),
