@@ -999,6 +999,25 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     await admin.membership.create({
       data: { userKey: peer.keycloakId!, workspaceId: f.ws.id, role: 'VIEWER' },
     });
+    // A second read-only member who is NOT on the project. Being in the
+    // workspace is no longer enough to open a project (PO ed38db55).
+    const bystanderEmail = email();
+    const bystander = await admin.user.create({
+      data: {
+        email: bystanderEmail,
+        username: bystanderEmail,
+        firstName: 'Bystander',
+        lastName: 'Fixture',
+        keycloakId: randomUUID(),
+        role: 'STAFF',
+      },
+    });
+    await admin.membership.create({
+      data: { userKey: bystander.keycloakId!, workspaceId: f.ws.id, role: 'VIEWER' },
+    });
+    // The viewer under test is put on the project, so what follows still
+    // proves the same thing it always did: a VIEWER can watch, not write.
+    await admin.project.update({ where: { id: pid }, data: { assignedToId: peer.id } });
     await app.listen(0, '127.0.0.1');
     const port = (app.getHttpServer().address() as any).port;
     const sockets: ClientSocket[] = [];
@@ -1050,6 +1069,10 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
         'joined-project',
       );
       expect(await send(outsider, 'join-project', { projectId: pid }, 'joined-project')).toBe(
+        'error',
+      );
+      const unassigned = await connect(bystander, f.ws.id);
+      expect(await send(unassigned, 'join-project', { projectId: pid }, 'joined-project')).toBe(
         'error',
       );
       expect(
