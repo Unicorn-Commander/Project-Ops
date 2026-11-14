@@ -1,7 +1,8 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { PersonalAccessToken, Prisma, User } from '@prisma/client';
+import { MembershipStatus, PersonalAccessToken, Prisma, User } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { MembershipService } from '../../common/workspace/membership.service';
+import { tenancyEnabled } from '../../common/workspace/feature-flags';
 import { PAT_AVAILABLE_SCOPES, PAT_PREFIX, PatScope } from './pat.constants';
 import { generatePat, isPatToken, verifyPat } from './pat.util';
 
@@ -286,8 +287,8 @@ export interface EndMembershipResult {
 
 /**
  * End one person's membership of one workspace and, in the same transaction,
- * revoke every personal access token of theirs that could reach it: tokens
- * bound to that workspace and legacy tokens bound to no workspace at all.
+ * revoke personal access tokens bound to that workspace. Legacy unbound tokens
+ * are revoked only when no other active membership remains or tenancy is off.
  * Tokens bound to another workspace keep working.
  *
  * `userKey` is the membership key (User.keycloakId, the identity-provider
@@ -301,6 +302,12 @@ export async function endWorkspaceMembership(
   workspaceId: string,
 ): Promise<EndMembershipResult> {
   const removed = await tx.membership.deleteMany({ where: { userKey, workspaceId } });
+  if (removed.count === 0) return { membershipRemoved: false, tokensRevoked: 0 };
+  const hasOtherActiveMembership = tenancyEnabled()
+    ? Boolean(
+        await tx.membership.findFirst({ where: { userKey, status: MembershipStatus.ACTIVE } }),
+      )
+    : false;
   const user = await tx.user.findFirst({
     where: { OR: [{ keycloakId: userKey }, { id: userKey, keycloakId: null }] },
     select: { id: true },
@@ -311,7 +318,7 @@ export async function endWorkspaceMembership(
       where: {
         userId: user.id,
         revokedAt: null,
-        OR: [{ workspaceId }, { workspaceId: null }],
+        OR: hasOtherActiveMembership ? [{ workspaceId }] : [{ workspaceId }, { workspaceId: null }],
       },
       data: { revokedAt: new Date() },
     });

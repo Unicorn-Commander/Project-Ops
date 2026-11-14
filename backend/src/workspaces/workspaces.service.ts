@@ -11,6 +11,7 @@ import { randomBytes } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { PrismaService } from '../prisma/prisma.service';
 import { MembershipService } from '../common/workspace/membership.service';
+import { tenancyEnabled } from '../common/workspace/feature-flags';
 import { UcRegistryService } from '../common/registry/uc-registry.service';
 import { AuditService } from '../audit/audit.service';
 import { endWorkspaceMembership } from '../auth/pat/pat.service';
@@ -297,6 +298,57 @@ export class WorkspacesService {
       if (u.keycloakId) byKey.set(u.keycloakId, u);
       byKey.set(u.id, u);
     }
+    const userIds = users.map((u) => u.id);
+    const removalTokens = userIds.length
+      ? await this.prisma.personalAccessToken.groupBy({
+          by: ['userId', 'workspaceId'],
+          where: {
+            userId: { in: userIds },
+            revokedAt: null,
+            OR: [{ workspaceId }, { workspaceId: null }],
+          },
+          _count: { _all: true },
+        })
+      : [];
+    const liveTokens = userIds.length
+      ? await this.prisma.personalAccessToken.groupBy({
+          by: ['userId', 'workspaceId'],
+          where: {
+            userId: { in: userIds },
+            workspaceId,
+            revokedAt: null,
+            OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+          },
+          _count: { _all: true },
+        })
+      : [];
+    const tokenCounts = new Map(
+      liveTokens
+        .filter((row) => row.workspaceId === workspaceId)
+        .map((row) => [row.userId, row._count._all]),
+    );
+    const removalCounts = new Map(
+      removalTokens
+        .filter((row) => row.workspaceId === workspaceId)
+        .map((row) => [row.userId, row._count._all]),
+    );
+    const legacyCounts = new Map(
+      removalTokens
+        .filter((row) => row.workspaceId === null)
+        .map((row) => [row.userId, row._count._all]),
+    );
+    const otherActive =
+      tenancyEnabled() && realKeys.length
+        ? await this.prisma.membership.findMany({
+            where: {
+              userKey: { in: realKeys },
+              status: MembershipStatus.ACTIVE,
+              workspaceId: { not: workspaceId },
+            },
+            select: { userKey: true },
+          })
+        : [];
+    const hasOtherActive = new Set(otherActive.map((row) => row.userKey));
 
     return memberships.map((m) => {
       const pending = m.userKey.startsWith('invite:');
@@ -307,6 +359,12 @@ export class WorkspacesService {
         status: m.status,
         isDefault: m.isDefault,
         pending,
+        liveTokenCount: u ? (tokenCounts.get(u.id) ?? 0) : 0,
+        boundTokenCount: u ? (removalCounts.get(u.id) ?? 0) : 0,
+        removalTokenCount: u
+          ? (removalCounts.get(u.id) ?? 0) +
+            (hasOtherActive.has(m.userKey) ? 0 : (legacyCounts.get(u.id) ?? 0))
+          : 0,
         createdAt: m.createdAt,
         user: u
           ? {
@@ -319,6 +377,45 @@ export class WorkspacesService {
           : null,
       };
     });
+  }
+
+  /** Pause or resume a member without changing or revoking their tokens. */
+  async setMemberPaused(user: User, workspaceId: string, targetUserKey: string, paused: boolean) {
+    await this.requireRole(user, workspaceId, WorkspaceRole.OWNER);
+    if (targetUserKey.startsWith('invite:')) {
+      throw new BadRequestException('A pending invite cannot be paused or resumed');
+    }
+    const target = await this.prisma.membership.findUnique({
+      where: { userKey_workspaceId: { userKey: targetUserKey, workspaceId } },
+    });
+    if (!target || target.status === MembershipStatus.REVOKED) {
+      throw new NotFoundException('Member not found in this workspace');
+    }
+    if (
+      paused &&
+      target.role === WorkspaceRole.OWNER &&
+      target.status === MembershipStatus.ACTIVE
+    ) {
+      if ((await this.activeOwnerCount(workspaceId)) <= 1) {
+        throw new BadRequestException('Cannot pause the last owner. Promote another member first.');
+      }
+    }
+    const status = paused ? MembershipStatus.SUSPENDED : MembershipStatus.ACTIVE;
+    if (target.status !== status) {
+      await this.prisma.membership.update({
+        where: { userKey_workspaceId: { userKey: targetUserKey, workspaceId } },
+        data: { status },
+      });
+      await this.audit.log({
+        workspaceId,
+        userId: user.id,
+        action: 'UPDATE',
+        resource: 'Membership',
+        resourceId: targetUserKey,
+        details: { from: target.status, to: status },
+      });
+    }
+    return { userKey: targetUserKey, role: target.role, status };
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -363,6 +460,12 @@ export class WorkspacesService {
 
     if (existing) {
       const userKey = MembershipService.membershipKey(existing);
+      const current = await this.prisma.membership.findUnique({
+        where: { userKey_workspaceId: { userKey, workspaceId } },
+      });
+      if (current?.status === MembershipStatus.SUSPENDED) {
+        throw new BadRequestException('Member is paused. Resume them instead.');
+      }
       const member = await this.prisma.membership.upsert({
         where: { userKey_workspaceId: { userKey, workspaceId } },
         update: { role, status: MembershipStatus.ACTIVE },
@@ -469,8 +572,8 @@ export class WorkspacesService {
   /**
    * Remove a member (hard-delete the membership row). OWNER only. Blocks
    * removing the last active OWNER. Pending `invite:<token>` rows can always be
-   * removed (revoking an outstanding invite). The removed person's personal
-   * access tokens that could reach this workspace are revoked with it.
+   * removed (revoking an outstanding invite). Workspace-bound tokens are
+   * revoked; legacy unbound tokens follow the shared tenancy-aware rule.
    */
   async removeMember(user: User, workspaceId: string, targetUserKey: string) {
     await this.requireRole(user, workspaceId, WorkspaceRole.OWNER);
@@ -489,9 +592,7 @@ export class WorkspacesService {
       }
     }
 
-    // Same revocation as the Ops-Center removal route: the membership row and
-    // every personal access token of theirs that could reach this workspace
-    // end together.
+    // Use the same transactional revocation rule as the Ops-Center route.
     const ended = await this.prisma.$transaction((tx) =>
       endWorkspaceMembership(tx, targetUserKey, workspaceId),
     );
@@ -512,7 +613,7 @@ export class WorkspacesService {
       `Member removed: ${targetUserKey} (${target.role}) @${workspaceId} by ${user.email}`,
     );
 
-    return { removed: true, userKey: targetUserKey };
+    return { removed: true, userKey: targetUserKey, tokensRevoked: ended.tokensRevoked };
   }
 
   private frontendUrl(): string {
