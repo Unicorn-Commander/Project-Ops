@@ -2,7 +2,7 @@
   "$schema": "https://brigade.unicorncommander.ai/.well-known/mcps-schema-v1.json",
   "name": "Project-Ops",
   "version": "1.6.59",
-  "mcp_endpoint": "https://api.projectops.example.com",
+  "mcp_endpoint": "https://api.projectops.example.com/api/v1/mcp",
   "tool_namespace": "project",
   "auth": {
     "type": "pat",
