@@ -1,5 +1,6 @@
 "use client";
 
+import { ProjectDescription } from '@/components/project/project-description';
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -544,7 +545,7 @@ export default function ProjectDetailPage() {
                 <label className="text-sm font-medium text-muted-foreground">
                   Description
                 </label>
-                <p className="text-foreground mt-1">{projectData.description}</p>
+                <ProjectDescription text={projectData.description} />
               </div>
 
               <div className="grid grid-cols-2 gap-4">

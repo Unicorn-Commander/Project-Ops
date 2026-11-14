@@ -86,14 +86,15 @@ const getTypeIcon = (type: TaskType) => taskTypeIcon(type);
 const getPriorityColor = (priority: TaskPriority) =>
   priorityBadgeClass(priority);
 
-// Status column accents — subtle tinted top border + faint background tint
-// so columns are visually distinct without being garish in either theme.
+// Status column accents. The column itself is a neutral surface; the status
+// hue lives in the thin rule under the header (second class) and the header
+// text. The first class is the fill used by the header and the count pill.
 const statusColors: Record<TaskStatus, string> = {
-  [TaskStatus.PENDING]:            'bg-blue-500/5    border-blue-500/30',
-  [TaskStatus.IN_PROGRESS]:        'bg-amber-500/5   border-amber-500/30',
-  [TaskStatus.WAITING_FOR_CLIENT]: 'bg-violet-500/5  border-violet-500/30',
-  [TaskStatus.COMPLETED]:          'bg-emerald-500/5 border-emerald-500/30',
-  [TaskStatus.CANCELLED]:          'bg-zinc-500/5    border-zinc-500/30',
+  [TaskStatus.PENDING]:            'bg-muted/40 border-blue-500/50',
+  [TaskStatus.IN_PROGRESS]:        'bg-muted/40 border-amber-500/50',
+  [TaskStatus.WAITING_FOR_CLIENT]: 'bg-muted/40 border-violet-500/50',
+  [TaskStatus.COMPLETED]:          'bg-muted/40 border-emerald-500/50',
+  [TaskStatus.CANCELLED]:          'bg-muted/40 border-zinc-500/50',
 };
 
 // Status header text colour — dark-mode-aware tints matched to the column accents.

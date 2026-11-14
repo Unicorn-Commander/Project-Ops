@@ -69,7 +69,10 @@ export interface ProjectColorClasses {
   badgeText: string;
   /** A solid full-saturation dot — for compact lists / inline tags. */
   dot: string;
-  /** Very faint full-card background wash (Hive-style row tinting). */
+  /** Full-card background wash. Empty since 2026-11: a tinted fill on every
+   *  card and row read as busy and dated. The project hue is carried by the
+   *  left stripe, the number badge and the dot; the card itself stays on the
+   *  neutral card surface. Kept as a field so call sites need no change. */
   cardWash: string;
   /** Solid saturated background for full-fill pills (status-block style). */
   solidBg: string;
@@ -83,7 +86,7 @@ const CLASSES: Record<ProjectColor, ProjectColorClasses> = {
     badgeBg: "bg-indigo-500/10 dark:bg-indigo-400/15",
     badgeText: "text-indigo-700 dark:text-indigo-300",
     dot: "bg-indigo-500 dark:bg-indigo-400",
-    cardWash: "bg-indigo-500/10 dark:bg-indigo-400/10",
+    cardWash: "",
     solidBg: "bg-indigo-500 dark:bg-indigo-500",
     solidText: "text-white",
   },
@@ -92,7 +95,7 @@ const CLASSES: Record<ProjectColor, ProjectColorClasses> = {
     badgeBg: "bg-rose-500/10 dark:bg-rose-400/15",
     badgeText: "text-rose-700 dark:text-rose-300",
     dot: "bg-rose-500 dark:bg-rose-400",
-    cardWash: "bg-rose-500/10 dark:bg-rose-400/10",
+    cardWash: "",
     solidBg: "bg-rose-500 dark:bg-rose-500",
     solidText: "text-white",
   },
@@ -101,7 +104,7 @@ const CLASSES: Record<ProjectColor, ProjectColorClasses> = {
     badgeBg: "bg-emerald-500/10 dark:bg-emerald-400/15",
     badgeText: "text-emerald-700 dark:text-emerald-300",
     dot: "bg-emerald-500 dark:bg-emerald-400",
-    cardWash: "bg-emerald-500/10 dark:bg-emerald-400/10",
+    cardWash: "",
     solidBg: "bg-emerald-500 dark:bg-emerald-500",
     solidText: "text-white",
   },
@@ -110,7 +113,7 @@ const CLASSES: Record<ProjectColor, ProjectColorClasses> = {
     badgeBg: "bg-amber-500/15 dark:bg-amber-400/15",
     badgeText: "text-amber-700 dark:text-amber-300",
     dot: "bg-amber-500 dark:bg-amber-400",
-    cardWash: "bg-amber-500/10 dark:bg-amber-400/10",
+    cardWash: "",
     solidBg: "bg-amber-500 dark:bg-amber-500",
     solidText: "text-white",
   },
@@ -119,7 +122,7 @@ const CLASSES: Record<ProjectColor, ProjectColorClasses> = {
     badgeBg: "bg-violet-500/10 dark:bg-violet-400/15",
     badgeText: "text-violet-700 dark:text-violet-300",
     dot: "bg-violet-500 dark:bg-violet-400",
-    cardWash: "bg-violet-500/10 dark:bg-violet-400/10",
+    cardWash: "",
     solidBg: "bg-violet-500 dark:bg-violet-500",
     solidText: "text-white",
   },
@@ -128,7 +131,7 @@ const CLASSES: Record<ProjectColor, ProjectColorClasses> = {
     badgeBg: "bg-cyan-500/10 dark:bg-cyan-400/15",
     badgeText: "text-cyan-700 dark:text-cyan-300",
     dot: "bg-cyan-500 dark:bg-cyan-400",
-    cardWash: "bg-cyan-500/10 dark:bg-cyan-400/10",
+    cardWash: "",
     solidBg: "bg-cyan-500 dark:bg-cyan-500",
     solidText: "text-white",
   },
@@ -137,7 +140,7 @@ const CLASSES: Record<ProjectColor, ProjectColorClasses> = {
     badgeBg: "bg-pink-500/10 dark:bg-pink-400/15",
     badgeText: "text-pink-700 dark:text-pink-300",
     dot: "bg-pink-500 dark:bg-pink-400",
-    cardWash: "bg-pink-500/10 dark:bg-pink-400/10",
+    cardWash: "",
     solidBg: "bg-pink-500 dark:bg-pink-500",
     solidText: "text-white",
   },
@@ -146,7 +149,7 @@ const CLASSES: Record<ProjectColor, ProjectColorClasses> = {
     badgeBg: "bg-orange-500/10 dark:bg-orange-400/15",
     badgeText: "text-orange-700 dark:text-orange-300",
     dot: "bg-orange-500 dark:bg-orange-400",
-    cardWash: "bg-orange-500/10 dark:bg-orange-400/10",
+    cardWash: "",
     solidBg: "bg-orange-500 dark:bg-orange-500",
     solidText: "text-white",
   },
@@ -155,7 +158,7 @@ const CLASSES: Record<ProjectColor, ProjectColorClasses> = {
     badgeBg: "bg-lime-500/15 dark:bg-lime-400/15",
     badgeText: "text-lime-700 dark:text-lime-300",
     dot: "bg-lime-500 dark:bg-lime-400",
-    cardWash: "bg-lime-500/10 dark:bg-lime-400/10",
+    cardWash: "",
     solidBg: "bg-lime-600 dark:bg-lime-600",
     solidText: "text-white",
   },
@@ -164,7 +167,7 @@ const CLASSES: Record<ProjectColor, ProjectColorClasses> = {
     badgeBg: "bg-sky-500/10 dark:bg-sky-400/15",
     badgeText: "text-sky-700 dark:text-sky-300",
     dot: "bg-sky-500 dark:bg-sky-400",
-    cardWash: "bg-sky-500/10 dark:bg-sky-400/10",
+    cardWash: "",
     solidBg: "bg-sky-500 dark:bg-sky-500",
     solidText: "text-white",
   },
