@@ -1,6 +1,6 @@
 # main vs the DOGFOOD ring, 2026-11-15 (release-6f6af98 baseline)
 
-CORRECTION by Kit (FINISHER-32), 01:2x ET 2026-11-15: the brief called gpu-server 'prod'. It is the
+CORRECTION by Kit (FINISHER-32), 01:14 ET 2026-11-15: the brief called gpu-server 'prod'. It is the
 DOGFOOD ring (projectops.example.com), which runs `projectops-api:release-6f6af98` and
 `projectops-ui:release-6f6af98`, deployed around 20:xx ET on 2026-11-14. The CUSTOMER (prod) ring
 on centerdeep was measured at the same time: `projectops-api-prod:release-fb911c1` (about 5 days
