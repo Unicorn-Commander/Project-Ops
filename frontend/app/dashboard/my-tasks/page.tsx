@@ -53,6 +53,7 @@ import { Pin as PinIcon } from "lucide-react";
 
 const STATUS_OPTIONS: FilterOption[] = [
   { value: "ALL", label: "All statuses" },
+  { value: TaskStatus.BACKLOG, label: "Backlog", dot: "bg-slate-500" },
   { value: TaskStatus.PENDING, label: "Pending", dot: "bg-blue-500" },
   { value: TaskStatus.IN_PROGRESS, label: "In progress", dot: "bg-amber-500" },
   { value: TaskStatus.WAITING_FOR_CLIENT, label: "Waiting for client", dot: "bg-violet-500" },

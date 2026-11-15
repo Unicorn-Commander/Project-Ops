@@ -53,6 +53,7 @@ export const STATUS_COLOUR: Record<string, string> = {
   ON_HOLD: COLOUR.orange,
   ARCHIVED: COLOUR.zinc,
   // Task statuses (used by throughput's tasksByStatus).
+  BACKLOG: "#64748b",
   PENDING: COLOUR.blue,
   BLOCKED: COLOUR.rose,
   CANCELLED: COLOUR.zinc,
@@ -68,6 +69,7 @@ export function statusLabel(status: string): string {
     COMPLETED: "Completed",
     ON_HOLD: "On hold",
     ARCHIVED: "Archived",
+    BACKLOG: "Backlog",
     PENDING: "Pending",
     BLOCKED: "Blocked",
     CANCELLED: "Cancelled",

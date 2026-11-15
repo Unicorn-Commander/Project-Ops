@@ -71,6 +71,11 @@ import { HelpHint } from "@/components/guidance";
 import { commentAuthorName } from "@/lib/comment-author";
 import { formatDateOnly, isDateOnlyBeforeToday } from "@/lib/date-only";
 
+function taskStatusLabel(status: string): string {
+  if (status === TaskStatus.BACKLOG) return "Backlog";
+  return status.replace(/_/g, " ");
+}
+
 interface TaskDetailsModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -414,7 +419,8 @@ export function TaskDetailsModal({
     !!task.dueDate &&
     isDateOnlyBeforeToday(task.dueDate) &&
     task.status !== TaskStatus.COMPLETED &&
-    task.status !== TaskStatus.CANCELLED;
+    task.status !== TaskStatus.CANCELLED &&
+    task.status !== TaskStatus.BACKLOG;
 
   // Human-readable recurrence ("Every week" / "Every 2 weeks"). The picker's
   // parser tolerates anything; an unrecognized rule shows the raw string.
@@ -459,7 +465,7 @@ export function TaskDetailsModal({
               </DialogTitle>
               <div className="flex items-center gap-2 flex-wrap">
                 <Badge className={getStatusColor(task.status)}>
-                  {task.status.replace(/_/g, ' ')}
+                  {taskStatusLabel(task.status)}
                 </Badge>
                 <Badge className={getPriorityColor(task.priority)}>
                   {task.priority}
@@ -663,7 +669,7 @@ export function TaskDetailsModal({
           <h3 className="flex items-center gap-1.5 text-sm font-semibold text-muted-foreground mb-3">
             ACTIONS
             <HelpHint learnMore={{ category: "projects-tasks", article: "tasks" }}>
-              Change the task's status — Pending, In progress, Waiting for
+              Change the task status: Backlog, Pending, In progress, Waiting for
               client, Completed, or Cancelled. Status also moves with a drag on
               the Kanban board.
             </HelpHint>
@@ -680,7 +686,7 @@ export function TaskDetailsModal({
               <SelectContent>
                 {Object.values(TaskStatus).map((status) => (
                   <SelectItem key={status} value={status}>
-                    {status.replace(/_/g, ' ')}
+                    {taskStatusLabel(status)}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -728,7 +734,8 @@ export function TaskDetailsModal({
                   sub.dueDate &&
                   isDateOnlyBeforeToday(sub.dueDate) &&
                   sub.status !== TaskStatus.COMPLETED &&
-                  sub.status !== TaskStatus.CANCELLED;
+                  sub.status !== TaskStatus.CANCELLED &&
+                  sub.status !== TaskStatus.BACKLOG;
                 return (
                   <div
                     key={sub.id}
@@ -746,7 +753,7 @@ export function TaskDetailsModal({
                       </span>
                     )}
                     <Badge className={`shrink-0 ${getStatusColor(sub.status)}`}>
-                      {sub.status.replace(/_/g, " ")}
+                      {taskStatusLabel(sub.status)}
                     </Badge>
                   </div>
                 );
@@ -1004,7 +1011,7 @@ function DependencyRow({
       </div>
       {status && (
         <Badge className={`shrink-0 ${getStatusColor(status)}`}>
-          {status.replace(/_/g, " ")}
+          {taskStatusLabel(status)}
         </Badge>
       )}
       <button

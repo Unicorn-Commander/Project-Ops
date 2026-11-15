@@ -295,6 +295,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           {
             type: "list",
             items: [
+              "BACKLOG: filed, do not start. Not open work.",
               "PENDING — not started.",
               "IN_PROGRESS — being worked on.",
               "WAITING_FOR_CLIENT — blocked on a client response.",
@@ -381,7 +382,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         body: [
           {
             type: "p",
-            text: "The Kanban board lays tasks out as cards in columns by status. Drag a card to a new column to change its status — no form needed. It's the fastest way to move a batch of work along.",
+            text: "The Kanban board lays tasks out as cards in columns by status. Drag a card to a new column to change its status. No form needed. It's the fastest way to move a batch of work along. Backlog is its own column, before Pending.",
           },
           {
             type: "p",

@@ -45,7 +45,8 @@ function TaskCardImpl({ task, onClick, onChange, selected, onToggleSelect, pinne
     !!task.dueDate &&
     isDateOnlyBeforeToday(task.dueDate) &&
     task.status !== TaskStatus.COMPLETED &&
-    task.status !== TaskStatus.CANCELLED;
+    task.status !== TaskStatus.CANCELLED &&
+    task.status !== TaskStatus.BACKLOG;
   const pc = projectColorClasses(task.projectId);
 
   const getPriorityColor = (priority: TaskPriority) => priorityTextClass(priority);

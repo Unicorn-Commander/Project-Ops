@@ -17,6 +17,7 @@ export type ProjectStatus =
   | "ON_HOLD";
 
 export type TaskStatusKey =
+  | "BACKLOG"
   | "PENDING"
   | "IN_PROGRESS"
   | "BLOCKED"
@@ -33,6 +34,7 @@ const STATUS_TONE: Record<string, string> = {
   COMPLETED:     "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
   ON_HOLD:       "bg-orange-500/15  text-orange-700  dark:text-orange-300",
   ARCHIVED:      "bg-zinc-500/15    text-zinc-700    dark:text-zinc-300",
+  BACKLOG:             "bg-slate-500/15  text-slate-700  dark:text-slate-300",
   PENDING:             "bg-blue-500/15   text-blue-700   dark:text-blue-300",
   BLOCKED:             "bg-rose-500/15   text-rose-700   dark:text-rose-300",
   CANCELLED:           "bg-zinc-500/15   text-zinc-700   dark:text-zinc-300",
@@ -49,6 +51,7 @@ const STATUS_SOLID: Record<string, string> = {
   COMPLETED:           "bg-emerald-500 text-white",
   ON_HOLD:             "bg-orange-500  text-white",
   ARCHIVED:            "bg-zinc-500    text-white",
+  BACKLOG:             "bg-slate-500   text-white",
   PENDING:             "bg-blue-500    text-white",
   BLOCKED:             "bg-rose-500    text-white",
   CANCELLED:           "bg-zinc-500    text-white",

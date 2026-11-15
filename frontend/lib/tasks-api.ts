@@ -151,6 +151,7 @@ export enum TaskPriority {
 }
 
 export enum TaskStatus {
+  BACKLOG = 'BACKLOG',
   PENDING = 'PENDING',
   IN_PROGRESS = 'IN_PROGRESS',
   WAITING_FOR_CLIENT = 'WAITING_FOR_CLIENT',

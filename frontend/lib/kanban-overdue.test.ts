@@ -8,9 +8,10 @@ test("marks an open task with a past due date as overdue", () => {
   equal(isTaskOverdue({ dueDate: "2026-11-05", status: "PENDING" }, now), true);
 });
 
-test("never marks completed or cancelled tasks as overdue", () => {
+test("never marks completed, cancelled, or backlog tasks as overdue", () => {
   equal(isTaskOverdue({ dueDate: "2026-11-05", status: "COMPLETED" }, now), false);
   equal(isTaskOverdue({ dueDate: "2026-11-05", status: "CANCELLED" }, now), false);
+  equal(isTaskOverdue({ dueDate: "2026-11-05", status: "BACKLOG" }, now), false);
 });
 
 test("does not mark today or future open tasks as overdue", () => {

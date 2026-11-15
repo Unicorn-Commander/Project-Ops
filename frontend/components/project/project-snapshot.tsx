@@ -22,6 +22,7 @@ import { CheckCircle2, ListTodo, AlertOctagon } from "lucide-react";
 import type { Task } from "@/lib/tasks-api";
 
 const STATUS_COLOURS: Record<string, string> = {
+  BACKLOG:             "#64748b", // slate-500
   PENDING:             "#3b82f6", // blue-500
   IN_PROGRESS:         "#f59e0b", // amber-500
   WAITING_FOR_CLIENT:  "#8b5cf6", // violet-500
@@ -30,6 +31,7 @@ const STATUS_COLOURS: Record<string, string> = {
 };
 
 const STATUS_LABEL: Record<string, string> = {
+  BACKLOG:             "Backlog",
   PENDING:             "Pending",
   IN_PROGRESS:         "In progress",
   WAITING_FOR_CLIENT:  "Waiting for client",
@@ -54,7 +56,7 @@ export function ProjectSnapshot({ tasks }: ProjectSnapshotProps) {
   const total = tasks.length;
   const completed = tasks.filter((t) => t.status === "COMPLETED").length;
   const overdue = tasks.filter((t) => {
-    if (!t.dueDate || t.status === "COMPLETED" || t.status === "CANCELLED") return false;
+    if (!t.dueDate || t.status === "COMPLETED" || t.status === "CANCELLED" || t.status === "BACKLOG") return false;
     return isDateOnlyBeforeToday(t.dueDate);
   }).length;
   const completionPct = total === 0 ? 0 : Math.round((completed / total) * 100);

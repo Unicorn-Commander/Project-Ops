@@ -35,6 +35,7 @@ interface TaskStatusUpdateProps {
 }
 
 const TASK_STATUSES: { value: TaskStatus; label: string }[] = [
+  { value: TaskStatus.BACKLOG,            label: "Backlog" },
   { value: TaskStatus.PENDING,            label: "Pending" },
   { value: TaskStatus.IN_PROGRESS,        label: "In Progress" },
   { value: TaskStatus.WAITING_FOR_CLIENT, label: "Waiting for Client" },

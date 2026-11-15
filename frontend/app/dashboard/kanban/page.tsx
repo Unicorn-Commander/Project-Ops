@@ -59,6 +59,7 @@ import { HelpHint } from '@/components/guidance';
 import api from '@/lib/api';
 import { dateOnlyDaysFromToday, formatDateOnly } from '@/lib/date-only';
 import { isTaskOverdue } from '@/lib/kanban-overdue';
+import { TASK_BOARD_COLUMNS } from '@/lib/task-board-columns';
 
 // Interfaces — Organization comes from lib/organizations-api, Task from
 // lib/tasks-api. Kept the locally-declared UserItem shape since the kanban
@@ -71,13 +72,12 @@ interface UserItem {
   lastName: string | null;
 }
 
-// Column configuration for task statuses
-const columns = [
-  { id: TaskStatus.PENDING, title: 'Pending', color: 'blue' },
-  { id: TaskStatus.IN_PROGRESS, title: 'In Progress', color: 'yellow' },
-  { id: TaskStatus.WAITING_FOR_CLIENT, title: 'Waiting for Client', color: 'purple' },
-  { id: TaskStatus.COMPLETED, title: 'Completed', color: 'green' },
-];
+// Column configuration for task statuses. Backlog is its own column, before Pending.
+const columns = TASK_BOARD_COLUMNS.map((column) => ({
+  id: column.id as TaskStatus,
+  title: column.title,
+  color: column.color,
+}));
 
 // Task type icons + labels — single source of truth in lib/task-types.tsx
 const getTypeIcon = (type: TaskType) => taskTypeIcon(type);
@@ -90,6 +90,7 @@ const getPriorityColor = (priority: TaskPriority) =>
 // hue lives in the thin rule under the header (second class) and the header
 // text. The first class is the fill used by the header and the count pill.
 const statusColors: Record<TaskStatus, string> = {
+  [TaskStatus.BACKLOG]:            'bg-muted/40 border-slate-500/50',
   [TaskStatus.PENDING]:            'bg-muted/40 border-blue-500/50',
   [TaskStatus.IN_PROGRESS]:        'bg-muted/40 border-amber-500/50',
   [TaskStatus.WAITING_FOR_CLIENT]: 'bg-muted/40 border-violet-500/50',
@@ -99,6 +100,7 @@ const statusColors: Record<TaskStatus, string> = {
 
 // Status header text colour — dark-mode-aware tints matched to the column accents.
 const statusTextColors: Record<TaskStatus, string> = {
+  [TaskStatus.BACKLOG]:            'text-slate-700   dark:text-slate-300',
   [TaskStatus.PENDING]:            'text-blue-700    dark:text-blue-300',
   [TaskStatus.IN_PROGRESS]:        'text-amber-700   dark:text-amber-300',
   [TaskStatus.WAITING_FOR_CLIENT]: 'text-violet-700  dark:text-violet-300',
@@ -139,7 +141,9 @@ function TaskCard({ task, isDragging, onClick }: TaskCardProps) {
   };
 
   const dueInfo = task.dueDate
-    ? task.status === TaskStatus.COMPLETED || task.status === TaskStatus.CANCELLED
+    ? task.status === TaskStatus.COMPLETED ||
+      task.status === TaskStatus.CANCELLED ||
+      task.status === TaskStatus.BACKLOG
       ? { text: formatDateOnly(task.dueDate), color: 'text-muted-foreground' }
       : formatDueDate(task.dueDate)
     : null;
