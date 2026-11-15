@@ -231,6 +231,15 @@ export class McpService {
       handler: (args: any) => Promise<any> | any,
     ) => {
       const gated = async (args: any) => {
+        const agentDenied = () => ({
+          isError: true,
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify({ statusCode: 403, error: 'agent_actor_denied' }),
+            },
+          ],
+        });
         if (agentActor) {
           if (
             agentCallDispatched ||
@@ -239,15 +248,7 @@ export class McpService {
             boundWorkspaceId !== agentActor.workspaceId ||
             !agentActorToolAllowed(name, agentActor.scopes)
           ) {
-            return {
-              isError: true,
-              content: [
-                {
-                  type: 'text' as const,
-                  text: JSON.stringify({ statusCode: 403, error: 'agent_actor_denied' }),
-                },
-              ],
-            };
+            return agentDenied();
           }
           agentCallDispatched = true;
         }
@@ -259,6 +260,10 @@ export class McpService {
         if (boundWorkspaceId) {
           const effective = this.workspace.resolve(user);
           if (effective !== boundWorkspaceId) {
+            if (agentActor) {
+              recordMcpToolCall(name, 'denied', 0);
+              return agentDenied();
+            }
             this.logger.warn(
               `MCP tool "${name}" workspace mismatch: PAT bound to ${boundWorkspaceId} but acting workspace resolved to ${effective}; refusing`,
             );
@@ -296,6 +301,7 @@ export class McpService {
             }
           } catch {
             recordMcpToolCall(name, 'denied', 0);
+            if (agentActor) return agentDenied();
             return {
               isError: true,
               content: [

@@ -109,11 +109,11 @@ function authenticate(strategy: JwtStrategy, token: string, requestOverrides: an
   });
 }
 
-async function buildServer(user: any) {
+async function buildServer(user: any, resolvedWorkspace = workspaceId) {
   const noop = {} as any;
   const workspace = {
-    resolve: () => workspaceId,
-    resolveAuthorized: async () => workspaceId,
+    resolve: () => resolvedWorkspace,
+    resolveAuthorized: async () => resolvedWorkspace,
   } as any;
   const service = new McpService(
     noop,
@@ -552,5 +552,19 @@ describe('Brigade agent-actor MCP pilot (runtime signed tokens, offline JWKS)', 
     expect((await handlers.get('get_project_open_tasks')!({})).isError).toBe(true);
     expect(read).toHaveBeenCalledTimes(1);
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it('returns a fixed denial when the tool workspace drifts after admission', async () => {
+    const h = harness();
+    const admitted = await authenticate(h.strategy, signed());
+    expect(admitted.kind).toBe('success');
+    const read = jest.spyOn(ProjectOpsTools.prototype, 'listProjectTasks');
+    await buildServer(admitted.value, '019e50a3-d995-723f-ab66-0f765f92c0f5');
+    const denied = await handlers.get('get_project_open_tasks')!({ projectNumber: 'P-00182' });
+    expect(JSON.parse(denied.content[0].text)).toEqual({
+      statusCode: 403,
+      error: 'agent_actor_denied',
+    });
+    expect(read).not.toHaveBeenCalled();
   });
 });
