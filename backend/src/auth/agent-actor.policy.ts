@@ -4,14 +4,7 @@ import { MCP_TOOL_SCOPE_MAP } from './pat/pat.constants';
 // Deliberately enumerated: adding a read scope or registering a tool does not
 // expand the pilot. These tools use the existing person's visibility checks.
 export const AGENT_ACTOR_READ_TOOLS: ReadonlySet<string> = new Set([
-  'list_my_projects',
-  'get_project',
-  'search_projects',
-  'list_my_tasks',
-  'get_task',
-  'list_project_tasks',
-  'list_task_subtasks',
-  'list_task_comments',
+  'get_project_open_tasks',
 ]);
 
 export interface AgentActorContext {
@@ -32,7 +25,9 @@ export function agentActorToolAllowed(tool: string, scopes: readonly string[]): 
     AGENT_ACTOR_READ_TOOLS.has(tool) &&
     typeof required === 'string' &&
     required.startsWith('read:') &&
-    scopes.includes(required)
+    scopes.includes(required) &&
+    scopes.includes('read:projects') &&
+    !scopes.some((scope) => scope.startsWith('write:'))
   );
 }
 
