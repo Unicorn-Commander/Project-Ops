@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { DM_Sans, JetBrains_Mono } from "next/font/google";
 import Script from "next/script";
 import "./globals.css";
@@ -40,6 +40,9 @@ export const metadata: Metadata = {
     icon: [{ url: "/projectops-mascot.png", type: "image/png" }],
     apple: [{ url: "/projectops-mascot.png" }],
   },
+  // Added to a phone's home screen, open in its own window (iOS reads this;
+  // other browsers read app/manifest.ts).
+  appleWebApp: { capable: true, title: "Project-Ops", statusBarStyle: "default" },
   openGraph: {
     title: "Project-Ops · Magic Unicorn",
     description:
@@ -48,6 +51,14 @@ export const metadata: Metadata = {
     ...(SITE_URL ? { url: `${SITE_URL}/` } : {}),
     type: "website",
   },
+};
+
+// Browser bar colour follows the page canvas in each theme.
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#f5f7fb" },
+    { media: "(prefers-color-scheme: dark)", color: "#07090d" },
+  ],
 };
 
 export default async function RootLayout({
