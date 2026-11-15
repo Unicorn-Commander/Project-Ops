@@ -1,4 +1,5 @@
 import { WorkspaceWriteException } from '../common/workspace/workspace-write-policy.decorator';
+import { GuestAccess } from '../common/workspace/guest-access.decorator';
 import {
   Controller,
   Post,
@@ -57,6 +58,7 @@ export class AuthController {
   }
 
   @Post('change-password')
+  @GuestAccess('self')
   @WorkspaceWriteException('personal')
   @Throttle({ short: { limit: 3, ttl: 3600000 } }) // 3 attempts per hour
   @UseGuards(JwtAuthGuard)

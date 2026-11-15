@@ -56,6 +56,9 @@ import { ProjectsService } from '../projects/projects.service';
 import { AgentEventsService } from '../agents/agent-events.service';
 import { deriveToolTarget, McpActorIdentity, resolveMcpActor } from '../agents/agent-capture.util';
 import { recordMcpToolCall } from './mcp.metrics';
+import { GUEST_MCP_WRITE_TOOLS, guestMcpToolAllowed } from './guest-tools';
+import { isGuest, ProjectCaller } from '../common/workspace/project-visibility';
+import { redactMcpResultForGuest } from '../common/workspace/guest-view';
 
 const TASK_TYPE_VALUES = Object.values(TaskType) as [TaskType, ...TaskType[]];
 const TASK_PRIORITY_VALUES = Object.values(TaskPriority) as [TaskPriority, ...TaskPriority[]];
@@ -293,11 +296,41 @@ export class McpService {
             return scopeDenied(name, required, [...grantedSet]);
           }
         }
+        // A workspace GUEST (task ed38db55) may call only the guest tool
+        // allow-list, and receives redacted results. The membership row is
+        // re-read on every call, so a role change applies to the next call.
+        let guest = false;
         {
           try {
-            await this.workspace.resolveAuthorized(user, boundWorkspaceId ?? addressedWorkspaceId);
+            const activeWorkspaceId = await this.workspace.resolveAuthorized(
+              user,
+              boundWorkspaceId ?? addressedWorkspaceId,
+            );
+            const lookup = this.workspace as WorkspaceContextService & {
+              projectCaller?: (u: User, workspaceId: string) => Promise<ProjectCaller>;
+            };
+            // Unit-test doubles may not carry the membership lookup; the real
+            // service always does.
+            const caller =
+              typeof lookup.projectCaller === 'function'
+                ? await lookup.projectCaller(user, activeWorkspaceId)
+                : null;
+            guest = !!caller && isGuest(caller);
+            if (guest && !guestMcpToolAllowed(name)) {
+              recordMcpToolCall(name, 'denied', 0);
+              return guestDenied(name);
+            }
             if (operationScope.startsWith('write:')) {
-              await this.workspace.assertCanWrite(user, boundWorkspaceId ?? addressedWorkspaceId);
+              if (guest && GUEST_MCP_WRITE_TOOLS.has(name)) {
+                // The tool itself requires contributor or manager on the
+                // task's project (ProjectOpsTools.assertGuestTaskWrite).
+                await this.workspace.assertCanWriteProjectScoped(
+                  user,
+                  boundWorkspaceId ?? addressedWorkspaceId,
+                );
+              } else {
+                await this.workspace.assertCanWrite(user, boundWorkspaceId ?? addressedWorkspaceId);
+              }
             }
           } catch {
             recordMcpToolCall(name, 'denied', 0);
@@ -323,7 +356,9 @@ export class McpService {
         }
         const startedAt = Date.now();
         try {
-          const result = publicMcpUserPayload(await handler(args));
+          const publicResult = publicMcpUserPayload(await handler(args));
+          // No addresses and no money for a guest (decision C).
+          const result = guest ? redactMcpResultForGuest(publicResult) : publicResult;
           const durationMs = Date.now() - startedAt;
           // isError envelopes (scope/workspace denied above, or tool-returned
           // error payloads) count as error for ops metrics when the body set
@@ -1911,6 +1946,23 @@ function scopeDenied(toolName: string, required: string | undefined, granted: st
  * mirror of the JwtAuthGuard 403. Returned with `isError: true` so clients
  * surface it as a tool error. A PAT for W1 can never act on W2.
  */
+function guestDenied(toolName: string) {
+  return {
+    isError: true,
+    content: [
+      {
+        type: 'text' as const,
+        text: JSON.stringify({
+          statusCode: 403,
+          error: 'guest_tool_denied',
+          tool: toolName,
+          hint: 'This account can only use the project tools for the projects it was added to.',
+        }),
+      },
+    ],
+  };
+}
+
 function workspaceDenied(toolName: string, bound: string, resolved: string) {
   const detail = {
     error: 'workspace_denied',

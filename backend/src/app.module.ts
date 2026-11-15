@@ -4,12 +4,14 @@ import { ConfigModule } from '@nestjs/config';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { ScheduleModule } from '@nestjs/schedule';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 
 import { validateEnv } from './config/env.validation';
 import { THROTTLER_TIERS } from './config/throttler.config';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
 import { WorkspaceMembershipGuard } from './common/workspace/workspace-membership.guard';
+import { GuestAccessGuard } from './common/workspace/guest-access.guard';
+import { GuestViewInterceptor } from './common/workspace/guest-view.interceptor';
 import { MembershipService } from './common/workspace/membership.service';
 import { PrincipalThrottlerGuard } from './common/guards/principal-throttler.guard';
 
@@ -134,6 +136,13 @@ import { SelfSignupDisabledMiddleware } from './auth/self-signup.middleware';
     //                                  Membership checks are inert while tenancy is OFF.
     //                                  Suspended, archived, and deleting workspaces
     //                                  still refuse non-personal writes.
+    //   4. GuestAccessGuard          — default deny for a workspace GUEST: only
+    //                                  routes marked @GuestAccess() answer one,
+    //                                  and a guest write is checked against the
+    //                                  guest's role on the target project. Must
+    //                                  run after 3, which resolves req.workspaceId.
+    //                                  Reads one membership row; a no-op for
+    //                                  every caller who is not a GUEST.
     {
       provide: APP_GUARD,
       useClass: JwtAuthGuard,
@@ -145,6 +154,16 @@ import { SelfSignupDisabledMiddleware } from './auth/self-signup.middleware';
     {
       provide: APP_GUARD,
       useClass: WorkspaceMembershipGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: GuestAccessGuard,
+    },
+    // Strips addresses and money from what a GUEST receives on a
+    // project-scoped route. Does nothing for any other caller.
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: GuestViewInterceptor,
     },
     SelfSignupDisabledMiddleware,
   ],

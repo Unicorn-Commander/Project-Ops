@@ -20,6 +20,7 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { CurrentWorkspace } from '../common/workspace/current-workspace.decorator';
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
+import { GuestAccess, guestTarget } from '../common/workspace/guest-access.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { User, UserRole } from '@prisma/client';
 import { clampLimit } from '../common/pagination/clamp';
@@ -37,6 +38,7 @@ import { clampLimit } from '../common/pagination/clamp';
 export class CommentsController {
   constructor(private readonly commentsService: CommentsService) {}
 
+  @GuestAccess('project', { target: guestTarget.projectBody('projectId'), write: true })
   @Post()
   @ApiOperation({ summary: 'Create a new comment' })
   @ApiResponse({ status: 201, description: 'Comment created successfully' })
@@ -48,6 +50,7 @@ export class CommentsController {
     return this.commentsService.create(workspaceId, user, createCommentDto);
   }
 
+  @GuestAccess('project')
   @Get()
   @ApiOperation({ summary: 'Get all comments with pagination' })
   @ApiQuery({ name: 'page', required: false, type: Number })
@@ -86,6 +89,7 @@ export class CommentsController {
     };
   }
 
+  @GuestAccess('project', { target: guestTarget.projectParam('projectId') })
   @Get('project/:projectId')
   @ApiOperation({ summary: 'Get comments for a project (paginated)' })
   @ApiQuery({
@@ -116,6 +120,7 @@ export class CommentsController {
     });
   }
 
+  @GuestAccess('project', { target: guestTarget.commentParam('id') })
   @Get(':id')
   @ApiOperation({ summary: 'Get comment by ID' })
   @ApiResponse({ status: 200, description: 'Returns comment details' })
@@ -128,6 +133,7 @@ export class CommentsController {
     return this.commentsService.findOne(workspaceId, user, id);
   }
 
+  @GuestAccess('project', { target: guestTarget.commentParam('id'), write: true })
   @Patch(':id')
   @ApiOperation({ summary: 'Update comment' })
   @ApiResponse({ status: 200, description: 'Comment updated successfully' })

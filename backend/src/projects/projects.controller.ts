@@ -25,6 +25,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { CurrentWorkspace } from '../common/workspace/current-workspace.decorator';
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
 import { MembershipService } from '../common/workspace/membership.service';
+import { GuestAccess, guestTarget } from '../common/workspace/guest-access.decorator';
 import { clampLimit } from '../common/pagination/clamp';
 import { Prisma, UserRole, ProjectStatus, ProjectPriority, User } from '@prisma/client';
 
@@ -73,6 +74,7 @@ export class ProjectsController {
     return this.projectsService.clone(user, projectId, cloneProjectDto, workspaceId);
   }
 
+  @GuestAccess('project')
   @Get()
   @ApiOperation({ summary: 'Get all projects with pagination, search, filters and sort' })
   @ApiQuery({ name: 'page', required: false, type: Number })
@@ -186,6 +188,7 @@ export class ProjectsController {
     return this.projectsService.getStatsByPriority(workspaceId, user);
   }
 
+  @GuestAccess('project', { target: guestTarget.projectParam('id') })
   @Get(':id')
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @ApiOperation({ summary: 'Get project by ID' })

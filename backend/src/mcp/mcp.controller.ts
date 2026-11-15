@@ -1,4 +1,5 @@
 import { WorkspaceWriteException } from '../common/workspace/workspace-write-policy.decorator';
+import { GuestAccess } from '../common/workspace/guest-access.decorator';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 /**
  * Streamable HTTP transport endpoint for the Project Ops MCP server.
@@ -45,6 +46,9 @@ export class McpController {
 
   @All()
   @WorkspaceWriteException('mcp')
+  // A guest reaches the endpoint; McpService then allows only the guest tool
+  // allow-list and every tool fences its reads to the guest's projects.
+  @GuestAccess('tools')
   @UseGuards(JwtAuthGuard)
   @ApiOperation({
     summary:

@@ -13,6 +13,7 @@ import { explicitRequestedWorkspaceId, WithWorkspaceClaim } from './workspace.ut
 import { SKIP_WORKSPACE_MEMBERSHIP_KEY } from './skip-workspace-membership.decorator';
 import { setInsufficientScopeHeader } from '../../auth/oauth-discovery/mcp-auth-header';
 import { NoWorkspaceAccessException } from '../../auth/no-workspace-access.exception';
+import { GUEST_ACCESS_KEY, GuestAccessMeta } from './guest-access.decorator';
 
 /**
  * Gate for workspace-scoped routes (SUITE-IDENTITY §D4/§D5).
@@ -132,7 +133,23 @@ export class WorkspaceMembershipGuard implements CanActivate {
         if (user.role !== UserRole.CLIENT)
           throw new ForbiddenException('Client portal participation requires a client identity.');
       } else if (policy !== 'personal' && policy !== 'mcp') {
-        await this.membership.assertCanWrite(user, resolved);
+        // A route a project GUEST may write to (task and comment writes) keeps
+        // the MEMBER floor for every existing role and additionally lets an
+        // active GUEST reach GuestAccessGuard, which checks the guest's role on
+        // the target project. Every other route is unchanged.
+        const guestAccess = this.reflector?.getAllAndOverride<GuestAccessMeta | undefined>(
+          GUEST_ACCESS_KEY,
+          [context.getHandler(), context.getClass()],
+        );
+        const guestWritable =
+          guestAccess?.write === true &&
+          !!guestAccess.target &&
+          (guestAccess.scope === 'project' || guestAccess.scope === 'project-manager');
+        if (guestWritable) {
+          await this.membership.assertCanWriteProjectScoped(user, resolved);
+        } else {
+          await this.membership.assertCanWrite(user, resolved);
+        }
       }
     }
     // Stash for downstream handlers + the withWorkspace GUC chokepoint.
