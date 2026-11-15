@@ -90,9 +90,13 @@ not, do not paste the SQL again. Record the folder with Prisma
 Practical undo:
 
 - Restoring a database backup taken before `migrate deploy` is the rollback.
-- Reverting the application while leaving the enum value in place is safe for
-  an older build: old code never writes `BACKLOG`, and existing rows stay on
-  their previous statuses (`schema.prisma:69-71`).
+- CORRECTED (Kit, measured in the 11-15 customer ring rehearsal): reverting the
+  application alone is safe only while NO task is in `BACKLOG`. Once one is, the
+  older build's Prisma client cannot read that enum value and answers 500 on
+  /projects and /tasks for every member who can see it. The rollback must first
+  move `BACKLOG` tasks to `PENDING` (the release's `way-back.sql`, run as the
+  table owner), then swap the images. Memory note:
+  feedback_enum_add_value_breaks_app_only_rollback_once_used.
 - Reverting the database under the new build is the broken direction: the new
   client and API accept `BACKLOG` and will fail when they write it.
 
