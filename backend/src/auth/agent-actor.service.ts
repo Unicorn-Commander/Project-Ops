@@ -28,7 +28,7 @@ export class AgentActorService {
 
   /** Called ONLY after the existing Brigade JWKS signature verification. */
   async authorize(request: Request, payload: any): Promise<AgentActorUser> {
-    if (!this.isEnabled()) throw new ForbiddenException('Agent actors are disabled');
+    if (!this.isEnabled()) throw new ForbiddenException('Agent actor denied');
     const workspaceId = this.config.get<string>('PROJECT_OPS_AGENT_ACTOR_WORKSPACE_ID');
     const agents = new Set(
       (this.config.get<string>('PROJECT_OPS_AGENT_ACTOR_AGENTS') ?? '')
@@ -38,7 +38,7 @@ export class AgentActorService {
     );
     // No arbitrary token workspace is used as the audit write destination.
     if (!workspaceId || !agents.size) {
-      throw new ForbiddenException('Agent actor pilot is not configured');
+      throw new ForbiddenException('Agent actor denied');
     }
     const tool = request?.body?.params?.name;
     let user: AgentActorUser | null = null;
@@ -69,15 +69,17 @@ export class AgentActorService {
         !Array.isArray(payload.scopes) ||
         !payload.scopes.every((scope: unknown) => typeof scope === 'string')
       ) {
-        throw new ForbiddenException('Invalid agent actor claims');
+        throw new ForbiddenException('Agent actor denied');
       }
       reason = 'pilot_boundary';
       if (
         !agents.has(payload.act.sub) ||
         payload.workspace_id !== workspaceId ||
-        (explicitRequestedWorkspaceId(request) ?? payload.workspace_id) !== workspaceId
+        (explicitRequestedWorkspaceId(request) ?? payload.workspace_id) !== workspaceId ||
+        ((request as Request & { workspaceId?: string }).workspaceId ?? payload.workspace_id) !==
+          workspaceId
       ) {
-        throw new ForbiddenException('Agent actor is outside the pilot boundary');
+        throw new ForbiddenException('Agent actor denied');
       }
       reason = 'mcp_call_required';
       if (
@@ -90,7 +92,7 @@ export class AgentActorService {
         typeof tool !== 'string' ||
         request.headers['x-uc-uid'] !== undefined
       ) {
-        throw new ForbiddenException('Agent actors require a single MCP tools/call');
+        throw new ForbiddenException('Agent actor denied');
       }
       reason = 'replay';
       for (const [key, expires] of this.seen) {
@@ -98,7 +100,7 @@ export class AgentActorService {
       }
       const replayKey = JSON.stringify([payload.iss, payload.jti]);
       if (this.seen.has(replayKey) || this.seen.size >= 100_000) {
-        throw new ForbiddenException('Agent actor token already used or replay store full');
+        throw new ForbiddenException('Agent actor denied');
       }
       this.seen.set(replayKey, payload.exp);
 
@@ -111,11 +113,11 @@ export class AgentActorService {
         user.role === UserRole.CLIENT ||
         !(await this.membership.isActiveMember(user, workspaceId))
       ) {
-        throw new ForbiddenException('Existing active workspace member required');
+        throw new ForbiddenException('Agent actor denied');
       }
       reason = 'tool_scope';
       if (!agentActorToolAllowed(tool, payload.scopes)) {
-        throw new ForbiddenException('Agent actor tool or scope denied');
+        throw new ForbiddenException('Agent actor denied');
       }
       decision = 'allow';
       reason = 'authorized';
@@ -143,13 +145,20 @@ export class AgentActorService {
         resource: 'mcp_agent_actor',
         details: {
           subject: safeString(payload.sub),
+          person: safeString(payload.sub),
           actor: safeString(payload.act?.sub),
           client: safeString(payload.act?.client_id),
-          workspace: safeString(payload.workspace_id),
+          workspace: workspaceId,
           tool: safeString(tool),
           decision,
           reason,
           jti: safeString(payload.jti),
+          scopes: Array.isArray(payload.scopes)
+            ? payload.scopes
+                .filter((scope: unknown) => typeof scope === 'string')
+                .slice(0, 32)
+                .map(safeString)
+            : [],
         },
       });
       if (!row) throw new ServiceUnavailableException('Agent actor audit unavailable');

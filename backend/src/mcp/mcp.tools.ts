@@ -1371,8 +1371,10 @@ export class ProjectOpsTools {
       limit?: number;
       offset?: number;
     },
+    openOnly = false,
   ) {
     if (!args.projectId && !args.projectNumber) {
+      if (openOnly) throw new ForbiddenException('Agent actor denied');
       throw new Error('Either projectId or projectNumber must be provided');
     }
     const status = normalizeTaskStatus(args.status);
@@ -1384,7 +1386,7 @@ export class ProjectOpsTools {
     // against EITHER column (UUIDs and project numbers never collide).
     const key = (args.projectId ?? args.projectNumber)!;
 
-    const result = await this.runScoped(user, async (tx) => {
+    const result = await this.runScoped(user, async (tx, workspaceId) => {
       const classified = classifyMcpId(key);
       let idOrNumberWhere: Prisma.ProjectWhereInput;
       if (classified.kind === 'prefix') {
@@ -1396,7 +1398,11 @@ export class ProjectOpsTools {
       }
       const project = await tx.project.findFirst({
         where: {
-          AND: [buildVisibilityFilter(user), idOrNumberWhere],
+          AND: [
+            buildVisibilityFilter(user),
+            idOrNumberWhere,
+            ...(openOnly ? [{ workspaceId }] : []),
+          ],
         },
         select: { id: true, projectNumber: true, title: true, status: true },
       });
@@ -1406,7 +1412,11 @@ export class ProjectOpsTools {
 
       const where: Prisma.TaskWhereInput = {
         projectId: project.id,
-        ...(status ? { status } : {}),
+        ...(openOnly
+          ? { workspaceId, status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] } }
+          : status
+            ? { status }
+            : {}),
         ...(priority ? { priority } : {}),
       };
 
@@ -1464,6 +1474,7 @@ export class ProjectOpsTools {
     });
 
     if (!result) {
+      if (openOnly) throw new ForbiddenException('Agent actor denied');
       throw new Error("Project not found or you don't have access");
     }
 
