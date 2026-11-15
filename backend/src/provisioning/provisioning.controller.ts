@@ -1,8 +1,10 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
   Get,
+  Headers,
   HttpCode,
   Param,
   Patch,
@@ -10,8 +12,9 @@ import {
   Query,
   Res,
   UseGuards,
+  ValidationPipe,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiBody, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
 import { Public } from '../common/decorators/public.decorator';
 import { SkipWorkspaceMembership } from '../common/workspace/skip-workspace-membership.decorator';
@@ -37,8 +40,10 @@ import { ProvisionedWorkspace, ProvisioningService } from './provisioning.servic
  *
  * ```
  * POST /api/v1/provisioning/workspaces
- * { "org_id", "slug", "display_name", "plan_tier"?, "entitlements"?,
- *   "owner"?: { "subject", "email" }, "timezone"?, "workspace_id"?, "status"? }
+ * { "org_id", "slug", "display_name", "plan_tier"?: string|null, "entitlements"?,
+ *   "owner"?: { "subject"?: string, "email"?: string }, "timezone"?, "workspace_id"?, "status"? }
+ * Unknown create fields are ignored; owner fields are accepted but never stored.
+ * A supplied Idempotency-Key must equal "<org_id>:project-ops".
  * → 201 first time, 200 when the org already has a workspace (same workspace_id)
  *
  * GET /api/v1/provisioning/workspaces/{workspace_id}
@@ -73,19 +78,34 @@ export class ProvisioningController {
 
   @Post()
   @ApiOperation({ summary: 'Create or return the workspace for an organization' })
+  @ApiBody({ type: CreateProvisionedWorkspaceDto })
   @ApiResponse({ status: 201, description: 'Workspace created' })
   @ApiResponse({ status: 200, description: 'Existing workspace for this org' })
   @ApiResponse({ status: 401, description: 'Service JWT rejected' })
   @ApiResponse({ status: 404, description: 'Provisioning is disabled' })
   async create(
-    @Body() dto: CreateProvisionedWorkspaceDto,
+    // `object` skips the strict global pipe; this parameter pipe validates and
+    // strips unknown create fields, including nested owner fields.
+    @Body(
+      new ValidationPipe({
+        expectedType: CreateProvisionedWorkspaceDto,
+        whitelist: true,
+        transform: true,
+      }),
+    )
+    body: object,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Res({ passthrough: true }) res: Response,
   ) {
+    const dto = body as CreateProvisionedWorkspaceDto;
+    if (idempotencyKey !== undefined && idempotencyKey !== `${dto.org_id}:project-ops`) {
+      throw new BadRequestException('Invalid Idempotency-Key.');
+    }
     const result = await this.provisioning.upsert({
       orgId: dto.org_id,
       workspaceId: dto.workspace_id,
       slug: dto.slug,
-      displayName: dto.display_name,
+      displayName: dto.display_name.trim().slice(0, 120),
       status: dto.status,
     });
     res.status(result.created ? 201 : 200);

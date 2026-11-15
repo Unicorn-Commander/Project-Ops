@@ -12,6 +12,8 @@ import { SentryFilter } from '../common/filters/sentry.filter';
 import { MembershipService } from '../common/workspace/membership.service';
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
 import { PrismaService } from '../prisma/prisma.service';
+import { WorkspacesController } from '../workspaces/workspaces.controller';
+import { WorkspacesService } from '../workspaces/workspaces.service';
 import { JtiReplayStore } from './jti-replay-store';
 import { ProvisioningController } from './provisioning.controller';
 import { ProvisioningAccessGuard } from './provisioning-access.guard';
@@ -221,7 +223,7 @@ describe('provisioning workspaces API', () => {
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
-      controllers: [ProvisioningController, ProbeController],
+      controllers: [ProvisioningController, ProbeController, WorkspacesController],
       providers: [
         ProvisioningAccessGuard,
         ProvisioningService,
@@ -231,6 +233,7 @@ describe('provisioning workspaces API', () => {
         { provide: PrismaService, useValue: db },
         { provide: MembershipService, useValue: membership },
         { provide: PatService, useValue: pats },
+        { provide: WorkspacesService, useValue: { create: jest.fn() } },
         { provide: ConfigService, useValue: config },
       ],
     }).compile();
@@ -332,6 +335,101 @@ describe('provisioning workspaces API', () => {
   });
 
   describe('POST', () => {
+    it('creates a workspace for an org with no owner row', async () => {
+      const response = await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .set('Idempotency-Key', `${ORG}:project-ops`)
+        .send({
+          ...contractBody,
+          owner: { subject: '', email: '' },
+        });
+      expect(response.status).toBe(201);
+      expect(response.body).toMatchObject({ org_id: ORG, slug: 'acme' });
+      expect(db.rows).toHaveLength(1);
+      expect(db.users).toHaveLength(0);
+      expect(db.members).toHaveLength(0);
+    });
+
+    it('ignores future fields both at the top level and inside owner', async () => {
+      const response = await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .set('Idempotency-Key', `${ORG}:project-ops`)
+        .send({
+          ...contractBody,
+          template_set_version: { future: ['any shape'] },
+          owner: { ...contractBody.owner, future_identity: { nested: true } },
+        });
+      expect(response.status).toBe(201);
+      expect(db.rows).toHaveLength(1);
+      expect(db.rows[0]).toMatchObject({ orgId: ORG, slug: 'acme' });
+      expect(JSON.stringify(db.rows)).not.toContain('future');
+      expect(JSON.stringify(response.body)).not.toContain('future');
+    });
+
+    it('accepts null plan, no owner or timezone, and empty entitlements', async () => {
+      const response = await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .set('Idempotency-Key', `${ORG}:project-ops`)
+        .send({
+          org_id: ORG,
+          slug: 'example-org',
+          display_name: 'Example Organization',
+          plan_tier: null,
+          entitlements: [],
+        });
+      expect(response.status).toBe(201);
+      expect(db.rows).toHaveLength(1);
+      expect(db.users).toHaveLength(0);
+      expect(db.members).toHaveLength(0);
+    });
+
+    it('accepts owner fields when each is absent', async () => {
+      await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .send({ ...legacyBody, owner: {} })
+        .expect(201);
+      expect(db.users).toHaveLength(0);
+      expect(db.members).toHaveLength(0);
+    });
+
+    it('cuts a long display name before storing it', async () => {
+      await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .send({ ...legacyBody, display_name: 'E'.repeat(121) })
+        .expect(201);
+      expect(db.rows[0].displayName).toHaveLength(120);
+    });
+
+    it.each([
+      ['invalid org_id', { ...legacyBody, org_id: 'not-a-uuid' }],
+      ['missing slug', { org_id: ORG, display_name: 'Example Organization' }],
+      ['empty slug', { ...legacyBody, slug: ' ' }],
+      ['missing display_name', { org_id: ORG, slug: 'example-org' }],
+      ['empty display_name', { ...legacyBody, display_name: ' ' }],
+    ])('refuses %s', async (_reason, body) => {
+      await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .send(body)
+        .expect(400);
+      expect(db.rows).toHaveLength(0);
+    });
+
+    it('refuses a mismatched Idempotency-Key', async () => {
+      await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .set('Idempotency-Key', `${OTHER_ORG}:project-ops`)
+        .send(contractBody)
+        .expect(400);
+      expect(db.rows).toHaveLength(0);
+    });
+
     it('accepts the full Ops-Center body and answers a healthy workspace', async () => {
       const response = await request(server())
         .post('/api/v1/provisioning/workspaces')
@@ -393,12 +491,14 @@ describe('provisioning workspaces API', () => {
       expect(second.body.display_name).toBe('Acme Updated');
     });
 
-    it('still refuses a property outside the contract', async () => {
-      const response = await request(server())
-        .post('/api/v1/provisioning/workspaces')
-        .set(auth())
-        .send({ ...contractBody, surprise: true });
-      expect(response.status).toBe(400);
+    it('still refuses an unknown field on the user-facing workspace create route', async () => {
+      const user = addDana();
+      const pat = await pats.create(user, { name: 'Example laptop' });
+      await request(server())
+        .post('/api/v1/workspaces')
+        .set('Authorization', `Bearer ${pat.plaintext}`)
+        .send({ displayName: 'Example Organization', surprise: true })
+        .expect(400);
       expect(db.rows).toHaveLength(0);
     });
 

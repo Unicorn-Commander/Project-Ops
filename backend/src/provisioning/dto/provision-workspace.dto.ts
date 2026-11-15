@@ -24,14 +24,15 @@ export const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,254}$/;
  * the email is never stored or logged here.
  */
 export class ProvisionedOwnerDto {
-  @ApiProperty({ description: 'Identity-provider subject' })
+  @ApiPropertyOptional({ description: 'Identity-provider subject; empty until an owner signs in' })
+  @IsOptional()
   @IsString()
-  @MinLength(1)
-  subject!: string;
+  subject?: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString()
-  email!: string;
+  email?: string;
 }
 
 /**
@@ -59,11 +60,13 @@ export class CreateProvisionedWorkspaceDto {
   @ApiProperty()
   @IsString()
   @MinLength(1)
+  @Matches(/\S/)
   slug!: string;
 
   @ApiProperty()
   @IsString()
   @MinLength(1)
+  @Matches(/\S/)
   display_name!: string;
 
   @ApiPropertyOptional({ enum: PROVISIONED_STATUSES })
@@ -74,7 +77,7 @@ export class CreateProvisionedWorkspaceDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
-  plan_tier?: string;
+  plan_tier?: string | null;
 
   @ApiPropertyOptional({ type: [String] })
   @IsOptional()
