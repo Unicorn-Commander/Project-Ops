@@ -11,6 +11,7 @@ import { McpService } from '../mcp/mcp.service';
 import { McpController } from '../mcp/mcp.controller';
 import { validateEnv } from '../config/env.validation';
 import { ProjectOpsTools } from '../mcp/mcp.tools';
+import { EXCLUDED_FROM_OPEN_WORK } from '../tasks/open-work-statuses';
 import { setMcpToolRegistration } from '../test-compat/mcp';
 import { clearJwksKeysForUri, setJwksKeyForUri } from '../test-compat/jwks-rsa';
 import { AgentActorService } from './agent-actor.service';
@@ -257,8 +258,9 @@ describe('Brigade agent-actor MCP pilot (runtime signed tokens, offline JWKS)', 
     expect(taskFindMany.mock.calls[0][0].where).toEqual({
       projectId: 'fictional-project',
       workspaceId,
-      status: { notIn: ['COMPLETED', 'CANCELLED'] },
+      status: { notIn: EXCLUDED_FROM_OPEN_WORK },
     });
+    expect(EXCLUDED_FROM_OPEN_WORK).toEqual(['COMPLETED', 'CANCELLED', 'BACKLOG']);
 
     addressedWorkspace = '019e50a3-d995-723f-ab66-0f765f92c0f5';
     await expect(

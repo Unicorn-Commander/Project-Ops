@@ -12,6 +12,8 @@ describe('validateActionParams', () => {
 
   it('set_status requires a valid TaskStatus', () => {
     expect(validateActionParams('set_status', { status: 'COMPLETED' })).toBeNull();
+    expect(validateActionParams('set_status', { status: 'PENDING' })).toBeNull();
+    expect(validateActionParams('set_status', { status: 'BACKLOG' })).toBeNull();
     expect(validateActionParams('set_status', { status: 'NOPE' })).toMatch(/must be one of/);
     expect(validateActionParams('set_status', {})).toMatch(/status/);
   });

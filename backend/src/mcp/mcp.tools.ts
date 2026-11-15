@@ -60,6 +60,7 @@ import type { ApprovalsService } from '../client-portal/approvals/approvals.serv
 import type { WorkspacesService } from '../workspaces/workspaces.service';
 import type { AuditService } from '../audit/audit.service';
 import { clampLimit, clampOffset } from '../common/pagination/clamp';
+import { EXCLUDED_FROM_OPEN_WORK } from '../tasks/open-work-statuses';
 import { withProjectQuote, withTaskMetadataForRole } from '../common/serializers/client-metadata';
 import { coerceDateOnly, serializeDateOnlyFields } from '../common/time/business-time';
 
@@ -1413,7 +1414,7 @@ export class ProjectOpsTools {
       const where: Prisma.TaskWhereInput = {
         projectId: project.id,
         ...(openOnly
-          ? { workspaceId, status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] } }
+          ? { workspaceId, status: { notIn: EXCLUDED_FROM_OPEN_WORK } }
           : status
             ? { status }
             : {}),
@@ -2476,6 +2477,7 @@ export class ProjectOpsTools {
       description?: string;
       type?: string;
       priority?: string;
+      status?: string;
       dueDate?: string;
       assignedToId?: string;
       /**
@@ -2501,6 +2503,8 @@ export class ProjectOpsTools {
     }
     const type = normalizeTaskType(args.type) ?? 'OTHER';
     const priority = normalizeTaskPriority(args.priority) ?? 'MEDIUM';
+    // Omitted status keeps the schema default (PENDING). BACKLOG is explicit.
+    const status = args.status !== undefined ? normalizeTaskStatus(args.status) : undefined;
     const parentTaskId =
       args.parentTaskId !== undefined && args.parentTaskId !== null
         ? String(args.parentTaskId).trim() || undefined
@@ -2551,6 +2555,7 @@ export class ProjectOpsTools {
           description: args.description,
           type,
           priority,
+          ...(status !== undefined ? { status } : {}),
           dueDate: args.dueDate ? coerceDateOnly(args.dueDate) : null,
           ...(resolvedParentTaskId ? { parentTaskId: resolvedParentTaskId } : {}),
           ...(args.recurrenceRule !== undefined ? { recurrenceRule: args.recurrenceRule } : {}),

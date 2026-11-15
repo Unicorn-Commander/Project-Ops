@@ -183,6 +183,21 @@ describe('McpService tool gating (RBAC + workspace)', () => {
     expect(status.success).toBe(true);
     if (!status.success) throw status.error;
     expect(status.data.status).toBe('COMPLETED');
+
+    const backlog = schemaFor('update_task_status').safeParse({
+      taskId: 'task-1',
+      status: 'backlog',
+    });
+    expect(backlog.success).toBe(true);
+    if (!backlog.success) throw backlog.error;
+    expect(backlog.data.status).toBe('BACKLOG');
+    expect(schemaFor('create_task').safeParse({ title: 't', status: 'BACKLOG' }).success).toBe(
+      true,
+    );
+    expect(schemaFor('list_my_tasks').safeParse({ status: 'backlog' }).success).toBe(true);
+    expect(registeredSchemas.get('get_project_open_tasks').description).toContain(
+      'BACKLOG is filed work and is left out',
+    );
   });
 
   it('limits new MCP fee inputs to non-negative cents', async () => {

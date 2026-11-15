@@ -977,6 +977,8 @@ describe('normalizeTaskStatus / normalizeTaskPriority — forgiving filters', ()
     expect(normalizeTaskStatus('pending')).toBe('PENDING');
     expect(normalizeTaskStatus('in_progress')).toBe('IN_PROGRESS');
     expect(normalizeTaskStatus('  Completed ')).toBe('COMPLETED');
+    expect(normalizeTaskStatus('backlog')).toBe('BACKLOG');
+    expect(normalizeTaskStatus(' Backlog ')).toBe('BACKLOG');
   });
 
   it('case-normalizes valid TaskPriority values', () => {
@@ -986,7 +988,7 @@ describe('normalizeTaskStatus / normalizeTaskPriority — forgiving filters', ()
 
   it('throws self-correcting errors for unknown status/priority', () => {
     expect(() => normalizeTaskStatus('active')).toThrow(
-      /Invalid task status "active"\. Valid values: PENDING, IN_PROGRESS, WAITING_FOR_CLIENT, COMPLETED, CANCELLED\./,
+      /Invalid task status "active"\. Valid values: PENDING, IN_PROGRESS, WAITING_FOR_CLIENT, COMPLETED, CANCELLED, BACKLOG\./,
     );
     expect(() => normalizeTaskPriority('critical')).toThrow(
       /Invalid task priority "critical"\. Valid values: LOW, MEDIUM, HIGH, URGENT\./,
@@ -1013,7 +1015,7 @@ describe('normalizeTaskStatus / normalizeTaskPriority — forgiving filters', ()
       /Invalid task priority "CRITICAL"\. Valid values: LOW, MEDIUM, HIGH, URGENT\./,
     );
     await expect(tools.updateTaskStatus(staff, { taskId: 't1', status: 'ACTIVE' })).rejects.toThrow(
-      /Invalid task status "ACTIVE"\. Valid values: PENDING, IN_PROGRESS, WAITING_FOR_CLIENT, COMPLETED, CANCELLED\./,
+      /Invalid task status "ACTIVE"\. Valid values: PENDING, IN_PROGRESS, WAITING_FOR_CLIENT, COMPLETED, CANCELLED, BACKLOG\./,
     );
   });
 });
@@ -1324,6 +1326,29 @@ describe('ProjectOpsTools.listProjectTasks — filters + pagination window', () 
     expect((taskFindMany.mock.calls[0] as any[])[0]).toMatchObject({ skip: 10, take: 2 });
   });
 
+  it('filters project tasks by BACKLOG when asked', async () => {
+    const { tools, taskFindMany } = makeTools();
+    await tools.listProjectTasks(baseUser({ role: UserRole.STAFF }), {
+      projectId: 'p1',
+      status: 'backlog',
+    });
+    expect((taskFindMany.mock.calls[0] as any[])[0].where).toEqual({
+      projectId: 'p1',
+      status: 'BACKLOG',
+    });
+  });
+
+  it('open-work reads leave BACKLOG out and keep the existing open statuses', async () => {
+    const { tools, taskFindMany } = makeTools();
+    await tools.listProjectTasks(baseUser({ role: UserRole.STAFF }), { projectId: 'p1' }, true);
+    expect((taskFindMany.mock.calls[0] as any[])[0].where.status).toEqual({
+      notIn: ['COMPLETED', 'CANCELLED', 'BACKLOG'],
+    });
+    expect((taskFindMany.mock.calls[0] as any[])[0].where.status.notIn).not.toEqual(
+      expect.arrayContaining(['PENDING', 'IN_PROGRESS', 'WAITING_FOR_CLIENT']),
+    );
+  });
+
   it('rejects unknown status before hitting the DB', async () => {
     const { tools, projectFindFirst } = makeTools();
     await expect(
@@ -1459,6 +1484,29 @@ describe('ProjectOpsTools dependency enforcement', () => {
         dependsOnTaskId: 'foreign',
       }),
     ).rejects.toThrow(/Task not found or no access/);
+  });
+
+  it('patches a task to BACKLOG and does not stamp completedAt', async () => {
+    const tools = makeTools();
+    const updated = await tools.tools.updateTaskStatus(baseUser({ role: UserRole.STAFF }), {
+      taskId: 't1',
+      status: 'backlog',
+    });
+    expect(tools.taskUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { status: 'BACKLOG', completedAt: null },
+      }),
+    );
+    expect(updated.status).toBe('BACKLOG');
+  });
+
+  it('still patches an existing status to PENDING', async () => {
+    const tools = makeTools();
+    await tools.tools.updateTaskStatus(baseUser({ role: UserRole.STAFF }), {
+      taskId: 't1',
+      status: 'PENDING',
+    });
+    expect(tools.taskUpdate.mock.calls[0][0].data.status).toBe('PENDING');
   });
 
   it('returns 409 with open blockers from update_task_status', async () => {
@@ -1663,6 +1711,35 @@ describe('ProjectOpsTools.createTask — parentTaskId subtask validation', () =>
     expect(data.parentTaskId).toBe('parent-1');
     expect(data.projectId).toBe('p1');
     expect(result.parentTaskId).toBe('parent-1');
+  });
+
+  it('creates a task in BACKLOG when status is set, and omits status otherwise', async () => {
+    const backlog = makeTools();
+    await backlog.tools.createTask(baseUser({ role: UserRole.STAFF }), {
+      projectId: 'p1',
+      title: 'Filed',
+      status: 'backlog',
+    });
+    expect(backlog.taskCreate.mock.calls[0][0].data.status).toBe('BACKLOG');
+
+    const pending = makeTools();
+    await pending.tools.createTask(baseUser({ role: UserRole.STAFF }), {
+      projectId: 'p1',
+      title: 'Start me',
+    });
+    expect(pending.taskCreate.mock.calls[0][0].data.status).toBeUndefined();
+  });
+
+  it('rejects an unknown create status before insert', async () => {
+    const { tools, taskCreate } = makeTools();
+    await expect(
+      tools.createTask(baseUser({ role: UserRole.STAFF }), {
+        projectId: 'p1',
+        title: 'Nope',
+        status: 'ACTIVE',
+      }),
+    ).rejects.toThrow(/Invalid task status "ACTIVE"/);
+    expect(taskCreate).not.toHaveBeenCalled();
   });
 
   it('omits parentTaskId when not provided', async () => {
