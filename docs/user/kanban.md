@@ -9,9 +9,9 @@ The top bar shows the page title "Kanban board".
 
 ## What you see
 
-Each column is one task status, shown left to right: Pending, In Progress,
+Each column is one task status, shown left to right: Backlog, Pending, In Progress,
 Waiting for Client, and Completed.
-<!-- source: frontend/app/dashboard/kanban/page.tsx:75-79 -->
+<!-- source: frontend/lib/task-board-columns.ts -->
 A column header shows its name and a count of the cards in it.
 <!-- source: frontend/app/dashboard/kanban/page.tsx:270-272 -->
 

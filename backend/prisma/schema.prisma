@@ -66,6 +66,9 @@ enum TaskStatus {
   WAITING_FOR_CLIENT
   COMPLETED
   CANCELLED
+  // Filed work, appended so the migration is a single ADD VALUE.
+  // Agents and reminders must not treat it as open work. The UI sorts it before Pending.
+  BACKLOG
 }
 
 enum TaskPriority {

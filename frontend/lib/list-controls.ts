@@ -67,6 +67,7 @@ export function priorityRank(priority: string | null | undefined): number {
  * Tweak as the workflow shifts.
  */
 const STATUS_RANK: Record<string, number> = {
+  BACKLOG: 0,
   NEW: 1,
   PENDING_APPROVAL: 2,
   IN_PROGRESS: 3,

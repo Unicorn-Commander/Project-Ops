@@ -38,6 +38,7 @@ import {
   dateOnlyToUtcDate,
   overdueDateCutoffUtc,
 } from '../common/time/business-time';
+import { EXCLUDED_FROM_OPEN_WORK } from './open-work-statuses';
 
 /**
  * SUITE TENANCY (Phase 2, B2): Task + TaskComment are RLS-scoped tables, so
@@ -1449,7 +1450,8 @@ export class TasksService {
   }
 
   /**
-   * Get all overdue tasks
+   * Get overdue tasks that are actually open work. BACKLOG is filed and is
+   * not reminded about. COMPLETED and CANCELLED stay excluded.
    */
   async getOverdueTasks(workspaceId: string, user: User) {
     const overdueCutoff = overdueDateCutoffUtc(new Date());
@@ -1463,7 +1465,7 @@ export class TasksService {
               lt: overdueCutoff,
             },
             status: {
-              notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED],
+              notIn: EXCLUDED_FROM_OPEN_WORK,
             },
           },
           orderBy: [{ priority: 'desc' }, { dueDate: 'asc' }],

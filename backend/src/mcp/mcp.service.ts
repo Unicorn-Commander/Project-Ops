@@ -585,7 +585,8 @@ export class McpService {
         title: 'Get a project and its open tasks',
         description:
           'Return a visible project with its PENDING, IN_PROGRESS, and ' +
-          'WAITING_FOR_CLIENT tasks. Identify it by projectId or projectNumber. ' +
+          'WAITING_FOR_CLIENT tasks. BACKLOG is filed work and is left out of this list, ' +
+          'along with COMPLETED and CANCELLED. Identify it by projectId or projectNumber. ' +
           'Tasks are paginated with limit (default 25, max 100) and offset. ' +
           'Returns { project, tasks, count, total, offset, limit }. ' +
           MCP_ID_PREFIX_HINT,
@@ -953,7 +954,9 @@ export class McpService {
         description:
           'Create a task on a project the caller can see. Identify the project ' +
           `by projectId or projectNumber. Allowed type values: ${TASK_TYPE_VALUES.join(' / ')}. ` +
-          `Allowed priority values: ${TASK_PRIORITY_VALUES.join(' / ')}. Defaults: type OTHER, priority MEDIUM, ` +
+          `Allowed priority values: ${TASK_PRIORITY_VALUES.join(' / ')}. ` +
+          `Optional status (${TASK_STATUS_VALUES.join(' / ')}). Omit status to leave the task PENDING. ` +
+          'Defaults: type OTHER, priority MEDIUM, ' +
           'assignee = caller. CLIENT-role users cannot call this. Optional ' +
           'parentTaskId creates a subtask under an existing task in the same ' +
           'project (parent must be visible in the workspace; cross-project ' +
@@ -971,6 +974,7 @@ export class McpService {
           description: z.string().optional(),
           type: taskEnum(TASK_TYPE_VALUES).optional(),
           priority: taskEnum(TASK_PRIORITY_VALUES).optional(),
+          status: taskEnum(TASK_STATUS_VALUES).optional(),
           dueDate: z.string().optional(),
           assignedToId: z.string().optional(),
           parentTaskId: z.string().min(1).optional(),

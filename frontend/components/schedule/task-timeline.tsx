@@ -72,6 +72,13 @@ interface StatusStyle {
 }
 
 const STATUS_STYLES: Record<string, StatusStyle> = {
+  BACKLOG: {
+    label: "Backlog",
+    track: "bg-slate-500/10 dark:bg-slate-400/10",
+    fill: "bg-slate-500",
+    text: "text-white",
+    dot: "bg-slate-500 dark:bg-slate-400",
+  },
   PENDING: {
     label: "Pending",
     track: "bg-blue-500/10 dark:bg-blue-400/10",
@@ -476,6 +483,7 @@ export function TaskTimeline({ projectId, onTaskClick }: TaskTimelineProps) {
               const isOverdue =
                 row.task.status !== TaskStatus.COMPLETED &&
                 row.task.status !== TaskStatus.CANCELLED &&
+                row.task.status !== TaskStatus.BACKLOG &&
                 !!row.task.dueDate &&
                 isAfter(today, dateOnlyToCalendarDate(row.task.dueDate));
               return (
