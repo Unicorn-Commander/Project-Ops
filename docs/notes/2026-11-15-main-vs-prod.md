@@ -1,9 +1,12 @@
-# main vs prod, 2026-11-15 (release-6f6af98 baseline)
+# main vs the DOGFOOD ring, 2026-11-15 (release-6f6af98 baseline)
 
-Prod facts, measured by Kit at 01:1x ET on 2026-11-15: Project-Ops prod on gpu-server
-runs images `projectops-api:release-6f6af98` and `projectops-ui:release-6f6af98`,
-deployed around 20:xx ET on 2026-11-14. This note was written with git only,
-against `origin/main` at `9d46261cca153b405d17d2591dd3068ac5eb3405`.
+CORRECTION by Kit (FINISHER-32), 01:2x ET 2026-11-15: the brief called gpu-server 'prod'. It is the
+DOGFOOD ring (projectops.example.com), which runs `projectops-api:release-6f6af98` and
+`projectops-ui:release-6f6af98`, deployed around 20:xx ET on 2026-11-14. The CUSTOMER (prod) ring
+on centerdeep was measured at the same time: `projectops-api-prod:release-fb911c1` (about 5 days
+old) and `projectops-ui-prod:release-0fad430` (about 38 hours old). Read every 'prod' below as
+'dogfood'. The customer ring delta (fb911c1 / 0fad430 to main) is NOT covered by this note.
+This note was written with git only, against `origin/main` at `9d46261cca153b405d17d2591dd3068ac5eb3405`.
 
 ## Baseline check
 
