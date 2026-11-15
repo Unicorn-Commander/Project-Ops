@@ -53,6 +53,8 @@ export class WorkspacesService {
 
   // Suite role ranking (SUITE-IDENTITY §7). Higher = more privilege.
   private static readonly ROLE_RANK: Record<WorkspaceRole, number> = {
+    // Below VIEWER: a guest reads only the projects they were added to.
+    [WorkspaceRole.GUEST]: -1,
     [WorkspaceRole.VIEWER]: 0,
     [WorkspaceRole.MEMBER]: 1,
     [WorkspaceRole.MANAGER]: 2,

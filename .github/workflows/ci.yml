@@ -125,6 +125,7 @@ jobs:
             "20260617000000_phase3_workspace_not_null"
             "20260916040000_manual_workspace_invitations"
             "20261025000000_rls_for_db_push_tables"
+            "20261115180000_project_members"
           )
           for m in "${MIGRATIONS[@]}"; do
             file="prisma/migrations/${m}/migration.sql"
