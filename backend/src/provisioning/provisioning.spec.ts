@@ -332,6 +332,39 @@ describe('provisioning workspaces API', () => {
   });
 
   describe('POST', () => {
+    it('creates a workspace for an org with no owner row', async () => {
+      const response = await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .set('Idempotency-Key', `${ORG}:project-ops`)
+        .send({
+          ...contractBody,
+          owner: { subject: '', email: '' },
+        });
+      expect(response.status).toBe(201);
+      expect(response.body).toMatchObject({ org_id: ORG, slug: 'acme' });
+      expect(db.rows).toHaveLength(1);
+      expect(db.users).toHaveLength(0);
+      expect(db.members).toHaveLength(0);
+    });
+
+    it('ignores future fields both at the top level and inside owner', async () => {
+      const response = await request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .set('Idempotency-Key', `${ORG}:project-ops`)
+        .send({
+          ...contractBody,
+          template_set_version: { future: ['any shape'] },
+          owner: { ...contractBody.owner, future_identity: { nested: true } },
+        });
+      expect(response.status).toBe(201);
+      expect(db.rows).toHaveLength(1);
+      expect(db.rows[0]).toMatchObject({ orgId: ORG, slug: 'acme' });
+      expect(JSON.stringify(db.rows)).not.toContain('future');
+      expect(JSON.stringify(response.body)).not.toContain('future');
+    });
+
     it('accepts the full Ops-Center body and answers a healthy workspace', async () => {
       const response = await request(server())
         .post('/api/v1/provisioning/workspaces')
