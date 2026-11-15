@@ -1,4 +1,10 @@
-import { Injectable, NotFoundException, BadRequestException, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ForbiddenException,
+  Logger,
+} from '@nestjs/common';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { MinioService } from './minio.service';
 import { CreateDocumentDto } from './dto/create-document.dto';
@@ -6,6 +12,7 @@ import { UpdateDocumentDto } from './dto/update-document.dto';
 import { Document, Prisma, User, UserRole } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
+import { GuestScope, resolveGuestScope } from '../common/workspace/project-visibility';
 import { v4 as uuidv4 } from 'uuid';
 
 /**
@@ -42,6 +49,7 @@ export class DocumentsService {
     fileName: string,
     fileSize: number,
   ): Promise<{ uploadUrl: string; documentId: string; s3Key: string }> {
+    await this.refuseGuest(user, workspaceId);
     // Runtime validation: File size limit (100MB)
     const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB in bytes
 
@@ -119,6 +127,7 @@ export class DocumentsService {
     mimeType: string,
     storagePath: string,
   ): Promise<Document> {
+    await this.refuseGuest(user, workspaceId);
     // Runtime validation: File size limit (100MB)
     const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB in bytes
 
@@ -180,11 +189,7 @@ export class DocumentsService {
   ): Promise<string> {
     // Fetch metadata inside the workspace tx (RLS-scoped); a doc in another
     // workspace resolves to NotFound under RLS.
-    const document = await this.workspaceContext.runForUser(
-      user,
-      (tx) => this.findOneInTx(tx, documentId, user, workspaceId),
-      workspaceId,
-    );
+    const document = await this.readOne(workspaceId, user, documentId);
 
     // MinIO presign runs OUTSIDE the tx.
     const downloadUrl = await this.minioService.getPresignedDownloadUrl(document.s3Key, 3600);
@@ -215,11 +220,7 @@ export class DocumentsService {
     documentId: string,
   ): Promise<{ stream: NodeJS.ReadableStream; fileName: string; mimeType: string; size: number }> {
     // Fetch metadata inside the workspace tx (RLS-scoped).
-    const document = await this.workspaceContext.runForUser(
-      user,
-      (tx) => this.findOneInTx(tx, documentId, user, workspaceId),
-      workspaceId,
-    );
+    const document = await this.readOne(workspaceId, user, documentId);
 
     // Get file stream from MinIO — OUTSIDE the tx.
     const stream = await this.minioService.getObjectStream(document.s3Key);
@@ -257,6 +258,7 @@ export class DocumentsService {
     file: Express.Multer.File,
     projectId: string | undefined,
   ): Promise<Document> {
+    await this.refuseGuest(user, workspaceId);
     // Runtime validation: File size limit (100MB)
     const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB in bytes
 
@@ -327,6 +329,7 @@ export class DocumentsService {
     user: User,
     createDocumentDto: CreateDocumentDto,
   ): Promise<Document> {
+    await this.refuseGuest(user, workspaceId);
     const document = await this.workspaceContext.runForUser(
       user,
       (tx) =>
@@ -360,7 +363,16 @@ export class DocumentsService {
     },
   ): Promise<{ documents: Document[]; total: number }> {
     const { skip, take, where: requestedWhere, orderBy } = params || {};
-    const where = { AND: [requestedWhere || {}, this.clientWhere(workspaceId, user)] };
+    const guest = await this.guestScope(user, workspaceId);
+    const where: Prisma.DocumentWhereInput = {
+      AND: [
+        requestedWhere || {},
+        this.clientWhere(workspaceId, user),
+        // A guest sees only documents attached to one of their projects; a
+        // document with no project is never theirs.
+        ...(guest ? [{ projectId: { not: null }, project: { is: guest.fence } }] : []),
+      ],
+    };
 
     return this.workspaceContext.runForUser(
       user,
@@ -405,11 +417,7 @@ export class DocumentsService {
   }
 
   async findOne(workspaceId: string, user: User, id: string): Promise<Document> {
-    const doc = await this.workspaceContext.runForUser(
-      user,
-      (tx) => this.findOneInTx(tx, id, user, workspaceId),
-      workspaceId,
-    );
+    const doc = await this.readOne(workspaceId, user, id);
     return user.role === UserRole.CLIENT ? (this.clientDocument(doc) as Document) : doc;
   }
 
@@ -425,6 +433,7 @@ export class DocumentsService {
     id: string,
     user: User,
     workspaceId: string,
+    guest: GuestScope | null = null,
   ): Promise<Document> {
     const document = await tx.document.findUnique({
       where: { id, workspaceId },
@@ -436,6 +445,16 @@ export class DocumentsService {
 
     if (!document) {
       throw new NotFoundException(`Document with ID ${id} not found`);
+    }
+
+    if (guest) {
+      const readable = await tx.document.findFirst({
+        where: { id, projectId: { not: null }, project: { is: guest.fence } },
+        select: { id: true },
+      });
+      if (!readable) {
+        throw new NotFoundException(`Document with ID ${id} not found`);
+      }
     }
 
     if (user.role === UserRole.CLIENT) {
@@ -475,6 +494,7 @@ export class DocumentsService {
     id: string,
     updateDocumentDto: UpdateDocumentDto,
   ): Promise<Document> {
+    await this.refuseGuest(user, workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
@@ -505,12 +525,9 @@ export class DocumentsService {
   }
 
   async remove(workspaceId: string, user: User, id: string): Promise<Document> {
+    await this.refuseGuest(user, workspaceId);
     // Fetch metadata inside the workspace tx (RLS-scoped).
-    const document = await this.workspaceContext.runForUser(
-      user,
-      (tx) => this.findOneInTx(tx, id, user, workspaceId),
-      workspaceId,
-    );
+    const document = await this.readOne(workspaceId, user, id);
 
     // Delete from MinIO only if file was actually uploaded — OUTSIDE the tx.
     // For PENDING uploads with fileSize 0, the file doesn't exist in MinIO.
@@ -556,6 +573,32 @@ export class DocumentsService {
 
     this.logger.log(`Document deleted from database: ${document.fileName}`);
     return deletedDocument;
+  }
+
+  /**
+   * Non-null only for a workspace GUEST. Document reads show every other
+   * caller the whole workspace, so the full project rule would narrow a plain
+   * member; a guest alone is fenced to their projects' documents.
+   */
+  private guestScope(user: User, workspaceId: string): Promise<GuestScope | null> {
+    return resolveGuestScope([this.workspaceContext], user, workspaceId);
+  }
+
+  /** Document writes are not part of a project guest's role in this step. */
+  private async refuseGuest(user: User, workspaceId: string): Promise<void> {
+    if (await this.guestScope(user, workspaceId)) {
+      throw new ForbiddenException('A project guest cannot add, change or delete documents.');
+    }
+  }
+
+  /** One document, read inside the workspace tx, fenced for a guest. */
+  private async readOne(workspaceId: string, user: User, id: string): Promise<Document> {
+    const guest = await this.guestScope(user, workspaceId);
+    return this.workspaceContext.runForUser(
+      user,
+      (tx) => this.findOneInTx(tx, id, user, workspaceId, guest),
+      workspaceId,
+    );
   }
 
   private clientDocument(doc: Document) {
