@@ -291,7 +291,7 @@ describe('CapacityService.aggregateWorkload', () => {
     const firstCallWhere = (tx.task.groupBy as jest.Mock).mock.calls[0][0].where;
     expect(firstCallWhere.assignedToId).toEqual({ in: ['u1', 'u2'] });
     expect(firstCallWhere.status).toEqual({
-      notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED],
+      notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED, TaskStatus.BACKLOG],
     });
     expect(firstCallWhere.dueDate).toEqual({
       gte: new Date('2026-10-12T00:00:00.000Z'),
