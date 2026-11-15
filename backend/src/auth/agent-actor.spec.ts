@@ -1,4 +1,5 @@
 import { generateKeyPairSync, randomBytes, randomUUID } from 'crypto';
+import { readFileSync } from 'fs';
 import { ConfigService } from '@nestjs/config';
 import { ForbiddenException } from '@nestjs/common';
 import { MembershipStatus, UserRole } from '@prisma/client';
@@ -157,6 +158,17 @@ afterEach(() => {
 });
 
 describe('Brigade agent-actor MCP pilot (runtime signed tokens, offline JWKS)', () => {
+  it('publishes only the two required read scopes for the pilot tool', () => {
+    const manifest = JSON.parse(readFileSync('../frontend/public/.well-known/mcps.json', 'utf8'));
+    const tool = manifest.tools.find(
+      (item: { name: string }) => item.name === 'get_project_open_tasks',
+    );
+    expect(tool).toMatchObject({
+      read_only: true,
+      scopes_required: ['read:projects', 'read:tasks'],
+    });
+  });
+
   it('runs a read as the existing person and audits only identity and admission metadata', async () => {
     const h = harness();
     const payload = claims();
@@ -185,6 +197,7 @@ describe('Brigade agent-actor MCP pilot (runtime signed tokens, offline JWKS)', 
         workspaceId,
         details: {
           subject: person.keycloakId,
+          person: person.keycloakId,
           actor: 'agent:sample-reader',
           client: 'brigade',
           workspace: workspaceId,
@@ -210,11 +223,16 @@ describe('Brigade agent-actor MCP pilot (runtime signed tokens, offline JWKS)', 
     const projectFindFirst = jest.fn(async (query: any) => {
       const selectedWorkspace = query.where.AND[2].workspaceId;
       return selectedWorkspace === workspaceId
-        ? { id: 'fictional-project', projectNumber: 'P-00182', title: 'Pilot', status: 'IN_PROGRESS' }
+        ? {
+            id: 'fictional-project',
+            projectNumber: 'P-00182',
+            title: 'Pilot',
+            status: 'IN_PROGRESS',
+          }
         : null;
     });
-    const taskFindMany = jest.fn(async () => []);
-    const taskCount = jest.fn(async () => 0);
+    const taskFindMany = jest.fn(async (_query: any) => []);
+    const taskCount = jest.fn(async (_query: any) => 0);
     const tx = {
       project: { findFirst: projectFindFirst },
       task: { findMany: taskFindMany, count: taskCount },
@@ -233,11 +251,7 @@ describe('Brigade agent-actor MCP pilot (runtime signed tokens, offline JWKS)', 
       workspace,
     );
 
-    const result = await tools.listProjectTasks(
-      admitted.value,
-      { projectNumber: 'P-00182' },
-      true,
-    );
+    const result = await tools.listProjectTasks(admitted.value, { projectNumber: 'P-00182' }, true);
     expect(result).toMatchObject({ project: { projectNumber: 'P-00182' }, tasks: [], total: 0 });
     expect(projectFindFirst.mock.calls[0][0].where.AND).toContainEqual({ workspaceId });
     expect(taskFindMany.mock.calls[0][0].where).toEqual({
@@ -289,6 +303,27 @@ describe('Brigade agent-actor MCP pilot (runtime signed tokens, offline JWKS)', 
     const result = await authenticate(h.strategy, signed(claims(override)));
     expect(result.kind).not.toBe('success');
     expect(h.legacy.validateJwtPayload).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['wrong audience', { aud: 'accounting-ops' }],
+    ['wrong workspace', { workspace_id: '019e50a3-d995-723f-ab66-0f765f92c0f5' }],
+    ['unknown actor', { act: { sub: 'agent:unlisted', client_id: 'brigade' } }],
+    ['write scope', { scopes: ['read:projects', 'read:tasks', 'write:tasks'] }],
+  ])('audits a fixed denial for %s', async (_label, override) => {
+    const h = harness();
+    const token = signed(claims(override));
+    const result = await authenticate(h.strategy, token);
+    expect(result.value.getStatus()).toBe(403);
+    expect(result.value.getResponse().message).toBe('Agent actor denied');
+    expect(h.audit.log).toHaveBeenCalledTimes(1);
+    expect(h.audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceId,
+        details: expect.objectContaining({ decision: 'deny', workspace: workspaceId }),
+      }),
+    );
+    expect(JSON.stringify(h.audit.log.mock.calls)).not.toContain(token);
   });
 
   it.each(['false', ''])('refuses with flag disabled (%s)', async (flag) => {
@@ -345,45 +380,48 @@ describe('Brigade agent-actor MCP pilot (runtime signed tokens, offline JWKS)', 
 
   it.each([
     { headers: { 'x-workspace-id': 'different-workspace' } },
+    { workspaceId: 'different-workspace' },
     { headers: { 'x-uc-uid': 'different-person' } },
     { params: { workspaceId: 'different-workspace' } },
     { path: '/api/v1/projects' },
     { method: 'GET' },
-    { body: [{ jsonrpc: '2.0', method: 'tools/call', params: { name: 'get_project_open_tasks' } }] },
+    {
+      body: [{ jsonrpc: '2.0', method: 'tools/call', params: { name: 'get_project_open_tasks' } }],
+    },
     { body: { jsonrpc: '2.0', method: 'initialize', id: 1 } },
   ])('refuses request outside the single-call boundary: %j', async (request) => {
     const h = harness();
     expect((await authenticate(h.strategy, signed(), request)).kind).toBe('error');
   });
 
-  it.each(['create_project', 'list_members', 'list_project_tasks', 'unknown_tool', 'toString', '__proto__'])(
-    'returns 403 for non-allowlisted %s despite scopes',
-    async (tool) => {
-      const h = harness();
-      const result = await authenticate(
-        h.strategy,
-        signed(claims({ scopes: ['read:projects', 'read:tasks', 'write:projects'] })),
-        {
-          body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool } },
-        },
-      );
-      expect(result.value.getStatus()).toBe(403);
-      expect(h.audit.log).toHaveBeenCalledWith(
-        expect.objectContaining({ details: expect.objectContaining({ decision: 'deny', tool }) }),
-      );
-    },
-  );
+  it.each([
+    'create_project',
+    'list_members',
+    'list_project_tasks',
+    'unknown_tool',
+    'toString',
+    '__proto__',
+  ])('returns 403 for non-allowlisted %s despite scopes', async (tool) => {
+    const h = harness();
+    const result = await authenticate(
+      h.strategy,
+      signed(claims({ scopes: ['read:projects', 'read:tasks', 'write:projects'] })),
+      {
+        body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool } },
+      },
+    );
+    expect(result.value.getStatus()).toBe(403);
+    expect(h.audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({ details: expect.objectContaining({ decision: 'deny', tool }) }),
+    );
+  });
 
   it('allows only the paired project and task read scopes', async () => {
     for (const tool of AGENT_ACTOR_READ_TOOLS) {
       const h = harness();
-      const result = await authenticate(
-        h.strategy,
-        signed(claims()),
-        {
-          body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool } },
-        },
-      );
+      const result = await authenticate(h.strategy, signed(claims()), {
+        body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool } },
+      });
       expect(result.kind).toBe('success');
     }
   });

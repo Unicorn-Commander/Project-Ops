@@ -2,9 +2,7 @@ import { User } from '@prisma/client';
 
 // Deliberately enumerated: adding a read scope or registering a tool does not
 // expand the pilot. These tools use the existing person's visibility checks.
-export const AGENT_ACTOR_READ_TOOLS: ReadonlySet<string> = new Set([
-  'get_project_open_tasks',
-]);
+export const AGENT_ACTOR_READ_TOOLS: ReadonlySet<string> = new Set(['get_project_open_tasks']);
 
 export interface AgentActorContext {
   subject: string;

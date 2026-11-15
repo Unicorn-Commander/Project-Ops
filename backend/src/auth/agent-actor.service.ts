@@ -75,7 +75,9 @@ export class AgentActorService {
       if (
         !agents.has(payload.act.sub) ||
         payload.workspace_id !== workspaceId ||
-        (explicitRequestedWorkspaceId(request) ?? payload.workspace_id) !== workspaceId
+        (explicitRequestedWorkspaceId(request) ?? payload.workspace_id) !== workspaceId ||
+        ((request as Request & { workspaceId?: string }).workspaceId ?? payload.workspace_id) !==
+          workspaceId
       ) {
         throw new ForbiddenException('Agent actor denied');
       }
@@ -143,9 +145,10 @@ export class AgentActorService {
         resource: 'mcp_agent_actor',
         details: {
           subject: safeString(payload.sub),
+          person: safeString(payload.sub),
           actor: safeString(payload.act?.sub),
           client: safeString(payload.act?.client_id),
-          workspace: safeString(payload.workspace_id),
+          workspace: workspaceId,
           tool: safeString(tool),
           decision,
           reason,
