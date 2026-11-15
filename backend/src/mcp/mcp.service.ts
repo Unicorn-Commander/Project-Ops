@@ -69,6 +69,7 @@ const CLONE_DUE_DATE_MODE_VALUES = ['keep', 'shift', 'clear'] as const;
 // Keep new tool scope registrations inside the MCP fence; shared PAT
 // constants are maintained by the auth lane.
 const MCP_TOOL_SCOPE_OVERRIDES: Record<string, string> = {
+  get_project_open_tasks: 'read:tasks',
   clone_project: 'write:projects',
   record_internal_approval: 'write:approvals',
   list_internal_approvals: 'read:approvals',
@@ -279,7 +280,10 @@ export class McpService {
             recordMcpToolCall(name, 'denied', 0);
             return scopeDenied(name, undefined, [...grantedSet]);
           }
-          if (!grantedSet.has(required)) {
+          if (
+            !grantedSet.has(required) ||
+            (name === 'get_project_open_tasks' && !grantedSet.has('read:projects'))
+          ) {
             recordMcpToolCall(name, 'denied', 0);
             return scopeDenied(name, required, [...grantedSet]);
           }
@@ -567,6 +571,31 @@ export class McpService {
         limit?: number;
         offset?: number;
       }) => wrap(await tools.listProjectTasks(user, args)),
+    );
+
+    server.registerTool(
+      'get_project_open_tasks',
+      {
+        title: 'Get a project and its open tasks',
+        description:
+          'Return a visible project with its PENDING, IN_PROGRESS, and ' +
+          'WAITING_FOR_CLIENT tasks. Identify it by projectId or projectNumber. ' +
+          'Tasks are paginated with limit (default 25, max 100) and offset. ' +
+          'Returns { project, tasks, count, total, offset, limit }. ' +
+          MCP_ID_PREFIX_HINT,
+        inputSchema: {
+          projectId: z.string().optional(),
+          projectNumber: z.string().optional(),
+          limit: z.number().int().min(1).max(100).optional(),
+          offset: z.number().int().min(0).optional(),
+        },
+      },
+      async (args: {
+        projectId?: string;
+        projectNumber?: string;
+        limit?: number;
+        offset?: number;
+      }) => wrap(await tools.listProjectTasks(user, args, true)),
     );
 
     server.registerTool(

@@ -151,7 +151,10 @@ export class AgentActorService {
           reason,
           jti: safeString(payload.jti),
           scopes: Array.isArray(payload.scopes)
-            ? payload.scopes.filter((scope: unknown) => typeof scope === 'string').map(safeString)
+            ? payload.scopes
+                .filter((scope: unknown) => typeof scope === 'string')
+                .slice(0, 32)
+                .map(safeString)
             : [],
         },
       });

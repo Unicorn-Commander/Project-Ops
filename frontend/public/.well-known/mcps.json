@@ -128,6 +128,15 @@
       "expected_latency_ms": 200
     },
     {
+      "name": "get_project_open_tasks",
+      "description": "Return one visible project with its PENDING, IN_PROGRESS, and WAITING_FOR_CLIENT tasks. Identify by projectId or projectNumber. Paginated with limit (default 25, max 100) and offset. Returns { project, tasks, count, total, offset, limit }.",
+      "input_schema": { "type": "object", "properties": { "projectId": { "type": "string" }, "projectNumber": { "type": "string" }, "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 25 }, "offset": { "type": "integer", "minimum": 0, "default": 0 } } },
+      "scopes_required": ["read:projects", "read:tasks"],
+      "tier_required": "free",
+      "read_only": true,
+      "expected_latency_ms": 200
+    },
+    {
       "name": "add_task_dependency",
       "description": "Add a dependency from dependsOnTaskId to taskId. type defaults to FINISH_TO_START. The caller must be allowed to write both tasks; self-dependencies, cycles, and cross-workspace dependencies are rejected.",
       "input_schema": { "type": "object", "properties": { "taskId": { "type": "string" }, "dependsOnTaskId": { "type": "string" }, "type": { "type": "string", "enum": ["FINISH_TO_START", "START_TO_START", "FINISH_TO_FINISH", "START_TO_FINISH"] } }, "required": ["taskId", "dependsOnTaskId"] },
