@@ -387,6 +387,44 @@ describe('WorkspacesService', () => {
         svc.updateMemberRole(owner, WS, 'kc-nobody', WorkspaceRole.MEMBER),
       ).rejects.toThrow(NotFoundException);
     });
+
+    it('sets a member to GUEST (the role that sees only their projects)', async () => {
+      const { svc, prisma } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+        },
+      });
+      const res = await svc.updateMemberRole(owner, WS, 'kc-member', WorkspaceRole.GUEST);
+      expect(res.role).toBe(WorkspaceRole.GUEST);
+      expect((prisma.membership as any).update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { role: WorkspaceRole.GUEST } }),
+      );
+    });
+
+    it('still protects the last owner when the new role is GUEST', async () => {
+      const { svc } = make({
+        membershipByKey: { 'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner') },
+        ownerCount: 1,
+      });
+      await expect(
+        svc.updateMemberRole(owner, WS, 'kc-owner', WorkspaceRole.GUEST),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('ranks GUEST below every other role, so a guest never passes a role gate', () => {
+      for (const role of [
+        WorkspaceRole.VIEWER,
+        WorkspaceRole.MEMBER,
+        WorkspaceRole.MANAGER,
+        WorkspaceRole.ADMIN,
+        WorkspaceRole.OWNER,
+      ]) {
+        expect(WorkspacesService.rank(WorkspaceRole.GUEST)).toBeLessThan(
+          WorkspacesService.rank(role),
+        );
+      }
+    });
   });
 
   describe('removeMember (OWNER only + last-owner)', () => {
