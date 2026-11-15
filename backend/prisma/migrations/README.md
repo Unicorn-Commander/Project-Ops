@@ -1,49 +1,89 @@
-# Database schema: how this repo manages it
+# Database schema
 
-Project-Ops is **`prisma db push`-managed**. `schema.prisma` is the source of truth for
-tables, columns, enums, indexes and foreign keys. CI, the self-host start
-(`backend/src/selfhost/start.ts`) and `scripts/deploy.sh` all use `db push`.
+`schema.prisma` is the source of truth for tables, columns, enums, indexes,
+and foreign keys. The only path for a schema change is a committed folder
+under `backend/prisma/migrations/`. Rings apply that folder with
+`prisma migrate deploy`, which records it in `_prisma_migrations`.
 
-This folder is **not** a from-empty migration history. Some tables (for example
-`triage_proposals`) were only ever created by `db push`, so
-`prisma migrate deploy` against an EMPTY database fails at
-`20260609000000_phase2_tenancy_cols`. Never bring up a new database with
-`migrate deploy`.
+Never run `prisma db push` against a ring. Never paste migration SQL into
+`psql` on a ring.
 
-What the folder holds is the SQL that `db push` cannot express: roles, the GUC
-chokepoint, RLS policies, grants, the HIPAA ratchet trigger, and the tenancy seeds. Those
-files are guarded and idempotent, so re-applying them is safe.
-
-## New hosted (multi-tenant) database
-
-1. `npx prisma db push --skip-generate` as the owner/superuser.
-2. Apply the tenancy SQL by hand, in this order, with `psql -v ON_ERROR_STOP=1 -f`
-   (the same list as `backend/tests/integration/rls/run.sh`):
-   - `20260603051046_suite_tenancy_rls_roles`: roles, GUC chokepoint, RLS, HIPAA ratchet
-   - `20260609000000_phase2_tenancy_cols`
-   - `20260609120000_phase2_workspace_seed`
-   - `20260610090000_mu_canonical_rekey`
-   - `20260617000000_phase3_workspace_not_null`
-   - `20260916040000_manual_workspace_invitations`
-   - `20261025000000_rls_for_db_push_tables`: RLS for task_dependencies, notifications,
-     saved_views, custom_field_definitions, automation_rules, webhook_*, approvals and
-     agent_events (their own migrations also CREATE TABLE, which fails after db push)
-3. Record the history: `npx prisma migrate resolve --applied <name>` for every folder
-   here. `npx prisma migrate status` should then say "Database schema is up to date".
-
-The single-tenant self-host path needs only step 1. `start.ts` creates the app role itself.
+`prisma migrate deploy` applies folders on a database that already has this
+history. It does not build an empty database. No migration creates
+`triage_proposals` (the model is only in `schema.prisma`), and
+`20260609000000_phase2_tenancy_cols` runs `ALTER TABLE "triage_proposals"`.
+An empty database fails at that folder.
 
 ## Changing the schema
 
-- Columns, tables and indexes: edit `schema.prisma`, then run `prisma db push`
-  **without** `--accept-data-loss`. If a change would drop data, `db push` stops and asks;
-  plan that change by hand.
-- RLS, grants, triggers, functions: add a new guarded, idempotent migration folder.
-  Apply it by hand on each ring, then `migrate resolve --applied` it there.
+From `backend/`, against a development database:
 
-## Live rings
+1. Edit `prisma/schema.prisma`.
+2. Write a folder and leave it unapplied:
+   `npx prisma migrate dev --create-only` (pass `--name <name>` to name the
+   folder without a prompt).
+3. Review the SQL in `prisma/migrations/<timestamp>_<name>/migration.sql`.
+4. Commit `schema.prisma` and that folder together.
+5. On each ring, apply with `npx prisma migrate deploy`.
 
-Prod (centerdeep) and dogfood (gpu-server) have had `_prisma_migrations` baselined since
-2026-10-25: all 15 folders are recorded, and the schema matches `schema.prisma`
-(Project-Ops task 4a1ad0bd). There, `prisma migrate deploy` is a no-op, and a new guarded
-migration folder can be applied with it.
+If Prisma offers to reset the database, stop. Do not point `migrate dev` at
+a ring.
+
+A statement that committed without its `_prisma_migrations` row is recorded
+with `npx prisma migrate resolve --applied <name>`, where `<name>` is the
+migration folder name. Do not run that SQL again. `npx prisma migrate status`
+should then report that the database schema is up to date. Use this when the
+SQL is not idempotent. `20261115120000_task_status_backlog` is one statement,
+`ALTER TYPE "TaskStatus" ADD VALUE 'BACKLOG'`, with no `IF NOT EXISTS`.
+
+Prod (centerdeep) and dogfood (gpu-server) have had `_prisma_migrations`
+baselined since 2026-10-25 (task 4a1ad0bd). Folders committed after that
+baseline are applied with `prisma migrate deploy`. This checkout adds
+`20261109160000_internal_approvals`, `20261110104000_workspace_org_id`, and
+`20261115120000_task_status_backlog` after that baseline note.
+
+## RLS SQL, the one exception
+
+Roles, the GUC chokepoint, RLS policies, grants, the HIPAA ratchet trigger,
+and the tenancy seeds are SQL that `schema.prisma` cannot express. That SQL
+lives in the seven migration files below. Those files are guarded and
+idempotent, so the harness can re-apply them.
+
+Today the RLS proof applies them by hand, after `prisma db push`, with
+`psql -v ON_ERROR_STOP=1`. The list is the same in `.github/workflows/ci.yml`
+and `backend/tests/integration/rls/run.sh`:
+
+- `20260603051046_suite_tenancy_rls_roles`: roles (`project_ops_owner`,
+  `project_ops_app`, `project_ops_audit`, `project_ops_ro`), the GUC function
+  `current_workspace_id()` over `app.current_workspace`, grants, the HIPAA
+  ratchet trigger `workspaces_hipaa_ratchet`, and `workspace_isolation`
+  policies.
+- `20260609000000_phase2_tenancy_cols`: workspace columns and RLS for
+  `triage_proposals`.
+- `20260609120000_phase2_workspace_seed`: tenancy workspace and membership
+  seeds.
+- `20260610090000_mu_canonical_rekey`: re-key the bootstrap workspace id.
+- `20260617000000_phase3_workspace_not_null`: tenanted `workspaceId` columns
+  set to `NOT NULL`. `personal_access_tokens.workspaceId` and
+  `audit_logs.workspaceId` stay nullable.
+- `20260916040000_manual_workspace_invitations`: invitation table, grants,
+  and checks.
+- `20261025000000_rls_for_db_push_tables`: RLS and grants for
+  `task_dependencies`, `notifications`, `saved_views`,
+  `custom_field_definitions`, `automation_rules`, `webhook_endpoints`,
+  `webhook_deliveries`, `approvals`, and `agent_events`. The folders that
+  create those tables also run `CREATE TABLE`, so they fail after `db push`.
+  This folder installs the policies without creating the tables again.
+
+That `psql` list is only the CI job and `run.sh`. It is the one documented
+exception. A ring does not use it.
+
+`20261109160000_internal_approvals` also adds workspace RLS, runtime-role
+grants, and an update/delete rejection trigger in its `migration.sql`. Those
+statements are not in the seven-file list. `db push` does not install them.
+`docs/internal-approvals.md` records that migration as not yet applied.
+
+Single-tenant self-host does not run the seven-file list.
+`backend/src/selfhost/start.ts` creates `project_ops_app` itself. That file
+still calls `prisma db push` during startup. Do not use that startup command
+as the schema path for a ring.
