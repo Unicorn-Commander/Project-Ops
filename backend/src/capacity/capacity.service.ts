@@ -5,7 +5,8 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { MembershipStatus, TaskStatus, User } from '@prisma/client';
+import { MembershipStatus, User } from '@prisma/client';
+import { EXCLUDED_FROM_OPEN_WORK } from '../tasks/open-work-statuses';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { WithWorkspaceClaim } from '../common/workspace/workspace.util';
@@ -309,7 +310,7 @@ export class CapacityService {
     const endDate = businessDateForInstant(window.to);
     const baseWhere = {
       assignedToId: { in: restrictToUserIds },
-      status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
+      status: { notIn: EXCLUDED_FROM_OPEN_WORK },
       dueDate: {
         gte: dateOnlyToUtcDate(startDate),
         lt: dateOnlyToUtcDate(addCalendarDays(endDate, 1)),
