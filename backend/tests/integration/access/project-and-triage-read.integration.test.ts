@@ -42,6 +42,7 @@ suite('project and triage read access: real HTTP/PostgreSQL', () => {
   let admin: PrismaClient;
   let prisma: PrismaService;
   let jwt: JwtService;
+  let triage: TriageService;
   const createdWorkspaceIds: string[] = [];
   const originalDatabaseUrl = process.env.DATABASE_URL;
   const domain = '@access-read.example.com';
@@ -80,7 +81,7 @@ suite('project and triage read access: real HTTP/PostgreSQL', () => {
       undefined,
       membership,
     );
-    const triage = new TriageService(
+    triage = new TriageService(
       config,
       prisma,
       workspace,
@@ -313,6 +314,38 @@ suite('project and triage read access: real HTTP/PostgreSQL', () => {
         expect(res.status).toBe(403);
         expect(JSON.stringify(res.body)).not.toContain('raw text of');
       }
+    });
+
+    it('lets a CLIENT see the unassigned proposal they submitted, but not another client one', async () => {
+      // The route guard refuses a CLIENT (above), so this proves the service
+      // clause itself: the same rule as main, for any caller that skips it.
+      const f = await fixture();
+      const submit = (title: string, createdById: string) =>
+        admin.triageProposal.create({
+          data: {
+            workspaceId: f.workspace.id,
+            sourceType: 'MANUAL',
+            sourceActionItemId: randomUUID(),
+            rawText: `raw text of ${title}`,
+            proposedTitle: title,
+            proposedProjectId: null,
+            createdById,
+          },
+        });
+      const own = await submit('the client asked for this', f.client.id);
+      const theirs = await submit('another client asked for this', f.otherClient.id);
+
+      // The shared project is linked to this client's contact, so the
+      // proposal routed to it is theirs to read too (main's rule as well).
+      const proposals = await triage.listProposals(f.workspace.id, f.client);
+      expect(ids(proposals)).toEqual([own.id, f.onShared.id].sort());
+      const inbox = await triage.listInbox(f.workspace.id, f.client);
+      expect(ids(inbox)).toEqual([own.id]);
+
+      const other = await triage.listProposals(f.workspace.id, f.otherClient);
+      expect(ids(other)).toEqual([theirs.id]);
+      expect(ids(await triage.listInbox(f.workspace.id, f.otherClient))).toEqual([theirs.id]);
+      expect(JSON.stringify([proposals, inbox])).not.toContain('another client asked');
     });
 
     it('gives a STAFF user with no project nothing at all', async () => {

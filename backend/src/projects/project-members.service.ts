@@ -26,6 +26,10 @@ const WORKSPACE_MANAGEMENT_ROLES: readonly WorkspaceRole[] = [
   WorkspaceRole.MANAGER,
 ];
 
+/** The one answer a guest manager gets for anyone they may not attach. */
+export const GUEST_ATTACH_REFUSED =
+  'A project guest can add only someone who is already on one of their projects.';
+
 /**
  * Who is on ONE project (`project_members`), and the minimal API to change it
  * (task ed38db55, step a). Inviting someone who is not in the workspace yet is
@@ -34,7 +38,8 @@ const WORKSPACE_MANAGEMENT_ROLES: readonly WorkspaceRole[] = [
  * Reading the list follows the project visibility rule. Changing it needs a
  * workspace OWNER / ADMIN / MANAGER, a global ADMIN / MANAGER, or a
  * PROJECT_MANAGER of that project. A workspace GUEST qualifies only through
- * PROJECT_MANAGER, whatever their global role is.
+ * PROJECT_MANAGER, whatever their global role is, and may then attach only a
+ * non-guest who is already on one of their projects (`guestAttachableKey`).
  */
 @Injectable()
 export class ProjectMembersService {
@@ -155,18 +160,10 @@ export class ProjectMembersService {
         await this.assertReadable(tx, caller, projectId);
         await this.assertCanManage(tx, caller, projectId);
 
-        const targetKey = userKey ?? (await this.keyForEmail(tx, email as string));
-        const target = targetKey
-          ? await tx.membership.findUnique({
-              where: { userKey_workspaceId: { userKey: targetKey, workspaceId } },
-              select: { status: true },
-            })
-          : null;
-        if (!targetKey || target?.status !== MembershipStatus.ACTIVE) {
-          throw new BadRequestException(
-            'This person is not a member of this workspace yet. Inviting someone new to a project is not available yet; add them to the workspace first.',
-          );
-        }
+        const foundKey = userKey ?? (await this.keyForEmail(tx, email as string));
+        const targetKey = isGuest(caller)
+          ? await this.guestAttachableKey(tx, caller, workspaceId, foundKey)
+          : await this.memberKey(tx, workspaceId, foundKey);
 
         return tx.projectMember.upsert({
           where: { projectId_userKey: { projectId, userKey: targetKey } },
@@ -261,6 +258,69 @@ export class ProjectMembersService {
       `Project member removed: project=${projectId} member=${removedKey} by=${user.id} ws=${workspaceId}`,
     );
     return { removed: true };
+  }
+
+  /**
+   * What a workspace GUEST who manages a project may attach to it: only an
+   * ACTIVE workspace member who is not a GUEST and who is already on one of
+   * the caller's own projects, that is someone `list` has already shown them.
+   *
+   * Every other input (an unknown address, a person outside the workspace, a
+   * workspace member the guest has never been shown, another guest) answers
+   * the SAME error, so a guest cannot use this route to test who else is in
+   * the workspace. Same rule as `assertGuestTaskInput` for assignees.
+   */
+  private async guestAttachableKey(
+    tx: WorkspaceTxClient,
+    caller: ProjectCaller,
+    workspaceId: string,
+    targetKey: string | null,
+  ): Promise<string> {
+    // Both lookups always run, even for an unknown address, so neither the
+    // answer nor the work done depends on which check fails.
+    const key = targetKey ?? '';
+    const membership = await tx.membership.findUnique({
+      where: { userKey_workspaceId: { userKey: key, workspaceId } },
+      select: { role: true, status: true },
+    });
+    const shared = await tx.projectMember.findFirst({
+      where: {
+        workspaceId,
+        userKey: key,
+        project: { workspaceId, members: { some: { userKey: caller.userKey } } },
+      },
+      select: { projectId: true },
+    });
+    if (
+      !targetKey ||
+      !membership ||
+      membership.status !== MembershipStatus.ACTIVE ||
+      membership.role === WorkspaceRole.GUEST ||
+      !shared
+    ) {
+      throw new ForbiddenException(GUEST_ATTACH_REFUSED);
+    }
+    return targetKey;
+  }
+
+  /** Non-guest managers: anyone with an ACTIVE membership of this workspace. */
+  private async memberKey(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    targetKey: string | null,
+  ): Promise<string> {
+    const target = targetKey
+      ? await tx.membership.findUnique({
+          where: { userKey_workspaceId: { userKey: targetKey, workspaceId } },
+          select: { status: true },
+        })
+      : null;
+    if (!targetKey || target?.status !== MembershipStatus.ACTIVE) {
+      throw new BadRequestException(
+        'This person is not a member of this workspace yet. Inviting someone new to a project is not available yet; add them to the workspace first.',
+      );
+    }
+    return targetKey;
   }
 
   private async keyForEmail(tx: WorkspaceTxClient, email: string): Promise<string | null> {
