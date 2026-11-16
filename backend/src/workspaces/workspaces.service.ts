@@ -1,12 +1,20 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Membership, MembershipStatus, User, Workspace, WorkspaceRole } from '@prisma/client';
+import {
+  Membership,
+  MembershipStatus,
+  Prisma,
+  User,
+  Workspace,
+  WorkspaceRole,
+} from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { PrismaService } from '../prisma/prisma.service';
@@ -136,6 +144,27 @@ export class WorkspacesService {
         status: MembershipStatus.ACTIVE,
       },
     });
+  }
+
+  /**
+   * Last-owner guard for EVERY path that changes a membership's role: moving
+   * the sole ACTIVE OWNER off OWNER would orphan the workspace.
+   */
+  private async assertNotLastOwnerDemotion(
+    workspaceId: string,
+    target: Pick<Membership, 'role' | 'status'>,
+    newRole: WorkspaceRole,
+  ): Promise<void> {
+    if (
+      target.role === WorkspaceRole.OWNER &&
+      target.status === MembershipStatus.ACTIVE &&
+      newRole !== WorkspaceRole.OWNER &&
+      (await this.activeOwnerCount(workspaceId)) <= 1
+    ) {
+      throw new BadRequestException(
+        'Cannot demote the last owner. Promote another member to OWNER first.',
+      );
+    }
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -434,14 +463,16 @@ export class WorkspacesService {
   /**
    * Add (or re-share with) a member by email. OWNER or ADMIN only.
    *
-   *  - If the email matches an existing User → create/re-activate an ACTIVE
-   *    Membership on their userKey (keycloakId ?? id). Immediate access.
+   *  - If the email matches an existing User → create an ACTIVE Membership on
+   *    their userKey (keycloakId ?? id), or re-activate a REVOKED one with the
+   *    requested role. Immediate access.
+   *  - An existing ACTIVE member is never changed here: 409, use the
+   *    role-change endpoint. A paused member: 400, resume them.
    *  - If no user exists yet → create a provisional `invite:<token>` membership
    *    (the same control-plane binding inviteToPortal/clientSignup use) and
    *    return a shareable invite link. When that person signs up via the link,
    *    clientSignup reconciles the token onto their real userKey.
    *
-   * Idempotent on (userKey, workspaceId) so re-sharing doesn't error.
    */
   async addMember(user: User, workspaceId: string, dto: AddMemberDto) {
     await this.requireRole(user, workspaceId, WorkspaceRole.ADMIN);
@@ -472,20 +503,24 @@ export class WorkspacesService {
       const current = await this.prisma.membership.findUnique({
         where: { userKey_workspaceId: { userKey, workspaceId } },
       });
+      if (current?.status === MembershipStatus.ACTIVE) {
+        // Never a silent role change: that is updateMemberRole's job, with its
+        // OWNER-only check and its last-owner guard.
+        throw new ConflictException(
+          'This person is already a member of this workspace; use change role instead.',
+        );
+      }
       if (current?.status === MembershipStatus.SUSPENDED) {
         throw new BadRequestException('Member is paused. Resume them instead.');
       }
-      const member = await this.prisma.membership.upsert({
-        where: { userKey_workspaceId: { userKey, workspaceId } },
-        update: { role, status: MembershipStatus.ACTIVE },
-        create: {
-          userKey,
-          workspaceId,
-          role,
-          status: MembershipStatus.ACTIVE,
-          isDefault: false,
-        },
-      });
+      if (current) {
+        // REVOKED: reactivate with the requested role. Not an active OWNER, so
+        // the guard cannot fire today; it stays so no role change skips it.
+        await this.assertNotLastOwnerDemotion(workspaceId, current, role);
+      }
+      const member = current
+        ? await this.reactivateRevoked(userKey, workspaceId, role)
+        : await this.createActiveMember(userKey, workspaceId, role);
 
       await this.audit.log({
         workspaceId,
@@ -493,7 +528,11 @@ export class WorkspacesService {
         action: 'CREATE',
         resource: 'Membership',
         resourceId: userKey,
-        details: { email, role, mode: 'existing-user' },
+        details: {
+          email,
+          role,
+          mode: current ? 'reactivated-user' : 'existing-user',
+        },
       });
       this.logger.log(
         `Member added: ${email} -> ${role}@${workspaceId} by ${user.email} (existing user)`,
@@ -513,6 +552,47 @@ export class WorkspacesService {
     throw new BadRequestException(
       'For a new user, ask the workspace owner to create a manual invitation token in workspace settings.',
     );
+  }
+
+  /**
+   * Turn a REVOKED membership back on. The write is conditional on the row
+   * still being REVOKED, so a concurrent change can never be overwritten.
+   */
+  private async reactivateRevoked(userKey: string, workspaceId: string, role: WorkspaceRole) {
+    const { count } = await this.prisma.membership.updateMany({
+      where: { userKey, workspaceId, status: MembershipStatus.REVOKED },
+      data: { role, status: MembershipStatus.ACTIVE },
+    });
+    if (count !== 1) {
+      throw new ConflictException(
+        'This membership changed while it was being added; reload and try again.',
+      );
+    }
+    return this.prisma.membership.findUniqueOrThrow({
+      where: { userKey_workspaceId: { userKey, workspaceId } },
+    });
+  }
+
+  /** Create a new ACTIVE membership; a row created meanwhile answers 409. */
+  private async createActiveMember(userKey: string, workspaceId: string, role: WorkspaceRole) {
+    try {
+      return await this.prisma.membership.create({
+        data: {
+          userKey,
+          workspaceId,
+          role,
+          status: MembershipStatus.ACTIVE,
+          isDefault: false,
+        },
+      });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        throw new ConflictException(
+          'This person is already a member of this workspace; use change role instead.',
+        );
+      }
+      throw err;
+    }
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -541,14 +621,7 @@ export class WorkspacesService {
 
     // Last-owner protection: if the target is currently the SOLE active OWNER
     // and we're moving them off OWNER, refuse.
-    if (target.role === WorkspaceRole.OWNER && newRole !== WorkspaceRole.OWNER) {
-      const owners = await this.activeOwnerCount(workspaceId);
-      if (owners <= 1) {
-        throw new BadRequestException(
-          'Cannot demote the last owner. Promote another member to OWNER first.',
-        );
-      }
-    }
+    await this.assertNotLastOwnerDemotion(workspaceId, target, newRole);
 
     const updated = await this.prisma.membership.update({
       where: { userKey_workspaceId: { userKey: targetUserKey, workspaceId } },
