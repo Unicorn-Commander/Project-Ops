@@ -36,7 +36,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Prisma, TaskPriority, User, UserRole } from '@prisma/client';
+import { Prisma, TaskPriority, User } from '@prisma/client';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { ucUidOf } from '../common/workspace/workspace.util';
@@ -662,8 +662,7 @@ export class TriageService {
    * so it follows the project it is routed to: managers see everything in the
    * workspace; everyone else sees only proposals routed to a project they can
    * read, plus unassigned ones they submitted themselves. The unassigned inbox
-   * is hidden from a workspace GUEST and from a CLIENT: they get the routed
-   * clause alone.
+   * is hidden from a workspace GUEST: a guest gets the routed clause alone.
    */
   private async proposalReadWhere(
     workspaceId: string,
@@ -678,7 +677,7 @@ export class TriageService {
     const routed: Prisma.TriageProposalWhereInput = {
       proposedProject: { is: projectReadWhere(caller) },
     };
-    if (isGuest(caller) || user.role === UserRole.CLIENT) return routed;
+    if (isGuest(caller)) return routed;
     return {
       OR: [routed, { proposedProjectId: null, createdById: user.id }],
     };
