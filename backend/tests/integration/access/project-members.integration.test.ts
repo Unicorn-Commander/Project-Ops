@@ -1026,13 +1026,38 @@ suite('project members: one project for a guest, real HTTP/PostgreSQL', () => {
     });
 
     it('lets a PROJECT_MANAGER, guest or member, add and remove people on that project', async () => {
+      // A guest manager attaches only someone they have already been shown:
+      // a colleague on another project the guest is on.
+      const colleague = await makeUser(f.ws, 'colleague', UserRole.STAFF, WorkspaceRole.MEMBER);
+      const shared = await admin.project.create({
+        data: {
+          workspaceId: f.ws,
+          projectNumber: randomUUID(),
+          title: `${OWN} shared project`,
+          clientName: 'Synthetic client',
+          createdById: f.owner.id,
+        },
+      });
+      await addToProject(f.ws, shared.id, f.guestManager, ProjectRole.PROJECT_VIEWER, f.owner);
+      await addToProject(f.ws, shared.id, colleague, ProjectRole.PROJECT_VIEWER, f.owner);
+
       const added = await call(f.guestManager, f.ws, 'post', `/projects/${f.own.id}/members`, {
-        email: f.bystander.email,
+        email: colleague.email,
         role: ProjectRole.PROJECT_VIEWER,
       });
       expect(added.status).toBe(201);
       expect(added.body).toEqual({ role: ProjectRole.PROJECT_VIEWER });
-      expect(await rowFor(f.own.id, f.bystander)).not.toBeNull();
+      expect(await rowFor(f.own.id, colleague)).not.toBeNull();
+
+      // An owner adds the bystander for the removal below.
+      expect(
+        (
+          await call(f.owner, f.ws, 'post', `/projects/${f.own.id}/members`, {
+            email: f.bystander.email,
+            role: ProjectRole.PROJECT_VIEWER,
+          })
+        ).status,
+      ).toBe(201);
 
       // A guest manager is shown user ids, so removal accepts one.
       const removed = await call(
@@ -1052,6 +1077,51 @@ suite('project members: one project for a guest, real HTTP/PostgreSQL', () => {
       });
       expect(byMember.status).toBe(201);
       expect((await rowFor(f.own.id, f.viewer))!.addedByKey).toBe(f.member.keycloakId);
+    });
+
+    it('a guest manager gets one identical answer for everyone they may not attach', async () => {
+      // Review 219dcb63 finding 1: no workspace membership oracle.
+      const stranger = await makeUser(null, 'probe-stranger', UserRole.STAFF, null);
+      const probes: Array<[string, Record<string, string>]> = [
+        // The earlier test put member and viewer on OWN; lead is on no project.
+        ['workspace member, never shown to the guest', { email: f.lead.email }],
+        ['the same member by key', { userKey: f.lead.keycloakId! }],
+        ['the workspace owner', { email: f.owner.email }],
+        ['a user outside the workspace', { email: stranger.email }],
+        ['an address nobody has', { email: `nobody-probe${DOMAIN}` }],
+        ['a key nobody has', { userKey: randomUUID() }],
+        ['a guest on no project of theirs', { email: f.guestNowhere.email }],
+        // Visible to them on OWN, but a guest may never attach another guest.
+        ['a guest on their own project', { email: f.guest.email }],
+        ['themselves', { email: f.guestManager.email }],
+      ];
+      const answers: Array<[string, number, any]> = [];
+      for (const [label, body] of probes) {
+        const res = await call(f.guestManager, f.ws, 'post', `/projects/${f.own.id}/members`, {
+          ...body,
+          role: ProjectRole.PROJECT_MANAGER,
+        });
+        answers.push([label, res.status, res.body]);
+      }
+      const [, status, body] = answers[0];
+      expect(status).toBe(403);
+      expect(body.message).toMatch(/only someone who is already on one of their projects/);
+      for (const answer of answers) expect(answer).toEqual([answer[0], status, body]);
+
+      // Nothing was written: no new row, no role change.
+      for (const person of [f.lead, f.owner, stranger, f.guestNowhere]) {
+        expect(await rowFor(f.own.id, person)).toBeNull();
+      }
+      expect((await rowFor(f.own.id, f.guest))!.role).toBe(ProjectRole.PROJECT_CONTRIBUTOR);
+      expect((await rowFor(f.own.id, f.guestManager))!.role).toBe(ProjectRole.PROJECT_MANAGER);
+
+      // A workspace manager still gets the plain answers, as before.
+      const byOwner = await call(f.owner, f.ws, 'post', `/projects/${f.own.id}/members`, {
+        email: stranger.email,
+        role: ProjectRole.PROJECT_VIEWER,
+      });
+      expect(byOwner.status).toBe(400);
+      expect(byOwner.body.message).toMatch(/not a member of this workspace yet/);
     });
 
     it('removing a guest from their last project leaves the membership and shows them nothing', async () => {
@@ -1116,6 +1186,67 @@ suite('project members: one project for a guest, real HTTP/PostgreSQL', () => {
         { role: 'GUEST' },
       );
       expect(byLead.status).toBe(403);
+    });
+  });
+
+  describe('POST /workspaces/:id/members never changes an existing member', () => {
+    // Review 219dcb63 finding 3: re-adding by e-mail used to overwrite the role.
+    let f: Fixture;
+    beforeAll(async () => {
+      f = await fixture();
+    });
+    const membershipOf = (user: User) =>
+      admin.membership.findUnique({
+        where: { userKey_workspaceId: { userKey: user.keycloakId!, workspaceId: f.ws } },
+        select: { role: true, status: true },
+      });
+    const addMember = (user: User, body: Record<string, unknown>) =>
+      call(user, f.ws, 'post', `/workspaces/${f.ws}/members`, body);
+
+    it('the sole OWNER re-added as anything stays OWNER (409)', async () => {
+      for (const role of ['MEMBER', 'ADMIN', 'VIEWER', 'GUEST']) {
+        const res = await addMember(f.owner, { email: f.owner.email, role });
+        expect([role, res.status]).toEqual([role, 409]);
+        expect(res.body.message).toMatch(/already a member.*change role/);
+      }
+      expect(await membershipOf(f.owner)).toEqual({ role: 'OWNER', status: 'ACTIVE' });
+    });
+
+    it('an existing member keeps their role, even when the same role is asked for', async () => {
+      for (const role of ['ADMIN', 'MEMBER', 'GUEST']) {
+        const res = await addMember(f.owner, { email: f.lead.email.toUpperCase(), role });
+        expect([role, res.status]).toEqual([role, 409]);
+      }
+      expect(await membershipOf(f.lead)).toEqual({ role: 'MANAGER', status: 'ACTIVE' });
+    });
+
+    it('a revoked member comes back with the requested role', async () => {
+      await admin.membership.update({
+        where: { userKey_workspaceId: { userKey: f.viewer.keycloakId!, workspaceId: f.ws } },
+        data: { status: 'REVOKED', role: 'ADMIN' },
+      });
+      const res = await addMember(f.owner, { email: f.viewer.email, role: 'MEMBER' });
+      expect(res.status).toBe(201);
+      expect(res.body).toMatchObject({ kind: 'member', role: 'MEMBER', invited: false });
+      expect(await membershipOf(f.viewer)).toEqual({ role: 'MEMBER', status: 'ACTIVE' });
+      // And a second add is now a conflict, not a role change.
+      expect((await addMember(f.owner, { email: f.viewer.email, role: 'ADMIN' })).status).toBe(409);
+      expect(await membershipOf(f.viewer)).toEqual({ role: 'MEMBER', status: 'ACTIVE' });
+    });
+
+    it('the last owner cannot be demoted through the role route either', async () => {
+      for (const role of ['ADMIN', 'GUEST']) {
+        const res = await call(
+          f.owner,
+          f.ws,
+          'patch',
+          `/workspaces/${f.ws}/members/${f.owner.keycloakId}`,
+          { role },
+        );
+        expect([role, res.status]).toEqual([role, 400]);
+        expect(res.body.message).toMatch(/last owner/);
+      }
+      expect(await membershipOf(f.owner)).toEqual({ role: 'OWNER', status: 'ACTIVE' });
     });
   });
 
