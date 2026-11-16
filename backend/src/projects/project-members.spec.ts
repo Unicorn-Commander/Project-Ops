@@ -1,7 +1,7 @@
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { MembershipStatus, ProjectRole, UserRole, WorkspaceRole } from '@prisma/client';
 import { ProjectCaller } from '../common/workspace/project-visibility';
-import { ProjectMembersService } from './project-members.service';
+import { GUEST_ATTACH_REFUSED, ProjectMembersService } from './project-members.service';
 import { ProjectsService } from './projects.service';
 
 /**
@@ -127,7 +127,9 @@ describe('ProjectMembersService', () => {
     state: {
       readable?: boolean;
       projectRole?: ProjectRole | null;
-      targetMembership?: { status: MembershipStatus } | null;
+      targetMembership?: { status: MembershipStatus; role?: WorkspaceRole } | null;
+      /** Does the target hold a row on one of the caller's projects? */
+      sharesProjectWithCaller?: boolean;
       rows?: Array<{ userKey: string; role: ProjectRole; addedByKey: string; createdAt: Date }>;
     } = {},
   ) {
@@ -151,13 +153,16 @@ describe('ProjectMembersService', () => {
           return row ? { role: row.role, userKey: row.userKey } : null;
         }),
         findMany: jest.fn(async (_args: any) => state.rows ?? []),
+        findFirst: jest.fn(async (_args: any) =>
+          state.sharesProjectWithCaller === false ? null : { projectId: 'p-shared' },
+        ),
         upsert,
         delete: remove,
       },
       membership: {
         findUnique: jest.fn(async (_args: any) =>
           state.targetMembership === undefined
-            ? { status: MembershipStatus.ACTIVE }
+            ? { status: MembershipStatus.ACTIVE, role: WorkspaceRole.MEMBER }
             : state.targetMembership,
         ),
       },
@@ -318,6 +323,100 @@ describe('ProjectMembersService', () => {
         );
         expect(upsert).not.toHaveBeenCalled();
       }
+    });
+
+    // Review 219dcb63 finding 1: a guest manager must not learn from this
+    // route who else is in the workspace.
+    describe('a guest who manages the project', () => {
+      const guest = callerWith(WorkspaceRole.GUEST);
+      const user = userWith(UserRole.STAFF);
+      const settle = async (
+        state: Parameters<typeof serviceFor>[1],
+        body: { email?: string; userKey?: string },
+      ) => {
+        const { svc, upsert } = serviceFor(guest, {
+          projectRole: ProjectRole.PROJECT_MANAGER,
+          ...state,
+        });
+        const error = await svc
+          .add('ws-1', user, 'p1', { ...body, role: ProjectRole.PROJECT_VIEWER })
+          .then(
+            () => null,
+            (err: any) => err,
+          );
+        expect(upsert).not.toHaveBeenCalled();
+        return error && { type: error.constructor.name, response: error.getResponse() };
+      };
+
+      it('gets ONE identical answer for every person they may not attach', async () => {
+        const answers = [
+          // No such address, no such key.
+          await settle({}, { email: 'nobody@fixture.example' }),
+          await settle({ targetMembership: null }, { userKey: 'kc-nobody' }),
+          // A real user outside the workspace.
+          await settle(
+            { targetMembership: null, sharesProjectWithCaller: false },
+            { email: dto.email },
+          ),
+          // A workspace member the guest has never been shown.
+          await settle({ sharesProjectWithCaller: false }, { email: dto.email }),
+          await settle({ sharesProjectWithCaller: false }, { userKey: 'kc-teammate' }),
+          // Paused or revoked, even on a shared project.
+          await settle(
+            {
+              targetMembership: { status: MembershipStatus.SUSPENDED, role: WorkspaceRole.MEMBER },
+            },
+            { email: dto.email },
+          ),
+          await settle(
+            { targetMembership: { status: MembershipStatus.REVOKED, role: WorkspaceRole.MEMBER } },
+            { email: dto.email },
+          ),
+          // Another workspace GUEST, even one on a shared project, active or not.
+          await settle(
+            { targetMembership: { status: MembershipStatus.ACTIVE, role: WorkspaceRole.GUEST } },
+            { email: dto.email },
+          ),
+          await settle(
+            {
+              targetMembership: { status: MembershipStatus.ACTIVE, role: WorkspaceRole.GUEST },
+              sharesProjectWithCaller: false,
+            },
+            { userKey: 'kc-teammate' },
+          ),
+        ];
+        const expected = {
+          type: 'ForbiddenException',
+          response: { statusCode: 403, message: GUEST_ATTACH_REFUSED, error: 'Forbidden' },
+        };
+        for (const answer of answers) expect(answer).toEqual(expected);
+      });
+
+      it('attaches an active non-guest member already on one of their projects', async () => {
+        const { svc, tx, upsert } = serviceFor(guest, { projectRole: ProjectRole.PROJECT_MANAGER });
+        expect(await svc.add('ws-1', user, 'p1', { ...dto })).toEqual({
+          role: ProjectRole.PROJECT_CONTRIBUTOR,
+        });
+        expect(upsert).toHaveBeenCalled();
+        expect(tx.projectMember.findFirst).toHaveBeenCalledWith({
+          where: {
+            workspaceId: 'ws-1',
+            userKey: 'kc-teammate',
+            project: { workspaceId: 'ws-1', members: { some: { userKey: USER_KEY } } },
+          },
+          select: { projectId: true },
+        });
+      });
+    });
+
+    it('a non-guest manager may still add any active workspace member', async () => {
+      const { svc, tx, upsert } = serviceFor(callerWith(WorkspaceRole.MANAGER), {
+        sharesProjectWithCaller: false,
+        targetMembership: { status: MembershipStatus.ACTIVE, role: WorkspaceRole.GUEST },
+      });
+      await svc.add('ws-1', userWith(UserRole.STAFF), 'p1', dto);
+      expect(upsert).toHaveBeenCalled();
+      expect(tx.projectMember.findFirst).not.toHaveBeenCalled();
     });
 
     it('needs exactly one of userKey or email', async () => {
