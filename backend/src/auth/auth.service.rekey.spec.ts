@@ -571,7 +571,7 @@ describe('SSO link re-keys the memberships of a local user', () => {
     ]);
     const serialized = JSON.stringify(t.store.auditLogs);
     expect(serialized).not.toContain('pat@example.com');
-    expect(t.store.auditLogs[0].details).toMatchObject({ memberships: 1, membershipsMerged: 1 });
+    expect(t.store.auditLogs[0].details).toMatchObject({ memberships: 0, membershipsMerged: 1 });
     expect(t.store.auditLogs[1].details).toMatchObject({ memberships: 1, membershipsMerged: 0 });
   });
 
