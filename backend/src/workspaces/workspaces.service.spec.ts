@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { MembershipStatus, Prisma, User, WorkspaceRole } from '@prisma/client';
+import { MembershipStatus, Prisma, User, UserRole, WorkspaceRole } from '@prisma/client';
 import { WorkspacesService } from './workspaces.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { MembershipService } from '../common/workspace/membership.service';
@@ -130,6 +130,47 @@ describe('WorkspacesService', () => {
     const svc = new WorkspacesService(prisma, config, membershipService, registry, audit);
     return { svc, prisma, registry, audit };
   }
+
+  // An Ops-Center org OWNER is no longer a global UserRole.ADMIN at sign-in
+  // (that made every paying customer an admin of the shared users table). The
+  // owner things (members, roles, removal) run on the WorkspaceRole alone, so
+  // a STAFF user whose membership is OWNER still does all of them.
+  describe('a STAFF-global owner keeps the owner abilities through WorkspaceRole', () => {
+    const staffOwner = { ...owner, role: UserRole.STAFF } as User;
+
+    it('lists members with token counts, adds a member, changes a role, removes a member', async () => {
+      const { svc, prisma } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+        },
+        ownerCount: 2,
+        userByEmail: { 'new@example.com': { id: 'u-new', keycloakId: 'kc-new' } },
+      });
+      (prisma.user as any).findMany.mockResolvedValue([member]);
+
+      const rows = await svc.listMembers(staffOwner, WS);
+      expect(rows.find((r) => r.userKey === 'kc-member')).toHaveProperty('liveTokenCount');
+
+      await expect(
+        svc.addMember(staffOwner, WS, { email: 'new@example.com', role: WorkspaceRole.MEMBER }),
+      ).resolves.toBeDefined();
+      await expect(
+        svc.updateMemberRole(staffOwner, WS, 'kc-member', WorkspaceRole.MANAGER),
+      ).resolves.toMatchObject({ role: WorkspaceRole.MANAGER });
+      await expect(svc.removeMember(staffOwner, WS, 'kc-member')).resolves.toBeDefined();
+    });
+
+    it('still refuses a STAFF user whose membership is only MEMBER', async () => {
+      const staffMember = { ...member, role: UserRole.STAFF } as User;
+      const { svc } = make({
+        membershipByKey: { 'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member') },
+      });
+      await expect(
+        svc.addMember(staffMember, WS, { email: 'x@example.com', role: WorkspaceRole.MEMBER }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+  });
 
   describe('role rank', () => {
     it('orders viewer < member < manager < admin < owner', () => {
