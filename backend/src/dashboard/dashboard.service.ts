@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { ProjectStatus, User, UserRole, Prisma } from '@prisma/client';
-import { isEffectiveManagerOrAdmin } from '../common/workspace/effective-role';
+import { effectiveRoleOf, isEffectiveManagerOrAdmin } from '../common/workspace/effective-role';
 import { withProjectQuote } from '../common/serializers/client-metadata';
 import {
   addCalendarDays,
@@ -408,12 +408,15 @@ export class DashboardService {
    *
    * This is RBAC, NOT workspace tenancy: it narrows by the acting user's role
    * (CLIENT sees own-created, STAFF sees assigned, ADMIN/MANAGER see all) WITHIN
-   * the workspace the RLS GUC has already fenced. Left as is per the blueprint.
+   * the workspace the RLS GUC has already fenced. The role is the EFFECTIVE
+   * one in the active workspace (effective-role.ts): a workspace OWNER who is
+   * STAFF globally keeps the workspace-wide totals, deadlines and activity.
    */
   private buildRoleBasedWhere(user: User): Prisma.ProjectWhereInput {
-    if (user.role === UserRole.CLIENT) {
+    const role = effectiveRoleOf(user);
+    if (role === UserRole.CLIENT) {
       return { createdById: user.id };
-    } else if (user.role === UserRole.STAFF) {
+    } else if (role === UserRole.STAFF) {
       return { assignedToId: user.id };
     }
     // ADMIN and MANAGER see all projects

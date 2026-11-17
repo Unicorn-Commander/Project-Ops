@@ -1,5 +1,6 @@
 import { ReportingService } from './reporting.service';
-import { ProjectStatus, TaskStatus, UserRole } from '@prisma/client';
+import { ProjectStatus, TaskStatus, UserRole, WorkspaceRole } from '@prisma/client';
+import { stampEffectiveRole } from '../common/workspace/effective-role';
 
 /**
  * Unit tests for the reporting rollups. workspaceContext.runForUser invokes the
@@ -263,5 +264,54 @@ describe('ReportingService.getThroughput', () => {
       { label: TaskStatus.COMPLETED, value: 3 },
       { label: TaskStatus.PENDING, value: 2 },
     ]);
+  });
+});
+
+describe('ReportingService.getThroughput — effective role', () => {
+  function throughputTx() {
+    return {
+      task: {
+        findMany: jest.fn(async (_args: any) => []),
+        groupBy: jest.fn(async (_args: any) => []),
+      },
+      project: { findMany: jest.fn(async (_args: any) => []) },
+    };
+  }
+
+  function makeStaffService(tx: any, managementRole: boolean) {
+    const workspaceContext = {
+      runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
+      hasManagementRole: jest.fn(async () => managementRole),
+    };
+    return new ReportingService({} as any, workspaceContext as any);
+  }
+
+  const period = { from: '2026-01-01', to: '2026-01-31' };
+
+  it('a workspace OWNER who is STAFF globally sees every task and project', async () => {
+    const owner = { id: 'o1', role: UserRole.STAFF } as any;
+    stampEffectiveRole(owner, WorkspaceRole.OWNER);
+    const tx = throughputTx();
+    const svc = makeStaffService(tx, true);
+
+    await svc.getThroughput('ws1', owner, period);
+
+    expect(tx.task.findMany.mock.calls[0][0].where.OR).toBeUndefined();
+    expect(tx.task.groupBy.mock.calls[0][0].where.OR).toBeUndefined();
+    expect(tx.project.findMany.mock.calls[0][0].where.assignedToId).toBeUndefined();
+  });
+
+  it('a plain STAFF member still sees only their own tasks and projects', async () => {
+    const member = { id: 's1', role: UserRole.STAFF } as any;
+    stampEffectiveRole(member, WorkspaceRole.MEMBER);
+    const tx = throughputTx();
+    const svc = makeStaffService(tx, false);
+
+    await svc.getThroughput('ws1', member, period);
+
+    expect(tx.task.findMany.mock.calls[0][0].where.OR).toEqual(
+      expect.arrayContaining([{ assignedToId: 's1' }]),
+    );
+    expect(tx.project.findMany.mock.calls[0][0].where.assignedToId).toBe('s1');
   });
 });
