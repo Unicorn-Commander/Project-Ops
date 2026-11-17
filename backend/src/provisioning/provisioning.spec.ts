@@ -100,6 +100,22 @@ function memoryPrisma() {
       },
     },
     membership: {
+      // The membership guard's effective-role stamp (projectCaller) reads the
+      // caller's row by primary key, joined to the workspace status.
+      findUnique: async ({
+        where,
+      }: {
+        where: { userKey_workspaceId: { userKey: string; workspaceId: string } };
+      }) => {
+        const m = members.find(
+          (row) =>
+            row.userKey === where.userKey_workspaceId.userKey &&
+            row.workspaceId === where.userKey_workspaceId.workspaceId,
+        );
+        if (!m) return null;
+        const workspace = rows.find((row) => row.id === m.workspaceId) ?? null;
+        return { ...m, workspace: workspace ? { status: workspace.status } : null };
+      },
       findFirst: async ({ where }: { where: { userKey: string; status?: string } }) =>
         members.find(
           (m) => m.userKey === where.userKey && (!where.status || m.status === where.status),
