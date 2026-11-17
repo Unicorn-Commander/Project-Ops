@@ -143,6 +143,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **A suspended or archived workspace refuses every workspace request, reads
+  included, with a stable code.** The membership guard used to check the
+  workspace status only for writes, so a suspended workspace still let its
+  users in and showed an empty project list with no message. Now any
+  workspace-scoped request answers 403 `workspace_suspended` (suspended) or
+  `workspace_archived` (archived or deleting). The frontend shows a full-page
+  notice in place of the content, and offers another active workspace when
+  the caller has one. The operator workspace is exempt. Provisioning, auth and
+  profile routes are unaffected, so Ops-Center can still resume or archive it.
+
 - **MCP `get_project` masks the studio's commercial columns for `CLIENT`
   callers** and now always returns a top-level `quote` key (`null` when the
   project did not come from a quote). `defaultBillRate`, `budgetAmount`,
