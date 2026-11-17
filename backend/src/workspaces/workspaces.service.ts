@@ -24,6 +24,7 @@ import { UcRegistryService } from '../common/registry/uc-registry.service';
 import { AuditService } from '../audit/audit.service';
 import { endWorkspaceMembership } from '../auth/pat/pat.service';
 import { AddMemberDto } from './dto/add-member.dto';
+import { countActiveOwners } from './last-owner';
 
 /**
  * Workspace & member management — the "easy sharing" control plane.
@@ -137,13 +138,7 @@ export class WorkspacesService {
 
   /** Count of ACTIVE OWNER memberships in a workspace (last-owner guard). */
   private async activeOwnerCount(workspaceId: string): Promise<number> {
-    return this.prisma.membership.count({
-      where: {
-        workspaceId,
-        role: WorkspaceRole.OWNER,
-        status: MembershipStatus.ACTIVE,
-      },
-    });
+    return countActiveOwners(this.prisma, workspaceId);
   }
 
   /**

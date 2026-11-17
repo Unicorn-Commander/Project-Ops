@@ -1,9 +1,13 @@
 import { Injectable, NotFoundException, ConflictException, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateUserDto } from './dto/create-user.dto';
+import { OperatorCreateUserDto } from './dto/operator-create-user.dto';
+import { OperatorUpdateUserDto } from './dto/operator-update-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
+import { UpdateUserProfileDto } from './dto/update-user-profile.dto';
 import { User, Prisma, UserRole, MembershipStatus, WorkspaceRole } from '@prisma/client';
 import { MembershipService } from '../common/workspace/membership.service';
+import { assertNotLastActiveOwner } from '../workspaces/last-owner';
 import * as bcrypt from 'bcrypt';
 
 /**
@@ -91,6 +95,77 @@ export class UsersService {
     return user;
   }
 
+  // ==========================================================
+  // SHARED-IDENTITY BOUNDARY (account-takeover fix)
+  // ==========================================================
+  //
+  // A workspace admin is a GLOBAL `UserRole.ADMIN` (every Ops-Center org owner
+  // gets it on JIT sign-in), but the `users` row they are editing is shared by
+  // every workspace that user belongs to. So a workspace-scoped caller may
+  // only act on a user who belongs to THEIR workspace and NO other, and never
+  // on an instance operator. Anything wider is the operator's job
+  // (InstanceOperatorGuard routes).
+
+  /**
+   * Ids of every OTHER workspace `target` belongs to. "Belongs" = any
+   * non-REVOKED membership: a SUSPENDED member of workspace B is still B's
+   * user, and deleting or deactivating them would still damage B.
+   */
+  async otherWorkspacesOf(
+    target: Pick<User, 'id' | 'keycloakId'>,
+    workspaceId: string,
+  ): Promise<string[]> {
+    const rows = await this.prisma.membership.findMany({
+      where: {
+        userKey: MembershipService.membershipKey(target),
+        workspaceId: { not: workspaceId },
+        status: { not: MembershipStatus.REVOKED },
+      },
+      select: { workspaceId: true },
+    });
+    return rows.map((r) => r.workspaceId);
+  }
+
+  /**
+   * Assert that `userId` is a member of `workspaceId` (404 otherwise, see
+   * assertInWorkspace) AND belongs to no other workspace, the operator
+   * workspace included (409 otherwise). Returns the full row on success.
+   *
+   * 409 (not 404) is fine here: the caller already proved the user is in their
+   * own workspace, so "shared elsewhere" leaks nothing about WHICH workspace.
+   */
+  async assertExclusiveToWorkspace(
+    workspaceId: string,
+    userId: string,
+    operatorWorkspaceId: string,
+  ): Promise<User> {
+    const target = await this.assertInWorkspace(workspaceId, userId);
+    const others = await this.otherWorkspacesOf(target, workspaceId);
+    if (others.length > 0) {
+      const isOperator = others.includes(operatorWorkspaceId);
+      this.logger.warn(
+        `Blocked workspace-scoped write to shared user: user=${userId} workspace=${workspaceId} ` +
+          `operator=${isOperator} otherWorkspaces=${others.length}`,
+      );
+      throw new ConflictException(
+        isOperator
+          ? 'This user is an instance operator; their account cannot be changed from a workspace.'
+          : 'This user also belongs to another workspace; only the instance operator can change their account.',
+      );
+    }
+    return target;
+  }
+
+  /** Refuse (400) to `verb` the sole ACTIVE OWNER of `workspaceId`. */
+  async assertNotLastOwner(workspaceId: string, target: User, verb: string): Promise<void> {
+    await assertNotLastActiveOwner(
+      this.prisma,
+      workspaceId,
+      MembershipService.membershipKey(target),
+      verb,
+    );
+  }
+
   /** Workspace-scoped counterpart of findOne(). */
   async findOneInWorkspace(workspaceId: string, id: string): Promise<SafeUser> {
     const scope = await this.workspaceUserWhere(workspaceId);
@@ -153,7 +228,26 @@ export class UsersService {
    * from), so the two writes belong together.
    */
   async createInWorkspace(workspaceId: string, createUserDto: CreateUserDto): Promise<SafeUser> {
-    const user = await this.create(createUserDto);
+    // Field-by-field on purpose: a workspace admin never chooses the GLOBAL
+    // role (always STAFF), never pre-links an SSO identity and never sets the
+    // active flag, even if a caller somehow bypassed the whitelist pipe.
+    return this.createMember(workspaceId, {
+      email: createUserDto.email,
+      username: createUserDto.username,
+      firstName: createUserDto.firstName,
+      lastName: createUserDto.lastName,
+      password: createUserDto.password,
+      role: UserRole.STAFF,
+    });
+  }
+
+  /** Instance-operator create: may choose the global role (incl. ADMIN). */
+  async createAsOperator(workspaceId: string, dto: OperatorCreateUserDto): Promise<SafeUser> {
+    return this.createMember(workspaceId, { ...dto, role: dto.role ?? UserRole.STAFF });
+  }
+
+  private async createMember(workspaceId: string, data: OperatorCreateUserDto): Promise<SafeUser> {
+    const user = await this.create(data);
     const userKey = user.keycloakId ?? user.id;
     await this.prisma.membership.upsert({
       where: { userKey_workspaceId: { userKey, workspaceId } },
@@ -170,7 +264,7 @@ export class UsersService {
     return toSafeUser(user);
   }
 
-  async create(createUserDto: CreateUserDto): Promise<User> {
+  async create(createUserDto: OperatorCreateUserDto): Promise<User> {
     try {
       // Hash password if provided
       const data: any = { ...createUserDto };
@@ -297,6 +391,30 @@ export class UsersService {
     });
   }
 
+  /** Display fields only (workspace-scoped PATCH /users/:id). */
+  async updateProfile(id: string, dto: UpdateUserProfileDto): Promise<User> {
+    const data: UpdateUserDto = {};
+    if (dto.firstName !== undefined) data.firstName = dto.firstName;
+    if (dto.lastName !== undefined) data.lastName = dto.lastName;
+    return this.update(id, data);
+  }
+
+  /** Global account fields (instance-operator PATCH /operator/users/:id). */
+  async updateAccount(id: string, dto: OperatorUpdateUserDto): Promise<User> {
+    const data: UpdateUserDto = {};
+    if (dto.email !== undefined) data.email = dto.email;
+    if (dto.username !== undefined) data.username = dto.username;
+    if (dto.firstName !== undefined) data.firstName = dto.firstName;
+    if (dto.lastName !== undefined) data.lastName = dto.lastName;
+    if (dto.role !== undefined) data.role = dto.role;
+    if (dto.isActive !== undefined) data.isActive = dto.isActive;
+    return this.update(id, data);
+  }
+
+  /**
+   * Internal write. Not a route body: callers pass an explicit allow-listed
+   * shape (see updateProfile / updateAccount / AuthService password flows).
+   */
   async update(id: string, updateUserDto: UpdateUserDto): Promise<User> {
     try {
       const user = await this.prisma.user.update({

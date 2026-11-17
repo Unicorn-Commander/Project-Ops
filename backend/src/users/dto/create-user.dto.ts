@@ -1,15 +1,18 @@
-import {
-  IsEmail,
-  IsNotEmpty,
-  IsString,
-  IsEnum,
-  IsOptional,
-  MinLength,
-  IsBoolean,
-} from 'class-validator';
+import { IsEmail, IsNotEmpty, IsString, IsOptional, MinLength } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
-import { UserRole } from '@prisma/client';
 
+/**
+ * Body of `POST /users`: what a WORKSPACE admin may supply when creating a
+ * member of their own workspace.
+ *
+ * SECURITY: `users` is the GLOBAL identity table and `UserRole` has no
+ * workspace dimension, so a workspace admin (every Ops-Center org owner is a
+ * global ADMIN after JIT sign-in) must never choose the global `role`, pre-link
+ * a `keycloakId`, or set `isActive` here. Those fields live only on
+ * `OperatorCreateUserDto` (instance-operator route). The service forces
+ * `role = STAFF` for users created through this DTO. The global ValidationPipe
+ * runs with `forbidNonWhitelisted`, so a body carrying any other key is a 400.
+ */
 export class CreateUserDto {
   @ApiProperty({ example: 'user@example.com' })
   @IsEmail()
@@ -32,24 +35,9 @@ export class CreateUserDto {
   @IsNotEmpty()
   lastName: string;
 
-  @ApiProperty({ enum: UserRole, example: UserRole.CLIENT })
-  @IsEnum(UserRole)
-  @IsOptional()
-  role?: UserRole;
-
-  @ApiProperty({ example: 'SecurePassword123!', minLength: 8 })
+  @ApiProperty({ example: 'SecurePassword123!', minLength: 8, required: false })
   @IsString()
   @MinLength(8)
   @IsOptional()
   password?: string;
-
-  @ApiProperty({ required: false })
-  @IsString()
-  @IsOptional()
-  keycloakId?: string;
-
-  @ApiProperty({ example: true, required: false, default: true })
-  @IsBoolean()
-  @IsOptional()
-  isActive?: boolean;
 }

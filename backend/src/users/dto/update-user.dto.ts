@@ -1,21 +1,22 @@
-import { PartialType } from '@nestjs/swagger';
-import { CreateUserDto } from './create-user.dto';
-import { IsBoolean, IsOptional, IsString } from 'class-validator';
-import { ApiProperty } from '@nestjs/swagger';
+import { UserRole } from '@prisma/client';
 
-export class UpdateUserDto extends PartialType(CreateUserDto) {
-  @ApiProperty({ required: false })
-  @IsBoolean()
-  @IsOptional()
+/**
+ * INTERNAL write shape accepted by `UsersService.update()`. This is NOT a route
+ * body any more: every field a request can set is declared on an explicit
+ * per-caller allow-list DTO (`UpdateUserProfileDto` for workspace admins,
+ * `OperatorUpdateUserDto` for the instance operator), and the credential
+ * fields below are written only by AuthService's password flows (which pass an
+ * already-hashed `password`).
+ */
+export interface UpdateUserDto {
+  email?: string;
+  username?: string;
+  firstName?: string;
+  lastName?: string;
+  role?: UserRole;
+  keycloakId?: string;
   isActive?: boolean;
-
-  @ApiProperty({ required: false })
-  @IsString()
-  @IsOptional()
+  /** bcrypt hash; callers hash before calling update(). */
   password?: string;
-
-  @ApiProperty({ required: false })
-  @IsBoolean()
-  @IsOptional()
   forcePasswordChange?: boolean;
 }
