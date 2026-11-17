@@ -39,6 +39,35 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `PATCH /operator/users/:id`. The switcher membership list (`workspaces[]`
   on login and `/auth/profile`) carries `isOperator` so the frontend applies
   the same operator-workspace test as `InstanceOperatorGuard`.
+- **Account pre-squatting through `POST /users` no longer survives the SSO
+  link.** A workspace admin could create a row for a not-yet-used email with a
+  local password; when the real owner of that email first signed in through
+  SSO, the verified-email link bound that row to their IdP subject and kept
+  the password, and password login ignored the link, so the admin could then
+  sign in as that person (for example as the owner of another workspace, whose
+  ownership provisioning keys by the IdP subject). Now linking an unbound row
+  to an IdP subject clears `password` and `forcePasswordChange`, bumps the new
+  `users.tokenVersion` and revokes every personal access token of the row, in
+  one transaction; locally signed JWTs carry that generation as `ver` and
+  validation refuses a token whose `ver` is not the row's current value
+  (tokens from before the claim existed read as 0, so nothing is logged out
+  by the deploy); password login refuses a row that has a `keycloakId`
+  unless the instance operator marked it `localLoginAllowed`, a flag set
+  only through `POST /operator/users` (defaults to true when the operator
+  supplies a password) and `PATCH /operator/users/:id`; and `POST /users`
+  from a workspace no longer accepts `password` at all (the member is
+  created without a usable credential and signs in through SSO; the Add
+  User modal hides the password field outside the operator workspace).
+  Additive migration `20261117180000_user_token_version_local_login`.
+- **`GET /users/:id` is bounded by the caller's workspace for admins too.**
+  `users` has no RLS and the lookup skipped the membership check for every
+  effective admin, so the OWNER of any customer workspace could read any
+  account on the instance (email, username, global role, active flag, last
+  login) and probe which ids exist. An admin now sees a target only when it
+  holds a non-REVOKED membership in the caller's workspace (suspended and
+  deactivated members stay visible to admins); other callers keep the
+  ACTIVE-member rule; only the operator workspace looks up globally. Every
+  refusal is a 404.
 - **An Ops-Center org owner is no longer a global `ADMIN` at sign-in.**
   `mapEntitlementRole` minted `UserRole.ADMIN` for every org `owner`, so every
   paying customer was an admin of the shared `users` table and of every

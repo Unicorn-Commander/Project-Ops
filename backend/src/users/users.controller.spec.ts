@@ -129,6 +129,8 @@ function fakePrisma(users: User[], memberships: MRow[]) {
     // The last-owner paths run inside one transaction behind a row lock.
     $transaction: jest.fn(async (fn: any) => fn(prisma)),
     $queryRaw: jest.fn(async () => []),
+    // findPublicOne reads inside the workspace GUC transaction.
+    withWorkspace: jest.fn(async (_ws: string, _uid: string | null, fn: any) => fn(prisma)),
   };
   return prisma;
 }
@@ -199,10 +201,20 @@ describe('POST /users body allow-list (CreateUserDto)', () => {
     ['role', UserRole.ADMIN],
     ['keycloakId', 'kc-attacker'],
     ['isActive', false],
+    ['password', 'Planted-Secret-1'],
   ])('a workspace admin cannot send %s (400)', async (key, value) => {
     await expect(validate(CreateUserDto, { ...base, [key]: value })).rejects.toThrow(
       BadRequestException,
     );
+  });
+
+  it('a workspace create stores no password even if one reaches the service', async () => {
+    const t = build();
+    await t.controller.create(A, { ...base, password: 'Planted-Secret-1' } as CreateUserDto);
+    const written = t.prisma.user.create.mock.calls[0][0].data;
+    expect(written).not.toHaveProperty('password');
+    expect(written).not.toHaveProperty('localLoginAllowed');
+    expect(written.role).toBe(UserRole.STAFF);
   });
 
   it('operator update DTO never carries password / keycloakId / forcePasswordChange', async () => {
@@ -394,6 +406,67 @@ describe('UsersController: owner of workspace A', () => {
     });
     expect(t.memberships).toContainEqual(
       expect.objectContaining({ userKey: 'newbie', workspaceId: A, role: WorkspaceRole.MEMBER }),
+    );
+  });
+});
+
+describe('GET /users/:id (findPublicOne): users has no RLS, membership is the boundary', () => {
+  const asAdmin = (u: User) => Object.assign({ ...u }, { __effectiveRole: UserRole.ADMIN });
+  const asStaff = (u: User) =>
+    Object.assign({ ...u }, { role: UserRole.STAFF, __effectiveRole: UserRole.STAFF });
+
+  it('an admin of A cannot read a user who is not in A (404, not an oracle)', async () => {
+    const t = build();
+    t.users.push(user('bOnly'));
+    t.memberships.push(m('kc-bOnly', B));
+    await expect(t.controller.findOne('bOnly', asAdmin(ownerA), A)).rejects.toThrow(
+      NotFoundException,
+    );
+    await expect(t.controller.findOne('opOnly', asAdmin(ownerA), A)).rejects.toThrow(
+      NotFoundException,
+    );
+    await expect(t.controller.findOne('no-such-user', asAdmin(ownerA), A)).rejects.toThrow(
+      NotFoundException,
+    );
+  });
+
+  it('an admin of A reads members of A, including suspended or deactivated ones', async () => {
+    const t = build();
+    t.byId('alice')!.isActive = false;
+    t.memberships.find((x) => x.userKey === 'kc-shared' && x.workspaceId === A)!.status =
+      MembershipStatus.SUSPENDED;
+    await expect(t.controller.findOne('alice', asAdmin(ownerA), A)).resolves.toMatchObject({
+      id: 'alice',
+    });
+    await expect(t.controller.findOne('shared', asAdmin(ownerA), A)).resolves.toMatchObject({
+      id: 'shared',
+    });
+    // A REVOKED membership is no membership.
+    t.memberships.find((x) => x.userKey === 'kc-alice')!.status = MembershipStatus.REVOKED;
+    await expect(t.controller.findOne('alice', asAdmin(ownerA), A)).rejects.toThrow(
+      NotFoundException,
+    );
+  });
+
+  it('a non-admin member sees only active co-members, and always themselves', async () => {
+    const t = build();
+    const alice = asStaff(t.byId('alice')!);
+    await expect(t.controller.findOne('shared', alice, A)).resolves.toMatchObject({ id: 'shared' });
+    t.byId('shared')!.isActive = false;
+    await expect(t.controller.findOne('shared', alice, A)).rejects.toThrow(NotFoundException);
+    await expect(t.controller.findOne('alice', alice, A)).resolves.toMatchObject({ id: 'alice' });
+  });
+
+  it('only the operator workspace looks up globally', async () => {
+    const t = build();
+    t.users.push(user('bOnly'));
+    t.memberships.push(m('kc-bOnly', B));
+    await expect(t.controller.findOne('bOnly', asAdmin(operAsCaller), OP)).resolves.toMatchObject({
+      id: 'bOnly',
+    });
+    // The same operator acting inside customer workspace A is bound by A.
+    await expect(t.controller.findOne('bOnly', asAdmin(operAsCaller), A)).rejects.toThrow(
+      NotFoundException,
     );
   });
 });
