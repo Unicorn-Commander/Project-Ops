@@ -28,6 +28,23 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   are not writable through any PATCH route. The settings profile form sends
   display fields only (email and username are read-only, SSO owns them) and
   the admin edit-user modal routes global fields to the operator endpoint.
+- **An Ops-Center org owner is no longer a global `ADMIN` at sign-in.**
+  `mapEntitlementRole` minted `UserRole.ADMIN` for every org `owner`, so every
+  paying customer was an admin of the shared `users` table and of every
+  `@Roles(ADMIN)` route; `User.role` has no workspace dimension. Owners now
+  sign in as `STAFF` globally and `OWNER` of their org workspace (the operator
+  org's owner, `org_id` equal to `DEFAULT_WORKSPACE_ID`, keeps global `ADMIN`).
+  `WorkspaceMembershipGuard` stamps the caller's EFFECTIVE role for the resolved
+  workspace (OWNER / ADMIN membership -> ADMIN, MANAGER -> MANAGER, global ADMIN
+  unchanged, CLIENT never raised) and `RolesGuard`, the MCP tools, the websocket
+  approver check and the services that branched on ADMIN / MANAGER read it, so
+  an owner keeps the owner abilities in THEIR workspace only. The frontend
+  gates its admin and manager surfaces on the same rule
+  (`useEffectiveRole`). Operator-only routes (`/operator/users`, `/email`)
+  stay fenced by `InstanceOperatorGuard` on the workspace. Existing customer
+  accounts still hold the stale global `ADMIN`: run the one-time, reversible
+  `backend/scripts/demote-global-admins.ts` per ring (dry run by default,
+  `--apply` to write, `--undo <file> --apply` to restore; counts only on stdout).
 
 ### Changed
 
