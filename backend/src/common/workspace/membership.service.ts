@@ -1,5 +1,5 @@
 import { ForbiddenException, HttpException, Injectable, Logger } from '@nestjs/common';
-import { workspaceNotWritableProblem } from '../http/problem-document';
+import { workspaceUnavailableProblem } from '../http/problem-document';
 import { ConfigService } from '@nestjs/config';
 import { Membership, MembershipStatus, User, WorkspaceRole } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
@@ -162,13 +162,16 @@ export class MembershipService {
   }
 
   /**
-   * Suspended, archived, and deleting workspaces are read-only. Reads stay
-   * on the caller. Writes receive a problem document (403).
+   * A suspended, archived, or deleting workspace is closed to every
+   * workspace-scoped request, reads included: 403 `workspace_suspended` or
+   * `workspace_archived`. The operator workspace is exempt. Routes that skip
+   * the membership guard (health, auth, provisioning) never reach this check.
    */
-  async assertWorkspaceWritable(workspaceId: string): Promise<void> {
+  async assertWorkspaceOpen(workspaceId: string): Promise<void> {
+    if (workspaceId === this.bootstrapWorkspaceId) return;
     const status = await this.getWorkspaceStatus(workspaceId);
     if (status === 'suspended' || status === 'archived' || status === 'deleting') {
-      throw workspaceNotWritableProblem(workspaceId, status);
+      throw workspaceUnavailableProblem(workspaceId, status);
     }
   }
 
