@@ -1,0 +1,282 @@
+import { MembershipStatus, UserRole } from '@prisma/client';
+import {
+  DemotionPrisma,
+  applyDemotion,
+  parseRecord,
+  planDemotion,
+  runDemotion,
+  undoDemotion,
+} from './demote-global-admins';
+
+/**
+ * The one-time demotion step (scripts/demote-global-admins.ts): every global
+ * ADMIN who is not a member of the operator workspace becomes STAFF; the
+ * changed ids go to a record file; `--undo <file>` restores them. Dry run by
+ * default; stdout carries counts only.
+ */
+const OP = 'ws-operator';
+
+type URow = { id: string; keycloakId: string | null; role: UserRole };
+type MRow = { userKey: string; workspaceId: string; status: MembershipStatus };
+
+/** In-memory Prisma: exactly the query shapes the step issues. */
+function memoryPrisma(users: URow[], memberships: MRow[]) {
+  const prisma: DemotionPrisma & { users: URow[] } = {
+    users,
+    user: {
+      findMany: jest.fn(async ({ where }: any) =>
+        users
+          .filter((u) => u.role === where.role)
+          .map((u) => ({ id: u.id, keycloakId: u.keycloakId })),
+      ),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        let count = 0;
+        for (const u of users) {
+          if (where.id.in.includes(u.id) && u.role === where.role) {
+            u.role = data.role;
+            count++;
+          }
+        }
+        return { count };
+      }),
+    },
+    membership: {
+      findMany: jest.fn(async ({ where }: any) =>
+        memberships
+          .filter(
+            (m) =>
+              m.workspaceId === where.workspaceId &&
+              where.userKey.in.includes(m.userKey) &&
+              m.status !== where.status.not,
+          )
+          .map((m) => ({ userKey: m.userKey })),
+      ),
+    },
+  };
+  return prisma;
+}
+
+function fixture() {
+  const users: URow[] = [
+    // Operators: active and suspended memberships both count as operator.
+    { id: 'u-op-active', keycloakId: 'kc-op-active', role: UserRole.ADMIN },
+    { id: 'u-op-paused', keycloakId: 'kc-op-paused', role: UserRole.ADMIN },
+    // A local (no keycloakId) operator keyed by id.
+    { id: 'u-op-local', keycloakId: null, role: UserRole.ADMIN },
+    // Customers: an org owner in their own workspace, one whose operator
+    // membership was revoked, one with no membership at all.
+    { id: 'u-owner-a', keycloakId: 'kc-owner-a', role: UserRole.ADMIN },
+    { id: 'u-revoked', keycloakId: 'kc-revoked', role: UserRole.ADMIN },
+    { id: 'u-orphan', keycloakId: null, role: UserRole.ADMIN },
+    // Not ADMIN: never touched.
+    { id: 'u-staff', keycloakId: 'kc-staff', role: UserRole.STAFF },
+    { id: 'u-manager', keycloakId: 'kc-manager', role: UserRole.MANAGER },
+  ];
+  const memberships: MRow[] = [
+    { userKey: 'kc-op-active', workspaceId: OP, status: MembershipStatus.ACTIVE },
+    { userKey: 'kc-op-paused', workspaceId: OP, status: MembershipStatus.SUSPENDED },
+    { userKey: 'u-op-local', workspaceId: OP, status: MembershipStatus.ACTIVE },
+    { userKey: 'kc-owner-a', workspaceId: 'ws-a', status: MembershipStatus.ACTIVE },
+    { userKey: 'kc-revoked', workspaceId: OP, status: MembershipStatus.REVOKED },
+    { userKey: 'kc-revoked', workspaceId: 'ws-b', status: MembershipStatus.ACTIVE },
+    { userKey: 'kc-staff', workspaceId: OP, status: MembershipStatus.ACTIVE },
+  ];
+  return memoryPrisma(users, memberships);
+}
+
+const roleOf = (prisma: ReturnType<typeof fixture>, id: string) =>
+  prisma.users.find((u) => u.id === id)?.role;
+
+function io() {
+  const files = new Map<string, string>();
+  const lines: string[] = [];
+  return {
+    files,
+    lines,
+    readFile: (p: string) => {
+      const v = files.get(p);
+      if (v === undefined) throw new Error(`no such file: ${p}`);
+      return v;
+    },
+    writeFile: (p: string, c: string) => void files.set(p, c),
+    log: (l: string) => void lines.push(l),
+  };
+}
+
+describe('planDemotion', () => {
+  it('demotes every global ADMIN without a non-REVOKED operator membership, nobody else', async () => {
+    const plan = await planDemotion(fixture(), OP);
+    expect(plan.adminCount).toBe(6);
+    expect(plan.operatorCount).toBe(3);
+    expect(plan.demoteIds.sort()).toEqual(['u-orphan', 'u-owner-a', 'u-revoked']);
+  });
+
+  it('is empty when there is no global ADMIN, without consulting memberships', async () => {
+    const prisma = memoryPrisma([{ id: 'u', keycloakId: null, role: UserRole.STAFF }], []);
+    const plan = await planDemotion(prisma, OP);
+    expect(plan).toEqual({
+      operatorWorkspaceId: OP,
+      adminCount: 0,
+      operatorCount: 0,
+      demoteIds: [],
+    });
+    expect(prisma.membership.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('applyDemotion / undoDemotion', () => {
+  it('apply writes STAFF for the planned ids only, and is idempotent', async () => {
+    const prisma = fixture();
+    const plan = await planDemotion(prisma, OP);
+    expect(await applyDemotion(prisma, plan.demoteIds)).toBe(3);
+    for (const id of ['u-orphan', 'u-owner-a', 'u-revoked'])
+      expect(roleOf(prisma, id)).toBe('STAFF');
+    for (const id of ['u-op-active', 'u-op-paused', 'u-op-local']) {
+      expect(roleOf(prisma, id)).toBe('ADMIN');
+    }
+    expect(roleOf(prisma, 'u-manager')).toBe('MANAGER');
+    // A second plan finds nothing left to do.
+    expect((await planDemotion(prisma, OP)).demoteIds).toEqual([]);
+    expect(await applyDemotion(prisma, plan.demoteIds)).toBe(0);
+  });
+
+  it('undo restores ADMIN only for rows that are still STAFF', async () => {
+    const prisma = fixture();
+    const plan = await planDemotion(prisma, OP);
+    await applyDemotion(prisma, plan.demoteIds);
+    // One of them was promoted to MANAGER in-app since: left alone.
+    prisma.users.find((u) => u.id === 'u-revoked')!.role = UserRole.MANAGER;
+    expect(await undoDemotion(prisma, plan.demoteIds)).toBe(2);
+    expect(roleOf(prisma, 'u-owner-a')).toBe('ADMIN');
+    expect(roleOf(prisma, 'u-orphan')).toBe('ADMIN');
+    expect(roleOf(prisma, 'u-revoked')).toBe('MANAGER');
+    expect(await undoDemotion(prisma, [])).toBe(0);
+  });
+});
+
+describe('runDemotion (the CLI flow)', () => {
+  it('dry run changes nothing, writes the planned ids, prints counts only', async () => {
+    const prisma = fixture();
+    const { files, lines, readFile, writeFile, log } = io();
+    const result = await runDemotion(prisma, {
+      operatorWorkspaceId: OP,
+      apply: false,
+      outFile: '/tmp/plan.json',
+      now: () => new Date('2026-11-17T00:00:00.000Z'),
+      readFile,
+      writeFile,
+      log,
+    });
+    expect(result).toMatchObject({
+      mode: 'demote',
+      applied: false,
+      adminCount: 6,
+      operatorCount: 3,
+      candidateCount: 3,
+      changedCount: 0,
+    });
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    const record = parseRecord(files.get('/tmp/plan.json')!);
+    expect(record.applied).toBe(false);
+    expect(record.ids.sort()).toEqual(['u-orphan', 'u-owner-a', 'u-revoked']);
+    expect(record.generatedAt).toBe('2026-11-17T00:00:00.000Z');
+    // Counts only: no id, no email, no name on stdout.
+    for (const line of lines) {
+      expect(line).not.toMatch(/u-owner-a|u-orphan|u-revoked|kc-|@/);
+    }
+    expect(lines.join('\n')).toMatch(/to demote to STAFF: 3/);
+  });
+
+  it('apply demotes and writes an applied record that undo restores', async () => {
+    const prisma = fixture();
+    const { files, readFile, writeFile, log } = io();
+    const applied = await runDemotion(prisma, {
+      operatorWorkspaceId: OP,
+      apply: true,
+      outFile: '/tmp/applied.json',
+      readFile,
+      writeFile,
+      log,
+    });
+    expect(applied).toMatchObject({ mode: 'demote', applied: true, changedCount: 3 });
+    expect(parseRecord(files.get('/tmp/applied.json')!).applied).toBe(true);
+    expect(roleOf(prisma, 'u-owner-a')).toBe('STAFF');
+
+    // Undo is a dry run without --apply ...
+    const preview = await runDemotion(prisma, {
+      operatorWorkspaceId: OP,
+      apply: false,
+      undoFile: '/tmp/applied.json',
+      outFile: '/tmp/unused.json',
+      readFile,
+      writeFile,
+      log,
+    });
+    expect(preview).toEqual({ mode: 'undo', applied: false, candidateCount: 3, changedCount: 0 });
+    expect(roleOf(prisma, 'u-owner-a')).toBe('STAFF');
+    expect(files.has('/tmp/unused.json')).toBe(false);
+
+    // ... and restores with it.
+    const restored = await runDemotion(prisma, {
+      operatorWorkspaceId: OP,
+      apply: true,
+      undoFile: '/tmp/applied.json',
+      outFile: '/tmp/unused.json',
+      readFile,
+      writeFile,
+      log,
+    });
+    expect(restored).toEqual({ mode: 'undo', applied: true, candidateCount: 3, changedCount: 3 });
+    for (const id of ['u-orphan', 'u-owner-a', 'u-revoked'])
+      expect(roleOf(prisma, id)).toBe('ADMIN');
+  });
+
+  it('refuses to undo from a dry-run record, another workspace, or a malformed file', async () => {
+    const prisma = fixture();
+    const { files, readFile, writeFile, log } = io();
+    await runDemotion(prisma, {
+      operatorWorkspaceId: OP,
+      apply: false,
+      outFile: '/tmp/dry.json',
+      readFile,
+      writeFile,
+      log,
+    });
+    const undo = (undoFile: string, operatorWorkspaceId = OP) =>
+      runDemotion(prisma, {
+        operatorWorkspaceId,
+        apply: true,
+        undoFile,
+        outFile: '/tmp/x.json',
+        readFile,
+        writeFile,
+        log,
+      });
+    await expect(undo('/tmp/dry.json')).rejects.toThrow(/dry run/);
+
+    files.set(
+      '/tmp/other.json',
+      JSON.stringify({ ...parseRecord(files.get('/tmp/dry.json')!), applied: true }),
+    );
+    await expect(undo('/tmp/other.json', 'ws-elsewhere')).rejects.toThrow(
+      /different operator workspace/,
+    );
+
+    files.set('/tmp/bad.json', '{not json');
+    await expect(undo('/tmp/bad.json')).rejects.toThrow(/not valid JSON/);
+    files.set('/tmp/wrong.json', JSON.stringify({ kind: 'something-else', version: 1, ids: [] }));
+    await expect(undo('/tmp/wrong.json')).rejects.toThrow(/not a demote-global-admins/);
+    files.set(
+      '/tmp/ids.json',
+      JSON.stringify({
+        kind: 'demote-global-admins',
+        version: 1,
+        ids: [1],
+        applied: true,
+        operatorWorkspaceId: OP,
+      }),
+    );
+    await expect(undo('/tmp/ids.json')).rejects.toThrow(/ids must be/);
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+});
