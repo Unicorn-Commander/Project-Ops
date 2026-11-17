@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { WORKSPACE_HEADER_NAME, getStoredWorkspaceId } from './workspace';
 import { loginRedirectHref } from './login-redirect';
+import { notifyWorkspaceLocked, workspaceLockCodeOf } from './workspace-lock';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api/v1';
 
@@ -38,6 +39,19 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
+    // A suspended or archived workspace answers 403 with a stable code. Record
+    // which workspace is closed so the app shows the full-page notice instead
+    // of an empty list. The provider decides what to do with it.
+    const lockCode = workspaceLockCodeOf(error);
+    if (lockCode && typeof window !== 'undefined') {
+      const attempted = (error.config?.headers as Record<string, unknown> | undefined)?.[
+        WORKSPACE_HEADER_NAME
+      ];
+      notifyWorkspaceLocked({
+        code: lockCode,
+        workspaceId: typeof attempted === 'string' ? attempted : getStoredWorkspaceId(),
+      });
+    }
     if (error.response?.status === 401 && typeof window !== 'undefined') {
       // Handle token refresh or redirect to login
       localStorage.removeItem('access_token');
