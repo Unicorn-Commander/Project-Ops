@@ -58,7 +58,29 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   from a workspace no longer accepts `password` at all (the member is
   created without a usable credential and signs in through SSO; the Add
   User modal hides the password field outside the operator workspace).
-  Additive migration `20261117180000_user_token_version_local_login`.
+  The link also clears `localLoginAllowed`, so an operator-created local
+  account that is bound to an IdP subject at sign-in signs in through SSO
+  from then on unless the operator re-enables it; and
+  `POST /users/:id/reset-password` and `PATCH /users/:id/force-password-change`
+  refuse (409) a target that has a `keycloakId` unless the caller acts from
+  the operator workspace, so a workspace admin cannot plant a password on a
+  linked row for the operator to unknowingly re-enable later. Rows that were
+  linked BEFORE this release never pass through the new link path, so a
+  pre-squatted account would keep the attacker's password, JWTs (a token
+  without `ver` reads as generation 0) and personal access tokens (which may
+  never expire): run the one-time `backend/scripts/retire-pre-link-credentials.ts`
+  per ring right after the migration (dry run by default, `--apply` to
+  write; counts only on stdout). For every linked row that still holds a
+  local password and is not an operator-flagged local account it clears the
+  password and the force-change flag, bumps `tokenVersion` and revokes every
+  PAT of the row; for every other linked row it bumps `tokenVersion` only
+  (one re-login of local sessions; SSO users sign in again through SSO; PATs
+  untouched). The record file is created exclusively (mode 0600, fsynced)
+  before the transaction and finalized inside it with exactly the ids
+  changed; `--undo <file> --apply` restores the PATs that run revoked
+  (matched by the run's revocation stamp), never the password or the
+  generation. Additive migration
+  `20261117180000_user_token_version_local_login`.
 - **`GET /users/:id` is bounded by the caller's workspace for admins too.**
   `users` has no RLS and the lookup skipped the membership check for every
   effective admin, so the OWNER of any customer workspace could read any
