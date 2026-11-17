@@ -19,6 +19,12 @@ export interface WorkspaceMembership {
   displayName: string;
   role: string;
   isDefault: boolean;
+  /**
+   * True for the INSTANCE-OPERATOR workspace only (backend DEFAULT_WORKSPACE_ID).
+   * Optional because a switcher list cached by an older build lacks it; a
+   * missing flag means "not the operator" (see lib/user-admin-requests.ts).
+   */
+  isOperator?: boolean;
 }
 
 /** localStorage key for the currently-selected workspaceId. */

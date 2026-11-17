@@ -9,7 +9,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
+import { useWorkspace } from "@/components/workspace-provider";
 import api from "@/lib/api";
+import {
+  buildCreateUserRequest,
+  isInstanceOperator,
+} from "@/lib/user-admin-requests";
 import { Eye, EyeOff } from "lucide-react";
 
 interface CreateUserModalProps {
@@ -43,6 +48,12 @@ export function CreateUserModal({
   const [passwordError, setPasswordError] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const { toast } = useToast();
+  // Only a caller acting inside the instance-operator workspace may choose the
+  // GLOBAL role / active flag (POST /operator/users). Everyone else creates a
+  // STAFF member of the current workspace through POST /users, whose strict
+  // DTO rejects role / isActive outright, so those controls are not offered.
+  const { activeWorkspace } = useWorkspace();
+  const operator = isInstanceOperator(activeWorkspace);
 
   const validatePassword = (password: string): boolean => {
     if (password.length < 8) {
@@ -72,7 +83,8 @@ export function CreateUserModal({
 
     setLoading(true);
     try {
-      await api.post("/users", formData);
+      const request = buildCreateUserRequest(formData, operator);
+      await api.post(request.path, request.body);
       toast({
         title: "Success",
         description: "User created successfully",
@@ -234,56 +246,65 @@ export function CreateUserModal({
             )}
           </div>
 
-          <div>
-            <label className="block text-sm font-medium text-foreground mb-3">
-              User Role <span className="text-red-500">*</span>
-            </label>
-            <div className="grid grid-cols-2 gap-3">
-              {USER_ROLES.map((role) => (
-                <div
-                  key={role.value}
-                  onClick={() => setFormData({ ...formData, role: role.value })}
-                  className={`p-4 border-2 rounded-lg cursor-pointer transition-all ${
-                    formData.role === role.value
-                      ? "border-primary bg-primary/5"
-                      : "border-border hover:border-primary/50"
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-semibold text-foreground">
-                      {role.label}
-                    </span>
-                    {formData.role === role.value && (
-                      <div className="h-4 w-4 rounded-full bg-primary flex items-center justify-center">
-                        <div className="h-2 w-2 rounded-full bg-primary-foreground" />
+          {operator ? (
+            <>
+              <div>
+                <label className="block text-sm font-medium text-foreground mb-3">
+                  User Role <span className="text-red-500">*</span>
+                </label>
+                <div className="grid grid-cols-2 gap-3">
+                  {USER_ROLES.map((role) => (
+                    <div
+                      key={role.value}
+                      onClick={() => setFormData({ ...formData, role: role.value })}
+                      className={`p-4 border-2 rounded-lg cursor-pointer transition-all ${
+                        formData.role === role.value
+                          ? "border-primary bg-primary/5"
+                          : "border-border hover:border-primary/50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="font-semibold text-foreground">
+                          {role.label}
+                        </span>
+                        {formData.role === role.value && (
+                          <div className="h-4 w-4 rounded-full bg-primary flex items-center justify-center">
+                            <div className="h-2 w-2 rounded-full bg-primary-foreground" />
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {role.description}
-                  </p>
+                      <p className="text-xs text-muted-foreground">
+                        {role.description}
+                      </p>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          </div>
+              </div>
 
-          <div className="flex items-center gap-3">
-            <input
-              type="checkbox"
-              id="isActive"
-              checked={formData.isActive}
-              onChange={(e) =>
-                setFormData({ ...formData, isActive: e.target.checked })
-              }
-              className="h-4 w-4 rounded border-input text-primary focus:ring-2 focus:ring-primary"
-            />
-            <label
-              htmlFor="isActive"
-              className="text-sm font-medium text-foreground cursor-pointer"
-            >
-              Active User
-            </label>
-          </div>
+              <div className="flex items-center gap-3">
+                <input
+                  type="checkbox"
+                  id="isActive"
+                  checked={formData.isActive}
+                  onChange={(e) =>
+                    setFormData({ ...formData, isActive: e.target.checked })
+                  }
+                  className="h-4 w-4 rounded border-input text-primary focus:ring-2 focus:ring-primary"
+                />
+                <label
+                  htmlFor="isActive"
+                  className="text-sm font-medium text-foreground cursor-pointer"
+                >
+                  Active User
+                </label>
+              </div>
+            </>
+          ) : (
+            <p className="text-xs text-muted-foreground border rounded-md p-3 bg-muted/30">
+              New users join this workspace as Staff. Their global role and
+              active state are managed by the instance operator.
+            </p>
+          )}
 
           <div className="flex justify-end gap-3 pt-4 border-t">
             <Button
