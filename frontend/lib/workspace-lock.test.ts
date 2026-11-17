@@ -119,5 +119,55 @@ test("a recorded lock for a workspace that is no longer active is dropped on rec
   const stale = { code: "workspace_suspended" as const, workspaceId: "ws-x" };
   equal(reconcileWorkspaceLock(stale, "ws-b"), null);
   equal(reconcileWorkspaceLock(stale, "ws-x"), stale);
-  equal(reconcileWorkspaceLock(stale, null), null);
+});
+
+test("a lock is kept when the user has no resolvable active workspace", async () => {
+  const { reconcileWorkspaceLock } = await import("./workspace-lock.ts");
+  const only = { code: "workspace_suspended" as const, workspaceId: "ws-x" };
+  equal(reconcileWorkspaceLock(only, null), only);
+  equal(reconcileWorkspaceLock(null, null), null);
+});
+
+test("the lock id comes from the problem body, not the request header", async () => {
+  const { workspaceLockOf } = await import("./workspace-lock.ts");
+  const error = {
+    config: { headers: { "X-Workspace-Id": "ws-header" } },
+    response: { status: 403, data: { code: "workspace_suspended", workspace_id: "ws-body" } },
+  };
+  deepEqual(workspaceLockOf(error), { code: "workspace_suspended", workspaceId: "ws-body" });
+});
+
+test("a lock 403 whose body carries no workspace id yields a null id (never recorded)", async () => {
+  const { workspaceLockOf, notifyWorkspaceLocked, clearWorkspaceLock, getWorkspaceLock } =
+    await import("./workspace-lock.ts");
+  const error = { response: { status: 403, data: { code: "workspace_suspended" } } };
+  deepEqual(workspaceLockOf(error), { code: "workspace_suspended", workspaceId: null });
+  clearWorkspaceLock();
+  notifyWorkspaceLocked(workspaceLockOf(error)!);
+  equal(getWorkspaceLock(), null);
+});
+
+test("ordinary 403s produce no lock", async () => {
+  const { workspaceLockOf } = await import("./workspace-lock.ts");
+  equal(workspaceLockOf({ response: { status: 403, data: { code: "forbidden" } } }), null);
+  equal(workspaceLockOf(new Error("boom")), null);
+});
+
+test("only-workspace-suspended user: the lock is shown with no active workspace", async () => {
+  // Profile drops the locked membership, so there is no active workspace; the
+  // refused request named ws-x in its body. The notice must show.
+  const { lockShownFor, notifyWorkspaceLocked, clearWorkspaceLock, getWorkspaceLock } =
+    await import("./workspace-lock.ts");
+  clearWorkspaceLock();
+  notifyWorkspaceLocked({ code: "workspace_suspended", workspaceId: "ws-x" });
+  equal(lockShownFor(getWorkspaceLock(), null), true);
+  clearWorkspaceLock();
+});
+
+test("multi-workspace user: the lock shows only on the suspended workspace", async () => {
+  const { lockShownFor } = await import("./workspace-lock.ts");
+  const lock = { code: "workspace_suspended" as const, workspaceId: "ws-x" };
+  equal(lockShownFor(lock, "ws-x"), true);
+  equal(lockShownFor(lock, "ws-b"), false);
+  equal(lockShownFor(null, null), false);
 });

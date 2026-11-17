@@ -17,7 +17,7 @@ import { useAuthStore } from "@/lib/store";
 import {
   clearWorkspaceLock,
   getWorkspaceLock,
-  lockAppliesToWorkspace,
+  lockShownFor,
   reconcileWorkspaceLock,
   subscribeWorkspaceLock,
   type WorkspaceLock,
@@ -217,10 +217,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     getWorkspaceLock,
     () => null,
   );
-  // A lock only applies to the workspace the refused request addressed. Sign-out
-  // drops it, so the next user never sees the previous user's notice.
+  // A lock applies to the workspace the refused request named, or to no
+  // workspace at all when the profile resolved none (the only-workspace-
+  // suspended case). Sign-out drops it, so the next user never sees the
+  // previous user's notice.
   const workspaceLock =
-    isAuthenticated && lockAppliesToWorkspace(recordedLock, activeWorkspaceId)
+    isAuthenticated && lockShownFor(recordedLock, activeWorkspaceId)
       ? recordedLock
       : null;
 

@@ -56,6 +56,21 @@ let currentLock: WorkspaceLock | null = null;
 const listeners = new Set<() => void>();
 
 /**
+ * The lock a refused request reports, read from an axios-shaped error. The
+ * backend problem document names the closed workspace in `workspace_id`, so
+ * that id, not the request header or the stored id, identifies the lock. Null
+ * when the error is not a workspace lock; the workspace id is null when the
+ * body does not carry one (such a lock is never recorded).
+ */
+export function workspaceLockOf(error: unknown): WorkspaceLock | null {
+  const code = workspaceLockCodeOf(error);
+  if (code === null) return null;
+  const data = (error as { response: { data: { workspace_id?: unknown } } }).response.data;
+  const id = data.workspace_id;
+  return { code, workspaceId: typeof id === "string" && id.length > 0 ? id : null };
+}
+
+/**
  * Record that the backend refused a request as workspace-locked. The API
  * response interceptor calls this; WorkspaceProvider subscribes to it.
  */
@@ -83,14 +98,34 @@ export function lockAppliesToWorkspace(
 }
 
 /**
- * Keep the recorded lock only when the workspace the profile resolved to is the
- * one it names. Otherwise it is stale (e.g. recorded against a default
- * membership that is no longer the active workspace) and must be dropped.
+ * True when a recorded lock should replace the dashboard for the active
+ * workspace. A lock shows for the workspace it names. When the user has no
+ * resolvable active workspace, the lock is the only explanation for the empty
+ * page, so it shows too (the notice then offers no switcher unless there is
+ * another workspace to switch to).
+ */
+export function lockShownFor(
+  lock: WorkspaceLock | null,
+  activeWorkspaceId: string | null,
+): boolean {
+  if (lock === null) return false;
+  return activeWorkspaceId === null || lockAppliesToWorkspace(lock, activeWorkspaceId);
+}
+
+/**
+ * Decide whether a recorded lock is shown for the resolved active workspace.
+ * A lock applies when it names that workspace. When the user has NO resolvable
+ * active workspace (every membership is locked, so the profile lists none and
+ * nothing else can be shown), the lock stands: it is the only explanation for
+ * the empty page. A lock that names a different, still-active workspace is
+ * stale (e.g. recorded against a default membership) and is dropped.
  */
 export function reconcileWorkspaceLock(
   lock: WorkspaceLock | null,
   resolvedWorkspaceId: string | null,
 ): WorkspaceLock | null {
+  if (lock === null) return null;
+  if (resolvedWorkspaceId === null) return lock;
   return lockAppliesToWorkspace(lock, resolvedWorkspaceId) ? lock : null;
 }
 
