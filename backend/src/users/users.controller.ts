@@ -64,8 +64,12 @@ export class UsersController {
     private readonly config: ConfigService,
   ) {}
 
-  /** The instance-operator workspace (same source of truth as InstanceOperatorGuard). */
-  private get operatorWorkspaceId(): string {
+  /**
+   * The instance-operator workspace (same source of truth as
+   * InstanceOperatorGuard). A method, not a getter: guest-routes.spec walks
+   * every controller prototype and a getter would run there with no `this`.
+   */
+  private operatorWorkspaceId(): string {
     return this.config.get<string>('DEFAULT_WORKSPACE_ID', DEFAULT_WORKSPACE_FALLBACK);
   }
 
@@ -77,15 +81,20 @@ export class UsersController {
    * must be exclusive to that workspace (409 otherwise). 404 if not a member.
    */
   private writeTarget(workspaceId: string, userId: string): Promise<User> {
-    return workspaceId === this.operatorWorkspaceId
+    return workspaceId === this.operatorWorkspaceId()
       ? this.usersService.assertInWorkspace(workspaceId, userId)
-      : this.usersService.assertExclusiveToWorkspace(workspaceId, userId, this.operatorWorkspaceId);
+      : this.usersService.assertExclusiveToWorkspace(
+          workspaceId,
+          userId,
+          this.operatorWorkspaceId(),
+        );
   }
 
   @Post()
   @Roles(UserRole.ADMIN)
   @ApiOperation({
-    summary: 'Create a new STAFF user in the current workspace (role/keycloakId/isActive: operator only)',
+    summary:
+      'Create a new STAFF user in the current workspace (role/keycloakId/isActive: operator only)',
   })
   @ApiResponse({ status: 201, description: 'User created successfully' })
   @ApiResponse({ status: 400, description: 'Body carries a field only the operator may set' })
@@ -168,7 +177,10 @@ export class UsersController {
   @ApiResponse({ status: 200, description: 'User updated successfully' })
   @ApiResponse({ status: 400, description: 'Body carries a field this route never accepts' })
   @ApiResponse({ status: 404, description: 'User not found in this workspace' })
-  @ApiResponse({ status: 409, description: 'User is shared with another workspace or is an operator' })
+  @ApiResponse({
+    status: 409,
+    description: 'User is shared with another workspace or is an operator',
+  })
   async update(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() caller: User,
@@ -192,7 +204,10 @@ export class UsersController {
   @ApiResponse({ status: 200, description: 'User deleted successfully' })
   @ApiResponse({ status: 400, description: 'User is the last owner of this workspace' })
   @ApiResponse({ status: 404, description: 'User not found in this workspace' })
-  @ApiResponse({ status: 409, description: 'User is shared with another workspace or is an operator' })
+  @ApiResponse({
+    status: 409,
+    description: 'User is shared with another workspace or is an operator',
+  })
   async remove(@CurrentWorkspace() workspaceId: string, @Param('id') id: string) {
     const target = await this.writeTarget(workspaceId, id);
     await this.usersService.assertNotLastOwner(workspaceId, target, 'delete');
@@ -205,7 +220,10 @@ export class UsersController {
   @ApiResponse({ status: 200, description: 'User deactivated successfully' })
   @ApiResponse({ status: 400, description: 'User is the last owner of this workspace' })
   @ApiResponse({ status: 404, description: 'User not found in this workspace' })
-  @ApiResponse({ status: 409, description: 'User is shared with another workspace or is an operator' })
+  @ApiResponse({
+    status: 409,
+    description: 'User is shared with another workspace or is an operator',
+  })
   async deactivate(@CurrentWorkspace() workspaceId: string, @Param('id') id: string) {
     const target = await this.writeTarget(workspaceId, id);
     await this.usersService.assertNotLastOwner(workspaceId, target, 'deactivate');
@@ -217,7 +235,10 @@ export class UsersController {
   @ApiOperation({ summary: 'Activate a user who belongs only to this workspace' })
   @ApiResponse({ status: 200, description: 'User activated successfully' })
   @ApiResponse({ status: 404, description: 'User not found in this workspace' })
-  @ApiResponse({ status: 409, description: 'User is shared with another workspace or is an operator' })
+  @ApiResponse({
+    status: 409,
+    description: 'User is shared with another workspace or is an operator',
+  })
   async activate(@CurrentWorkspace() workspaceId: string, @Param('id') id: string) {
     await this.writeTarget(workspaceId, id);
     return toSafeUser(await this.usersService.activate(id));
@@ -230,7 +251,10 @@ export class UsersController {
   @ApiResponse({ status: 200, description: 'Password reset successfully' })
   @ApiResponse({ status: 401, description: 'Only admins can reset passwords' })
   @ApiResponse({ status: 404, description: 'User not found in this workspace' })
-  @ApiResponse({ status: 409, description: 'User is shared with another workspace or is an operator' })
+  @ApiResponse({
+    status: 409,
+    description: 'User is shared with another workspace or is an operator',
+  })
   @ApiResponse({ status: 429, description: 'Too many password reset attempts' })
   async resetPassword(
     @CurrentWorkspace() workspaceId: string,
@@ -255,7 +279,10 @@ export class UsersController {
   @ApiResponse({ status: 200, description: 'Force password change flag updated' })
   @ApiResponse({ status: 401, description: 'Only admins can manage password policies' })
   @ApiResponse({ status: 404, description: 'User not found in this workspace' })
-  @ApiResponse({ status: 409, description: 'User is shared with another workspace or is an operator' })
+  @ApiResponse({
+    status: 409,
+    description: 'User is shared with another workspace or is an operator',
+  })
   async toggleForcePasswordChange(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() admin: User,

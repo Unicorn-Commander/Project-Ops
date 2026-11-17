@@ -79,7 +79,9 @@ function fakePrisma(users: User[], memberships: MRow[]) {
   };
   const prisma = {
     user: {
-      findFirst: jest.fn(async ({ where }: any) => users.find((u) => userMatches(u, where)) ?? null),
+      findFirst: jest.fn(
+        async ({ where }: any) => users.find((u) => userMatches(u, where)) ?? null,
+      ),
       findUnique: jest.fn(async ({ where }: any) => users.find((u) => u.id === where.id) ?? null),
       update: jest.fn(async ({ where, data }: any) => {
         const u = users.find((x) => x.id === where.id);
@@ -107,7 +109,9 @@ function fakePrisma(users: User[], memberships: MRow[]) {
               m.workspaceId === where.userKey_workspaceId.workspaceId,
           ) ?? null,
       ),
-      count: jest.fn(async ({ where }: any) => memberships.filter((m) => mMatches(m, where)).length),
+      count: jest.fn(
+        async ({ where }: any) => memberships.filter((m) => mMatches(m, where)).length,
+      ),
       deleteMany: jest.fn(async ({ where }: any) => {
         const before = memberships.length;
         for (let i = memberships.length - 1; i >= 0; i--) {
@@ -124,7 +128,7 @@ function fakePrisma(users: User[], memberships: MRow[]) {
   return prisma;
 }
 
-function m(userKey: string, workspaceId: string, role = WorkspaceRole.MEMBER): MRow {
+function m(userKey: string, workspaceId: string, role: WorkspaceRole = WorkspaceRole.MEMBER): MRow {
   return { userKey, workspaceId, role, status: MembershipStatus.ACTIVE };
 }
 
@@ -177,9 +181,9 @@ describe('PATCH /users/:id body allow-list (UpdateUserProfileDto)', () => {
   });
 
   it('accepts firstName / lastName', async () => {
-    await expect(validate(UpdateUserProfileDto, { firstName: 'Ada', lastName: 'L' })).resolves.toEqual(
-      { firstName: 'Ada', lastName: 'L' },
-    );
+    await expect(
+      validate(UpdateUserProfileDto, { firstName: 'Ada', lastName: 'L' }),
+    ).resolves.toEqual({ firstName: 'Ada', lastName: 'L' });
   });
 });
 
@@ -210,9 +214,9 @@ describe('POST /users body allow-list (CreateUserDto)', () => {
 describe('UsersController: owner of workspace A', () => {
   it('cannot rename a member shared with workspace B (409, row untouched)', async () => {
     const t = build();
-    await expect(
-      t.controller.update(A, ownerA, 'shared', { firstName: 'Pwned' }),
-    ).rejects.toThrow(ConflictException);
+    await expect(t.controller.update(A, ownerA, 'shared', { firstName: 'Pwned' })).rejects.toThrow(
+      ConflictException,
+    );
     expect(t.prisma.user.update).not.toHaveBeenCalled();
     expect(t.byId('shared')!.firstName).toBe('First');
   });
@@ -267,7 +271,10 @@ describe('UsersController: owner of workspace A', () => {
 
   it('can still rename an A-only member, and only the display fields are written', async () => {
     const t = build();
-    const res = await t.controller.update(A, ownerA, 'alice', { firstName: 'Alice', lastName: 'Q' });
+    const res = await t.controller.update(A, ownerA, 'alice', {
+      firstName: 'Alice',
+      lastName: 'Q',
+    });
     expect(t.prisma.user.update).toHaveBeenCalledWith({
       where: { id: 'alice' },
       data: { firstName: 'Alice', lastName: 'Q' },
