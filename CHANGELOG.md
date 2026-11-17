@@ -46,17 +46,29 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   (`useEffectiveRole`). Operator-only routes (`/operator/users`, `/email`)
   stay fenced by `InstanceOperatorGuard` on the workspace. The dashboard and
   reporting aggregates narrow by the same effective role, so an owner keeps
-  the workspace totals, deadlines and throughput. OWNER is reconciled against
-  the Ops-Center role on every entitled sign-in: an org owner whose role
-  dropped to member becomes `MEMBER`, the new org owner becomes `OWNER`,
-  in-app `MANAGER` / `ADMIN` / `VIEWER` / `GUEST` grants are left alone, and a
-  `SUSPENDED` or `REVOKED` membership is never reactivated. Existing customer
-  accounts still hold the stale global `ADMIN`: run the one-time, reversible
+  the workspace totals, deadlines and throughput. At an entitled sign-in,
+  OWNER is granted only when the membership is first created; an EXISTING
+  membership is only ever demoted (`OWNER` to `MEMBER` when Ops-Center no
+  longer says owner), never promoted, so a bearer whose cached decision
+  (up to 900 s old) still says owner cannot hand OWNER back after a demotion.
+  The demotion is decided on a fresh, uncached Ops-Center answer; if that
+  answer cannot decide, or the role write fails, the sign-in is refused (403
+  `ownership_reconcile_failed`, "try again") with the membership unchanged
+  rather than continuing as OWNER. In-app `MANAGER` / `ADMIN` / `VIEWER` /
+  `GUEST` grants are left alone, and a `SUSPENDED` or `REVOKED` membership is
+  never reactivated. Every path that can take a workspace's last usable
+  owner out of play (deactivate or delete the user, pause, demote or remove
+  the membership) now runs through one helper that locks the owner rows,
+  counts and writes in a single transaction, so deactivating owner A while
+  pausing owner B leaves one of them refused. Existing customer accounts
+  still hold the stale global `ADMIN`: run the one-time, reversible
   `backend/scripts/demote-global-admins.ts` per ring (dry run by default,
   `--apply` to write, `--undo <file> --apply` to restore; counts only on
-  stdout). An applied record holds exactly the ids that run changed, so
-  `--undo` never restores an in-app demotion, and an existing `--out` file is
-  refused before the database is touched (the record is created mode 0600).
+  stdout). The record file is created exclusively (mode 0600, fsynced) with
+  the planned ids BEFORE the demotion transaction, and the ids actually
+  changed are written into it inside the transaction before commit: a record
+  that cannot be created changes nothing, a record that cannot be finalized
+  rolls the demotions back, and `--undo` restores exactly what one run did.
 
 ### Changed
 
