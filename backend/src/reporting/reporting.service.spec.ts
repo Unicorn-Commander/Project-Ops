@@ -267,7 +267,7 @@ describe('ReportingService.getThroughput', () => {
   });
 });
 
-describe('ReportingService.getThroughput — effective role', () => {
+describe('ReportingService.getThroughput: effective role', () => {
   function throughputTx() {
     return {
       task: {

@@ -161,7 +161,7 @@ describe('DashboardService.getProjectBreakdown', () => {
   });
 });
 
-describe('DashboardService.getOverview — effective role', () => {
+describe('DashboardService.getOverview: effective role', () => {
   function makeOverviewService() {
     const projectCount = jest.fn(async (..._args: any[]) => 0);
     const tx = {
