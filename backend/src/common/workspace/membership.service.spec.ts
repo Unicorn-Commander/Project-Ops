@@ -231,6 +231,45 @@ describe('MembershipService', () => {
       expect(prisma.workspace.findMany).not.toHaveBeenCalled();
     });
 
+    it('drops a suspended or archived workspace from the switcher, but keeps the operator workspace', async () => {
+      const memberships = [
+        {
+          userKey: 'kc-owner-sub',
+          workspaceId: 'ws-op',
+          role: WorkspaceRole.OWNER,
+          status: MembershipStatus.ACTIVE,
+          isDefault: true,
+        },
+        {
+          userKey: 'kc-owner-sub',
+          workspaceId: 'ws-live',
+          role: WorkspaceRole.MEMBER,
+          status: MembershipStatus.ACTIVE,
+          isDefault: false,
+        },
+        {
+          userKey: 'kc-owner-sub',
+          workspaceId: 'ws-frozen',
+          role: WorkspaceRole.MEMBER,
+          status: MembershipStatus.ACTIVE,
+          isDefault: false,
+        },
+      ];
+      const prisma = {
+        membership: { findMany: jest.fn().mockResolvedValue(memberships) },
+        workspace: {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'ws-op', slug: 'operator', displayName: 'Operator', status: 'suspended' },
+            { id: 'ws-live', slug: 'live', displayName: 'Live', status: 'active' },
+            { id: 'ws-frozen', slug: 'frozen', displayName: 'Frozen', status: 'suspended' },
+          ]),
+        },
+      };
+      const svc = make({ DEFAULT_WORKSPACE_ID: 'ws-op' }, prisma);
+      const result = await svc.listActiveWorkspaces(owner);
+      expect(result.map((w) => w.workspaceId)).toEqual(['ws-op', 'ws-live']);
+    });
+
     it('drops a membership whose workspace row is not present locally (cannot render a switcher entry)', async () => {
       const membershipFindMany = jest.fn().mockResolvedValue([
         {

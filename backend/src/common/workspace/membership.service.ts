@@ -10,6 +10,9 @@ import { DEFAULT_WORKSPACE_FALLBACK } from './workspace.util';
 import { ProjectCaller, projectCallerFrom } from './project-visibility';
 import { OwnershipReconcileException } from './ownership-reconcile.exception';
 
+/** Workspace lifecycle states that refuse every workspace-scoped request. */
+const LOCKED_WORKSPACE_STATUSES: readonly string[] = ['suspended', 'archived', 'deleting'];
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -124,7 +127,7 @@ export class MembershipService {
 
     const workspaces = await this.prisma.workspace.findMany({
       where: { id: { in: memberships.map((m) => m.workspaceId) } },
-      select: { id: true, slug: true, displayName: true },
+      select: { id: true, slug: true, displayName: true, status: true },
     });
     const byId = new Map(workspaces.map((w) => [w.id, w]));
 
@@ -137,13 +140,18 @@ export class MembershipService {
         );
         continue;
       }
+      // A suspended, archived, or deleting workspace refuses every request, so
+      // offering it as a switch target would only land the user on the notice
+      // again. The operator workspace stays listed: it is exempt from the lock.
+      const isOperator = m.workspaceId === this.bootstrapWorkspaceId;
+      if (!isOperator && LOCKED_WORKSPACE_STATUSES.includes(ws.status)) continue;
       result.push({
         workspaceId: m.workspaceId,
         slug: ws.slug,
         displayName: ws.displayName,
         role: m.role,
         isDefault: m.isDefault,
-        isOperator: m.workspaceId === this.bootstrapWorkspaceId,
+        isOperator,
       });
     }
     return result;
