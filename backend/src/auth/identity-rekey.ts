@@ -239,6 +239,10 @@ export async function rekeyIdentity(
     });
     c.agentEvents += events.count;
 
+    // A workspace the person already held under the new key, with nothing
+    // under the old one, saw no change: no audit row for it.
+    if (Object.values(c).every((n) => n === 0)) continue;
+
     // Counts only: the audit row never carries an email or a key.
     await tx.auditLog.create({
       data: {

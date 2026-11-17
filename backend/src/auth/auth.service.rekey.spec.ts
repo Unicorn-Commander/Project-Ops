@@ -575,6 +575,19 @@ describe('SSO link re-keys the memberships of a local user', () => {
     expect(t.store.auditLogs[1].details).toMatchObject({ memberships: 1, membershipsMerged: 0 });
   });
 
+  it('a workspace held only under the sub sees no change and gets no audit row', async () => {
+    const t = build({
+      memberships: [m('local-pat', A), m(SUB, B, WorkspaceRole.OWNER)],
+    });
+    await t.signIn();
+    expect(
+      rowsFor(t.store, SUB)
+        .map((r) => r.workspaceId)
+        .sort(),
+    ).toEqual([A, B]);
+    expect(t.store.auditLogs.map((a) => a.workspaceId)).toEqual([A]);
+  });
+
   it('a local user with no memberships links without touching any row', async () => {
     const t = build();
     const linked = await t.signIn();
