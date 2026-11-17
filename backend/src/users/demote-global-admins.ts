@@ -65,7 +65,11 @@ export interface DemotionRecord {
   version: 1;
   generatedAt: string;
   operatorWorkspaceId: string;
-  /** False for a dry run; `--undo` accepts applied records only. */
+  /**
+   * True once the demotions are committed and their ids recorded. False for
+   * a dry run, and for an applied run that did not finish (the record then
+   * holds the PLANNED ids); `--undo` accepts applied records only.
+   */
   applied: boolean;
   previousRole: 'ADMIN';
   newRole: 'STAFF';
@@ -110,9 +114,16 @@ export async function planDemotion(
  * Returns the ids actually changed, decided row by row inside ONE
  * transaction, so the record file (and therefore `--undo`) covers exactly
  * what this run did: a row demoted in-app between plan and apply is neither
- * written nor recorded, and undo will not restore it.
+ * written nor recorded, and undo will not restore it. `onChanged` runs
+ * INSIDE the transaction after the updates, before commit: the caller
+ * writes the ids to the record there, so a record that cannot be written
+ * rolls the demotions back instead of leaving them unrecorded.
  */
-export async function applyDemotion(prisma: DemotionPrisma, ids: string[]): Promise<string[]> {
+export async function applyDemotion(
+  prisma: DemotionPrisma,
+  ids: string[],
+  onChanged?: (changed: string[]) => void | Promise<void>,
+): Promise<string[]> {
   if (ids.length === 0) return [];
   return prisma.$transaction(async (tx) => {
     const changed: string[] = [];
@@ -123,6 +134,7 @@ export async function applyDemotion(prisma: DemotionPrisma, ids: string[]): Prom
       });
       if (count === 1) changed.push(id);
     }
+    await onChanged?.(changed);
     return changed;
   });
 }
@@ -188,9 +200,20 @@ export interface RunOptions {
   outFile: string;
   now?: () => Date;
   readFile: (path: string) => string;
-  /** Checked BEFORE any database write: an existing record file is never overwritten. */
+  /** Checked before the database is read: an existing record file is never overwritten. */
   fileExists: (path: string) => boolean;
-  writeFile: (path: string, content: string) => void;
+  /**
+   * Create the record file: exclusive (fails on an existing path), mode 0600,
+   * flushed to disk before it returns. Called BEFORE the transaction; if it
+   * throws, nothing is changed.
+   */
+  createRecord: (path: string, content: string) => void;
+  /**
+   * Rewrite the file `createRecord` made with the final content, flushed to
+   * disk before it returns. Called INSIDE the transaction, after the updates;
+   * if it throws, the demotions roll back.
+   */
+  finalizeRecord: (path: string, content: string) => void;
   log: (line: string) => void;
 }
 
@@ -215,7 +238,7 @@ export async function runDemotion(prisma: DemotionPrisma, opts: RunOptions): Pro
   if (opts.undoFile) {
     const record = parseRecord(opts.readFile(opts.undoFile));
     if (!record.applied) {
-      throw new Error('record file is from a dry run; nothing to undo');
+      throw new Error('record file is from a dry run or an unfinished apply; nothing to undo');
     }
     if (record.operatorWorkspaceId !== opts.operatorWorkspaceId) {
       throw new Error('record file was produced for a different operator workspace');
@@ -246,15 +269,25 @@ export async function runDemotion(prisma: DemotionPrisma, opts: RunOptions): Pro
     `demote (${mode}): global ADMIN rows: ${plan.adminCount}; operator-workspace members kept: ` +
       `${plan.operatorCount}; to demote to STAFF: ${plan.demoteIds.length}`,
   );
-  const changedIds = opts.apply ? await applyDemotion(prisma, plan.demoteIds) : [];
-  // Applied: record exactly the ids this run changed. Dry run: the plan.
-  const record = buildRecord(
-    plan.operatorWorkspaceId,
-    opts.apply,
-    opts.apply ? changedIds : plan.demoteIds,
-    now(),
+  const serialize = (record: DemotionRecord) => JSON.stringify(record, null, 2) + '\n';
+  // The record exists on disk (exclusive create, mode 0600, fsynced) with the
+  // PLANNED ids before any row changes; an EEXIST or any other failure here
+  // changes nothing. A dry run stops at this file.
+  opts.createRecord(
+    opts.outFile,
+    serialize(buildRecord(plan.operatorWorkspaceId, false, plan.demoteIds, now())),
   );
-  opts.writeFile(opts.outFile, JSON.stringify(record, null, 2) + '\n');
+  // Applied: the ids this run changed are written into the record INSIDE the
+  // transaction, before commit, so a record that cannot be finalized rolls
+  // the demotions back rather than leaving them unrecorded.
+  const changedIds = opts.apply
+    ? await applyDemotion(prisma, plan.demoteIds, (changed) =>
+        opts.finalizeRecord(
+          opts.outFile,
+          serialize(buildRecord(plan.operatorWorkspaceId, true, changed, now())),
+        ),
+      )
+    : [];
   opts.log(
     opts.apply
       ? `demoted: ${changedIds.length}; skipped (no longer ADMIN): ` +

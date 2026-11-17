@@ -22,13 +22,23 @@
  * Reads DATABASE_URL (the BYPASSRLS admin URL; `users` has no RLS policy
  * anyway) and DEFAULT_WORKSPACE_ID from the environment. stdout carries
  * COUNTS ONLY: no id, email or name is ever printed. The record file holds
- * user ids only, is created mode 0600, and is never an existing file: an
- * --out path that already exists is refused before anything is read or
- * written in the database (and the write itself is exclusive-create, so a
- * file that appears in between fails the write instead of being reused with
- * its old permissions).
+ * user ids only and is never an existing file: an --out path that already
+ * exists is refused before the database is read, and the file is then
+ * created exclusively (mode 0600, fsynced) with the planned ids BEFORE the
+ * demotion transaction, so a path that appears in between fails the run
+ * with nothing changed. The ids actually changed are written into that file
+ * inside the transaction, before commit: a record that cannot be written
+ * rolls the demotions back.
  */
-import { existsSync, writeFileSync, readFileSync } from 'fs';
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  ftruncateSync,
+  openSync,
+  readFileSync,
+  writeSync,
+} from 'fs';
 import { resolve } from 'path';
 import { PrismaClient } from '@prisma/client';
 import { DemotionPrisma, runDemotion } from '../src/users/demote-global-admins';
@@ -55,6 +65,17 @@ function parseArgs(argv: string[]) {
   if (undo !== undefined && !undo) throw new Error(`--undo needs a file\n${USAGE}`);
   if (out !== undefined && !out) throw new Error(`--out needs a file\n${USAGE}`);
   return { help: false as const, apply, out, undo };
+}
+
+/** Replace the open file's content with `content` and flush it to disk. */
+function writeRecordFile(fd: number, content: string): void {
+  try {
+    ftruncateSync(fd, 0);
+    writeSync(fd, content, 0);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 async function main() {
@@ -86,9 +107,9 @@ async function main() {
       outFile,
       readFile: (p) => readFileSync(p, 'utf8'),
       fileExists: (p) => existsSync(p),
-      // 'wx': exclusive create. mode applies only to a file this call creates,
-      // which with 'wx' is the only file it ever writes.
-      writeFile: (p, c) => writeFileSync(p, c, { mode: 0o600, flag: 'wx' }),
+      createRecord: (p, c) => writeRecordFile(openSync(p, 'wx', 0o600), c),
+      // 'r+': never creates; only the file createRecord made is rewritten.
+      finalizeRecord: (p, c) => writeRecordFile(openSync(p, 'r+'), c),
       log: (line) => console.log(line),
     });
   } finally {

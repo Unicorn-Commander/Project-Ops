@@ -53,7 +53,16 @@ function memoryPrisma(users: URow[], memberships: MRow[]) {
           .map((m) => ({ userKey: m.userKey })),
       ),
     },
-    $transaction: jest.fn(async (fn: any) => fn(prisma)),
+    // Interactive transaction: a throw inside rolls every row back.
+    $transaction: jest.fn(async (fn: any) => {
+      const snapshot = users.map((u) => ({ ...u }));
+      try {
+        return await fn(prisma);
+      } catch (err) {
+        users.forEach((u, i) => Object.assign(u, snapshot[i]));
+        throw err;
+      }
+    }),
   };
   return prisma;
 }
@@ -92,21 +101,45 @@ const roleOf = (prisma: ReturnType<typeof fixture>, id: string) =>
 function io() {
   const files = new Map<string, string>();
   const lines: string[] = [];
+  /** Every side effect in order, so a test can pin what happened before what. */
+  const events: string[] = [];
   return {
     files,
     lines,
+    events,
     readFile: (p: string) => {
       const v = files.get(p);
       if (v === undefined) throw new Error(`no such file: ${p}`);
       return v;
     },
     fileExists: (p: string) => files.has(p),
-    writeFile: (p: string, c: string) => {
+    // Exclusive create, like open(2) with O_CREAT|O_EXCL.
+    createRecord: (p: string, c: string) => {
+      events.push('create');
       if (files.has(p)) throw new Error(`EEXIST: ${p}`);
+      files.set(p, c);
+    },
+    // Rewrite of the file createRecord made; never creates one.
+    finalizeRecord: (p: string, c: string) => {
+      events.push('finalize');
+      if (!files.has(p)) throw new Error(`ENOENT: ${p}`);
       files.set(p, c);
     },
     log: (l: string) => void lines.push(l),
   };
+}
+
+/** Wrap a memory prisma's $transaction so its begin and end show in `events`. */
+function traceTransaction(prisma: ReturnType<typeof fixture>, events: string[]) {
+  const inner = prisma.$transaction as jest.Mock;
+  prisma.$transaction = jest.fn(async (fn: any) => {
+    events.push('tx-begin');
+    try {
+      return await inner(fn);
+    } finally {
+      events.push('tx-end');
+    }
+  });
 }
 
 describe('planDemotion', () => {
@@ -175,14 +208,15 @@ describe('applyDemotion / undoDemotion', () => {
 describe('runDemotion (the CLI flow)', () => {
   it('dry run changes nothing, writes the planned ids, prints counts only', async () => {
     const prisma = fixture();
-    const { files, lines, readFile, fileExists, writeFile, log } = io();
+    const { files, lines, readFile, fileExists, createRecord, finalizeRecord, log } = io();
     const result = await runDemotion(prisma, {
       operatorWorkspaceId: OP,
       apply: false,
       outFile: '/tmp/plan.json',
       now: () => new Date('2026-11-17T00:00:00.000Z'),
       readFile,
-      writeFile,
+      createRecord,
+      finalizeRecord,
       fileExists,
       log,
     });
@@ -208,13 +242,14 @@ describe('runDemotion (the CLI flow)', () => {
 
   it('apply demotes and writes an applied record that undo restores', async () => {
     const prisma = fixture();
-    const { files, readFile, fileExists, writeFile, log } = io();
+    const { files, readFile, fileExists, createRecord, finalizeRecord, log } = io();
     const applied = await runDemotion(prisma, {
       operatorWorkspaceId: OP,
       apply: true,
       outFile: '/tmp/applied.json',
       readFile,
-      writeFile,
+      createRecord,
+      finalizeRecord,
       fileExists,
       log,
     });
@@ -229,7 +264,8 @@ describe('runDemotion (the CLI flow)', () => {
       undoFile: '/tmp/applied.json',
       outFile: '/tmp/unused.json',
       readFile,
-      writeFile,
+      createRecord,
+      finalizeRecord,
       fileExists,
       log,
     });
@@ -244,7 +280,8 @@ describe('runDemotion (the CLI flow)', () => {
       undoFile: '/tmp/applied.json',
       outFile: '/tmp/unused.json',
       readFile,
-      writeFile,
+      createRecord,
+      finalizeRecord,
       fileExists,
       log,
     });
@@ -255,7 +292,7 @@ describe('runDemotion (the CLI flow)', () => {
 
   it('records only what this run changed, so undo restores exactly that', async () => {
     const prisma = fixture();
-    const { files, lines, readFile, fileExists, writeFile, log } = io();
+    const { files, lines, readFile, fileExists, createRecord, finalizeRecord, log } = io();
     // Between planning and this run, someone demoted u-revoked in-app.
     prisma.users.find((u) => u.id === 'u-revoked')!.role = UserRole.STAFF;
     const applied = await runDemotion(prisma, {
@@ -264,7 +301,8 @@ describe('runDemotion (the CLI flow)', () => {
       outFile: '/tmp/exact.json',
       readFile,
       fileExists,
-      writeFile,
+      createRecord,
+      finalizeRecord,
       log,
     });
     expect(applied).toMatchObject({ candidateCount: 2, changedCount: 2 });
@@ -289,7 +327,8 @@ describe('runDemotion (the CLI flow)', () => {
       outFile: '/tmp/unused.json',
       readFile,
       fileExists,
-      writeFile,
+      createRecord,
+      finalizeRecord,
       log,
     });
     expect(roleOf(prisma2, 'u-owner-a')).toBe('ADMIN');
@@ -300,7 +339,7 @@ describe('runDemotion (the CLI flow)', () => {
 
   it('refuses an existing --out file before reading or writing the database', async () => {
     const prisma = fixture();
-    const { files, readFile, fileExists, writeFile, log } = io();
+    const { files, readFile, fileExists, createRecord, finalizeRecord, log } = io();
     files.set('/tmp/taken.json', "someone else's file");
     await expect(
       runDemotion(prisma, {
@@ -309,7 +348,8 @@ describe('runDemotion (the CLI flow)', () => {
         outFile: '/tmp/taken.json',
         readFile,
         fileExists,
-        writeFile,
+        createRecord,
+        finalizeRecord,
         log,
       }),
     ).rejects.toThrow(/already exists/);
@@ -322,13 +362,14 @@ describe('runDemotion (the CLI flow)', () => {
 
   it('refuses to undo from a dry-run record, another workspace, or a malformed file', async () => {
     const prisma = fixture();
-    const { files, readFile, fileExists, writeFile, log } = io();
+    const { files, readFile, fileExists, createRecord, finalizeRecord, log } = io();
     await runDemotion(prisma, {
       operatorWorkspaceId: OP,
       apply: false,
       outFile: '/tmp/dry.json',
       readFile,
-      writeFile,
+      createRecord,
+      finalizeRecord,
       fileExists,
       log,
     });
@@ -339,11 +380,12 @@ describe('runDemotion (the CLI flow)', () => {
         undoFile,
         outFile: '/tmp/x.json',
         readFile,
-        writeFile,
+        createRecord,
+        finalizeRecord,
         fileExists,
         log,
       });
-    await expect(undo('/tmp/dry.json')).rejects.toThrow(/dry run/);
+    await expect(undo('/tmp/dry.json')).rejects.toThrow(/dry run or an unfinished apply/);
 
     files.set(
       '/tmp/other.json',
@@ -369,5 +411,101 @@ describe('runDemotion (the CLI flow)', () => {
     );
     await expect(undo('/tmp/ids.json')).rejects.toThrow(/ids must be/);
     expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('creates the record before the transaction and writes the changed ids inside it', async () => {
+    const prisma = fixture();
+    const { files, events, readFile, fileExists, createRecord, finalizeRecord, log } = io();
+    traceTransaction(prisma, events);
+    const seen: string[] = [];
+    await runDemotion(prisma, {
+      operatorWorkspaceId: OP,
+      apply: true,
+      outFile: '/tmp/ordered.json',
+      readFile,
+      fileExists,
+      createRecord: (p, c) => {
+        createRecord(p, c);
+        seen.push(c);
+      },
+      finalizeRecord,
+      log,
+    });
+    expect(events).toEqual(['create', 'tx-begin', 'finalize', 'tx-end']);
+    // Before the transaction: the planned ids, not yet applied.
+    const planned = parseRecord(seen[0]);
+    expect(planned.applied).toBe(false);
+    expect(planned.ids.sort()).toEqual(['u-orphan', 'u-owner-a', 'u-revoked']);
+    // After: the ids this run changed, applied.
+    const final = parseRecord(files.get('/tmp/ordered.json')!);
+    expect(final.applied).toBe(true);
+    expect(final.ids.sort()).toEqual(['u-orphan', 'u-owner-a', 'u-revoked']);
+  });
+
+  it('an EEXIST on the record file changes nothing', async () => {
+    const prisma = fixture();
+    const { files, events, readFile, createRecord, finalizeRecord, log } = io();
+    traceTransaction(prisma, events);
+    // The path was free at the pre-check and taken by the time of the create.
+    files.set('/tmp/raced.json', 'someone else');
+    await expect(
+      runDemotion(prisma, {
+        operatorWorkspaceId: OP,
+        apply: true,
+        outFile: '/tmp/raced.json',
+        readFile,
+        fileExists: () => false,
+        createRecord,
+        finalizeRecord,
+        log,
+      }),
+    ).rejects.toThrow(/EEXIST/);
+    expect(events).toEqual(['create']);
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    for (const id of ['u-orphan', 'u-owner-a', 'u-revoked'])
+      expect(roleOf(prisma, id)).toBe('ADMIN');
+    expect(files.get('/tmp/raced.json')).toBe('someone else');
+  });
+
+  it('a record that cannot be finalized rolls the demotions back', async () => {
+    const prisma = fixture();
+    const { files, events, readFile, fileExists, createRecord, log } = io();
+    traceTransaction(prisma, events);
+    await expect(
+      runDemotion(prisma, {
+        operatorWorkspaceId: OP,
+        apply: true,
+        outFile: '/tmp/disk-full.json',
+        readFile,
+        fileExists,
+        createRecord,
+        finalizeRecord: () => {
+          events.push('finalize');
+          throw new Error('ENOSPC');
+        },
+        log,
+      }),
+    ).rejects.toThrow(/ENOSPC/);
+    expect(events).toEqual(['create', 'tx-begin', 'finalize', 'tx-end']);
+    // The updates ran inside the transaction and were rolled back with it.
+    expect(prisma.user.updateMany).toHaveBeenCalledTimes(3);
+    for (const id of ['u-orphan', 'u-owner-a', 'u-revoked'])
+      expect(roleOf(prisma, id)).toBe('ADMIN');
+    // What is on disk is the planned record, which undo refuses.
+    const left = parseRecord(files.get('/tmp/disk-full.json')!);
+    expect(left.applied).toBe(false);
+    await expect(
+      runDemotion(prisma, {
+        operatorWorkspaceId: OP,
+        apply: true,
+        undoFile: '/tmp/disk-full.json',
+        outFile: '/tmp/unused.json',
+        readFile,
+        fileExists,
+        createRecord,
+        finalizeRecord: () => undefined,
+        log,
+      }),
+    ).rejects.toThrow(/unfinished apply/);
   });
 });
