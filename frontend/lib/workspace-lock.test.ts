@@ -79,3 +79,45 @@ test("recording a lock notifies subscribers and clearing it notifies again", asy
   equal(calls, 2);
   unsubscribe();
 });
+
+// Module state is shared across tests in this file, so each lock test starts
+// and ends from a cleared store.
+test("a lock with no workspace id is never recorded", async () => {
+  const { notifyWorkspaceLocked, clearWorkspaceLock, getWorkspaceLock } =
+    await import("./workspace-lock.ts");
+  clearWorkspaceLock();
+  notifyWorkspaceLocked({ code: "workspace_suspended", workspaceId: null });
+  equal(getWorkspaceLock(), null);
+});
+
+test("a lock applies only to the workspace it names", async () => {
+  const { lockAppliesToWorkspace } = await import("./workspace-lock.ts");
+  const lock = { code: "workspace_suspended" as const, workspaceId: "ws-x" };
+  equal(lockAppliesToWorkspace(lock, "ws-x"), true);
+  equal(lockAppliesToWorkspace(lock, "ws-b"), false);
+  equal(lockAppliesToWorkspace(lock, null), false);
+  equal(lockAppliesToWorkspace(null, "ws-x"), false);
+  equal(lockAppliesToWorkspace({ ...lock, workspaceId: null }, "ws-x"), false);
+});
+
+test("login sequence: a default-membership lock never sticks on another active workspace", async () => {
+  // The user's default membership (ws-x) is suspended and their other
+  // workspace (ws-b) is active. The refused request carried no workspace id
+  // (the header was not yet set), so no lock is recorded, and the profile then
+  // resolves the active workspace to ws-b.
+  const { notifyWorkspaceLocked, clearWorkspaceLock, getWorkspaceLock, lockAppliesToWorkspace, reconcileWorkspaceLock } =
+    await import("./workspace-lock.ts");
+  clearWorkspaceLock();
+  notifyWorkspaceLocked({ code: "workspace_suspended", workspaceId: null });
+  const active = "ws-b";
+  equal(lockAppliesToWorkspace(getWorkspaceLock(), active), false);
+  equal(reconcileWorkspaceLock(getWorkspaceLock(), active), null);
+});
+
+test("a recorded lock for a workspace that is no longer active is dropped on reconcile", async () => {
+  const { reconcileWorkspaceLock } = await import("./workspace-lock.ts");
+  const stale = { code: "workspace_suspended" as const, workspaceId: "ws-x" };
+  equal(reconcileWorkspaceLock(stale, "ws-b"), null);
+  equal(reconcileWorkspaceLock(stale, "ws-x"), stale);
+  equal(reconcileWorkspaceLock(stale, null), null);
+});

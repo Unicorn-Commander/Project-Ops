@@ -60,8 +60,38 @@ const listeners = new Set<() => void>();
  * response interceptor calls this; WorkspaceProvider subscribes to it.
  */
 export function notifyWorkspaceLocked(lock: WorkspaceLock): void {
+  // A lock with no workspace id is not recorded: it cannot say which workspace
+  // is closed, and recording it would show the notice on whichever workspace
+  // is active next (for example a default membership that is suspended while
+  // another workspace is active).
+  if (lock.workspaceId === null) return;
   currentLock = lock;
   listeners.forEach((listener) => listener());
+}
+
+/** True when `lock` names `workspaceId` as the closed workspace. */
+export function lockAppliesToWorkspace(
+  lock: WorkspaceLock | null,
+  workspaceId: string | null,
+): boolean {
+  return (
+    lock !== null &&
+    lock.workspaceId !== null &&
+    workspaceId !== null &&
+    lock.workspaceId === workspaceId
+  );
+}
+
+/**
+ * Keep the recorded lock only when the workspace the profile resolved to is the
+ * one it names. Otherwise it is stale (e.g. recorded against a default
+ * membership that is no longer the active workspace) and must be dropped.
+ */
+export function reconcileWorkspaceLock(
+  lock: WorkspaceLock | null,
+  resolvedWorkspaceId: string | null,
+): WorkspaceLock | null {
+  return lockAppliesToWorkspace(lock, resolvedWorkspaceId) ? lock : null;
 }
 
 /** Forget the recorded lock, e.g. when the user switches workspace or signs out. */
