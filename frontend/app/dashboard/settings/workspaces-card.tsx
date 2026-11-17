@@ -19,6 +19,7 @@ import { useWorkspace } from "@/components/workspace-provider";
 import { iconWellClass, roleBadgeClass } from "@/lib/badge-styles";
 import type { WorkspaceMembership } from "@/lib/workspace";
 import {
+  addMemberFailureOutcome,
   addWorkspaceMember,
   createWorkspace,
   getWorkspaceMembers,
@@ -641,6 +642,11 @@ function InviteMemberModal({
   const [submitting, setSubmitting] = useState(false);
   const [inviteLink, setInviteLink] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  // 409 from the backend: the email is already an ACTIVE member. Shown inline
+  // (not a destructive toast) and the modal stays open; never retried.
+  const [alreadyMemberEmail, setAlreadyMemberEmail] = useState<string | null>(
+    null,
+  );
 
   async function handleSubmit() {
     const trimmed = email.trim();
@@ -671,10 +677,23 @@ function InviteMemberModal({
         onClose();
       }
     } catch (err) {
-      const e = err as { response?: { data?: { message?: string } } };
+      const e = err as {
+        response?: { status?: number; data?: { message?: string } };
+      };
+      const status = e?.response?.status ?? null;
+      const outcome = addMemberFailureOutcome(
+        status,
+        trimmed,
+        e?.response?.data?.message,
+      );
+      if (outcome.kind === "already-member") {
+        // Inline, non-error notice; keep the modal open and do not retry.
+        setAlreadyMemberEmail(outcome.email);
+        return;
+      }
       toast({
         title: "Couldn't add member",
-        description: e?.response?.data?.message ?? "Try again.",
+        description: outcome.message,
         variant: "destructive",
       });
     } finally {
@@ -747,6 +766,14 @@ function InviteMemberModal({
       ) : (
         <>
           <div className="space-y-4">
+            {alreadyMemberEmail && (
+              <div
+                role="status"
+                className="rounded-md border border-border bg-muted/40 p-3 text-sm text-foreground"
+              >
+                {`${alreadyMemberEmail} is already a member of this workspace. To change their role, use the role menu in the members list.`}
+              </div>
+            )}
             <div className="space-y-2">
               <Label htmlFor="invite-email">Email</Label>
               <Input

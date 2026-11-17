@@ -77,6 +77,40 @@ export const addWorkspaceMember = async (
   return response.data;
 };
 
+/**
+ * How the invite modal's submit handler should react to an add-member failure.
+ *
+ *  - 409: the email is already an ACTIVE member. Not an error: keep the modal
+ *    open and show an inline, non-destructive notice pointing at the role
+ *    menu. Never retry.
+ *  - Anything else: today's destructive toast handling.
+ *
+ * Pure and synchronous so the node test runner can exercise the exact decision
+ * (status -> outcome) without a browser. `status` is `null` for a failure
+ * without a response (network down).
+ */
+export type AddMemberFailureOutcome =
+  | { kind: 'already-member'; email: string; message: string }
+  | { kind: 'error'; message: string };
+
+export function addMemberFailureOutcome(
+  status: number | null,
+  email: string,
+  serverMessage?: string,
+): AddMemberFailureOutcome {
+  if (status === 409) {
+    return {
+      kind: 'already-member',
+      email,
+      message: `${email} is already a member of this workspace. To change their role, use the role menu in the members list.`,
+    };
+  }
+  return {
+    kind: 'error',
+    message: serverMessage ?? 'Try again.',
+  };
+}
+
 /** Change a member's role. OWNER only. */
 export const updateWorkspaceMemberRole = async (
   workspaceId: string,
