@@ -17,6 +17,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useWorkspace } from "@/components/workspace-provider";
+import { useEffectiveRole } from "@/hooks/use-effective-role";
 import { CreateProjectModal } from "@/components/modals/create-project-modal";
 import { EditProjectModal } from "@/components/modals/edit-project-modal";
 import { HelpHint } from "@/components/guidance";
@@ -158,11 +159,12 @@ export default function ProjectsPage() {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [projectToDelete, setProjectToDelete] = useState<Project | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [userRole, setUserRole] = useState<string | null>(null);
+  // The effective role in the active workspace (a workspace OWNER who is
+  // STAFF globally is ADMIN here), matching the backend RolesGuard.
+  const userRole = useEffectiveRole() ?? null;
   const { toast } = useToast();
 
   useEffect(() => {
-    fetchUserRole();
   }, []);
 
   // Refetch from the server whenever the server-driven controls change:
@@ -187,16 +189,6 @@ export default function ProjectsPage() {
       router.replace("/dashboard/projects");
     }
   }, [router, workspaceCanWrite]);
-
-  const fetchUserRole = () => {
-    if (typeof window !== "undefined") {
-      const user = localStorage.getItem("user");
-      if (user) {
-        const userData = JSON.parse(user);
-        setUserRole(userData.role);
-      }
-    }
-  };
 
   const fetchProjects = async () => {
     try {

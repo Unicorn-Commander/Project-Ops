@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { useEffectiveRole } from '@/hooks/use-effective-role';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -49,7 +50,9 @@ export function CommentItem({ comment, currentUserId, onUpdate, onDelete }: Comm
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
 
   const isAuthor = commentAuthorId(comment) === currentUserId;
-  const userRole = localStorage.getItem('userRole') || '';
+  // The effective role in the active workspace (backend rule: a workspace
+  // OWNER / ADMIN membership is ADMIN, MANAGER is MANAGER).
+  const userRole = useEffectiveRole() ?? '';
   const canEdit = isAuthor || userRole === 'ADMIN';
   const canDelete = isAuthor || ['ADMIN', 'MANAGER'].includes(userRole);
 

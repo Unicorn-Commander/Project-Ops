@@ -30,7 +30,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton, SkeletonText } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/use-toast";
-import { useAuthStore } from "@/lib/store";
+import { useEffectiveRole } from "@/hooks/use-effective-role";
 import { iconWellClass, paymentStatusBadgeClass } from "@/lib/badge-styles";
 import { prettyEnum } from "@/lib/time-tracking-styles";
 import { csvFilename, downloadCsv } from "@/lib/csv-export";
@@ -87,8 +87,8 @@ interface SessionInvoice {
 }
 
 export default function BillingPage() {
-  const { user } = useAuthStore();
-  const isManager = user?.role === "ADMIN" || user?.role === "MANAGER";
+  const role = useEffectiveRole();
+  const isManager = role === "ADMIN" || role === "MANAGER";
 
   const { toast } = useToast();
 

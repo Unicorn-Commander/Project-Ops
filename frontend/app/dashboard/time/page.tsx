@@ -25,6 +25,7 @@ import {
   prettyEnum,
 } from "@/lib/time-tracking-styles";
 import { useAuthStore } from "@/lib/store";
+import { useEffectiveRole } from "@/hooks/use-effective-role";
 import { useTimer } from "@/components/time-tracking/timer-provider";
 import { TimeEntryModal } from "@/components/time-tracking/time-entry-modal";
 import {
@@ -81,8 +82,9 @@ export default function TimeEntriesPage() {
   const { user } = useAuthStore();
   const { toast } = useToast();
   const { running, refresh: refreshTimer, stop } = useTimer();
-  const isManager = user?.role === "ADMIN" || user?.role === "MANAGER";
-  const isClient = user?.role === "CLIENT";
+  const role = useEffectiveRole();
+  const isManager = role === "ADMIN" || role === "MANAGER";
+  const isClient = role === "CLIENT";
 
   const [entries, setEntries] = useState<TimeEntry[]>([]);
   const [loading, setLoading] = useState(true);

@@ -38,6 +38,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { iconWellClass } from "@/lib/badge-styles";
 import { approvalBadgeClass, billableBadgeClass } from "@/lib/time-tracking-styles";
 import { useAuthStore } from "@/lib/store";
+import { useEffectiveRole } from "@/hooks/use-effective-role";
 import {
   getTimeEntries,
   createTimeEntry,
@@ -101,8 +102,9 @@ type Tab = "mine" | "approvals";
 export default function TimesheetsPage() {
   const { user } = useAuthStore();
 
-  const isManager = user?.role === "ADMIN" || user?.role === "MANAGER";
-  const isClient = user?.role === "CLIENT";
+  const role = useEffectiveRole();
+  const isManager = role === "ADMIN" || role === "MANAGER";
+  const isClient = role === "CLIENT";
 
   const [tab, setTab] = useState<Tab>("mine");
 

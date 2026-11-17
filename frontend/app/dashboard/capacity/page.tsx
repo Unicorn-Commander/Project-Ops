@@ -51,7 +51,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { HelpHint } from "@/components/guidance";
 import { useToast } from "@/components/ui/use-toast";
 import { iconWellClass } from "@/lib/badge-styles";
-import { useAuthStore } from "@/lib/store";
+import { useEffectiveRole } from "@/hooks/use-effective-role";
 import { useHydrated } from "@/lib/use-hydrated";
 import { cn } from "@/lib/utils";
 import {
@@ -99,12 +99,12 @@ const CAPACITY_HELP = {
 // ---------------------------------------------------------------------------
 
 export default function CapacityPage() {
-  const { user } = useAuthStore();
   const { toast } = useToast();
   const hydrated = useHydrated();
+  const effectiveRole = useEffectiveRole();
 
   // Role is only trustworthy after hydration (store rehydrates client-side).
-  const role = hydrated ? user?.role : undefined;
+  const role = hydrated ? effectiveRole : undefined;
   const isManager = role === "ADMIN" || role === "MANAGER";
 
   // Week navigation — `today` is set once on mount (NOT in render).
