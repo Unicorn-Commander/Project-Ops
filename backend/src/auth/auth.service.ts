@@ -152,8 +152,9 @@ export class AuthService {
 
     // An SSO-linked row signs in through SSO only. The one exception is an
     // operator-created local account (`localLoginAllowed`, set solely through
-    // /operator/users). Without this, a password planted on a row BEFORE it
-    // was linked (account pre-squatting) would still open the linked account.
+    // /operator/users and cleared again by the SSO link). Without this, a
+    // password planted on a row BEFORE it was linked (account pre-squatting)
+    // would still open the linked account.
     // Checked after the compare so a wrong password learns nothing extra.
     if (user.keycloakId && !user.localLoginAllowed) {
       this.logger.warn(`Refused password login for SSO-linked account ${user.email}`);
@@ -391,10 +392,13 @@ export class AuthService {
    * The row may have been created by anyone who could reach POST /users with
    * a then-unused email (account pre-squatting). Linking it to the person who
    * proved that email at the IdP must therefore hand them a CLEAN account:
-   * the local password and the force-change flag go, the session generation
-   * is bumped so every locally signed JWT minted before now is refused, and
-   * every personal access token of the row is revoked. All in one
-   * transaction, so a failure leaves the row unlinked and untouched.
+   * the local password and the force-change flag go, `localLoginAllowed` is
+   * cleared (an operator-created local account that is linked here signs in
+   * through SSO from now on; the operator can re-enable password login via
+   * PATCH /operator/users/:id), the session generation is bumped so every
+   * locally signed JWT minted before now is refused, and every personal
+   * access token of the row is revoked. All in one transaction, so a failure
+   * leaves the row unlinked and untouched.
    *
    * `keycloakId: null` in the where keeps the update conditional: a
    * concurrent link to another subject wins and the caller's re-read refuses.
@@ -407,6 +411,7 @@ export class AuthService {
           keycloakId,
           password: null,
           forcePasswordChange: false,
+          localLoginAllowed: false,
           tokenVersion: { increment: 1 },
         },
       });

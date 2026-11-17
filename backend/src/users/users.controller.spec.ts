@@ -140,12 +140,21 @@ function m(userKey: string, workspaceId: string, role: WorkspaceRole = Workspace
 }
 
 function build() {
-  // Fictional people. ownerA owns A; alice is A-only; shared is in A and B;
-  // oper is an operator who was invited into A; opOnly lives in OP only.
-  const users = [user('ownerA'), user('alice'), user('shared'), user('oper'), user('opOnly')];
+  // Fictional people. ownerA owns A; alice is A-only (SSO-linked); bob is
+  // A-only with no IdP subject (a local account); shared is in A and B; oper
+  // is an operator who was invited into A; opOnly lives in OP only.
+  const users = [
+    user('ownerA'),
+    user('alice'),
+    user('bob', { keycloakId: null }),
+    user('shared'),
+    user('oper'),
+    user('opOnly'),
+  ];
   const memberships = [
     m('kc-ownerA', A, WorkspaceRole.OWNER),
     m('kc-alice', A),
+    m('bob', A),
     m('kc-shared', A),
     m('kc-shared', B),
     m('kc-oper', A, WorkspaceRole.MEMBER),
@@ -269,6 +278,45 @@ describe('UsersController: owner of workspace A', () => {
     expect(t.byId('shared')).toBeDefined();
     expect(t.memberships.filter((x) => x.userKey === 'kc-shared')).toHaveLength(2);
     expect(t.authService.resetUserPassword).not.toHaveBeenCalled();
+  });
+
+  it('cannot give an SSO-linked A-only member a password or a force-change flag (409)', async () => {
+    const t = build();
+    await expect(
+      t.controller.resetPassword(A, ownerA, 'alice', { newPassword: 'Hunter2Hunter2' }),
+    ).rejects.toThrow(ConflictException);
+    await expect(
+      t.controller.toggleForcePasswordChange(A, ownerA, 'alice', { force: true }),
+    ).rejects.toThrow(ConflictException);
+    expect(t.authService.resetUserPassword).not.toHaveBeenCalled();
+    expect(t.authService.toggleForcePasswordChange).not.toHaveBeenCalled();
+  });
+
+  it('can reset the password of an unlinked A-only member', async () => {
+    const t = build();
+    await t.controller.resetPassword(A, ownerA, 'bob', { newPassword: 'Hunter2Hunter2' });
+    expect(t.authService.resetUserPassword).toHaveBeenCalledWith(
+      ownerA,
+      'bob',
+      'Hunter2Hunter2',
+      true,
+    );
+    await t.controller.toggleForcePasswordChange(A, ownerA, 'bob', { force: true });
+    expect(t.authService.toggleForcePasswordChange).toHaveBeenCalledWith(ownerA, 'bob', true);
+  });
+
+  it('the operator workspace can still reset the password of an SSO-linked member', async () => {
+    const t = build();
+    await t.controller.resetPassword(OP, operAsCaller, 'opOnly', {
+      newPassword: 'Hunter2Hunter2',
+      forceChange: false,
+    });
+    expect(t.authService.resetUserPassword).toHaveBeenCalledWith(
+      operAsCaller,
+      'opOnly',
+      'Hunter2Hunter2',
+      false,
+    );
   });
 
   it('a SUSPENDED membership elsewhere still counts as shared', async () => {

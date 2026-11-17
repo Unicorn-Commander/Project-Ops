@@ -1,4 +1,9 @@
-import { BadRequestException, UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  UnauthorizedException,
+  ValidationPipe,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { MembershipStatus, User, UserRole, WorkspaceRole } from '@prisma/client';
@@ -93,9 +98,16 @@ function fakePrisma(users: Row[], memberships: MRow[], pats: PatRow[]) {
       }),
     },
     membership: {
-      findMany: jest.fn(async ({ where }: any) =>
-        memberships.filter((m) => m.workspaceId === where.workspaceId && m.status === where.status),
-      ),
+      findMany: jest.fn(async ({ where }: any) => {
+        const is = (v: any, cond: any) =>
+          cond !== null && typeof cond === 'object' && 'not' in cond ? v !== cond.not : v === cond;
+        return memberships.filter(
+          (m) =>
+            (where.userKey === undefined || m.userKey === where.userKey) &&
+            is(m.workspaceId, where.workspaceId) &&
+            is(m.status, where.status),
+        );
+      }),
       upsert: jest.fn(async ({ create }: any) => {
         memberships.push(create);
         return create;
@@ -127,7 +139,8 @@ function build() {
   });
   const jwt = new JwtService({ secret: SECRET });
   const membership = { listActiveWorkspaces: jest.fn(async () => []) };
-  const auth = new AuthService(usersService, jwt, config, prisma, {} as any, membership as any);
+  const email = { sendPasswordResetEmail: jest.fn(async () => undefined) };
+  const auth = new AuthService(usersService, jwt, config, prisma, email as any, membership as any);
   jest.spyOn(auth as any, 'resolveSsoAccess').mockResolvedValue({
     allowed: true,
     role: UserRole.STAFF,
@@ -149,6 +162,9 @@ const squat = {
   lastName: 'Owner',
 };
 const hash = (pw: string) => bcrypt.hash(pw, 4);
+/** Fictional admins: one owns workspace A, one acts from the operator workspace. */
+const adminOfA = { id: 'admin-a', email: 'admin@a.example.com', role: UserRole.ADMIN } as User;
+const operatorAdmin = { id: 'op-1', email: 'op@example.com', role: UserRole.ADMIN } as User;
 
 describe('account pre-squatting: every step fails', () => {
   it('POST /users from a workspace carries no password (400) and the service stores none', async () => {
@@ -218,6 +234,26 @@ describe('account pre-squatting: every step fails', () => {
     await expect(t.auth.validateJwtPayload(t.jwt.verify(fresh.access_token))).resolves.toBe(row);
   });
 
+  it('a workspace admin cannot give the linked A-only member a password (409)', async () => {
+    const t = build();
+    await t.controller.create(A, squat);
+    await t.auth.validateKeycloakUser(
+      'idp-subject',
+      { email: squat.email, email_verified: true },
+      undefined,
+      ISSUER,
+    );
+    const row = t.users[0];
+    await expect(
+      t.controller.resetPassword(A, adminOfA, row.id, { newPassword: 'Reset-Secret-1' }),
+    ).rejects.toThrow(ConflictException);
+    await expect(
+      t.controller.toggleForcePasswordChange(A, adminOfA, row.id, { force: true }),
+    ).rejects.toThrow(ConflictException);
+    expect(row.password).toBeNull();
+    expect(row.forcePasswordChange).toBe(false);
+  });
+
   it('a password set on a linked row after the link still cannot log in (SSO only)', async () => {
     const t = build();
     await t.controller.create(A, squat);
@@ -227,7 +263,7 @@ describe('account pre-squatting: every step fails', () => {
       undefined,
       ISSUER,
     );
-    // Say a workspace admin resets the password on the linked, A-only member.
+    // Say a password reaches the linked row some other way.
     t.users[0].password = await hash('Reset-Secret-1');
     await expect(t.auth.login({ email: squat.email, password: 'Reset-Secret-1' })).rejects.toThrow(
       'This account signs in through single sign-on.',
@@ -269,6 +305,48 @@ describe('operator-created local accounts', () => {
     await expect(
       t.auth.login({ email: 'prelinked@example.com', password: 'Operator-Set-Secret-2' }),
     ).resolves.toMatchObject({ user: { email: 'prelinked@example.com' } });
+  });
+
+  it('lose password login when the SSO link binds them; the operator may hand it back', async () => {
+    const t = build();
+    await t.operator.create(OP, {
+      email: 'local@example.com',
+      username: 'local',
+      firstName: 'Local',
+      lastName: 'Account',
+      password: 'Operator-Set-Secret-1',
+    });
+    const row = t.users[0];
+    expect(row.localLoginAllowed).toBe(true);
+    await t.auth.login({ email: 'local@example.com', password: 'Operator-Set-Secret-1' });
+
+    // The person signs in through SSO with the same verified email: the link
+    // clears the password AND the local-login flag.
+    await t.auth.validateKeycloakUser(
+      'idp-subject-local',
+      { email: 'local@example.com', email_verified: true },
+      undefined,
+      ISSUER,
+    );
+    expect(row).toMatchObject({
+      keycloakId: 'idp-subject-local',
+      password: null,
+      localLoginAllowed: false,
+      tokenVersion: 1,
+    });
+    await expect(
+      t.auth.login({ email: 'local@example.com', password: 'Operator-Set-Secret-1' }),
+    ).rejects.toThrow(UnauthorizedException);
+
+    // Only the operator can hand password login back: flag, then password.
+    await t.operator.update(row.id, { localLoginAllowed: true });
+    await t.controller.resetPassword(OP, operatorAdmin, row.id, {
+      newPassword: 'Operator-Set-Secret-2',
+      forceChange: false,
+    });
+    await expect(
+      t.auth.login({ email: 'local@example.com', password: 'Operator-Set-Secret-2' }),
+    ).resolves.toMatchObject({ user: { email: 'local@example.com' } });
   });
 
   it("the flag is the operator's to set; an operator create without a password leaves it off", async () => {

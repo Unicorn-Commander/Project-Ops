@@ -1,4 +1,5 @@
 import {
+  ConflictException,
   Controller,
   Get,
   Post,
@@ -48,7 +49,8 @@ import { DEFAULT_WORKSPACE_FALLBACK } from '../common/workspace/workspace.util';
  * not an operator) and may change display fields only. Identity, credential
  * and role fields are reachable solely through `OperatorUsersController`
  * (InstanceOperatorGuard) or the dedicated password routes here, which are
- * subject to the same exclusivity rule.
+ * subject to the same exclusivity rule and, outside the operator workspace,
+ * refuse an SSO-linked target (`credentialTarget`).
  *
  * Responses are serialized through `toSafeUser`, which strips `password`,
  * `keycloakId` and `forcePasswordChange`.
@@ -88,6 +90,25 @@ export class UsersController {
           userId,
           this.operatorWorkspaceId(),
         );
+  }
+
+  /**
+   * Resolve the target of a workspace-scoped PASSWORD mutation (reset,
+   * force-change). On top of `writeTarget`: from a non-operator workspace an
+   * SSO-linked row (one with a `keycloakId`) is refused. Such a row signs in
+   * through SSO only, so a password set on it is either dead weight or, if
+   * the operator later re-enables local login, a credential a workspace admin
+   * planted on someone else's account. Only the operator workspace may give a
+   * linked row a password.
+   */
+  private async credentialTarget(workspaceId: string, userId: string): Promise<User> {
+    const target = await this.writeTarget(workspaceId, userId);
+    if (workspaceId !== this.operatorWorkspaceId() && target.keycloakId) {
+      throw new ConflictException(
+        'This account signs in through single sign-on; only the instance operator can manage its password',
+      );
+    }
+    return target;
   }
 
   @Post()
@@ -254,7 +275,7 @@ export class UsersController {
   @ApiResponse({ status: 404, description: 'User not found in this workspace' })
   @ApiResponse({
     status: 409,
-    description: 'User is shared with another workspace or is an operator',
+    description: 'User is shared with another workspace, is an operator, or signs in through SSO',
   })
   @ApiResponse({ status: 429, description: 'Too many password reset attempts' })
   async resetPassword(
@@ -264,8 +285,9 @@ export class UsersController {
     @Body() body: { newPassword: string; forceChange?: boolean },
   ) {
     // A password is a GLOBAL credential: resetting it on a shared user is the
-    // same takeover as rewriting their email. Exclusivity rule applies.
-    await this.writeTarget(workspaceId, userId);
+    // same takeover as rewriting their email. Exclusivity rule applies, and an
+    // SSO-linked row never gets a password from a workspace admin.
+    await this.credentialTarget(workspaceId, userId);
     return this.authService.resetUserPassword(
       admin,
       userId,
@@ -282,7 +304,7 @@ export class UsersController {
   @ApiResponse({ status: 404, description: 'User not found in this workspace' })
   @ApiResponse({
     status: 409,
-    description: 'User is shared with another workspace or is an operator',
+    description: 'User is shared with another workspace, is an operator, or signs in through SSO',
   })
   async toggleForcePasswordChange(
     @CurrentWorkspace() workspaceId: string,
@@ -290,7 +312,7 @@ export class UsersController {
     @Param('id') userId: string,
     @Body() body: { force: boolean },
   ) {
-    await this.writeTarget(workspaceId, userId);
+    await this.credentialTarget(workspaceId, userId);
     return this.authService.toggleForcePasswordChange(admin, userId, body.force);
   }
 }

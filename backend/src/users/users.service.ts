@@ -221,9 +221,12 @@ export class UsersService {
   async createInWorkspace(workspaceId: string, createUserDto: CreateUserDto): Promise<SafeUser> {
     // Field-by-field on purpose: a workspace admin never chooses the GLOBAL
     // role (always STAFF), never pre-links an SSO identity, never sets the
-    // active flag and never sets a PASSWORD (the row is created without a
-    // usable credential; the person signs in through SSO or the operator sets
-    // a password), even if a caller somehow bypassed the whitelist pipe.
+    // active flag and never sets a password AT CREATE, even if a caller
+    // somehow bypassed the whitelist pipe. The row starts with no credential.
+    // A password can follow through POST /users/:id/reset-password while the
+    // row is exclusive to the workspace and NOT yet SSO-linked; once linked,
+    // only the operator can set one (and the SSO link clears whatever was
+    // set before it).
     return this.createMember(workspaceId, {
       email: createUserDto.email,
       username: createUserDto.username,
