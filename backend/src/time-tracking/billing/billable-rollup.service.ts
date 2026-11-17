@@ -7,7 +7,8 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Prisma, User, UserRole, PaymentStatus } from '@prisma/client';
+import { Prisma, User, PaymentStatus } from '@prisma/client';
+import { isEffectiveManagerOrAdmin } from '../../common/workspace/effective-role';
 import { Decimal } from '@prisma/client/runtime/library';
 import { PrismaService, WorkspaceTxClient } from '../../prisma/prisma.service';
 import { WorkspaceContextService } from '../../common/workspace/workspace-context.service';
@@ -62,7 +63,7 @@ export class BillableRollupService {
     dto: CreateBillableDraftDto,
     ctx: AoCallContext,
   ) {
-    if (user.role !== UserRole.ADMIN && user.role !== UserRole.MANAGER) {
+    if (!isEffectiveManagerOrAdmin(user)) {
       throw new ForbiddenException('Only MANAGER or ADMIN can create a billable draft');
     }
     if (!dto.projectId && !dto.clientId) {

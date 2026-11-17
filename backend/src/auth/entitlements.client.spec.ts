@@ -1,7 +1,8 @@
-import { UserRole } from '@prisma/client';
+import { UserRole, WorkspaceRole } from '@prisma/client';
 import {
   resolveEntitlement,
   mapEntitlementRole,
+  mapEntitlementWorkspaceRole,
   ucEntitlementsUrl,
   projectOpsFeatureKey,
   entitlementsEnabled,
@@ -31,15 +32,39 @@ const resp = (status: number, body?: unknown, opts?: { badJson?: boolean }) =>
 const ARMED_URL = 'https://api.unicorncommander.ai/api/v1/entitlements';
 
 describe('mapEntitlementRole', () => {
-  it('maps owner -> ADMIN (case-insensitive)', () => {
-    expect(mapEntitlementRole('owner')).toBe(UserRole.ADMIN);
-    expect(mapEntitlementRole('Owner')).toBe(UserRole.ADMIN);
-    expect(mapEntitlementRole('  OWNER ')).toBe(UserRole.ADMIN);
+  // A customer org owner must NOT be a global ADMIN: User.role has no
+  // workspace dimension, so that made every paying customer an admin of the
+  // shared users table and of every ADMIN-only route. Owner power is the
+  // workspace membership (mapEntitlementWorkspaceRole -> OWNER).
+  it('maps a customer org owner -> STAFF globally (case-insensitive)', () => {
+    expect(mapEntitlementRole('owner')).toBe(UserRole.STAFF);
+    expect(mapEntitlementRole('Owner')).toBe(UserRole.STAFF);
+    expect(mapEntitlementRole('  OWNER ', false)).toBe(UserRole.STAFF);
+  });
+
+  it('keeps global ADMIN only for the OPERATOR org owner', () => {
+    expect(mapEntitlementRole('owner', true)).toBe(UserRole.ADMIN);
+    expect(mapEntitlementRole('  Owner ', true)).toBe(UserRole.ADMIN);
+    expect(mapEntitlementRole('admin', true)).toBe(UserRole.STAFF);
+    expect(mapEntitlementRole('member', true)).toBe(UserRole.STAFF);
   });
 
   it('maps every other org role -> STAFF (never MANAGER/CLIENT)', () => {
     for (const r of ['admin', 'billing_admin', 'member', 'something-else', '', undefined, null]) {
       expect(mapEntitlementRole(r as any)).toBe(UserRole.STAFF);
+    }
+  });
+});
+
+describe('mapEntitlementWorkspaceRole', () => {
+  it('maps owner -> OWNER of the org workspace (case-insensitive)', () => {
+    expect(mapEntitlementWorkspaceRole('owner')).toBe(WorkspaceRole.OWNER);
+    expect(mapEntitlementWorkspaceRole('  Owner ')).toBe(WorkspaceRole.OWNER);
+  });
+
+  it('maps every other org role -> MEMBER', () => {
+    for (const r of ['admin', 'billing_admin', 'member', 'something-else', '', undefined, null]) {
+      expect(mapEntitlementWorkspaceRole(r as any)).toBe(WorkspaceRole.MEMBER);
     }
   });
 });
@@ -125,7 +150,8 @@ describe('resolveEntitlement', () => {
     });
 
     expect(r.outcome).toBe('allowed');
-    expect(r.role).toBe(UserRole.ADMIN);
+    expect(r.role).toBe(UserRole.STAFF);
+    expect(r.workspaceRole).toBe(WorkspaceRole.OWNER);
     expect(r.orgId).toBe('org-123');
     expect(r.tier).toBe('managed');
     expect(r.displayNameHint).toBe('Fictional Acme Studio');
@@ -150,6 +176,36 @@ describe('resolveEntitlement', () => {
     const r = await resolveEntitlement('t', { getEnv: armed, logger: silent, fetchImpl });
     expect(r.outcome).toBe('allowed');
     expect(r.role).toBe(UserRole.STAFF);
+    expect(r.workspaceRole).toBe(WorkspaceRole.MEMBER);
+  });
+
+  it('keeps global ADMIN for the owner of the operator org only', async () => {
+    const OPERATOR_ORG = '01924a3c-0000-7000-8000-00000000a0a0';
+    const owner = (org_id: string) => {
+      const body = { org_id, tier: 'managed', role: 'owner', entitlements: ['project_ops_access'] };
+      return jest.fn().mockResolvedValue(resp(200, body));
+    };
+    const getEnv = env({
+      PROJECT_OPS_ENTITLEMENTS_ENABLED: 'true',
+      UC_ENTITLEMENTS_URL: ARMED_URL,
+      DEFAULT_WORKSPACE_ID: OPERATOR_ORG,
+    });
+
+    const operator = await resolveEntitlement('t', {
+      getEnv,
+      logger: silent,
+      fetchImpl: owner(OPERATOR_ORG),
+    });
+    expect(operator.role).toBe(UserRole.ADMIN);
+    expect(operator.workspaceRole).toBe(WorkspaceRole.OWNER);
+
+    const customer = await resolveEntitlement('t', {
+      getEnv,
+      logger: silent,
+      fetchImpl: owner('01924a3c-0000-7000-8000-0000000000c5'),
+    });
+    expect(customer.role).toBe(UserRole.STAFF);
+    expect(customer.workspaceRole).toBe(WorkspaceRole.OWNER);
   });
 
   it('ALLOWS when the list is named feature_keys instead of entitlements', async () => {
@@ -163,7 +219,8 @@ describe('resolveEntitlement', () => {
     );
     const r = await resolveEntitlement('t', { getEnv: armed, logger: silent, fetchImpl });
     expect(r.outcome).toBe('allowed');
-    expect(r.role).toBe(UserRole.ADMIN);
+    expect(r.role).toBe(UserRole.STAFF);
+    expect(r.workspaceRole).toBe(WorkspaceRole.OWNER);
   });
 
   it('ALLOWS when the payload is nested under data', async () => {

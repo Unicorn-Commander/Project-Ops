@@ -12,7 +12,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { generateKeyPairSync } from 'crypto';
-import { UserRole } from '@prisma/client';
+import { UserRole, WorkspaceRole } from '@prisma/client';
 import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { JwtAuthGuard } from '../guards/jwt-auth.guard';
@@ -598,7 +598,7 @@ describe('Project Ops MCP OAuth discovery and resource-server boundary', () => {
       expect(membership.ensureEntitledWorkspace).toHaveBeenCalledWith(
         firstLoginUser,
         '01924a3c-0000-7000-8000-000000000123',
-        UserRole.STAFF,
+        WorkspaceRole.MEMBER,
         'Fictional Acme Studio',
       );
       expect(fetchMock).toHaveBeenCalledTimes(1);

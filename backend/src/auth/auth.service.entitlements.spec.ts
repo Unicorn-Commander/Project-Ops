@@ -1,5 +1,5 @@
 import { ConfigService } from '@nestjs/config';
-import { User, UserRole } from '@prisma/client';
+import { User, UserRole, WorkspaceRole } from '@prisma/client';
 import { AuthService } from './auth.service';
 import { NoWorkspaceAccessException } from './no-workspace-access.exception';
 import { __resetAccessListCacheForTests } from './access-list';
@@ -103,9 +103,74 @@ describe('AuthService bearer entitlement path', () => {
     expect(membership.ensureEntitledWorkspace).toHaveBeenCalledWith(
       createdUser,
       ORG_ID,
-      UserRole.STAFF,
+      WorkspaceRole.MEMBER,
       'Fictional Acme Studio',
     );
+  });
+
+  // Every Ops-Center org OWNER used to be minted a GLOBAL UserRole.ADMIN here,
+  // which made every paying customer an admin of the shared `users` table and
+  // of every ADMIN-only route. An owner is now STAFF globally and OWNER of
+  // their own workspace; only the operator org's owner keeps global ADMIN.
+  it('signs an org OWNER in as STAFF globally and OWNER of their workspace', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      entitlementResponse({
+        org_id: ORG_ID,
+        org_name: 'Fictional Acme Studio',
+        tier: 'managed',
+        role: 'owner',
+        entitlements: ['project_ops_access'],
+      }),
+    );
+    const { auth, createdUser, users, membership } = makeService();
+
+    await auth.validateJwtPayload(
+      {
+        iss: REALM_ISSUER,
+        sub: 'fictional-keycloak-sub',
+        email: 'owner@fictional.example',
+        email_verified: true,
+        preferred_username: 'fictional-owner',
+      },
+      FIXTURE_BEARER,
+    );
+
+    expect(users.create).toHaveBeenCalledTimes(1);
+    expect(users.create.mock.calls[0][0].role).toBe(UserRole.STAFF);
+    expect(membership.ensureEntitledWorkspace).toHaveBeenCalledWith(
+      createdUser,
+      ORG_ID,
+      WorkspaceRole.OWNER,
+      'Fictional Acme Studio',
+    );
+  });
+
+  it('keeps global ADMIN for the owner of the operator org (DEFAULT_WORKSPACE_ID)', async () => {
+    const OPERATOR_ORG = '01924a3c-0000-7000-8000-00000000a0a0';
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      entitlementResponse({
+        org_id: OPERATOR_ORG,
+        org_name: 'Fictional Operator',
+        tier: 'managed',
+        role: 'owner',
+        entitlements: ['project_ops_access'],
+      }),
+    );
+    const { auth, users } = makeService({ DEFAULT_WORKSPACE_ID: OPERATOR_ORG });
+
+    await auth.validateJwtPayload(
+      {
+        iss: REALM_ISSUER,
+        sub: 'fictional-keycloak-sub',
+        email: 'operator@fictional.example',
+        email_verified: true,
+        preferred_username: 'fictional-operator',
+      },
+      FIXTURE_BEARER,
+    );
+
+    expect(users.create).toHaveBeenCalledTimes(1);
+    expect(users.create.mock.calls[0][0].role).toBe(UserRole.ADMIN);
   });
 
   it('caches one entitlement lookup per bearer across stateless MCP requests', async () => {

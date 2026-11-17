@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { ProjectStatus, User, UserRole, Prisma } from '@prisma/client';
+import { isEffectiveManagerOrAdmin } from '../common/workspace/effective-role';
 import { withProjectQuote } from '../common/serializers/client-metadata';
 import {
   addCalendarDays,
@@ -90,7 +91,7 @@ export class DashboardService {
           // `tx.user.count()` returns the INSTANCE-WIDE total and leaks the
           // size of every other tenant. Count through the memberships join for
           // the workspace this request already resolved.
-          user.role === UserRole.ADMIN || user.role === UserRole.MANAGER
+          isEffectiveManagerOrAdmin(user)
             ? this.countWorkspaceUsers(tx, workspaceId)
             : Promise.resolve(0),
           tx.document.count({ where: { project: roleWhere } }),

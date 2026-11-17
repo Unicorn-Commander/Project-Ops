@@ -14,6 +14,7 @@ import { SKIP_WORKSPACE_MEMBERSHIP_KEY } from './skip-workspace-membership.decor
 import { setInsufficientScopeHeader } from '../../auth/oauth-discovery/mcp-auth-header';
 import { NoWorkspaceAccessException } from '../../auth/no-workspace-access.exception';
 import { GUEST_ACCESS_KEY, GuestAccessMeta } from './guest-access.decorator';
+import { stampEffectiveRole } from './effective-role';
 
 /**
  * Gate for workspace-scoped routes (SUITE-IDENTITY §D4/§D5).
@@ -117,6 +118,13 @@ export class WorkspaceMembershipGuard implements CanActivate {
       }
       throw error;
     }
+    // EFFECTIVE ROLE: `User.role` is global, and since customer org owners are
+    // no longer minted a global ADMIN their authority is the membership row in
+    // THIS workspace. Read it once here (the same ACTIVE-membership + active
+    // workspace rule `hasManagementRole` applies; null while tenancy is off)
+    // and stamp `__effectiveRole` on the request user for RolesGuard and the
+    // services. A test double without `projectCaller` leaves the global role.
+    await this.stampEffectiveRole(user, resolved);
     const method = String(req.method || 'GET').toUpperCase();
     if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
       const policy = this.reflector?.getAllAndOverride<WorkspaceWritePolicy>(
@@ -155,5 +163,17 @@ export class WorkspaceMembershipGuard implements CanActivate {
     // Stash for downstream handlers + the withWorkspace GUC chokepoint.
     req.workspaceId = resolved;
     return true;
+  }
+
+  private async stampEffectiveRole(user: User, workspaceId: string): Promise<void> {
+    const membership = this.membership as Partial<MembershipService>;
+    if (typeof membership.projectCaller !== 'function') return;
+    // Tenancy off: no membership rows to consult (and none may be consulted);
+    // the global role is the effective role, exactly as before.
+    if (typeof membership.isTenancyEnabled === 'function' && !membership.isTenancyEnabled()) {
+      return;
+    }
+    const caller = await membership.projectCaller(user, workspaceId);
+    stampEffectiveRole(user, caller.workspaceActive ? caller.workspaceRole : null);
   }
 }

@@ -2,6 +2,7 @@ import { Injectable, CanActivate, ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { UserRole } from '@prisma/client';
 import { ROLES_KEY } from '../decorators/roles.decorator';
+import { effectiveRoleOf } from '../workspace/effective-role';
 
 @Injectable()
 export class RolesGuard implements CanActivate {
@@ -28,7 +29,14 @@ export class RolesGuard implements CanActivate {
       return true;
     }
 
+    // The EFFECTIVE role in the resolved workspace (stamped by the global
+    // WorkspaceMembershipGuard, which runs before any controller guard): a
+    // workspace OWNER / ADMIN membership is app ADMIN here, a MANAGER
+    // membership is app MANAGER, and a global ADMIN (instance operator) stays
+    // ADMIN. Without a stamp (route skipped the membership guard, tenancy off)
+    // this is exactly `user.role`, as before.
     const { user } = req;
-    return requiredRoles.some((role) => user.role === role);
+    const effective = effectiveRoleOf(user);
+    return requiredRoles.some((role) => effective === role);
   }
 }

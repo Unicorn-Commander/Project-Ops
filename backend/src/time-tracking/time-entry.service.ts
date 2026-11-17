@@ -8,6 +8,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma, User, UserRole, TimeEntry } from '@prisma/client';
+import { isEffectiveManagerOrAdmin } from '../common/workspace/effective-role';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { AuditService } from '../audit/audit.service';
@@ -315,7 +316,7 @@ export class TimeEntryService {
   ): Promise<TimeEntry> {
     const entry = await tx.timeEntry.findFirst({ where: { id, workspaceId } });
     if (!entry) throw new NotFoundException(`Time entry ${id} not found`);
-    const elevated = user.role === UserRole.ADMIN || user.role === UserRole.MANAGER;
+    const elevated = isEffectiveManagerOrAdmin(user);
     if (entry.userId !== user.id && !elevated) {
       throw new ForbiddenException('You do not have permission to modify this time entry');
     }

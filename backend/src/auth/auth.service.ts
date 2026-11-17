@@ -14,6 +14,7 @@ import { EmailService } from '../email/email.service';
 import { LoginDto } from './dto/login.dto';
 import { ClientSignupDto } from './dto/client-signup.dto';
 import { User, UserRole, WorkspaceRole, MembershipStatus } from '@prisma/client';
+import { isEffectiveAdmin } from '../common/workspace/effective-role';
 import * as bcrypt from 'bcrypt';
 import { createHash } from 'crypto';
 import { resolveUserAccess, describeAccessList } from './access-list';
@@ -45,7 +46,14 @@ export interface JwtPayload {
 
 type SsoAccessResolution = {
   allowed: boolean;
+  /** The GLOBAL User.role to seed on first sign-in. */
   role: UserRole;
+  /**
+   * The WorkspaceRole for the entitled org's own workspace, when the
+   * entitlements gate decided (owner -> OWNER, else MEMBER). Null on the
+   * allowlist paths, which derive the membership role from `role` as before.
+   */
+  workspaceRole: WorkspaceRole | null;
   reason: string;
   orgId: string | null;
   displayNameHint: string | null;
@@ -276,8 +284,10 @@ export class AuthService {
 
       // Auto-create from the Keycloak profile with the resolved role. The role
       // is seeded ONCE here; later logins re-check ACCESS but never clobber an
-      // in-app role change (the entitlements role is coarse — owner->ADMIN, else
-      // ->STAFF; MANAGER/CLIENT are refined in-app).
+      // in-app role change. The entitlements GLOBAL role is STAFF for every
+      // customer (an org owner is OWNER of their workspace, not a global
+      // ADMIN; only the operator org's owner is); MANAGER/CLIENT are refined
+      // in-app.
       user = await this.usersService.create({
         email,
         username: additionalOidcIssuer
@@ -318,7 +328,7 @@ export class AuthService {
         await this.membershipService.ensureEntitledWorkspace(
           user,
           resolvedAccess.orgId,
-          resolvedAccess.role,
+          resolvedAccess.workspaceRole ?? MembershipService.suiteRoleForAccess(resolvedAccess.role),
           resolvedAccess.displayNameHint ??
             profile.organization ??
             profile.org_name ??
@@ -367,6 +377,7 @@ export class AuthService {
       return {
         allowed: a.allowed,
         role: a.role,
+        workspaceRole: null,
         reason: a.reason,
         orgId: null,
         displayNameHint: null,
@@ -395,6 +406,7 @@ export class AuthService {
         return {
           allowed: true,
           role: ent.role ?? UserRole.STAFF,
+          workspaceRole: ent.workspaceRole,
           reason: ent.reason,
           orgId: ent.orgId,
           displayNameHint: ent.displayNameHint,
@@ -417,6 +429,7 @@ export class AuthService {
             return {
               allowed: true,
               role: a.role,
+              workspaceRole: null,
               reason: `entitlement-denied→allowlist-fallback: ${a.reason}`,
               orgId: null,
               displayNameHint: null,
@@ -426,6 +439,7 @@ export class AuthService {
         return {
           allowed: false,
           role: UserRole.STAFF,
+          workspaceRole: null,
           reason: ent.reason,
           orgId: ent.orgId,
           displayNameHint: ent.displayNameHint,
@@ -442,6 +456,7 @@ export class AuthService {
         return {
           allowed: a.allowed,
           role: a.role,
+          workspaceRole: null,
           reason: `entitlements-indeterminate→allowlist: ${a.reason}`,
           orgId: null,
           displayNameHint: null,
@@ -453,6 +468,7 @@ export class AuthService {
       return {
         allowed: false,
         role: UserRole.STAFF,
+        workspaceRole: null,
         reason: `entitlements-indeterminate→deny: ${ent.reason}`,
         orgId: null,
         displayNameHint: null,
@@ -704,14 +720,20 @@ export class AuthService {
     return { message: 'Password changed successfully' };
   }
 
+  /**
+   * `admin` is the REQUEST user (fresh from the database on every request via
+   * JwtStrategy, and stamped with the effective role for the workspace the
+   * controller resolved), so a workspace OWNER who is STAFF globally passes
+   * here exactly as on the route's @Roles(ADMIN) gate. The controller owns the
+   * target rule (exclusive to the workspace, never an operator).
+   */
   async resetUserPassword(
-    adminUserId: string,
+    admin: User,
     targetUserId: string,
     newPassword: string,
     forceChange: boolean = true,
   ) {
-    const admin = await this.usersService.findOne(adminUserId);
-    if (!admin || admin.role !== 'ADMIN') {
+    if (!admin || !isEffectiveAdmin(admin)) {
       throw new UnauthorizedException('Only admins can reset passwords');
     }
 
@@ -748,9 +770,8 @@ export class AuthService {
     return { message: 'Password reset successfully', forcePasswordChange: forceChange };
   }
 
-  async toggleForcePasswordChange(adminUserId: string, targetUserId: string, force: boolean) {
-    const admin = await this.usersService.findOne(adminUserId);
-    if (!admin || admin.role !== 'ADMIN') {
+  async toggleForcePasswordChange(admin: User, targetUserId: string, force: boolean) {
+    if (!admin || !isEffectiveAdmin(admin)) {
       throw new UnauthorizedException('Only admins can manage password policies');
     }
 

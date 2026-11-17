@@ -6,6 +6,7 @@ import { OperatorUpdateUserDto } from './dto/operator-update-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { UpdateUserProfileDto } from './dto/update-user-profile.dto';
 import { User, Prisma, UserRole, MembershipStatus, WorkspaceRole } from '@prisma/client';
+import { isEffectiveAdmin } from '../common/workspace/effective-role';
 import { MembershipService } from '../common/workspace/membership.service';
 import { assertNotLastActiveOwner } from '../workspaces/last-owner';
 import * as bcrypt from 'bcrypt';
@@ -338,7 +339,7 @@ export class UsersService {
       async (tx) => {
         const target = await tx.user.findUnique({ where: { id } });
         if (!target) throw new NotFoundException('User not found');
-        if (caller.role !== UserRole.ADMIN && caller.id !== id) {
+        if (!isEffectiveAdmin(caller) && caller.id !== id) {
           const member = await tx.membership.findUnique({
             where: {
               userKey_workspaceId: {

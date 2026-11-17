@@ -471,7 +471,7 @@ describe('MembershipService', () => {
       },
     };
     const svc = make({ PROJECT_OPS_TENANCY_ENABLED: 'true' }, prisma);
-    await expect(svc.ensureEntitledWorkspace(owner, 'example', 'CLIENT')).resolves.toBe(
+    await expect(svc.ensureEntitledWorkspace(owner, 'example', WorkspaceRole.VIEWER)).resolves.toBe(
       'org-example',
     );
     expect(upsert.mock.calls[0][0].update).toEqual({});

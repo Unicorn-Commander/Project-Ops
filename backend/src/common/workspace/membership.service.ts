@@ -382,13 +382,18 @@ export class MembershipService {
    *   - anything else -> a stable `org-<sanitized>` slug is the lookup key and
    *     the id is minted locally.
    *
+   * `role` is the WorkspaceRole the membership is created with (the
+   * entitlements gate maps org `owner` -> OWNER, everything else -> MEMBER;
+   * this is where a customer org owner's authority lives now that they are
+   * STAFF globally). An existing membership is never re-ranked here.
+   *
    * Returns the workspace id, or null when it cannot provision (no org id, or
    * tenancy disabled) so the caller can fall back to existing behavior.
    */
   async ensureEntitledWorkspace(
     user: User,
     orgId: string | null | undefined,
-    appRole: string,
+    role: WorkspaceRole,
     displayNameHint?: string | null,
   ): Promise<string | null> {
     if (!this.enabled) return null;
@@ -412,7 +417,6 @@ export class MembershipService {
             .slice(0, 40) || 'tenant'
         }`;
     const displayName = displayNameHint?.trim() || `Organization ${org.slice(0, 8)}`;
-    const role = MembershipService.suiteRoleForAccess(appRole);
 
     // Find an existing workspace for this org: by id when the org id IS the
     // workspace id, else by the deterministic slug.

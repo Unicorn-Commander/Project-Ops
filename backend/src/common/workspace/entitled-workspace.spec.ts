@@ -98,7 +98,7 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
   it('is inert while tenancy is disabled', async () => {
     const prisma = fakePrisma();
     const svc = make({ DEFAULT_WORKSPACE_ID: BOOTSTRAP }, prisma);
-    const id = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, 'ADMIN');
+    const id = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
     expect(id).toBeNull();
     expect(prisma.workspace.create).not.toHaveBeenCalled();
   });
@@ -106,8 +106,8 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
   it('returns null when the entitlement carries no org id', async () => {
     const prisma = fakePrisma();
     const svc = make(ENV_ON, prisma);
-    expect(await svc.ensureEntitledWorkspace(customer, null, 'ADMIN')).toBeNull();
-    expect(await svc.ensureEntitledWorkspace(customer, '   ', 'ADMIN')).toBeNull();
+    expect(await svc.ensureEntitledWorkspace(customer, null, WorkspaceRole.OWNER)).toBeNull();
+    expect(await svc.ensureEntitledWorkspace(customer, '   ', WorkspaceRole.OWNER)).toBeNull();
     expect(prisma.workspace.create).not.toHaveBeenCalled();
   });
 
@@ -115,7 +115,7 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     const prisma = fakePrisma();
     const svc = make(ENV_ON, prisma);
 
-    const wsId = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, 'ADMIN');
+    const wsId = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
 
     expect(wsId).toBe(CUSTOMER_ORG);
     expect(wsId).not.toBe(BOOTSTRAP);
@@ -139,7 +139,12 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     const prisma = fakePrisma();
     const svc = make(ENV_ON, prisma);
 
-    await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, 'STAFF', 'Fictional Acme Studio');
+    await svc.ensureEntitledWorkspace(
+      customer,
+      CUSTOMER_ORG,
+      WorkspaceRole.MEMBER,
+      'Fictional Acme Studio',
+    );
 
     expect(prisma._workspaces[0].displayName).toBe('Fictional Acme Studio');
   });
@@ -148,8 +153,8 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     const prisma = fakePrisma();
     const svc = make(ENV_ON, prisma);
 
-    const first = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, 'ADMIN');
-    const second = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, 'ADMIN');
+    const first = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
+    const second = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
 
     expect(second).toBe(first);
     expect(prisma._workspaces).toHaveLength(1);
@@ -160,8 +165,12 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     const prisma = fakePrisma();
     const svc = make(ENV_ON, prisma);
 
-    const ownerWs = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, 'ADMIN');
-    const staffWs = await svc.ensureEntitledWorkspace(colleague, CUSTOMER_ORG, 'STAFF');
+    const ownerWs = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
+    const staffWs = await svc.ensureEntitledWorkspace(
+      colleague,
+      CUSTOMER_ORG,
+      WorkspaceRole.MEMBER,
+    );
 
     expect(staffWs).toBe(ownerWs);
     expect(prisma._workspaces).toHaveLength(1);
@@ -175,8 +184,8 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     const prisma = fakePrisma();
     const svc = make(ENV_ON, prisma);
 
-    const a = await svc.ensureEntitledWorkspace(customer, 'Acme Corp!', 'ADMIN');
-    const b = await svc.ensureEntitledWorkspace(colleague, 'Acme Corp!', 'STAFF');
+    const a = await svc.ensureEntitledWorkspace(customer, 'Acme Corp!', WorkspaceRole.OWNER);
+    const b = await svc.ensureEntitledWorkspace(colleague, 'Acme Corp!', WorkspaceRole.MEMBER);
 
     expect(a).toBe(b);
     expect(prisma._workspaces).toHaveLength(1);
@@ -188,7 +197,7 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     const prisma = fakePrisma();
     const svc = make(ENV_ON, prisma);
 
-    const id = await svc.ensureEntitledWorkspace(customer, BOOTSTRAP, 'ADMIN');
+    const id = await svc.ensureEntitledWorkspace(customer, BOOTSTRAP, WorkspaceRole.OWNER);
 
     expect(id).toBe(BOOTSTRAP);
     expect(prisma.workspace.create).not.toHaveBeenCalled();

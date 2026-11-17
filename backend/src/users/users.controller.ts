@@ -266,7 +266,7 @@ export class UsersController {
     // same takeover as rewriting their email. Exclusivity rule applies.
     await this.writeTarget(workspaceId, userId);
     return this.authService.resetUserPassword(
-      admin.id,
+      admin,
       userId,
       body.newPassword,
       body.forceChange ?? true,
@@ -290,6 +290,6 @@ export class UsersController {
     @Body() body: { force: boolean },
   ) {
     await this.writeTarget(workspaceId, userId);
-    return this.authService.toggleForcePasswordChange(admin.id, userId, body.force);
+    return this.authService.toggleForcePasswordChange(admin, userId, body.force);
   }
 }
