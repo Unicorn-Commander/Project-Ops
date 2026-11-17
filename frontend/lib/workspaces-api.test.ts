@@ -1,6 +1,28 @@
+import { register } from "node:module";
 import { equal } from "node:assert/strict";
 import { test } from "node:test";
-import { addMemberFailureOutcome } from "./workspaces-api";
+
+// workspaces-api.ts uses extensionless relative imports (the Next bundler
+// resolves them). Node's test runner does not, so append `.ts` for those
+// specifiers only (same trick as clone-project.test.ts).
+const resolveHook = `
+export async function resolve(specifier, context, nextResolve) {
+  if (
+    (specifier.startsWith("./") || specifier.startsWith("../")) &&
+    !/\\.(?:ts|js|mjs|cjs|json|node)$/.test(specifier)
+  ) {
+    return nextResolve(specifier + ".ts", context);
+  }
+  return nextResolve(specifier, context);
+}
+`;
+register(
+  "data:text/javascript," + encodeURIComponent(resolveHook),
+  import.meta.url,
+);
+
+const { addMemberFailureOutcome } = await import("./workspaces-api.ts");
+import type { WorkspaceRole } from "./workspaces-api.ts";
 
 // The submit handler of the invite modal (workspaces-card.tsx) is the only
 // consumer of addMemberFailureOutcome. These tests pin the exact decision it
@@ -47,7 +69,7 @@ async function runSubmitOnce(opts: {
     | { kind: "already-member"; email: string; message: string }
     | { kind: "error"; message: string };
 
-  const invite = async (_email: string, _role: never) => {
+  const invite = async (_email: string, _role: WorkspaceRole) => {
     calls += 1;
     throw opts.rejectWith;
   };
