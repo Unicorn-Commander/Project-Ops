@@ -32,6 +32,7 @@ import {
 import { NoWorkspaceAccessException } from './no-workspace-access.exception';
 import { OwnershipReconcileException } from '../common/workspace/ownership-reconcile.exception';
 import { assertClientInviteCurrent } from '../contacts/client-invite';
+import { rekeyIdentity } from './identity-rekey';
 import {
   isHumanSessionPayload,
   readActorClientId,
@@ -397,8 +398,11 @@ export class AuthService {
    * through SSO from now on; the operator can re-enable password login via
    * PATCH /operator/users/:id), the session generation is bumped so every
    * locally signed JWT minted before now is refused, and every personal
-   * access token of the row is revoked. All in one transaction, so a failure
-   * leaves the row unlinked and untouched.
+   * access token of the row is revoked, and every row keyed by the OLD
+   * membership key (the local id: `membershipKey() = keycloakId ?? id`) is
+   * moved to the new key so the person keeps every workspace, project and
+   * attribution they had (see `identity-rekey.ts`). All in one transaction,
+   * so a failure leaves the row unlinked and untouched.
    *
    * `keycloakId: null` in the where keeps the update conditional: a
    * concurrent link to another subject wins and the caller's re-read refuses.
@@ -425,6 +429,10 @@ export class AuthService {
           `Revoked ${revoked.count} personal access token(s) issued before user ${userId} was linked to SSO`,
         );
       }
+      // The row had no keycloakId (the where above proved it), so every row of
+      // the person is keyed by the local id. Move them to the new key; a
+      // failure here throws and rolls the link back with it.
+      await rekeyIdentity(tx, { userId, oldKey: userId, newKey: keycloakId }, this.logger);
     });
   }
 
