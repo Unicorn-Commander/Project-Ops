@@ -10,6 +10,7 @@ import { CurrentWorkspace } from '../common/workspace/current-workspace.decorato
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
 import { FederationActorGuard } from '../common/workspace/federation-actor.guard';
 import { SkipWorkspaceMembership } from '../common/workspace/skip-workspace-membership.decorator';
+import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { User, UserRole } from '@prisma/client';
 import {
   ApproveTriageProposalDto,
@@ -37,7 +38,10 @@ import {
 @UseGuards(JwtAuthGuard, FederationActorGuard, RolesGuard, WorkspaceMembershipGuard)
 @Controller('triage')
 export class TriageController {
-  constructor(private readonly triage: TriageService) {}
+  constructor(
+    private readonly triage: TriageService,
+    private readonly workspace: WorkspaceContextService,
+  ) {}
 
   /** Submit candidate action items for triage (propose-only). Source-agnostic. */
   @Post('ingest')
@@ -54,12 +58,17 @@ export class TriageController {
   @SkipWorkspaceMembership()
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @ApiOperation({ summary: 'Submit candidate action items for triage (propose-only)' })
-  ingest(
+  async ingest(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: User,
     @Req() req: { federationActor?: string | null },
     @Body() body: { items: CandidateItem[]; sourceType?: string },
   ) {
+    // This route opts out of WorkspaceMembershipGuard, so the #126 workspace
+    // lock never runs for it: re-check the lifecycle here before any write.
+    // A suspended/archived/deleting workspace answers 403 workspace_suspended
+    // / workspace_archived; the operator workspace stays exempt (same check).
+    await this.workspace.assertWorkspaceOpen(workspaceId);
     const items = (body.items ?? []).map((it) => ({
       ...it,
       sourceType: it.sourceType ?? body.sourceType,
