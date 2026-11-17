@@ -54,18 +54,22 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   The demotion is decided on a fresh, uncached Ops-Center answer; if that
   answer cannot decide, or the role write fails, the sign-in is refused (403
   `ownership_reconcile_failed`, "try again") with the membership unchanged
-  rather than continuing as OWNER. Promotion from the control plane goes
-  through the provisioning route: `POST /api/v1/provisioning/workspaces`
-  (Ops-Center service JWT, flag-gated) now applies `owner.subject`, setting
-  that subject's membership in the workspace to OWNER (created ACTIVE when
-  missing, an ACTIVE member raised, a `SUSPENDED` or `REVOKED` membership
-  left alone, nobody else demoted, a repeat changes nothing) with an audit
-  row, so an ownership transfer or restore decided in Ops-Center regains
-  management access even after the previous owner was demoted;
-  `owner.email` is still never stored. A replayed member bearer cannot
-  demote that owner back unless the fresh entitlement says member. In-app
-  `MANAGER` / `ADMIN` / `VIEWER` / `GUEST` grants are left alone, and a
-  `SUSPENDED` or `REVOKED` membership is never reactivated. Every path that can take a workspace's last usable
+  rather than continuing as OWNER. The provisioning route
+  (`POST /api/v1/provisioning/workspaces`, Ops-Center service JWT,
+  flag-gated) now applies `owner.subject`, but only to create the FIRST
+  owner membership: when the subject has no membership in the workspace one
+  is created ACTIVE as OWNER with an audit row; when any membership row
+  exists (any role, any status) nothing is changed, no promotion, no
+  reactivation, no audit row. The provisioning body carries no ownership
+  revision, so a delayed or retried POST must not be able to re-promote
+  someone Ops-Center has since demoted at sign-in. Promoting an EXISTING
+  member to owner is an in-app owner action or an operator action
+  (`/operator`, `InstanceOperatorGuard`); a follow-up adds a monotonic
+  ownership revision from Ops-Center (APPS files it). `owner.email` is still
+  never stored. A replayed member bearer cannot demote an owner unless the
+  fresh entitlement says member. In-app `MANAGER` / `ADMIN` / `VIEWER` /
+  `GUEST` grants are left alone, and a `SUSPENDED` or `REVOKED` membership
+  is never reactivated. Every path that can take a workspace's last usable
   owner out of play (deactivate or delete the user, pause, demote or remove
   the membership) now runs through one helper that locks the owner rows,
   counts and writes in a single transaction, so deactivating owner A while
