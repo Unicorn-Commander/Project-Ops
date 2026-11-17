@@ -14,10 +14,13 @@ import { MembershipStatus, Prisma, WorkspaceRole } from '@prisma/client';
  * ACTIVE, so a count of memberships alone let two owners deactivate each
  * other in turn and leave nobody who can sign in.
  *
- * The check is a read followed by a write, so the callers that take a user
- * out of play run it inside ONE transaction after `lockActiveOwners`: the
- * row lock serialises concurrent removals in the same workspace, and the
- * second one re-counts after the first has committed.
+ * The check is a read followed by a write, so EVERY path that takes a user
+ * out of play goes through `guardLastOwner`: one interactive transaction
+ * that locks the workspace's owner rows, counts, and writes. The row lock
+ * serialises the concurrent removals in one workspace, whichever route they
+ * come through (deactivate A from the users surface while pausing B from
+ * the members surface), and the one that waited re-counts after the other
+ * has committed.
  */
 
 /** The slice of a Prisma client, or transaction client, this rule reads. */
@@ -75,4 +78,30 @@ export async function assertNotLastActiveOwner(
       `Cannot ${verb} the last owner. Promote another member to OWNER first.`,
     );
   }
+}
+
+/** The client slice `guardLastOwner` needs: an interactive transaction. */
+export interface InteractiveTransactionClient {
+  $transaction<T>(fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T>;
+}
+
+/**
+ * THE path for a write that can take a usable owner of `workspaceId` out of
+ * play: deactivate or delete `userKey`'s user row, pause, demote or remove
+ * their membership. Lock, count, write, in one transaction; the lock is held
+ * until `write` has committed. Refuses (400) when `userKey` is the sole
+ * usable OWNER; a target who is not an active owner passes straight through.
+ */
+export async function guardLastOwner<T>(
+  prisma: InteractiveTransactionClient,
+  workspaceId: string,
+  userKey: string,
+  verb: string,
+  write: (tx: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    await lockActiveOwners(tx, workspaceId);
+    await assertNotLastActiveOwner(tx, workspaceId, userKey, verb);
+    return write(tx);
+  });
 }

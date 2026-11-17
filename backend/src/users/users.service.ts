@@ -8,7 +8,7 @@ import { UpdateUserProfileDto } from './dto/update-user-profile.dto';
 import { User, Prisma, UserRole, MembershipStatus, WorkspaceRole } from '@prisma/client';
 import { isEffectiveAdmin } from '../common/workspace/effective-role';
 import { MembershipService } from '../common/workspace/membership.service';
-import { assertNotLastActiveOwner, lockActiveOwners } from '../workspaces/last-owner';
+import { guardLastOwner } from '../workspaces/last-owner';
 import * as bcrypt from 'bcrypt';
 
 /**
@@ -459,9 +459,7 @@ export class UsersService {
     const userKey = MembershipService.membershipKey(target);
     // Last-owner check and the two deletes in ONE transaction, behind the
     // owner-row lock, so two owners cannot delete each other at once.
-    const user = await this.prisma.$transaction(async (tx) => {
-      await lockActiveOwners(tx, workspaceId);
-      await assertNotLastActiveOwner(tx, workspaceId, userKey, 'delete');
+    const user = await guardLastOwner(this.prisma, workspaceId, userKey, 'delete', async (tx) => {
       let deleted: User;
       try {
         deleted = await tx.user.delete({ where: { id } });
@@ -485,16 +483,13 @@ export class UsersService {
    * two owners deactivating each other in turn leave one of them refused.
    */
   async deactivateInWorkspace(workspaceId: string, target: User): Promise<User> {
-    const user = await this.prisma.$transaction(async (tx) => {
-      await lockActiveOwners(tx, workspaceId);
-      await assertNotLastActiveOwner(
-        tx,
-        workspaceId,
-        MembershipService.membershipKey(target),
-        'deactivate',
-      );
-      return tx.user.update({ where: { id: target.id }, data: { isActive: false } });
-    });
+    const user = await guardLastOwner(
+      this.prisma,
+      workspaceId,
+      MembershipService.membershipKey(target),
+      'deactivate',
+      (tx) => tx.user.update({ where: { id: target.id }, data: { isActive: false } }),
+    );
     this.logger.log(`User deactivated: ${user.email} (workspace ${workspaceId})`);
     return user;
   }

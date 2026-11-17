@@ -114,7 +114,9 @@ describe('WorkspacesService', () => {
         // still active; `ownerCount` is that number.
         count: jest.fn().mockResolvedValue(ownerCount),
       },
+      // The last-owner paths run inside one transaction behind a row lock.
       $transaction: jest.fn((fn: any) => fn(prisma)),
+      $queryRaw: jest.fn(async () => []),
       ...prismaOverrides,
     } as unknown as PrismaService;
 
@@ -677,6 +679,73 @@ describe('WorkspacesService', () => {
       const res = await svc.removeMember(owner, WS, 'invite:tok');
       expect(res.removed).toBe(true);
       expect((prisma.membership as any).deleteMany).toHaveBeenCalled();
+    });
+  });
+
+  describe('every path that can remove a usable owner locks, counts and writes in one transaction', () => {
+    const lockedThenWrote = (prisma: any, write: jest.Mock) => {
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.user.count).toHaveBeenCalledTimes(1);
+      expect(write).toHaveBeenCalledTimes(1);
+      const [lock] = prisma.$queryRaw.mock.invocationCallOrder;
+      const [count] = prisma.user.count.mock.invocationCallOrder;
+      const [wrote] = write.mock.invocationCallOrder;
+      expect(lock).toBeLessThan(count);
+      expect(count).toBeLessThan(wrote);
+      expect(String(prisma.$queryRaw.mock.calls[0][0])).toMatch(/FOR UPDATE/);
+    };
+    const twoOwners = () => ({
+      'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+      'kc-owner2': membershipRow(WorkspaceRole.OWNER, 'kc-owner2'),
+    });
+
+    it('demote', async () => {
+      const { svc, prisma } = make({ membershipByKey: twoOwners(), ownerCount: 2 });
+      await svc.updateMemberRole(owner, WS, 'kc-owner2', WorkspaceRole.MEMBER);
+      lockedThenWrote(prisma, (prisma.membership as any).update);
+    });
+
+    it('promotion to OWNER needs no lock', async () => {
+      const { svc, prisma } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+        },
+      });
+      await svc.updateMemberRole(owner, WS, 'kc-member', WorkspaceRole.OWNER);
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+      expect((prisma.membership as any).update).toHaveBeenCalledTimes(1);
+    });
+
+    it('pause', async () => {
+      const { svc, prisma } = make({ membershipByKey: twoOwners(), ownerCount: 2 });
+      await svc.setMemberPaused(owner, WS, 'kc-owner2', true);
+      lockedThenWrote(prisma, (prisma.membership as any).update);
+    });
+
+    it('remove', async () => {
+      const { svc, prisma } = make({ membershipByKey: twoOwners(), ownerCount: 2 });
+      await svc.removeMember(owner, WS, 'kc-owner2');
+      lockedThenWrote(prisma, (prisma.membership as any).deleteMany);
+    });
+
+    it('the sole usable owner is refused on every one of them, with no write', async () => {
+      for (const run of [
+        (svc: WorkspacesService) =>
+          svc.updateMemberRole(owner, WS, 'kc-owner', WorkspaceRole.ADMIN),
+        (svc: WorkspacesService) => svc.setMemberPaused(owner, WS, 'kc-owner', true),
+        (svc: WorkspacesService) => svc.removeMember(owner, WS, 'kc-owner'),
+      ]) {
+        const { svc, prisma } = make({
+          membershipByKey: { 'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner') },
+          ownerCount: 1,
+        });
+        await expect(run(svc)).rejects.toThrow(BadRequestException);
+        expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+        expect((prisma.membership as any).update).not.toHaveBeenCalled();
+        expect((prisma.membership as any).deleteMany).not.toHaveBeenCalled();
+      }
     });
   });
 

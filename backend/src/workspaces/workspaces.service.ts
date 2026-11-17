@@ -24,7 +24,7 @@ import { UcRegistryService } from '../common/registry/uc-registry.service';
 import { AuditService } from '../audit/audit.service';
 import { endWorkspaceMembership } from '../auth/pat/pat.service';
 import { AddMemberDto } from './dto/add-member.dto';
-import { countUsableOwners } from './last-owner';
+import { guardLastOwner } from './last-owner';
 
 /**
  * Workspace & member management — the "easy sharing" control plane.
@@ -134,32 +134,6 @@ export class WorkspacesService {
       throw new ForbiddenException('You are not a member of this workspace');
     }
     return membership;
-  }
-
-  /** ACTIVE OWNER memberships whose user is active (last-owner guard). */
-  private async activeOwnerCount(workspaceId: string): Promise<number> {
-    return countUsableOwners(this.prisma, workspaceId);
-  }
-
-  /**
-   * Last-owner guard for EVERY path that changes a membership's role: moving
-   * the sole ACTIVE OWNER off OWNER would orphan the workspace.
-   */
-  private async assertNotLastOwnerDemotion(
-    workspaceId: string,
-    target: Pick<Membership, 'role' | 'status'>,
-    newRole: WorkspaceRole,
-  ): Promise<void> {
-    if (
-      target.role === WorkspaceRole.OWNER &&
-      target.status === MembershipStatus.ACTIVE &&
-      newRole !== WorkspaceRole.OWNER &&
-      (await this.activeOwnerCount(workspaceId)) <= 1
-    ) {
-      throw new BadRequestException(
-        'Cannot demote the last owner. Promote another member to OWNER first.',
-      );
-    }
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -424,21 +398,17 @@ export class WorkspacesService {
     if (!target || target.status === MembershipStatus.REVOKED) {
       throw new NotFoundException('Member not found in this workspace');
     }
-    if (
-      paused &&
-      target.role === WorkspaceRole.OWNER &&
-      target.status === MembershipStatus.ACTIVE
-    ) {
-      if ((await this.activeOwnerCount(workspaceId)) <= 1) {
-        throw new BadRequestException('Cannot pause the last owner. Promote another member first.');
-      }
-    }
     const status = paused ? MembershipStatus.SUSPENDED : MembershipStatus.ACTIVE;
     if (target.status !== status) {
-      await this.prisma.membership.update({
-        where: { userKey_workspaceId: { userKey: targetUserKey, workspaceId } },
-        data: { status },
-      });
+      const write = (tx: Prisma.TransactionClient) =>
+        tx.membership.update({
+          where: { userKey_workspaceId: { userKey: targetUserKey, workspaceId } },
+          data: { status },
+        });
+      // Pausing can take the last usable owner out of play: lock, count and
+      // write in one transaction. Resuming never can.
+      if (paused) await guardLastOwner(this.prisma, workspaceId, targetUserKey, 'pause', write);
+      else await write(this.prisma);
       await this.audit.log({
         workspaceId,
         userId: user.id,
@@ -508,11 +478,9 @@ export class WorkspacesService {
       if (current?.status === MembershipStatus.SUSPENDED) {
         throw new BadRequestException('Member is paused. Resume them instead.');
       }
-      if (current) {
-        // REVOKED: reactivate with the requested role. Not an active OWNER, so
-        // the guard cannot fire today; it stays so no role change skips it.
-        await this.assertNotLastOwnerDemotion(workspaceId, current, role);
-      }
+      // A REVOKED row is never a usable owner, so reactivating it with the
+      // requested role cannot take one out of play; the last-owner rule
+      // (`guardLastOwner`) belongs to the paths that can.
       const member = current
         ? await this.reactivateRevoked(userKey, workspaceId, role)
         : await this.createActiveMember(userKey, workspaceId, role);
@@ -614,14 +582,18 @@ export class WorkspacesService {
       throw new NotFoundException('Member not found in this workspace');
     }
 
-    // Last-owner protection: if the target is currently the SOLE active OWNER
-    // and we're moving them off OWNER, refuse.
-    await this.assertNotLastOwnerDemotion(workspaceId, target, newRole);
-
-    const updated = await this.prisma.membership.update({
-      where: { userKey_workspaceId: { userKey: targetUserKey, workspaceId } },
-      data: { role: newRole },
-    });
+    // Last-owner protection: moving the SOLE usable OWNER off OWNER is refused
+    // inside the same transaction as the write, behind the owner-row lock.
+    // Promotion to OWNER can never remove an owner, so it writes directly.
+    const write = (tx: Prisma.TransactionClient) =>
+      tx.membership.update({
+        where: { userKey_workspaceId: { userKey: targetUserKey, workspaceId } },
+        data: { role: newRole },
+      });
+    const updated =
+      newRole === WorkspaceRole.OWNER
+        ? await write(this.prisma)
+        : await guardLastOwner(this.prisma, workspaceId, targetUserKey, 'demote', write);
 
     await this.audit.log({
       workspaceId,
@@ -662,15 +634,9 @@ export class WorkspacesService {
       throw new NotFoundException('Member not found in this workspace');
     }
 
-    if (target.role === WorkspaceRole.OWNER && target.status === MembershipStatus.ACTIVE) {
-      const owners = await this.activeOwnerCount(workspaceId);
-      if (owners <= 1) {
-        throw new BadRequestException('Cannot remove the last owner. Transfer ownership first.');
-      }
-    }
-
-    // Use the same transactional revocation rule as the Ops-Center route.
-    const ended = await this.prisma.$transaction((tx) =>
+    // Last-owner check and the Ops-Center route's transactional revocation
+    // rule in ONE transaction behind the owner-row lock.
+    const ended = await guardLastOwner(this.prisma, workspaceId, targetUserKey, 'remove', (tx) =>
       endWorkspaceMembership(tx, targetUserKey, workspaceId),
     );
 
