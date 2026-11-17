@@ -20,6 +20,14 @@ import { effectiveUserRole } from '../common/workspace/effective-role';
 import { redactForGuest } from '../common/workspace/guest-view';
 import { OnEvent } from '@nestjs/event-emitter';
 import { JwtService } from '@nestjs/jwt';
+import { ProblemDocumentException, WorkspaceLockCode } from '../common/http/problem-document';
+
+/** The stable lock code (`workspace_suspended` / `workspace_archived`), or null. */
+function workspaceLockCodeOf(error: unknown): WorkspaceLockCode | null {
+  if (!(error instanceof ProblemDocumentException)) return null;
+  const code = (error.getResponse() as { code?: unknown }).code;
+  return code === 'workspace_suspended' || code === 'workspace_archived' ? code : null;
+}
 
 @WebSocketGateway({
   cors: {
@@ -64,6 +72,8 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
         user,
         client.data.workspaceId,
       );
+      // A suspended or archived workspace refuses the socket, as it refuses REST.
+      await this.workspace.assertWorkspaceOpen(client.data.workspaceId);
       client.data.user = user;
 
       // Auto-join the per-user room so the timer widget + personal timesheet
@@ -82,6 +92,8 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
       });
     } catch (error) {
       this.logger.error(`Connection error for client ${client.id}:`, error.message);
+      const lockCode = workspaceLockCodeOf(error);
+      if (lockCode) client.emit('error', { code: lockCode });
       client.disconnect();
     }
   }
@@ -103,8 +115,8 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
       client.data.projectWorkspaces[data.projectId] = workspaceId;
       await client.join(`project:${data.projectId}`);
       return { event: 'joined-project', data: { projectId: data.projectId } };
-    } catch {
-      return { event: 'error', data: { code: 'forbidden' } };
+    } catch (error) {
+      return { event: 'error', data: { code: workspaceLockCodeOf(error) ?? 'forbidden' } };
     }
   }
 
@@ -133,8 +145,8 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
         client.id,
       );
       return { event: 'project-update-accepted' };
-    } catch {
-      return { event: 'error', data: { code: 'forbidden' } };
+    } catch (error) {
+      return { event: 'error', data: { code: workspaceLockCodeOf(error) ?? 'forbidden' } };
     }
   }
 
@@ -151,6 +163,8 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
       user,
       requestedWorkspaceId ?? client.data.workspaceId,
     );
+    // Closed workspaces admit no room joins or room events, reads included.
+    await this.workspace.assertWorkspaceOpen(workspaceId);
     // A workspace GUEST joins a room only through the shared project rule
     // (ProjectsService.findOne: a `project_members` row), whatever their
     // global role is, so the CLIENT branch below never applies to a guest.
@@ -194,6 +208,7 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
       try {
         const user = await this.freshUser(client);
         await this.workspace.resolveAuthorized(user, payload.workspaceId);
+        await this.workspace.assertWorkspaceOpen(payload.workspaceId);
         const owner = user.id === payload.userId || (payload.userIds ?? []).includes(user.id);
         // Approvers are the EFFECTIVE ADMIN / MANAGER of this workspace: the
         // global role raised by the membership row (a workspace OWNER who is
