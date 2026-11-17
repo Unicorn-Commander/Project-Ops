@@ -71,7 +71,22 @@ export function EditUserModal({
 
     setLoading(true);
     try {
-      await api.patch(`/users/${user.id}`, formData);
+      // The workspace route accepts display fields only. Identity, role and
+      // active state are GLOBAL (the user row is shared by every workspace the
+      // person belongs to) and are writable solely by the instance operator
+      // via /operator/users/:id; anyone else gets a 403 from that route.
+      await api.patch(`/users/${user.id}`, {
+        firstName: formData.firstName,
+        lastName: formData.lastName,
+      });
+      const globalPatch: Record<string, string | boolean> = {};
+      if (formData.email !== user.email) globalPatch.email = formData.email;
+      if (formData.username !== user.username) globalPatch.username = formData.username;
+      if (formData.role !== user.role) globalPatch.role = formData.role;
+      if (formData.isActive !== user.isActive) globalPatch.isActive = formData.isActive;
+      if (Object.keys(globalPatch).length > 0) {
+        await api.patch(`/operator/users/${user.id}`, globalPatch);
+      }
       toast({
         title: "Success",
         description: "User updated successfully",

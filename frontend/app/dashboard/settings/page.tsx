@@ -32,8 +32,11 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [firstName, setFirstName] = useState(user?.firstName ?? "");
   const [lastName, setLastName] = useState(user?.lastName ?? "");
-  const [email, setEmail] = useState(user?.email ?? "");
-  const [username, setUsername] = useState(user?.username ?? "");
+  // Email and username are GLOBAL identity fields (the user row is shared by
+  // every workspace you belong to); PATCH /users/:id accepts display fields
+  // only, so they are shown read-only here.
+  const email = user?.email ?? "";
+  const username = user?.username ?? "";
 
   async function handleSaveProfile() {
     if (!user) return;
@@ -42,8 +45,6 @@ export default function SettingsPage() {
       const { data } = await api.patch(`/users/${user.id}`, {
         firstName,
         lastName,
-        email,
-        username,
       });
       // The store accepts a full user; merge with existing keys we might miss.
       setUser({ ...user, ...data });
@@ -110,27 +111,16 @@ export default function SettingsPage() {
           </div>
           <div className="space-y-2">
             <Label htmlFor="email">Email</Label>
-            <Input
-              id="email"
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              disabled={saving}
-            />
+            <Input id="email" type="email" value={email} readOnly disabled />
             <p className="text-xs text-muted-foreground">
-              Changing your email here updates your Project-Ops record only;
-              SSO email at <span className="font-mono">auth.unicorncommander.ai</span> is the
-              source of truth and won't change.
+              Your email comes from SSO at{" "}
+              <span className="font-mono">auth.unicorncommander.ai</span>; it cannot be
+              changed here.
             </p>
           </div>
           <div className="space-y-2">
             <Label htmlFor="username">Username</Label>
-            <Input
-              id="username"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              disabled={saving}
-            />
+            <Input id="username" value={username} readOnly disabled />
           </div>
           <Button onClick={handleSaveProfile} disabled={saving}>
             {saving ? (
