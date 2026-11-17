@@ -93,7 +93,6 @@ export class NotificationsController {
   }
 
   @Patch(':id/read')
-  @WorkspaceWriteException('personal')
   @ApiOperation({ summary: 'Mark a single notification read' })
   @ApiOkResponse({ description: 'The updated notification' })
   markRead(
@@ -105,7 +104,6 @@ export class NotificationsController {
   }
 
   @Post('read-all')
-  @WorkspaceWriteException('personal')
   @ApiOperation({ summary: "Mark all of the current user's notifications read" })
   @ApiOkResponse({ description: '{ updated }' })
   markAllRead(@CurrentWorkspace() workspaceId: string, @CurrentUser() user: User) {

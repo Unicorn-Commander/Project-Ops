@@ -231,6 +231,45 @@ describe('MembershipService', () => {
       expect(prisma.workspace.findMany).not.toHaveBeenCalled();
     });
 
+    it('drops a suspended or archived workspace from the switcher, but keeps the operator workspace', async () => {
+      const memberships = [
+        {
+          userKey: 'kc-owner-sub',
+          workspaceId: 'ws-op',
+          role: WorkspaceRole.OWNER,
+          status: MembershipStatus.ACTIVE,
+          isDefault: true,
+        },
+        {
+          userKey: 'kc-owner-sub',
+          workspaceId: 'ws-live',
+          role: WorkspaceRole.MEMBER,
+          status: MembershipStatus.ACTIVE,
+          isDefault: false,
+        },
+        {
+          userKey: 'kc-owner-sub',
+          workspaceId: 'ws-frozen',
+          role: WorkspaceRole.MEMBER,
+          status: MembershipStatus.ACTIVE,
+          isDefault: false,
+        },
+      ];
+      const prisma = {
+        membership: { findMany: jest.fn().mockResolvedValue(memberships) },
+        workspace: {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'ws-op', slug: 'operator', displayName: 'Operator', status: 'suspended' },
+            { id: 'ws-live', slug: 'live', displayName: 'Live', status: 'active' },
+            { id: 'ws-frozen', slug: 'frozen', displayName: 'Frozen', status: 'suspended' },
+          ]),
+        },
+      };
+      const svc = make({ DEFAULT_WORKSPACE_ID: 'ws-op' }, prisma);
+      const result = await svc.listActiveWorkspaces(owner);
+      expect(result.map((w) => w.workspaceId)).toEqual(['ws-op', 'ws-live']);
+    });
+
     it('drops a membership whose workspace row is not present locally (cannot render a switcher entry)', async () => {
       const membershipFindMany = jest.fn().mockResolvedValue([
         {
@@ -315,41 +354,53 @@ describe('MembershipService', () => {
   });
 
   describe('workspace lifecycle', () => {
-    function svcFor(status: string | null) {
-      return make(
-        {},
-        {
-          workspace: {
-            findUnique: jest.fn().mockResolvedValue(status === null ? null : { status }),
-          },
+    function svcFor(status: string | null, env: Record<string, string> = {}) {
+      return make(env, {
+        workspace: {
+          findUnique: jest.fn().mockResolvedValue(status === null ? null : { status }),
         },
+      });
+    }
+
+    async function refusalOf(svc: MembershipService, workspaceId: string) {
+      return svc.assertWorkspaceOpen(workspaceId).then(
+        () => null,
+        (caught: unknown) => caught,
       );
     }
 
-    it('allows writes when the workspace is active or missing', async () => {
-      await expect(svcFor('active').assertWorkspaceWritable('ws-1')).resolves.toBeUndefined();
-      await expect(svcFor(null).assertWorkspaceWritable('ws-1')).resolves.toBeUndefined();
+    it('allows requests when the workspace is active or missing', async () => {
+      await expect(svcFor('active').assertWorkspaceOpen('ws-1')).resolves.toBeUndefined();
+      await expect(svcFor(null).assertWorkspaceOpen('ws-1')).resolves.toBeUndefined();
     });
 
-    it.each(['suspended', 'archived', 'deleting'])(
-      'refuses writes with a problem document when the workspace is %s',
+    it('refuses a suspended workspace with the stable code workspace_suspended', async () => {
+      const err = await refusalOf(svcFor('suspended'), 'ws-1');
+      expect(err).toBeInstanceOf(ProblemDocumentException);
+      const body = (err as ProblemDocumentException).getResponse() as Record<string, unknown>;
+      expect((err as ProblemDocumentException).getStatus()).toBe(403);
+      expect(body.code).toBe('workspace_suspended');
+      expect(body.workspace_status).toBe('suspended');
+      expect(body.workspace_id).toBe('ws-1');
+    });
+
+    it.each(['archived', 'deleting'])(
+      'refuses a %s workspace with the stable code workspace_archived',
       async (status) => {
-        const err = await svcFor(status)
-          .assertWorkspaceWritable('ws-1')
-          .then(
-            () => null,
-            (caught: unknown) => caught,
-          );
+        const err = await refusalOf(svcFor(status), 'ws-1');
         expect(err).toBeInstanceOf(ProblemDocumentException);
-        const body = (err as ProblemDocumentException).getResponse() as {
-          status: number;
-          workspace_status: string;
-        };
+        const body = (err as ProblemDocumentException).getResponse() as Record<string, unknown>;
         expect((err as ProblemDocumentException).getStatus()).toBe(403);
-        expect(body.status).toBe(403);
+        expect(body.code).toBe('workspace_archived');
         expect(body.workspace_status).toBe(status);
       },
     );
+
+    it('exempts the operator workspace even when its row is suspended', async () => {
+      const svc = svcFor('suspended', { DEFAULT_WORKSPACE_ID: 'ws-operator' });
+      await expect(svc.assertWorkspaceOpen('ws-operator')).resolves.toBeUndefined();
+      expect(await refusalOf(svc, 'ws-1')).toBeInstanceOf(ProblemDocumentException);
+    });
   });
 
   describe('projectCaller (project visibility, task ed38db55)', () => {

@@ -1,5 +1,5 @@
 import { ForbiddenException, HttpException, Injectable, Logger } from '@nestjs/common';
-import { workspaceNotWritableProblem } from '../http/problem-document';
+import { workspaceUnavailableProblem } from '../http/problem-document';
 import { ConfigService } from '@nestjs/config';
 import { Membership, MembershipStatus, User, WorkspaceRole } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
@@ -9,6 +9,9 @@ import { tenancyEnabled } from './feature-flags';
 import { DEFAULT_WORKSPACE_FALLBACK } from './workspace.util';
 import { ProjectCaller, projectCallerFrom } from './project-visibility';
 import { OwnershipReconcileException } from './ownership-reconcile.exception';
+
+/** Workspace lifecycle states that refuse every workspace-scoped request. */
+const LOCKED_WORKSPACE_STATUSES: readonly string[] = ['suspended', 'archived', 'deleting'];
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -124,7 +127,7 @@ export class MembershipService {
 
     const workspaces = await this.prisma.workspace.findMany({
       where: { id: { in: memberships.map((m) => m.workspaceId) } },
-      select: { id: true, slug: true, displayName: true },
+      select: { id: true, slug: true, displayName: true, status: true },
     });
     const byId = new Map(workspaces.map((w) => [w.id, w]));
 
@@ -137,13 +140,18 @@ export class MembershipService {
         );
         continue;
       }
+      // A suspended, archived, or deleting workspace refuses every request, so
+      // offering it as a switch target would only land the user on the notice
+      // again. The operator workspace stays listed: it is exempt from the lock.
+      const isOperator = m.workspaceId === this.bootstrapWorkspaceId;
+      if (!isOperator && LOCKED_WORKSPACE_STATUSES.includes(ws.status)) continue;
       result.push({
         workspaceId: m.workspaceId,
         slug: ws.slug,
         displayName: ws.displayName,
         role: m.role,
         isDefault: m.isDefault,
-        isOperator: m.workspaceId === this.bootstrapWorkspaceId,
+        isOperator,
       });
     }
     return result;
@@ -162,13 +170,16 @@ export class MembershipService {
   }
 
   /**
-   * Suspended, archived, and deleting workspaces are read-only. Reads stay
-   * on the caller. Writes receive a problem document (403).
+   * A suspended, archived, or deleting workspace is closed to every
+   * workspace-scoped request, reads included: 403 `workspace_suspended` or
+   * `workspace_archived`. The operator workspace is exempt. Routes that skip
+   * the membership guard (health, auth, provisioning) never reach this check.
    */
-  async assertWorkspaceWritable(workspaceId: string): Promise<void> {
+  async assertWorkspaceOpen(workspaceId: string): Promise<void> {
+    if (workspaceId === this.bootstrapWorkspaceId) return;
     const status = await this.getWorkspaceStatus(workspaceId);
     if (status === 'suspended' || status === 'archived' || status === 'deleting') {
-      throw workspaceNotWritableProblem(workspaceId, status);
+      throw workspaceUnavailableProblem(workspaceId, status);
     }
   }
 

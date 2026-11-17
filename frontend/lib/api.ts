@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { WORKSPACE_HEADER_NAME, getStoredWorkspaceId } from './workspace';
 import { loginRedirectHref } from './login-redirect';
+import { notifyWorkspaceLocked, workspaceLockOf } from './workspace-lock';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api/v1';
 
@@ -38,6 +39,16 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
+    // A suspended or archived workspace answers 403 with a stable code and the
+    // id of the closed workspace in the problem body. Record that lock so the
+    // app shows the full-page notice instead of an empty list. The id comes
+    // from the body, not the request header: a request with no workspace
+    // header (the profile has no active workspace) is resolved by the backend
+    // to the default membership, and the header would name nothing.
+    const lock = workspaceLockOf(error);
+    if (lock && typeof window !== 'undefined') {
+      notifyWorkspaceLocked(lock);
+    }
     if (error.response?.status === 401 && typeof window !== 'undefined') {
       // Handle token refresh or redirect to login
       localStorage.removeItem('access_token');

@@ -7,12 +7,21 @@ import {
   useEffect,
   useMemo,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 
 import api from "@/lib/api";
 import { logger } from "@/lib/logger";
 import { useAuthStore } from "@/lib/store";
+import {
+  clearWorkspaceLock,
+  getWorkspaceLock,
+  lockShownFor,
+  reconcileWorkspaceLock,
+  subscribeWorkspaceLock,
+  type WorkspaceLock,
+} from "@/lib/workspace-lock";
 import {
   WORKSPACE_HEADER_NAME,
   clearWorkspaceStorage,
@@ -30,6 +39,12 @@ interface WorkspaceContextValue {
   activeWorkspaceId: string | null;
   activeWorkspace: WorkspaceMembership | null;
   isLoading: boolean;
+  /**
+   * Set when the backend refused the active workspace as suspended or archived
+   * (403 `workspace_suspended` / `workspace_archived`). The dashboard shows a
+   * full-page notice instead of empty lists. Cleared on switch and sign-out.
+   */
+  workspaceLock: WorkspaceLock | null;
   switchWorkspace: (workspaceId: string) => void;
   /**
    * Re-fetch the caller's memberships from `/auth/profile` and re-seed the
@@ -99,6 +114,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
     const resolved = resolveActiveWorkspaceId(next, getStoredWorkspaceId());
     setActiveWorkspaceId(resolved);
+    // A lock recorded before the profile resolved may name a workspace that is
+    // no longer active; drop it so the notice cannot stick on the wrong one.
+    const lock = getWorkspaceLock();
+    if (lock && !reconcileWorkspaceLock(lock, resolved)) {
+      clearWorkspaceLock();
+    }
     if (resolved) {
       setStoredWorkspaceId(resolved);
     } else {
@@ -122,6 +143,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setWorkspaces([]);
       setActiveWorkspaceId(null);
       clearWorkspaceStorage();
+      clearWorkspaceLock();
       setIsLoading(false);
       return;
     }
@@ -181,11 +203,28 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (!match) {
         return;
       }
+      clearWorkspaceLock();
       setActiveWorkspaceId(workspaceId);
       setStoredWorkspaceId(workspaceId);
     },
     [workspaces],
   );
+
+  // The API layer records a lock when a request is refused as suspended or
+  // archived. Subscribe so every consumer re-renders when it changes.
+  const recordedLock = useSyncExternalStore(
+    subscribeWorkspaceLock,
+    getWorkspaceLock,
+    () => null,
+  );
+  // A lock applies to the workspace the refused request named, or to no
+  // workspace at all when the profile resolved none (the only-workspace-
+  // suspended case). Sign-out drops it, so the next user never sees the
+  // previous user's notice.
+  const workspaceLock =
+    isAuthenticated && lockShownFor(recordedLock, activeWorkspaceId)
+      ? recordedLock
+      : null;
 
   // SINGLE window.fetch override. axios already carries `X-Workspace-Id` via
   // its request interceptor; this covers any incidental raw fetch (Next.js,
@@ -230,6 +269,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       activeWorkspaceId,
       activeWorkspace,
       isLoading,
+      workspaceLock,
       switchWorkspace,
       refreshWorkspaces,
       addWorkspace,
@@ -239,6 +279,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       activeWorkspaceId,
       activeWorkspace,
       isLoading,
+      workspaceLock,
       switchWorkspace,
       refreshWorkspaces,
       addWorkspace,

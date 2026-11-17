@@ -28,15 +28,28 @@ export function unauthorizedProblem(detail: string): ProblemDocumentException {
   });
 }
 
-export function workspaceNotWritableProblem(
+/** Stable machine codes the frontend keys its full-page notice on. */
+export type WorkspaceLockCode = 'workspace_suspended' | 'workspace_archived';
+
+/**
+ * A suspended workspace answers 403 `workspace_suspended`. An archived or
+ * deleting one answers 403 `workspace_archived` (the notice says it is closed).
+ * Every workspace-scoped request is refused, reads included.
+ */
+export function workspaceUnavailableProblem(
   workspaceId: string,
   status: string,
 ): ProblemDocumentException {
+  const suspended = status === 'suspended';
+  const code: WorkspaceLockCode = suspended ? 'workspace_suspended' : 'workspace_archived';
   return new ProblemDocumentException({
-    type: 'https://example.com/problems/workspace-not-writable',
-    title: 'Workspace is not writable',
+    type: `https://example.com/problems/${code.replace(/_/g, '-')}`,
+    title: suspended ? 'Workspace is suspended' : 'Workspace has been closed',
     status: 403,
-    detail: `Workspace ${workspaceId} is ${status}. Reads are allowed; writes are refused.`,
+    detail: suspended
+      ? `Workspace ${workspaceId} is suspended. Contact your workspace owner or support.`
+      : `Workspace ${workspaceId} has been closed.`,
+    code,
     workspace_id: workspaceId,
     workspace_status: status,
   });

@@ -861,11 +861,15 @@ describe('provisioning workspaces API', () => {
       expect(read.body.status).toBe('suspended');
     });
 
-    it('refuses a user write and allows a user read while the workspace is suspended', async () => {
+    it('refuses a user read and write with workspace_suspended while suspended, and resumes on a PATCH back to active', async () => {
       const id = await provision();
       const dana = addDana();
       const pat = await pats.create(dana, { name: 'Dana laptop', workspaceId: id });
 
+      const readBefore = await request(server())
+        .get(`/api/v1/probe/workspaces/${id}`)
+        .set('Authorization', `Bearer ${pat.plaintext}`);
+      expect(readBefore.status).toBe(200);
       const writeBefore = await request(server())
         .post(`/api/v1/probe/workspaces/${id}`)
         .set('Authorization', `Bearer ${pat.plaintext}`);
@@ -877,17 +881,64 @@ describe('provisioning workspaces API', () => {
         .send({ state: 'suspended' })
         .expect(200);
 
+      const read = await request(server())
+        .get(`/api/v1/probe/workspaces/${id}`)
+        .set('Authorization', `Bearer ${pat.plaintext}`);
+      expect(read.status).toBe(403);
+      expect(read.headers['content-type']).toMatch(/application\/problem\+json/);
+      expect(read.body.code).toBe('workspace_suspended');
+      expect(read.body.workspace_status).toBe('suspended');
+
       const write = await request(server())
         .post(`/api/v1/probe/workspaces/${id}`)
         .set('Authorization', `Bearer ${pat.plaintext}`);
       expect(write.status).toBe(403);
-      expect(write.headers['content-type']).toMatch(/application\/problem\+json/);
-      expect(write.body.workspace_status).toBe('suspended');
+      expect(write.body.code).toBe('workspace_suspended');
+
+      // Ops-Center can still resume the workspace through the service token.
+      await request(server())
+        .patch(`/api/v1/provisioning/workspaces/${id}`)
+        .set(auth())
+        .send({ state: 'active' })
+        .expect(200);
+
+      const resumed = await request(server())
+        .get(`/api/v1/probe/workspaces/${id}`)
+        .set('Authorization', `Bearer ${pat.plaintext}`);
+      expect(resumed.status).toBe(200);
+    });
+
+    it('answers workspace_archived for an archived workspace and still lets the service token archive/resume it', async () => {
+      const id = await provision();
+      const dana = addDana();
+      const pat = await pats.create(dana, { name: 'Dana laptop', workspaceId: id });
+
+      await request(server())
+        .patch(`/api/v1/provisioning/workspaces/${id}`)
+        .set(auth())
+        .send({ state: 'archived' })
+        .expect(200);
 
       const read = await request(server())
         .get(`/api/v1/probe/workspaces/${id}`)
         .set('Authorization', `Bearer ${pat.plaintext}`);
+      expect(read.status).toBe(403);
+      expect(read.body.code).toBe('workspace_archived');
+    });
+
+    it('leaves the provisioning route answering while the workspace is suspended', async () => {
+      const id = await provision();
+      await request(server())
+        .patch(`/api/v1/provisioning/workspaces/${id}`)
+        .set(auth())
+        .send({ state: 'suspended' })
+        .expect(200);
+      const read = await request(server())
+        .get(`/api/v1/provisioning/workspaces/${id}`)
+        .query({ org_id: ORG })
+        .set(auth());
       expect(read.status).toBe(200);
+      expect(read.body.status).toBe('suspended');
     });
   });
 

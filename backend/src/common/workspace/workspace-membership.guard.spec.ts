@@ -45,6 +45,7 @@ describe('WorkspaceMembershipGuard', () => {
     resolveAndAuthorize = jest.fn().mockResolvedValue(RESOLVED);
     guard = new WorkspaceMembershipGuard({
       resolveAndAuthorize,
+      assertWorkspaceOpen: jest.fn().mockResolvedValue(undefined),
     } as unknown as MembershipService);
   });
 
@@ -102,7 +103,10 @@ describe('WorkspaceMembershipGuard', () => {
         getAllAndOverride: jest.fn().mockReturnValue(skip),
       } as unknown as Reflector;
       return new WorkspaceMembershipGuard(
-        { resolveAndAuthorize } as unknown as MembershipService,
+        {
+          resolveAndAuthorize,
+          assertWorkspaceOpen: jest.fn().mockResolvedValue(undefined),
+        } as unknown as MembershipService,
         reflector,
       );
     };
@@ -123,7 +127,7 @@ describe('WorkspaceMembershipGuard', () => {
   });
 
   describe('suspended and archived workspaces', () => {
-    let assertWorkspaceWritable: jest.Mock;
+    let assertWorkspaceOpen: jest.Mock;
     let assertCanWrite: jest.Mock;
     let lifecycleGuard: WorkspaceMembershipGuard;
 
@@ -137,52 +141,70 @@ describe('WorkspaceMembershipGuard', () => {
       }) as unknown as Reflector;
 
     beforeEach(() => {
-      assertWorkspaceWritable = jest.fn().mockResolvedValue(undefined);
+      assertWorkspaceOpen = jest.fn().mockResolvedValue(undefined);
       assertCanWrite = jest.fn().mockResolvedValue(undefined);
       lifecycleGuard = new WorkspaceMembershipGuard(
         {
           resolveAndAuthorize,
-          assertWorkspaceWritable,
+          assertWorkspaceOpen,
           assertCanWrite,
         } as unknown as MembershipService,
         reflectorFor(),
       );
     });
 
-    it('allows a read when the workspace is suspended', async () => {
-      const req: any = { method: 'GET', user: { id: 'u' } };
-      await expect(lifecycleGuard.canActivate(ctxFor(req))).resolves.toBe(true);
-      expect(assertWorkspaceWritable).not.toHaveBeenCalled();
-      expect(req.workspaceId).toBe(RESOLVED);
-    });
-
-    it('returns the problem document for a write when the workspace is suspended', async () => {
+    it('refuses a read when the workspace is suspended (workspace_suspended)', async () => {
       const problem = new ProblemDocumentException({
-        type: 'https://example.com/problems/workspace-not-writable',
-        title: 'Workspace is not writable',
+        type: 'https://example.com/problems/workspace-suspended',
+        title: 'Workspace is suspended',
         status: 403,
-        detail: 'Workspace WS-RESOLVED is suspended. Reads are allowed; writes are refused.',
+        detail: 'Workspace WS-RESOLVED is suspended.',
+        code: 'workspace_suspended',
         workspace_id: RESOLVED,
         workspace_status: 'suspended',
       });
-      assertWorkspaceWritable.mockRejectedValue(problem);
+      assertWorkspaceOpen.mockRejectedValue(problem);
+      const req: any = { method: 'GET', user: { id: 'u' } };
+      await expect(lifecycleGuard.canActivate(ctxFor(req))).rejects.toBe(problem);
+      expect(assertWorkspaceOpen).toHaveBeenCalledWith(RESOLVED);
+      expect(req.workspaceId).toBeUndefined();
+    });
+
+    it('refuses a write when the workspace is suspended and never reaches the role check', async () => {
+      const problem = new ProblemDocumentException({
+        type: 'https://example.com/problems/workspace-suspended',
+        title: 'Workspace is suspended',
+        status: 403,
+        detail: 'Workspace WS-RESOLVED is suspended.',
+        code: 'workspace_suspended',
+        workspace_id: RESOLVED,
+        workspace_status: 'suspended',
+      });
+      assertWorkspaceOpen.mockRejectedValue(problem);
       const req: any = { method: 'POST', user: { id: 'u', role: 'STAFF' } };
       await expect(lifecycleGuard.canActivate(ctxFor(req))).rejects.toBe(problem);
       expect(assertCanWrite).not.toHaveBeenCalled();
+    });
+
+    it('allows a read when the workspace is open', async () => {
+      const req: any = { method: 'GET', user: { id: 'u' } };
+      await expect(lifecycleGuard.canActivate(ctxFor(req))).resolves.toBe(true);
+      expect(assertWorkspaceOpen).toHaveBeenCalledWith(RESOLVED);
+      expect(req.workspaceId).toBe(RESOLVED);
     });
 
     it('does not apply the lifecycle refusal to a personal write', async () => {
       lifecycleGuard = new WorkspaceMembershipGuard(
         {
           resolveAndAuthorize,
-          assertWorkspaceWritable,
+          assertWorkspaceOpen,
           assertCanWrite,
         } as unknown as MembershipService,
         reflectorFor('personal'),
       );
       const req: any = { method: 'POST', user: { id: 'u' } };
       await expect(lifecycleGuard.canActivate(ctxFor(req))).resolves.toBe(true);
-      expect(assertWorkspaceWritable).not.toHaveBeenCalled();
+      expect(assertWorkspaceOpen).not.toHaveBeenCalled();
       expect(assertCanWrite).not.toHaveBeenCalled();
     });
   });
@@ -202,7 +224,7 @@ describe('WorkspaceMembershipGuard', () => {
       const routeGuard = new WorkspaceMembershipGuard(
         {
           resolveAndAuthorize,
-          assertWorkspaceWritable: jest.fn().mockResolvedValue(undefined),
+          assertWorkspaceOpen: jest.fn().mockResolvedValue(undefined),
           assertCanWrite,
           assertCanWriteProjectScoped,
         } as unknown as MembershipService,
@@ -333,6 +355,7 @@ describe('WorkspaceMembershipGuard effective role stamp', () => {
       workspaceActive: opts.workspaceActive ?? true,
     }));
     const guard = new WorkspaceMembershipGuard({
+      assertWorkspaceOpen: jest.fn().mockResolvedValue(undefined),
       resolveAndAuthorize: jest.fn().mockResolvedValue('WS-A'),
       isTenancyEnabled: () => opts.tenancy,
       projectCaller,

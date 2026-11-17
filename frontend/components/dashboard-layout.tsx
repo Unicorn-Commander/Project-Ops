@@ -19,6 +19,8 @@ import { useHydrated } from "@/lib/use-hydrated";
 import { loginRedirectHref } from "@/lib/login-redirect";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { WorkspaceSwitcher } from "@/components/workspace-switcher";
+import { WorkspaceLockNotice } from "@/components/workspace-lock-notice";
+import { useWorkspace } from "@/components/workspace-provider";
 import { AssistantPanel } from "@/components/assistant-panel";
 import { CommandPalette } from "@/components/command-palette";
 import { NotificationBell } from "@/components/notifications/notification-bell";
@@ -120,6 +122,7 @@ function pageTitleFor(pathname: string | null): string {
 }
 
 export function DashboardLayout({ children }: { children: React.ReactNode }) {
+  const { workspaceLock } = useWorkspace();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // Refs for the mobile-drawer focus dance: when the drawer opens we move
@@ -456,7 +459,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
 
         {/* Page content */}
         <main id="main-content" tabIndex={-1} className="p-4 lg:p-6 focus:outline-none">
-          {children}
+          {workspaceLock ? <WorkspaceLockNotice lock={workspaceLock} /> : children}
         </main>
       </div>
 

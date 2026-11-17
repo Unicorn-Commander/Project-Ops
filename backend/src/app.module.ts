@@ -135,7 +135,7 @@ import { SelfSignupDisabledMiddleware } from './auth/self-signup.middleware';
     //                                  Routes opt out with @SkipWorkspaceMembership().
     //                                  Membership checks are inert while tenancy is OFF.
     //                                  Suspended, archived, and deleting workspaces
-    //                                  still refuse non-personal writes.
+    //                                  refuse every non-personal request (reads too).
     //   4. GuestAccessGuard          — default deny for a workspace GUEST: only
     //                                  routes marked @GuestAccess() answer one,
     //                                  and a guest write is checked against the

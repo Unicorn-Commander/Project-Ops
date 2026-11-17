@@ -66,6 +66,15 @@ export class WorkspaceContextService {
     return this.membership.resolveAndAuthorize(user, claim);
   }
 
+  /**
+   * Refuse with 403 `workspace_suspended` / `workspace_archived` when the
+   * workspace is closed. Non-HTTP paths (the realtime gateway) call this
+   * directly, because the HTTP membership guard does not run for them.
+   */
+  async assertWorkspaceOpen(workspaceId: string): Promise<void> {
+    await this.membership.assertWorkspaceOpen(workspaceId);
+  }
+
   async assertCanWrite(
     user: User & Partial<WithWorkspaceClaim>,
     requestedWorkspaceId?: string | null,

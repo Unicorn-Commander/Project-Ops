@@ -30,7 +30,8 @@ import { stampEffectiveRole } from './effective-role';
  *          workspace; the resolved id is stashed on `req.workspaceId` for
  *          handlers / the GUC chokepoint to consume.
  *
- * A non-GET write is also refused with a problem document when the workspace
+ * Every request (reads included) is refused with a 403 problem document
+ * (`workspace_suspended` / `workspace_archived`) when the resolved workspace
  * row is suspended, archived, or deleting, including while tenancy is off.
  * `@WorkspaceWritePolicy('personal')` stays allowed.
  *
@@ -118,6 +119,18 @@ export class WorkspaceMembershipGuard implements CanActivate {
       }
       throw error;
     }
+    const policy = this.reflector?.getAllAndOverride<WorkspaceWritePolicy>(WORKSPACE_WRITE_POLICY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    // A suspended, archived, or deleting workspace is closed to every
+    // workspace-scoped request, reads included (403 workspace_suspended /
+    // workspace_archived). Personal account actions (password, notification
+    // prefs, API tokens) stay available so the user can still manage their own
+    // account. The operator workspace is exempt inside the membership service.
+    if (policy !== 'personal') {
+      await this.membership.assertWorkspaceOpen(resolved);
+    }
     // EFFECTIVE ROLE: `User.role` is global, and since customer org owners are
     // no longer minted a global ADMIN their authority is the membership row in
     // THIS workspace. Read it once here (the same ACTIVE-membership + active
@@ -127,16 +140,6 @@ export class WorkspaceMembershipGuard implements CanActivate {
     await this.stampEffectiveRole(user, resolved);
     const method = String(req.method || 'GET').toUpperCase();
     if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
-      const policy = this.reflector?.getAllAndOverride<WorkspaceWritePolicy>(
-        WORKSPACE_WRITE_POLICY,
-        [context.getHandler(), context.getClass()],
-      );
-      // Personal account actions (password, notification prefs) stay available.
-      // Every other write is refused while the workspace is suspended, archived,
-      // or deleting, whether or not tenancy is on. Reads are unchanged.
-      if (policy !== 'personal') {
-        await this.membership.assertWorkspaceWritable(resolved);
-      }
       if (policy === 'client-portal') {
         if (user.role !== UserRole.CLIENT)
           throw new ForbiddenException('Client portal participation requires a client identity.');

@@ -112,7 +112,7 @@ describe('Project Ops MCP OAuth discovery and resource-server boundary', () => {
   const validateJwtPayload = jest.fn();
   const resolveAndAuthorize = jest.fn();
   const assertCanWrite = jest.fn();
-  const assertWorkspaceWritable = jest.fn();
+  const assertWorkspaceOpen = jest.fn();
   const verifiedUser = {
     id: 'synthetic-user',
     email: 'member@example.com',
@@ -137,7 +137,7 @@ describe('Project Ops MCP OAuth discovery and resource-server boundary', () => {
         { provide: AuthService, useValue: { validateJwtPayload } },
         {
           provide: MembershipService,
-          useValue: { resolveAndAuthorize, assertCanWrite, assertWorkspaceWritable },
+          useValue: { resolveAndAuthorize, assertCanWrite, assertWorkspaceOpen },
         },
       ],
     }).compile();
@@ -162,7 +162,7 @@ describe('Project Ops MCP OAuth discovery and resource-server boundary', () => {
     validateJwtPayload.mockResolvedValue(verifiedUser);
     resolveAndAuthorize.mockResolvedValue('workspace-synthetic');
     assertCanWrite.mockResolvedValue(undefined);
-    assertWorkspaceWritable.mockResolvedValue(undefined);
+    assertWorkspaceOpen.mockResolvedValue(undefined);
   });
 
   it('serves both RFC 9728 metadata paths without auth and with cache/CORS headers', async () => {

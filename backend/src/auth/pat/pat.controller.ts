@@ -59,6 +59,7 @@ export class PatController {
   }
 
   @Get()
+  @WorkspaceWriteException('personal')
   @ApiBearerAuth('JWT-auth')
   @ApiOperation({ summary: "List the current user's Personal Access Tokens (metadata only)" })
   @ApiResponse({ status: 200, description: 'Token metadata array. No plaintext, no hash.' })
