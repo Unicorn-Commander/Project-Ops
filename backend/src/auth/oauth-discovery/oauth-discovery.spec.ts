@@ -600,6 +600,7 @@ describe('Project Ops MCP OAuth discovery and resource-server boundary', () => {
         '01924a3c-0000-7000-8000-000000000123',
         WorkspaceRole.MEMBER,
         'Fictional Acme Studio',
+        { freshRole: expect.any(Function) },
       );
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(fetchMock.mock.calls[0][1]).toEqual(

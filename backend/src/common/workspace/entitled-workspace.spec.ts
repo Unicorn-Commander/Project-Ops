@@ -210,15 +210,31 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
       expect(prisma._memberships).toHaveLength(1);
     });
 
-    it('the new org owner gains OWNER on their next sign-in', async () => {
+    it('never promotes an existing member at sign-in, even when the entitlement says owner', async () => {
+      // The sign-in decision may be a cached one up to 900 s old, so an
+      // existing membership is only ever demoted here. The new org owner is
+      // promoted in-app by an owner or through the provisioning path.
       const prisma = fakePrisma();
       const svc = make(ENV_ON, prisma);
       await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
       await svc.ensureEntitledWorkspace(colleague, CUSTOMER_ORG, WorkspaceRole.MEMBER);
+      prisma.membership.updateMany.mockClear();
+
+      await svc.ensureEntitledWorkspace(colleague, CUSTOMER_ORG, WorkspaceRole.OWNER);
+
+      expect(membershipOf(prisma, 'kc-colleague-sub').role).toBe(WorkspaceRole.MEMBER);
+      expect(prisma.membership.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('a new user whose entitlement says owner is created as OWNER', async () => {
+      const prisma = fakePrisma();
+      const svc = make(ENV_ON, prisma);
+      await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.MEMBER);
 
       await svc.ensureEntitledWorkspace(colleague, CUSTOMER_ORG, WorkspaceRole.OWNER);
 
       expect(membershipOf(prisma, 'kc-colleague-sub').role).toBe(WorkspaceRole.OWNER);
+      expect(membershipOf(prisma, 'kc-customer-sub').role).toBe(WorkspaceRole.MEMBER);
     });
 
     it('a SUSPENDED owner is demoted but stays SUSPENDED; a REVOKED one stays REVOKED', async () => {
