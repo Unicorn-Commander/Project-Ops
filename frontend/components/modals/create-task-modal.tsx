@@ -163,7 +163,7 @@ export function CreateTaskModal({
   const fetchUsers = async () => {
     try {
       const response = await api.get("/users", {
-        params: { take: 100 },
+        params: { limit: 100 },
       });
       // Filter to only ADMIN, MANAGER, STAFF on frontend
       const filteredUsers = (response.data.data || response.data).filter(
@@ -178,7 +178,7 @@ export function CreateTaskModal({
   const fetchProjects = async () => {
     try {
       const response = await api.get("/projects", {
-        params: { take: 100 },
+        params: { limit: 100 },
       });
       setProjects(response.data.data || response.data);
     } catch (error) {
