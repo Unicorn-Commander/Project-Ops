@@ -209,8 +209,7 @@ export class UsersController {
     description: 'User is shared with another workspace or is an operator',
   })
   async remove(@CurrentWorkspace() workspaceId: string, @Param('id') id: string) {
-    const target = await this.writeTarget(workspaceId, id);
-    await this.usersService.assertNotLastOwner(workspaceId, target, 'delete');
+    await this.writeTarget(workspaceId, id);
     return toSafeUser(await this.usersService.removeInWorkspace(workspaceId, id));
   }
 
@@ -226,8 +225,7 @@ export class UsersController {
   })
   async deactivate(@CurrentWorkspace() workspaceId: string, @Param('id') id: string) {
     const target = await this.writeTarget(workspaceId, id);
-    await this.usersService.assertNotLastOwner(workspaceId, target, 'deactivate');
-    return toSafeUser(await this.usersService.deactivate(id));
+    return toSafeUser(await this.usersService.deactivateInWorkspace(workspaceId, target));
   }
 
   @Patch(':id/activate')

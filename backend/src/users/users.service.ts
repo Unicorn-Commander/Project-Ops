@@ -8,7 +8,7 @@ import { UpdateUserProfileDto } from './dto/update-user-profile.dto';
 import { User, Prisma, UserRole, MembershipStatus, WorkspaceRole } from '@prisma/client';
 import { isEffectiveAdmin } from '../common/workspace/effective-role';
 import { MembershipService } from '../common/workspace/membership.service';
-import { assertNotLastActiveOwner } from '../workspaces/last-owner';
+import { assertNotLastActiveOwner, lockActiveOwners } from '../workspaces/last-owner';
 import * as bcrypt from 'bcrypt';
 
 /**
@@ -155,16 +155,6 @@ export class UsersService {
       );
     }
     return target;
-  }
-
-  /** Refuse (400) to `verb` the sole ACTIVE OWNER of `workspaceId`. */
-  async assertNotLastOwner(workspaceId: string, target: User, verb: string): Promise<void> {
-    await assertNotLastActiveOwner(
-      this.prisma,
-      workspaceId,
-      MembershipService.membershipKey(target),
-      verb,
-    );
   }
 
   /** Workspace-scoped counterpart of findOne(). */
@@ -466,10 +456,46 @@ export class UsersService {
    */
   async removeInWorkspace(workspaceId: string, id: string): Promise<User> {
     const target = await this.assertInWorkspace(workspaceId, id);
-    const userKey = target.keycloakId ?? target.id;
-    const user = await this.remove(id);
-    await this.prisma.membership.deleteMany({ where: { userKey, workspaceId } });
+    const userKey = MembershipService.membershipKey(target);
+    // Last-owner check and the two deletes in ONE transaction, behind the
+    // owner-row lock, so two owners cannot delete each other at once.
+    const user = await this.prisma.$transaction(async (tx) => {
+      await lockActiveOwners(tx, workspaceId);
+      await assertNotLastActiveOwner(tx, workspaceId, userKey, 'delete');
+      let deleted: User;
+      try {
+        deleted = await tx.user.delete({ where: { id } });
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+          throw new NotFoundException(`User with ID ${id} not found`);
+        }
+        throw error;
+      }
+      await tx.membership.deleteMany({ where: { userKey, workspaceId } });
+      return deleted;
+    });
     this.logger.log(`Deleted user ${user.email} and membership in workspace ${workspaceId}`);
+    return user;
+  }
+
+  /**
+   * Deactivate a user from a workspace (the caller has already proved the
+   * user is exclusive to it). Never the workspace's last usable OWNER: the
+   * check and the write share one transaction behind the owner-row lock, so
+   * two owners deactivating each other in turn leave one of them refused.
+   */
+  async deactivateInWorkspace(workspaceId: string, target: User): Promise<User> {
+    const user = await this.prisma.$transaction(async (tx) => {
+      await lockActiveOwners(tx, workspaceId);
+      await assertNotLastActiveOwner(
+        tx,
+        workspaceId,
+        MembershipService.membershipKey(target),
+        'deactivate',
+      );
+      return tx.user.update({ where: { id: target.id }, data: { isActive: false } });
+    });
+    this.logger.log(`User deactivated: ${user.email} (workspace ${workspaceId})`);
     return user;
   }
 

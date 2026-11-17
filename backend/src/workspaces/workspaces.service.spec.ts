@@ -110,6 +110,9 @@ describe('WorkspacesService', () => {
           return Promise.resolve(hit ? hit[1] : null);
         }),
         findMany: jest.fn().mockResolvedValue([]),
+        // The last-owner guard counts ACTIVE OWNER memberships whose user is
+        // still active; `ownerCount` is that number.
+        count: jest.fn().mockResolvedValue(ownerCount),
       },
       $transaction: jest.fn((fn: any) => fn(prisma)),
       ...prismaOverrides,

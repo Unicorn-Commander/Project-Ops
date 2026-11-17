@@ -60,6 +60,7 @@ function fakePrisma(users: User[], memberships: MRow[]) {
     if (w.OR) return w.OR.some((c: any) => userMatches(u, c));
     if (w.id !== undefined && !matchIn(u.id, w.id)) return false;
     if (w.keycloakId !== undefined && !matchIn(u.keycloakId, w.keycloakId)) return false;
+    if (w.isActive !== undefined && u.isActive !== w.isActive) return false;
     return true;
   };
   const mMatches = (m: MRow, w: any): boolean => {
@@ -83,6 +84,7 @@ function fakePrisma(users: User[], memberships: MRow[]) {
         async ({ where }: any) => users.find((u) => userMatches(u, where)) ?? null,
       ),
       findUnique: jest.fn(async ({ where }: any) => users.find((u) => u.id === where.id) ?? null),
+      count: jest.fn(async ({ where }: any) => users.filter((u) => userMatches(u, where)).length),
       update: jest.fn(async ({ where, data }: any) => {
         const u = users.find((x) => x.id === where.id);
         if (!u) throw new NotFoundException();
@@ -124,6 +126,9 @@ function fakePrisma(users: User[], memberships: MRow[]) {
         return create;
       }),
     },
+    // The last-owner paths run inside one transaction behind a row lock.
+    $transaction: jest.fn(async (fn: any) => fn(prisma)),
+    $queryRaw: jest.fn(async () => []),
   };
   return prisma;
 }
@@ -327,6 +332,36 @@ describe('UsersController: owner of workspace A', () => {
       WorkspaceRole.OWNER;
     await t.controller.deactivate(A, 'ownerA');
     expect(t.byId('ownerA')!.isActive).toBe(false);
+  });
+
+  it('two owners cannot deactivate each other in turn: the second is refused', async () => {
+    const t = build();
+    t.memberships.find((x) => x.userKey === 'kc-alice' && x.workspaceId === A)!.role =
+      WorkspaceRole.OWNER;
+    await t.controller.deactivate(A, 'ownerA');
+    expect(t.byId('ownerA')!.isActive).toBe(false);
+    // ownerA's membership is still ACTIVE OWNER, but their user row is not
+    // usable, so alice is now the last owner.
+    await expect(t.controller.deactivate(A, 'alice')).rejects.toThrow(BadRequestException);
+    await expect(t.controller.remove(A, 'alice')).rejects.toThrow(BadRequestException);
+    expect(t.byId('alice')!.isActive).toBe(true);
+    expect(t.byId('alice')).toBeDefined();
+    // Check and write share one transaction behind the owner-row lock.
+    expect(t.prisma.$transaction).toHaveBeenCalled();
+    expect(t.prisma.$queryRaw).toHaveBeenCalled();
+    // Reactivating ownerA makes alice removable again.
+    await t.controller.activate(A, 'ownerA');
+    await t.controller.deactivate(A, 'alice');
+    expect(t.byId('alice')!.isActive).toBe(false);
+  });
+
+  it('an owner with a local id (no keycloakId) counts as usable', async () => {
+    const t = build();
+    t.users.push(user('local', { keycloakId: null }));
+    t.memberships.push(m('local', A, WorkspaceRole.OWNER));
+    await t.controller.deactivate(A, 'ownerA');
+    expect(t.byId('ownerA')!.isActive).toBe(false);
+    await expect(t.controller.deactivate(A, 'local')).rejects.toThrow(BadRequestException);
   });
 
   it('gets 404 (not 409) for a user who is not in A at all', async () => {
