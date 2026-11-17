@@ -20,7 +20,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `reset-password` and `force-password-change` on `/users/:id` refuse (409)
   from a non-operator workspace when the target belongs to any other
   workspace or is an instance operator; `DELETE` and `deactivate` never remove
-  a workspace's last active OWNER (400); `POST /users` no longer accepts
+  a workspace's last usable OWNER (400), where usable means an ACTIVE OWNER
+  membership whose user row is still active, and the check runs in the same
+  transaction as the write behind a lock on the workspace's owner rows, so two
+  owners cannot deactivate each other in turn; `POST /users` no longer accepts
   `role`, `keycloakId` or `isActive` and always creates `STAFF`. Global edits
   (email, username, role, isActive) and operator-chosen roles on create move
   to `POST /operator/users` and `PATCH /operator/users/:id`, fenced by
@@ -41,10 +44,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   an owner keeps the owner abilities in THEIR workspace only. The frontend
   gates its admin and manager surfaces on the same rule
   (`useEffectiveRole`). Operator-only routes (`/operator/users`, `/email`)
-  stay fenced by `InstanceOperatorGuard` on the workspace. Existing customer
+  stay fenced by `InstanceOperatorGuard` on the workspace. The dashboard and
+  reporting aggregates narrow by the same effective role, so an owner keeps
+  the workspace totals, deadlines and throughput. OWNER is reconciled against
+  the Ops-Center role on every entitled sign-in: an org owner whose role
+  dropped to member becomes `MEMBER`, the new org owner becomes `OWNER`,
+  in-app `MANAGER` / `ADMIN` / `VIEWER` / `GUEST` grants are left alone, and a
+  `SUSPENDED` or `REVOKED` membership is never reactivated. Existing customer
   accounts still hold the stale global `ADMIN`: run the one-time, reversible
   `backend/scripts/demote-global-admins.ts` per ring (dry run by default,
-  `--apply` to write, `--undo <file> --apply` to restore; counts only on stdout).
+  `--apply` to write, `--undo <file> --apply` to restore; counts only on
+  stdout). An applied record holds exactly the ids that run changed, so
+  `--undo` never restores an in-app demotion, and an existing `--out` file is
+  refused before the database is touched (the record is created mode 0600).
 
 ### Changed
 
