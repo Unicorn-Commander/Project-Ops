@@ -198,7 +198,9 @@ describe('MembershipService', () => {
         membership: { findMany },
         workspace: { findMany },
       };
-      const svc = make({ DEFAULT_WORKSPACE_ID: BOOTSTRAP }, prisma);
+      // ws-mu is the operator workspace here, so the switcher entry carries
+      // isOperator for it alone; ws-gfl is a customer tenant.
+      const svc = make({ DEFAULT_WORKSPACE_ID: 'ws-mu' }, prisma);
       const result = await svc.listActiveWorkspaces(owner);
       expect(result).toEqual([
         {
@@ -207,6 +209,7 @@ describe('MembershipService', () => {
           displayName: 'Magic Unicorn',
           role: WorkspaceRole.OWNER,
           isDefault: true,
+          isOperator: true,
         },
         {
           workspaceId: 'ws-gfl',
@@ -214,6 +217,7 @@ describe('MembershipService', () => {
           displayName: 'Brightwater Labs',
           role: WorkspaceRole.MANAGER,
           isDefault: false,
+          isOperator: false,
         },
       ]);
     });
@@ -260,6 +264,7 @@ describe('MembershipService', () => {
           displayName: 'Present WS',
           role: WorkspaceRole.MEMBER,
           isDefault: false,
+          isOperator: false,
         },
       ]);
     });

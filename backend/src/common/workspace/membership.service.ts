@@ -36,6 +36,13 @@ export interface ActiveWorkspaceMembership {
   displayName: string;
   role: WorkspaceRole;
   isDefault: boolean;
+  /**
+   * True when this is the INSTANCE-OPERATOR workspace (DEFAULT_WORKSPACE_ID),
+   * the only workspace from which the `/operator/*` routes behind
+   * InstanceOperatorGuard answer. The frontend uses it to decide whether an
+   * admin form may offer global fields (role, active flag) at all.
+   */
+  isOperator: boolean;
 }
 
 /**
@@ -136,6 +143,7 @@ export class MembershipService {
         displayName: ws.displayName,
         role: m.role,
         isDefault: m.isDefault,
+        isOperator: m.workspaceId === this.bootstrapWorkspaceId,
       });
     }
     return result;

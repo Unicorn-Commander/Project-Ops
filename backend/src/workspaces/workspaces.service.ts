@@ -220,6 +220,8 @@ export class WorkspacesService {
       displayName: workspace.displayName,
       role: WorkspaceRole.OWNER,
       isDefault: false,
+      // A freshly created tenant workspace is never the operator workspace.
+      isOperator: false,
     };
   }
 
