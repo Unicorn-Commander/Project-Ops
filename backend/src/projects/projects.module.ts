@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { ProjectsService } from './projects.service';
 import { ProjectsController } from './projects.controller';
+import { ProjectMembersController } from './project-members.controller';
+import { ProjectMembersService } from './project-members.service';
 import { ProjectsRecurrenceService } from './projects-recurrence.service';
 import { PrismaModule } from '../prisma/prisma.module';
 import { AuditModule } from '../audit/audit.module';
@@ -20,9 +22,10 @@ import { CUSTOM_FIELDS_SERVICE } from './custom-fields.contract';
  */
 @Module({
   imports: [PrismaModule, AuditModule, CustomFieldsModule],
-  controllers: [ProjectsController],
+  controllers: [ProjectsController, ProjectMembersController],
   providers: [
     ProjectsService,
+    ProjectMembersService,
     ProjectsRecurrenceService,
     WorkspaceContextService,
     MembershipService,

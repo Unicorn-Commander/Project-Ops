@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, Logger } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -12,6 +12,11 @@ import {
   NotificationsService,
 } from '../notifications/notifications.service';
 import { ucUidOf } from '../common/workspace/workspace.util';
+import {
+  assertGuestMayWriteProject,
+  GuestScope,
+  resolveGuestScope,
+} from '../common/workspace/project-visibility';
 
 /**
  * Comments service.
@@ -42,6 +47,38 @@ export class CommentsService {
     private notificationsService: NotificationsService,
   ) {}
 
+  /**
+   * Non-null only for a workspace GUEST. Project-comment reads show every
+   * other caller the whole workspace, so the full project rule would narrow a
+   * plain member; a guest alone is fenced to their projects' comments.
+   */
+  private guestScope(user: User, workspaceId: string): Promise<GuestScope | null> {
+    return resolveGuestScope([this.workspaceContext], user, workspaceId);
+  }
+
+  /** AND the guest fence into a comment filter. Identity when `guest` is null. */
+  private fenced(
+    where: Prisma.CommentWhereInput | undefined,
+    guest: GuestScope | null,
+  ): Prisma.CommentWhereInput | undefined {
+    return guest ? { AND: [where ?? {}, { project: guest.fence }] } : where;
+  }
+
+  /** A guest's comment must be on one of their projects, else it does not exist. */
+  private async assertGuestCommentReadable(
+    tx: WorkspaceTxClient,
+    guest: GuestScope | null,
+    id: string,
+  ): Promise<{ projectId: string; authorId: string } | null> {
+    if (!guest) return null;
+    const row = await tx.comment.findFirst({
+      where: { AND: [{ id }, { project: guest.fence }] },
+      select: { projectId: true, authorId: true },
+    });
+    if (!row) throw new NotFoundException(`Comment with ID ${id} not found`);
+    return row;
+  }
+
   /** Shape a raw Comment (with author) into the frontend contract. */
   private transform(comment: any) {
     return {
@@ -61,10 +98,14 @@ export class CommentsService {
   }
 
   async create(workspaceId: string, user: User, createCommentDto: CreateCommentDto): Promise<any> {
+    const guest = await this.guestScope(user, workspaceId);
     const comment = await this.workspaceContext.runForUser(
       user,
-      (tx) =>
-        tx.comment.create({
+      async (tx) => {
+        if (guest) {
+          await assertGuestMayWriteProject(tx, guest.caller, createCommentDto.projectId);
+        }
+        return tx.comment.create({
           data: {
             ...createCommentDto,
             workspaceId,
@@ -87,7 +128,8 @@ export class CommentsService {
               },
             },
           },
-        }),
+        });
+      },
       workspaceId,
     );
 
@@ -144,7 +186,8 @@ export class CommentsService {
       orderBy?: Prisma.CommentOrderByWithRelationInput;
     },
   ): Promise<{ comments: any[]; total: number }> {
-    const { skip, take, where, orderBy } = params || {};
+    const { skip, take, orderBy } = params || {};
+    const where = this.fenced(params?.where, await this.guestScope(user, workspaceId));
 
     const { comments, total } = await this.workspaceContext.runForUser(
       user,
@@ -187,7 +230,15 @@ export class CommentsService {
   }
 
   async findOne(workspaceId: string, user: User, id: string): Promise<Comment> {
-    return this.workspaceContext.runForUser(user, (tx) => this.findOneInTx(tx, id), workspaceId);
+    const guest = await this.guestScope(user, workspaceId);
+    return this.workspaceContext.runForUser(
+      user,
+      async (tx) => {
+        await this.assertGuestCommentReadable(tx, guest, id);
+        return this.findOneInTx(tx, id);
+      },
+      workspaceId,
+    );
   }
 
   /**
@@ -238,12 +289,13 @@ export class CommentsService {
     // clamped at the controller; we apply sane fallbacks here too so any other
     // caller (e.g. a service-to-service path) is still bounded.
     const { skip, take } = params || {};
+    const guest = await this.guestScope(user, workspaceId);
 
     const comments = await this.workspaceContext.runForUser(
       user,
       (tx) =>
         tx.comment.findMany({
-          where: { projectId },
+          where: this.fenced({ projectId }, guest),
           orderBy: { createdAt: 'desc' },
           skip: clampOffset(skip),
           take: clampLimit(take, 50),
@@ -271,10 +323,25 @@ export class CommentsService {
     id: string,
     updateCommentDto: UpdateCommentDto,
   ): Promise<any> {
+    const guest = await this.guestScope(user, workspaceId);
     const comment = await this.workspaceContext.runForUser(
       user,
-      (tx) =>
-        tx.comment.update({
+      async (tx) => {
+        if (guest) {
+          // A guest edits only their own comments, on a project where they are
+          // a contributor or a manager.
+          const own = await this.assertGuestCommentReadable(tx, guest, id);
+          await assertGuestMayWriteProject(tx, guest.caller, own?.projectId);
+          if (own?.authorId !== user.id) {
+            throw new ForbiddenException('A project guest can edit only their own comments.');
+          }
+          if (updateCommentDto.projectId && updateCommentDto.projectId !== own?.projectId) {
+            throw new ForbiddenException(
+              'A project guest cannot move a comment to another project.',
+            );
+          }
+        }
+        return tx.comment.update({
           where: { id },
           data: updateCommentDto,
           include: {
@@ -294,7 +361,8 @@ export class CommentsService {
               },
             },
           },
-        }),
+        });
+      },
       workspaceId,
     );
 
@@ -323,6 +391,9 @@ export class CommentsService {
   }
 
   async remove(workspaceId: string, user: User, id: string): Promise<Comment> {
+    if (await this.guestScope(user, workspaceId)) {
+      throw new ForbiddenException('A project guest cannot delete project comments.');
+    }
     const deletedComment = await this.workspaceContext.runForUser(
       user,
       async (tx) => {

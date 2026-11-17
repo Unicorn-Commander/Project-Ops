@@ -10,7 +10,14 @@ import {
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
-import { projectReadWhere } from '../common/workspace/project-visibility';
+import {
+  guestProjectFence,
+  isGuest,
+  OwnProjectRelation,
+  ProjectCaller,
+  projectReadWhere,
+  resolveProjectCaller,
+} from '../common/workspace/project-visibility';
 import { MembershipService } from '../common/workspace/membership.service';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
@@ -267,6 +274,16 @@ export type ProjectWithTaskStats = Project & {
  * approved): a project from another workspace 404s rather than leaking, which
  * is the fail-closed behavior once RLS is live.
  */
+/**
+ * The relation the project LIST and the two stats routes have always used for
+ * a caller who is not read-all: a plain member sees the projects assigned to
+ * them, a client the projects they created.
+ */
+const PROJECT_LIST_RELATION: OwnProjectRelation = {
+  staff: (caller) => [{ assignedToId: caller.id }],
+  client: (caller) => [{ createdById: caller.id }],
+};
+
 @Injectable()
 export class ProjectsService {
   private readonly logger = new Logger(ProjectsService.name);
@@ -911,7 +928,8 @@ export class ProjectsService {
       orderBy?: Prisma.ProjectOrderByWithRelationInput;
     },
   ): Promise<{ projects: ProjectWithTaskStats[]; total: number }> {
-    const { skip, take, where, orderBy } = params || {};
+    const { skip, take, orderBy } = params || {};
+    const where = await this.listWhere(workspaceId, user, params?.where);
 
     return this.workspaceContext.runForUser(
       user,
@@ -1077,11 +1095,15 @@ export class ProjectsService {
    * 404s (fail-closed) rather than leaking.
    */
   async getBudget(workspaceId: string, user: User, projectId: string): Promise<ProjectBudget> {
+    const guestFence = guestProjectFence(await this.projectCaller(user, workspaceId));
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const project = await tx.project.findUnique({
-          where: { id: projectId },
+        // No project filter for members here today (any staff member of the
+        // workspace reads any project's budget), so only the guest fence is
+        // added: applying the full rule would narrow a plain member.
+        const project = await tx.project.findFirst({
+          where: guestFence ? { AND: [{ id: projectId }, guestFence] } : { id: projectId },
           select: { id: true, budgetHours: true, budgetAmount: true },
         });
         if (!project) {
@@ -1144,10 +1166,7 @@ export class ProjectsService {
   async findOne(workspaceId: string, user: User, id: string): Promise<Project> {
     // Same visibility rule as the lists: a project the caller may not read is
     // reported as not found, so an id cannot be used to probe for existence.
-    const visibility = projectReadWhere(
-      user,
-      (await this.membership?.hasManagementRole(user, workspaceId)) ?? false,
-    );
+    const visibility = projectReadWhere(await this.projectCaller(user, workspaceId));
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
@@ -1604,15 +1623,36 @@ export class ProjectsService {
     user: User,
     workspaceId: string,
   ): Promise<Prisma.ProjectWhereInput> {
-    if (user.role === UserRole.CLIENT) {
-      return { createdById: user.id };
-    } else if (
-      user.role === UserRole.STAFF &&
-      !(await this.membership?.hasManagementRole(user, workspaceId))
-    ) {
-      return { assignedToId: user.id };
+    return projectReadWhere(await this.projectCaller(user, workspaceId), PROJECT_LIST_RELATION);
+  }
+
+  /** The caller for the project visibility rule (see project-visibility.ts). */
+  private projectCaller(user: User, workspaceId: string): Promise<ProjectCaller> {
+    return resolveProjectCaller([this.membership, this.workspaceContext], user, workspaceId);
+  }
+
+  /**
+   * The project LIST filter: the caller's own filters ANDed with the project
+   * visibility rule. The list keeps its own, narrower relation for a plain
+   * member (assigned only) and a client (created only), so moving it onto the
+   * shared rule changes nothing for them except the `project_members` clause.
+   */
+  private async listWhere(
+    workspaceId: string,
+    user: User,
+    filters: Prisma.ProjectWhereInput = {},
+  ): Promise<Prisma.ProjectWhereInput> {
+    const caller = await this.projectCaller(user, workspaceId);
+    const visibility = projectReadWhere(caller, PROJECT_LIST_RELATION);
+    if (Object.keys(visibility).length === 0) return filters;
+    let own = filters;
+    if (!isGuest(caller) && caller.role === UserRole.STAFF) {
+      // Before the shared rule, the staff role scope OVERWROTE the caller's own
+      // `assignedToId` filter (`where.assignedToId = user.id`), so that filter
+      // never applied to a narrowed member. Keep that behavior exactly.
+      own = { ...filters };
+      delete own.assignedToId;
     }
-    // ADMIN and MANAGER see all projects
-    return {};
+    return { AND: [own, visibility] };
   }
 }

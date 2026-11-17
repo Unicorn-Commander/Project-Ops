@@ -60,6 +60,14 @@ import type { ApprovalsService } from '../client-portal/approvals/approvals.serv
 import type { WorkspacesService } from '../workspaces/workspaces.service';
 import type { AuditService } from '../audit/audit.service';
 import { clampLimit, clampOffset } from '../common/pagination/clamp';
+import {
+  assertGuestMayWriteProject,
+  assertGuestTaskInput,
+  fenceLegacyProjectWhere,
+  guestProjectFence,
+  GuestScope,
+  ProjectCaller,
+} from '../common/workspace/project-visibility';
 import { EXCLUDED_FROM_OPEN_WORK } from '../tasks/open-work-statuses';
 import { withProjectQuote, withTaskMetadataForRole } from '../common/serializers/client-metadata';
 import { coerceDateOnly, serializeDateOnlyFields } from '../common/time/business-time';
@@ -395,8 +403,70 @@ export class ProjectOpsTools {
     // requested workspace". resolveAuthorized authorizes membership and
     // returns the id we pin as the RLS GUC.
     const workspaceId = await ws.resolveAuthorized(user, this.requestWorkspaceId);
+    await this.resolveCaller(user, workspaceId);
     const result = await ws.runForUser(user, (tx) => fn(tx, workspaceId), workspaceId);
     return serializeDateOnlyFields(result);
+  }
+
+  // ── Project visibility (task ed38db55) ───────────────────
+  // The caller (global role + workspace role) is re-read from the membership
+  // row at the start of EVERY scoped tool call, so a role change applies to
+  // the next call. `projectWhere` then turns the tools' own visibility filter
+  // into the shared rule's answer: a workspace GUEST gets the
+  // `project_members` clause INSTEAD of the filter, a caller the filter
+  // narrows also gets their `project_members` projects, and nobody else
+  // changes. It refuses to answer before the caller was resolved, so a tool
+  // that builds a filter outside `runScoped` fails loudly instead of leaking.
+  private readonly callers = new Map<string, ProjectCaller | null>();
+
+  private async resolveCaller(user: User, workspaceId: string): Promise<ProjectCaller | null> {
+    const ws = this.requireWorkspace() as WorkspaceContextService & {
+      projectCaller?: (actingUser: User, activeWorkspaceId: string) => Promise<ProjectCaller>;
+    };
+    // Minimal unit-test doubles do not carry the membership lookup; for them
+    // the tools keep their own filter unchanged (null caller).
+    const caller =
+      typeof ws.projectCaller === 'function' ? await ws.projectCaller(user, workspaceId) : null;
+    this.callers.set(user.id, caller);
+    return caller;
+  }
+
+  private callerOf(user: User): ProjectCaller | null {
+    if (!this.callers.has(user.id)) {
+      throw new Error('Project visibility was requested before the caller was resolved');
+    }
+    return this.callers.get(user.id) ?? null;
+  }
+
+  /** The guest scope for this call, or null when the caller is not a GUEST. */
+  private guestOf(user: User): GuestScope | null {
+    const caller = this.callerOf(user);
+    const fence = caller ? guestProjectFence(caller) : null;
+    return caller && fence ? { caller, fence } : null;
+  }
+
+  /**
+   * The write rule for a GUEST on a task-level write, shared with REST: a
+   * contributor or manager row on the task's project, and no restricted
+   * fields. No-op for every other caller.
+   */
+  private async assertGuestTaskWrite(
+    tx: WorkspaceTxClient,
+    user: User,
+    projectId: string,
+    input: Record<string, unknown> = {},
+  ): Promise<GuestScope | null> {
+    const guest = this.guestOf(user);
+    if (!guest) return null;
+    await assertGuestMayWriteProject(tx, guest.caller, projectId);
+    await assertGuestTaskInput(tx, guest, projectId, input);
+    return guest;
+  }
+
+  private projectWhere(user: User): Prisma.ProjectWhereInput {
+    const legacy = buildVisibilityFilter(user);
+    const caller = this.callerOf(user);
+    return caller ? fenceLegacyProjectWhere(caller, legacy) : legacy;
   }
 
   /**
@@ -489,7 +559,7 @@ export class ProjectOpsTools {
       const ids = await this.lookupPrefixIds(tx, 'tasks', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.task.findMany({
-        where: { id: { in: ids }, project: buildVisibilityFilter(user) },
+        where: { id: { in: ids }, project: this.projectWhere(user) },
         select: { id: true },
       });
       return this.pickUniquePrefixMatch(classified.display, visible);
@@ -505,7 +575,7 @@ export class ProjectOpsTools {
       const ids = await this.lookupPrefixIds(tx, 'projects', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.project.findMany({
-        where: { id: { in: ids }, ...buildVisibilityFilter(user) },
+        where: { id: { in: ids }, ...this.projectWhere(user) },
         select: { id: true },
       });
       return this.pickUniquePrefixMatch(classified.display, visible);
@@ -515,8 +585,10 @@ export class ProjectOpsTools {
   private documentVisibilityWhere(user: User): Prisma.DocumentWhereInput {
     return {
       OR: [
-        { project: { is: buildVisibilityFilter(user) }, projectId: { not: null } },
-        ...(user.role === UserRole.ADMIN || user.role === UserRole.MANAGER
+        { project: { is: this.projectWhere(user) }, projectId: { not: null } },
+        // Documents with no project: admin/manager only, and never a guest
+        // (a guest may hold a high global role in another workspace).
+        ...(!this.guestOf(user) && (user.role === UserRole.ADMIN || user.role === UserRole.MANAGER)
           ? [{ projectId: null }]
           : []),
       ],
@@ -548,7 +620,7 @@ export class ProjectOpsTools {
       const ids = await this.lookupPrefixIds(tx, 'task_comments', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.taskComment.findMany({
-        where: { id: { in: ids }, task: { project: buildVisibilityFilter(user) } },
+        where: { id: { in: ids }, task: { project: this.projectWhere(user) } },
         select: { id: true },
       });
       return this.pickUniquePrefixMatch(classified.display, visible);
@@ -566,8 +638,8 @@ export class ProjectOpsTools {
       const visible = await tx.taskDependency.findMany({
         where: {
           id: { in: ids },
-          predecessor: { project: buildVisibilityFilter(user) },
-          successor: { project: buildVisibilityFilter(user) },
+          predecessor: { project: this.projectWhere(user) },
+          successor: { project: this.projectWhere(user) },
         },
         select: { id: true },
       });
@@ -657,9 +729,9 @@ export class ProjectOpsTools {
     if (rawId) {
       const id = await this.resolveProjectId(tx, user, rawId);
       if (!id) return null;
-      return { ...buildVisibilityFilter(user), id };
+      return { ...this.projectWhere(user), id };
     }
-    return { ...buildVisibilityFilter(user), projectNumber: args.projectNumber! };
+    return { ...this.projectWhere(user), projectNumber: args.projectNumber! };
   }
 
   /**
@@ -750,6 +822,14 @@ export class ProjectOpsTools {
   ): Promise<Array<{ id: string; title: string; status: TaskStatus }>> {
     const blockers = await this.loadOpenBlockers(tx, taskId);
     if (blockers.length === 0) return blockers;
+
+    // A guest never overrides the gate and is not shown the blockers: a
+    // blocking task may sit on a project the guest cannot see.
+    if (this.guestOf(user)) {
+      throw new ConflictException(
+        `Task ${taskId} cannot be completed while dependency blockers remain`,
+      );
+    }
 
     if (!overrideDependencies) {
       throw new ConflictException({
@@ -1039,8 +1119,10 @@ export class ProjectOpsTools {
     },
   ) {
     const status = normalizeProjectStatus(args.status);
-    const where: Prisma.ProjectWhereInput = {
-      ...buildVisibilityFilter(user),
+    // The visibility filter is built inside the scoped call, after the caller
+    // was re-read from the membership row.
+    const buildWhere = (): Prisma.ProjectWhereInput => ({
+      ...this.projectWhere(user),
       ...(status ? { status } : {}),
       ...(args.customerOpsCustomerId !== undefined
         ? { customerOpsCustomerId: args.customerOpsCustomerId }
@@ -1048,10 +1130,10 @@ export class ProjectOpsTools {
       ...(args.contactOpsContactId !== undefined
         ? { contactOpsContactId: args.contactOpsContactId }
         : {}),
-    };
+    });
     const projects = await this.runScoped(user, (tx) =>
       tx.project.findMany({
-        where,
+        where: buildWhere(),
         take: Math.min(args.limit ?? 25, 100),
         orderBy: { updatedAt: 'desc' },
         select: {
@@ -1094,7 +1176,7 @@ export class ProjectOpsTools {
       }
       const result = await tx.project.findFirst({
         where: {
-          AND: [buildVisibilityFilter(user), idOrNumberWhere],
+          AND: [this.projectWhere(user), idOrNumberWhere],
         },
         include: {
           organization: { select: { id: true, name: true, type: true } },
@@ -1155,9 +1237,13 @@ export class ProjectOpsTools {
     const limit = Math.min(Math.max(1, Math.floor(args.limit ?? 25)), 100);
     const offset = Math.max(0, Math.floor(args.offset ?? 0));
     const result = await this.runScoped(user, async (tx) => {
+      // No project filter for members here today (their own assignments on
+      // any project). A guest sees only assignments on their projects.
+      const guest = this.guestOf(user);
       const where: Prisma.TaskWhereInput = {
         assignedToId: user.id,
         ...(status ? { status } : {}),
+        ...(guest ? { project: guest.fence } : {}),
       };
       const [taskRows, total] = await Promise.all([
         tx.task.findMany({
@@ -1222,7 +1308,7 @@ export class ProjectOpsTools {
       const task = await tx.task.findFirst({
         where: {
           id: resolvedId,
-          project: buildVisibilityFilter(user),
+          project: this.projectWhere(user),
         },
         select: {
           id: true,
@@ -1289,9 +1375,14 @@ export class ProjectOpsTools {
         priority: true,
         projectId: true,
       } as const;
+      // For a guest, only edges whose other end is on one of their projects.
+      const guest = this.guestOf(user);
       const [dependsOn, blocks] = await Promise.all([
         tx.taskDependency.findMany({
-          where: { successorId: task.id },
+          where: {
+            successorId: task.id,
+            ...(guest ? { predecessor: { project: guest.fence } } : {}),
+          },
           orderBy: { createdAt: 'asc' },
           select: {
             id: true,
@@ -1301,7 +1392,10 @@ export class ProjectOpsTools {
           },
         }),
         tx.taskDependency.findMany({
-          where: { predecessorId: task.id },
+          where: {
+            predecessorId: task.id,
+            ...(guest ? { successor: { project: guest.fence } } : {}),
+          },
           orderBy: { createdAt: 'asc' },
           select: {
             id: true,
@@ -1399,11 +1493,7 @@ export class ProjectOpsTools {
       }
       const project = await tx.project.findFirst({
         where: {
-          AND: [
-            buildVisibilityFilter(user),
-            idOrNumberWhere,
-            ...(openOnly ? [{ workspaceId }] : []),
-          ],
+          AND: [this.projectWhere(user), idOrNumberWhere, ...(openOnly ? [{ workspaceId }] : [])],
         },
         select: { id: true, projectNumber: true, title: true, status: true },
       });
@@ -1516,7 +1606,7 @@ export class ProjectOpsTools {
       tx.project.findMany({
         where: {
           AND: [
-            buildVisibilityFilter(user),
+            this.projectWhere(user),
             {
               ...(args.customerOpsCustomerId !== undefined
                 ? { customerOpsCustomerId: args.customerOpsCustomerId }
@@ -1554,12 +1644,12 @@ export class ProjectOpsTools {
   }
 
   async getRecentActivity(user: User, args: { limit?: number }) {
-    const visibility = buildVisibilityFilter(user);
     const limit = Math.min(args.limit ?? 20, 50);
     // R4: both queries run in ONE workspace tx (one GUC scope) so the
     // activity view is a consistent snapshot of the active workspace.
-    const [comments, taskUpdates] = await this.runScoped(user, (tx) =>
-      Promise.all([
+    const [comments, taskUpdates] = await this.runScoped(user, (tx) => {
+      const visibility = this.projectWhere(user);
+      return Promise.all([
         tx.comment.findMany({
           where: { project: visibility },
           take: limit,
@@ -1585,8 +1675,8 @@ export class ProjectOpsTools {
             assignedTo: { select: { firstName: true, lastName: true } },
           },
         }),
-      ]),
-    );
+      ]);
+    });
     return { recent_comments: comments, recent_task_updates: taskUpdates };
   }
 
@@ -1601,13 +1691,14 @@ export class ProjectOpsTools {
       const task = await tx.task.findFirst({
         where: {
           id: resolvedId,
-          project: buildVisibilityFilter(user),
+          project: this.projectWhere(user),
         },
         select: { id: true, projectId: true },
       });
       if (!task) {
         throw new Error("Task not found or you don't have access");
       }
+      await this.assertGuestTaskWrite(tx, user, task.projectId);
       const created = await tx.taskComment.create({
         data: {
           taskId: task.id,
@@ -1668,7 +1759,7 @@ export class ProjectOpsTools {
       const task = await tx.task.findFirst({
         where: {
           id: resolvedId,
-          project: buildVisibilityFilter(user),
+          project: this.projectWhere(user),
         },
         select: { id: true },
       });
@@ -1740,15 +1831,25 @@ export class ProjectOpsTools {
       const comment = await tx.taskComment.findFirst({
         where: {
           id: resolvedId,
-          task: { project: buildVisibilityFilter(user) },
+          task: { project: this.projectWhere(user) },
         },
         select: { id: true, authorId: true, taskId: true },
       });
       if (!comment) {
         throw new Error("Comment not found or you don't have access");
       }
+      const guest = this.guestOf(user);
+      if (guest) {
+        const task = await tx.task.findFirst({
+          where: { id: comment.taskId, project: guest.fence },
+          select: { projectId: true },
+        });
+        if (!task) throw new Error("Comment not found or you don't have access");
+        await this.assertGuestTaskWrite(tx, user, task.projectId);
+      }
 
-      const canEdit = comment.authorId === user.id || user.role === UserRole.ADMIN;
+      // A guest edits only their own comments, whatever their global role.
+      const canEdit = comment.authorId === user.id || (!guest && user.role === UserRole.ADMIN);
       if (!canEdit) {
         throw new Error('Only the author or an ADMIN can update this comment');
       }
@@ -1790,7 +1891,7 @@ export class ProjectOpsTools {
       const comment = await tx.taskComment.findFirst({
         where: {
           id: resolvedId,
-          task: { project: buildVisibilityFilter(user) },
+          task: { project: this.projectWhere(user) },
         },
         select: { id: true, authorId: true, taskId: true },
       });
@@ -2367,7 +2468,7 @@ export class ProjectOpsTools {
         const found = await tx.task.findFirst({
           where: {
             id: resolvedTaskId,
-            project: buildVisibilityFilter(user),
+            project: this.projectWhere(user),
           },
           select: {
             id: true,
@@ -2380,6 +2481,16 @@ export class ProjectOpsTools {
         });
         if (!found) {
           throw new Error('Task not found or no access');
+        }
+        const guest = await this.assertGuestTaskWrite(tx, user, found.projectId, {
+          assignedToId: args.assignedToId,
+          recurrenceRule: args.recurrenceRule,
+          fixedAmount: args.fixedAmount,
+          force: args.force,
+          overrideDependencies: args.overrideDependencies,
+        });
+        if (guest && (args.projectId || args.projectNumber)) {
+          throw new ForbiddenException('A project guest cannot move a task to another project.');
         }
 
         const statusChanging = status !== undefined && status !== found.status;
@@ -2521,6 +2632,11 @@ export class ProjectOpsTools {
       if (!project) {
         throw new Error('Project not found or no access');
       }
+      await this.assertGuestTaskWrite(tx, user, project.id, {
+        assignedToId: args.assignedToId,
+        recurrenceRule: args.recurrenceRule,
+        fixedAmount: args.fixedAmount,
+      });
 
       // Mirror TasksService.createInTx parent validation: workspace RLS makes
       // cross-workspace parents invisible (not-found); same-project is explicit.
@@ -2605,7 +2721,7 @@ export class ProjectOpsTools {
       const parent = await tx.task.findFirst({
         where: {
           id: resolvedId,
-          project: buildVisibilityFilter(user),
+          project: this.projectWhere(user),
         },
         select: {
           id: true,
@@ -2818,13 +2934,17 @@ export class ProjectOpsTools {
         const found = await tx.task.findFirst({
           where: {
             id: resolvedTaskId,
-            project: buildVisibilityFilter(user),
+            project: this.projectWhere(user),
           },
           select: { id: true, projectId: true, status: true },
         });
         if (!found) {
           throw new Error('Task not found or no access');
         }
+        await this.assertGuestTaskWrite(tx, user, found.projectId, {
+          force: args.force,
+          overrideDependencies: args.overrideDependencies,
+        });
 
         const dependencyOverrideBlockers =
           status === TaskStatus.COMPLETED && found.status !== TaskStatus.COMPLETED
@@ -2885,11 +3005,11 @@ export class ProjectOpsTools {
       }
       const [successor, predecessor] = await Promise.all([
         tx.task.findFirst({
-          where: { id: successorId, project: buildVisibilityFilter(user) },
+          where: { id: successorId, project: this.projectWhere(user) },
           select: { id: true, workspaceId: true },
         }),
         tx.task.findFirst({
-          where: { id: predecessorId, project: buildVisibilityFilter(user) },
+          where: { id: predecessorId, project: this.projectWhere(user) },
           select: { id: true, workspaceId: true },
         }),
       ]);
@@ -2951,11 +3071,11 @@ export class ProjectOpsTools {
 
       const [predecessor, successor] = await Promise.all([
         tx.task.findFirst({
-          where: { id: dependency.predecessorId, project: buildVisibilityFilter(user) },
+          where: { id: dependency.predecessorId, project: this.projectWhere(user) },
           select: { id: true },
         }),
         tx.task.findFirst({
-          where: { id: dependency.successorId, project: buildVisibilityFilter(user) },
+          where: { id: dependency.successorId, project: this.projectWhere(user) },
           select: { id: true },
         }),
       ]);
@@ -2993,7 +3113,7 @@ export class ProjectOpsTools {
       const found = await tx.task.findFirst({
         where: {
           id: resolvedTaskId,
-          project: buildVisibilityFilter(user),
+          project: this.projectWhere(user),
         },
         select: { id: true },
       });
@@ -3086,7 +3206,7 @@ export class ProjectOpsTools {
         where: {
           fileName: args.fileName!,
           project: {
-            ...buildVisibilityFilter(user),
+            ...this.projectWhere(user),
             projectNumber: args.projectNumber!,
           },
         },

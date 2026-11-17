@@ -156,6 +156,17 @@ enum WorkspaceRole {
   MANAGER
   ADMIN
   OWNER
+  // Lowest role: sees only the projects that hold a project_members row for
+  // them. Appended so the migration is a single ADD VALUE. Rank is defined in
+  // code (WorkspacesService.ROLE_RANK), never by the position in this list.
+  GUEST
+}
+
+// What a person or an agent may do on ONE project (project_members.role).
+enum ProjectRole {
+  PROJECT_VIEWER
+  PROJECT_CONTRIBUTOR
+  PROJECT_MANAGER
 }
 
 enum MembershipStatus {
@@ -212,6 +223,25 @@ model Membership {
   @@index([userKey])
   @@index([workspaceId])
   @@map("memberships")
+}
+
+/// Access to ONE project. A workspace GUEST reads a project only through a row
+/// here; a MEMBER or a CLIENT gains the project in addition to their own rule.
+/// Workspace-scoped: same `workspace_isolation` RLS policy as the other
+/// tenant tables (migration 20261115180000_project_members).
+model ProjectMember {
+  projectId   String
+  userKey     String // same key as Membership.userKey (User.keycloakId ?? User.id)
+  workspaceId String
+  role        ProjectRole
+  addedByKey  String
+  createdAt   DateTime    @default(now())
+  project     Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@id([projectId, userKey])
+  @@index([userKey, workspaceId])
+  @@index([workspaceId])
+  @@map("project_members")
 }
 
 // ============================================================
@@ -568,6 +598,8 @@ model Project {
   agentEvents     AgentEvent[]
   recurrenceParent    Project?  @relation("ProjectRecurrence", fields: [recurrenceParentId], references: [id], onDelete: SetNull)
   recurrenceInstances Project[] @relation("ProjectRecurrence")
+  // People and agents added to this one project (see ProjectMember).
+  members             ProjectMember[]
 
   @@unique([workspaceId, projectNumber])
   @@index([status])
@@ -1269,6 +1301,10 @@ model WorkspaceInvitation {
   expiresAt DateTime
   acceptedByKey String?
   acceptedAt DateTime?
+  // Null = a workspace-wide invitation (today's behavior). Set = an invitation
+  // to one project at this project role. Columns only; the flow is a later step.
+  projectId String?
+  projectRole ProjectRole?
   @@index([email, status])
   @@index([workspaceId])
   @@map("workspace_invitations")

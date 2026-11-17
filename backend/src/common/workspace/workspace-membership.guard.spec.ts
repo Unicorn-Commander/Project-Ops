@@ -14,6 +14,7 @@ import {
 } from './feature-flags';
 import { WORKSPACE_WRITE_POLICY } from './workspace-write-policy.decorator';
 import { SKIP_WORKSPACE_MEMBERSHIP_KEY } from './skip-workspace-membership.decorator';
+import { GUEST_ACCESS_KEY } from './guest-access.decorator';
 
 /**
  * Guard-level contract (SUITE-IDENTITY §D4):
@@ -182,6 +183,60 @@ describe('WorkspaceMembershipGuard', () => {
       await expect(lifecycleGuard.canActivate(ctxFor(req))).resolves.toBe(true);
       expect(assertWorkspaceWritable).not.toHaveBeenCalled();
       expect(assertCanWrite).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('routes a project guest may write (task ed38db55)', () => {
+    const reflectorWith = (guestAccess: unknown) =>
+      ({
+        getAllAndOverride: (key: string) => {
+          if (key === SKIP_WORKSPACE_MEMBERSHIP_KEY) return false;
+          if (key === GUEST_ACCESS_KEY) return guestAccess;
+          return undefined;
+        },
+      }) as unknown as Reflector;
+    const build = (guestAccess: unknown) => {
+      const assertCanWrite = jest.fn().mockResolvedValue(undefined);
+      const assertCanWriteProjectScoped = jest.fn().mockResolvedValue(undefined);
+      const routeGuard = new WorkspaceMembershipGuard(
+        {
+          resolveAndAuthorize,
+          assertWorkspaceWritable: jest.fn().mockResolvedValue(undefined),
+          assertCanWrite,
+          assertCanWriteProjectScoped,
+        } as unknown as MembershipService,
+        reflectorWith(guestAccess),
+      );
+      return { routeGuard, assertCanWrite, assertCanWriteProjectScoped };
+    };
+    const write: any = () => ({ method: 'POST', user: { id: 'u', role: 'STAFF' } });
+    const target = { kind: 'task', from: 'param', key: 'id' };
+
+    it('uses the project-scoped floor only for a marked write with a target', async () => {
+      for (const scope of ['project', 'project-manager']) {
+        const { routeGuard, assertCanWrite, assertCanWriteProjectScoped } = build({
+          scope,
+          target,
+          write: true,
+        });
+        await expect(routeGuard.canActivate(ctxFor(write()))).resolves.toBe(true);
+        expect(assertCanWriteProjectScoped).toHaveBeenCalledWith(expect.anything(), RESOLVED);
+        expect(assertCanWrite).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each([
+      ['an unmarked route', undefined],
+      ['a guest-readable list', { scope: 'project' }],
+      ['a read target without write', { scope: 'project', target }],
+      ['write without a target', { scope: 'project', write: true }],
+      ['a self route', { scope: 'self', target, write: true }],
+      ['the tools route', { scope: 'tools', target, write: true }],
+    ])('keeps the MEMBER floor for %s', async (_label, guestAccess) => {
+      const { routeGuard, assertCanWrite, assertCanWriteProjectScoped } = build(guestAccess);
+      await expect(routeGuard.canActivate(ctxFor(write()))).resolves.toBe(true);
+      expect(assertCanWrite).toHaveBeenCalledWith(expect.anything(), RESOLVED);
+      expect(assertCanWriteProjectScoped).not.toHaveBeenCalled();
     });
   });
 

@@ -15,6 +15,8 @@ import { AuthService } from '../auth/auth.service';
 import { ProjectsService } from '../projects/projects.service';
 import { ClientPortalService } from '../client-portal/client-portal.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
+import { isGuest } from '../common/workspace/project-visibility';
+import { redactForGuest } from '../common/workspace/guest-view';
 import { OnEvent } from '@nestjs/event-emitter';
 import { JwtService } from '@nestjs/jwt';
 
@@ -119,8 +121,9 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
   async handleProjectUpdate(@ConnectedSocket() client: Socket, @MessageBody() data: any) {
     try {
       const ws = client.data.projectWorkspaces?.[data.projectId] ?? client.data.workspaceId;
-      const user = await this.authorizeProject(client, data.projectId, ws);
-      if (user.role === UserRole.CLIENT) throw new ForbiddenException();
+      const { user, guest } = await this.authorizeProject(client, data.projectId, ws);
+      // A project guest reads the room; announcing project updates is not theirs.
+      if (user.role === UserRole.CLIENT || guest) throw new ForbiddenException();
       await this.workspace.assertCanWrite(user, ws);
       await this.emitProject(
         data.projectId,
@@ -147,12 +150,16 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
       user,
       requestedWorkspaceId ?? client.data.workspaceId,
     );
+    // A workspace GUEST joins a room only through the shared project rule
+    // (ProjectsService.findOne: a `project_members` row), whatever their
+    // global role is, so the CLIENT branch below never applies to a guest.
+    const guest = isGuest(await this.workspace.projectCaller(user, workspaceId));
     // Reuse the existing CLIENT contact/project fence rather than treating a
     // same-workspace project as automatically visible to every portal client.
-    if (user.role === UserRole.CLIENT)
+    if (user.role === UserRole.CLIENT && !guest)
       await this.portal.getProjectDetails(workspaceId, user, projectId);
     else await this.projects.findOne(workspaceId, user, projectId);
-    return user;
+    return { user, guest };
   }
 
   private async emitProject(projectId: string, event: string, data: any, excludeId?: string) {
@@ -160,7 +167,7 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
     for (const client of this.connectedClients.values()) {
       if (client.id === excludeId || !client.rooms.has(room)) continue;
       try {
-        const user = await this.authorizeProject(
+        const { user, guest } = await this.authorizeProject(
           client,
           projectId,
           client.data.projectWorkspaces?.[projectId],
@@ -171,7 +178,9 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
           data?.isInternal !== false
         )
           continue;
-        client.emit(event, publicUserPayload(data));
+        // No addresses and no money for a guest, as on REST and MCP.
+        const payload = publicUserPayload(data);
+        client.emit(event, guest ? redactForGuest(payload) : payload);
       } catch {
         await client.leave(room);
       }
@@ -188,6 +197,10 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
         let approver = [UserRole.ADMIN, UserRole.MANAGER].includes(user.role as any);
         if (approver) {
           try {
+            // A project guest is never an approver, whatever their global role.
+            if (isGuest(await this.workspace.projectCaller(user, payload.workspaceId))) {
+              throw new ForbiddenException();
+            }
             await this.workspace.assertCanWrite(user, payload.workspaceId);
           } catch {
             approver = false;

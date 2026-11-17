@@ -272,11 +272,15 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       where: { userKey_workspaceId: { userKey: f.owner.keycloakId!, workspaceId: f.ws.id } },
       data: { role: 'MANAGER' },
     });
+    // A plain MEMBER of the other workspace: the project list shows a member
+    // only what is assigned to them. (This fixture used VIEWER before task
+    // ed38db55; a workspace VIEWER now reads every project, which
+    // tests/integration/access/project-members.integration.test.ts proves.)
     await admin.membership.create({
       data: {
         userKey: f.owner.keycloakId!,
         workspaceId: other.ws.id,
-        role: 'VIEWER',
+        role: 'MEMBER',
         status: 'ACTIVE',
       },
     });
@@ -315,9 +319,10 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     expect(foreign.body.data.map((p: any) => p.title)).toEqual(['Other assigned']);
     expect((await get('/projects/stats/status', f.ws.id)).body).toEqual({ NEW: 1 });
     expect((await get('/projects/stats/priority', f.ws.id)).body).toEqual({ MEDIUM: 1 });
+    // Demoted to a plain MEMBER (VIEWER before task ed38db55, see above).
     await admin.membership.update({
       where: { userKey_workspaceId: { userKey: f.owner.keycloakId!, workspaceId: f.ws.id } },
-      data: { role: 'VIEWER' },
+      data: { role: 'MEMBER' },
     });
     expect((await get('/projects', f.ws.id)).body.data).toEqual([]);
     expect((await get('/projects/stats/status', f.ws.id)).body).toEqual({});
@@ -999,8 +1004,9 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     await admin.membership.create({
       data: { userKey: peer.keycloakId!, workspaceId: f.ws.id, role: 'VIEWER' },
     });
-    // A second read-only member who is NOT on the project. Being in the
-    // workspace is no longer enough to open a project (PO ed38db55).
+    // A second member who is NOT on the project. Being in the workspace is not
+    // enough for a plain MEMBER to open a project (PO ed38db55). A VIEWER would
+    // be let in: a workspace VIEWER reads every project (decision A).
     const bystanderEmail = email();
     const bystander = await admin.user.create({
       data: {
@@ -1013,7 +1019,7 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       },
     });
     await admin.membership.create({
-      data: { userKey: bystander.keycloakId!, workspaceId: f.ws.id, role: 'VIEWER' },
+      data: { userKey: bystander.keycloakId!, workspaceId: f.ws.id, role: 'MEMBER' },
     });
     // The viewer under test is put on the project, so what follows still
     // proves the same thing it always did: a VIEWER can watch, not write.

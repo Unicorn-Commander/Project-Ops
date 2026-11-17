@@ -346,6 +346,119 @@ describe('MembershipService', () => {
     );
   });
 
+  describe('projectCaller (project visibility, task ed38db55)', () => {
+    const staff = { id: 'local-staff', role: 'STAFF', keycloakId: 'kc-staff' } as User;
+    const prismaWith = (row: any) => ({
+      membership: { findUnique: jest.fn(async (_args: any) => row) },
+    });
+    const row = (
+      role: WorkspaceRole,
+      status: MembershipStatus = MembershipStatus.ACTIVE,
+      ws = 'active',
+    ) => ({
+      role,
+      status,
+      workspace: { status: ws },
+    });
+
+    it('reads the membership row by the membership key and the given workspace', async () => {
+      const prisma = prismaWith(row(WorkspaceRole.MEMBER));
+      const caller = await make({ PROJECT_OPS_TENANCY_ENABLED: 'true' }, prisma).projectCaller(
+        staff,
+        'ws-1',
+      );
+      expect(prisma.membership.findUnique.mock.calls[0][0].where).toEqual({
+        userKey_workspaceId: { userKey: 'kc-staff', workspaceId: 'ws-1' },
+      });
+      expect(caller).toEqual({
+        id: 'local-staff',
+        role: 'STAFF',
+        userKey: 'kc-staff',
+        workspaceRole: WorkspaceRole.MEMBER,
+        workspaceActive: true,
+      });
+    });
+
+    it('reports GUEST even with tenancy off and for a paused row (fail closed)', async () => {
+      for (const env of [{ PROJECT_OPS_TENANCY_ENABLED: 'true' }, {}]) {
+        for (const status of [MembershipStatus.ACTIVE, MembershipStatus.SUSPENDED]) {
+          const caller = await make(
+            env,
+            prismaWith(row(WorkspaceRole.GUEST, status)),
+          ).projectCaller({ ...staff, role: 'ADMIN' } as User, 'ws-1');
+          expect(caller.workspaceRole).toBe(WorkspaceRole.GUEST);
+        }
+      }
+    });
+
+    it('reports no workspace role with tenancy off, exactly when hasManagementRole is false', async () => {
+      const svc = make({}, prismaWith(row(WorkspaceRole.OWNER)));
+      expect((await svc.projectCaller(staff, 'ws-1')).workspaceRole).toBeNull();
+      expect(await svc.hasManagementRole(staff, 'ws-1')).toBe(false);
+    });
+  });
+
+  describe('assertCanWriteProjectScoped (the floor for routes a project guest may write)', () => {
+    const staff = { id: 'local-staff', role: 'STAFF', keycloakId: 'kc-staff' } as User;
+    const svcFor = (
+      role: WorkspaceRole,
+      status: MembershipStatus = MembershipStatus.ACTIVE,
+      ws = 'active',
+    ) =>
+      make(
+        { PROJECT_OPS_TENANCY_ENABLED: 'true' },
+        {
+          membership: {
+            findUnique: jest.fn(async () => ({ role, status, workspace: { status: ws } })),
+          },
+        },
+      );
+
+    it('lets an active GUEST of an active workspace pass', async () => {
+      await expect(
+        svcFor(WorkspaceRole.GUEST).assertCanWriteProjectScoped(staff, 'ws-1'),
+      ).resolves.toBeUndefined();
+    });
+
+    it('refuses a paused GUEST and a GUEST of a suspended workspace', async () => {
+      await expect(
+        svcFor(WorkspaceRole.GUEST, MembershipStatus.SUSPENDED).assertCanWriteProjectScoped(
+          staff,
+          'ws-1',
+        ),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(
+        svcFor(
+          WorkspaceRole.GUEST,
+          MembershipStatus.ACTIVE,
+          'suspended',
+        ).assertCanWriteProjectScoped(staff, 'ws-1'),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('is assertCanWrite for every existing role: VIEWER refused, MEMBER and up allowed', async () => {
+      await expect(
+        svcFor(WorkspaceRole.VIEWER).assertCanWriteProjectScoped(staff, 'ws-1'),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      for (const role of [
+        WorkspaceRole.MEMBER,
+        WorkspaceRole.MANAGER,
+        WorkspaceRole.ADMIN,
+        WorkspaceRole.OWNER,
+      ]) {
+        await expect(
+          svcFor(role).assertCanWriteProjectScoped(staff, 'ws-1'),
+        ).resolves.toBeUndefined();
+      }
+    });
+
+    it('a GUEST never passes the ordinary write floor', async () => {
+      await expect(
+        svcFor(WorkspaceRole.GUEST).assertCanWrite(staff, 'ws-1'),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+  });
+
   it('does not reactivate a paused membership during entitled sign-in', async () => {
     const upsert = jest.fn().mockResolvedValue({ status: MembershipStatus.SUSPENDED });
     const prisma = {

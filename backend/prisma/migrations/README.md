@@ -39,14 +39,15 @@ SQL is not idempotent. `20261115120000_task_status_backlog` is one statement,
 Prod (centerdeep) and dogfood (gpu-server) have had `_prisma_migrations`
 baselined since 2026-10-25 (task 4a1ad0bd). Folders committed after that
 baseline are applied with `prisma migrate deploy`. This checkout adds
-`20261109160000_internal_approvals`, `20261110104000_workspace_org_id`, and
-`20261115120000_task_status_backlog` after that baseline note.
+`20261109160000_internal_approvals`, `20261110104000_workspace_org_id`,
+`20261115120000_task_status_backlog`, and `20261115180000_project_members`
+after that baseline note.
 
 ## RLS SQL, the one exception
 
 Roles, the GUC chokepoint, RLS policies, grants, the HIPAA ratchet trigger,
 and the tenancy seeds are SQL that `schema.prisma` cannot express. That SQL
-lives in the seven migration files below. Those files are guarded and
+lives in the eight migration files below. Those files are guarded and
 idempotent, so the harness can re-apply them.
 
 Today the RLS proof applies them by hand, after `prisma db push`, with
@@ -74,16 +75,21 @@ and `backend/tests/integration/rls/run.sh`:
   `webhook_deliveries`, `approvals`, and `agent_events`. The folders that
   create those tables also run `CREATE TABLE`, so they fail after `db push`.
   This folder installs the policies without creating the tables again.
+- `20261115180000_project_members`: the `project_members` table, the
+  `ProjectRole` enum, the `WorkspaceRole` value `GUEST`, two nullable columns
+  on `workspace_invitations`, and RLS and grants for `project_members`. Every
+  statement is guarded, so the same file is applied by `prisma migrate deploy`
+  on a ring and by `psql` after `db push` in CI and `run.sh`.
 
 That `psql` list is only the CI job and `run.sh`. It is the one documented
 exception. A ring does not use it.
 
 `20261109160000_internal_approvals` also adds workspace RLS, runtime-role
 grants, and an update/delete rejection trigger in its `migration.sql`. Those
-statements are not in the seven-file list. `db push` does not install them.
+statements are not in the eight-file list. `db push` does not install them.
 `docs/internal-approvals.md` records that migration as not yet applied.
 
-Single-tenant self-host does not run the seven-file list.
+Single-tenant self-host does not run the eight-file list.
 `backend/src/selfhost/start.ts` creates `project_ops_app` itself. That file
 still calls `prisma db push` during startup. Do not use that startup command
 as the schema path for a ring.

@@ -41,7 +41,12 @@ import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { ucUidOf } from '../common/workspace/workspace.util';
 import { MembershipService } from '../common/workspace/membership.service';
-import { canReadAllProjects, projectReadWhere } from '../common/workspace/project-visibility';
+import {
+  canReadAllProjects,
+  isGuest,
+  projectReadWhere,
+  resolveProjectCaller,
+} from '../common/workspace/project-visibility';
 import { ProjectsService } from '../projects/projects.service';
 import { TasksService } from '../tasks/tasks.service';
 import {
@@ -656,19 +661,25 @@ export class TriageService {
    * Which proposals this caller may read. A proposal carries raw meeting text,
    * so it follows the project it is routed to: managers see everything in the
    * workspace; everyone else sees only proposals routed to a project they can
-   * read, plus unassigned ones they submitted themselves.
+   * read, plus unassigned ones they submitted themselves. The unassigned inbox
+   * is hidden from a workspace GUEST: a guest gets the routed clause alone.
    */
   private async proposalReadWhere(
     workspaceId: string,
     user: User,
   ): Promise<Prisma.TriageProposalWhereInput> {
-    const manages = (await this.membership?.hasManagementRole(user, workspaceId)) ?? false;
-    if (canReadAllProjects(user, manages)) return {};
+    const caller = await resolveProjectCaller(
+      [this.membership, this.workspaceContext],
+      user,
+      workspaceId,
+    );
+    if (canReadAllProjects(caller)) return {};
+    const routed: Prisma.TriageProposalWhereInput = {
+      proposedProject: { is: projectReadWhere(caller) },
+    };
+    if (isGuest(caller)) return routed;
     return {
-      OR: [
-        { proposedProject: { is: projectReadWhere(user, manages) } },
-        { proposedProjectId: null, createdById: user.id },
-      ],
+      OR: [routed, { proposedProjectId: null, createdById: user.id }],
     };
   }
 

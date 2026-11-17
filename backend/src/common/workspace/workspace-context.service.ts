@@ -5,6 +5,7 @@ import { PrismaService, WorkspaceTxClient } from '../../prisma/prisma.service';
 import { MembershipService } from './membership.service';
 import { FederationDelegation, resolveFederationDelegation } from './federation-delegation';
 import { FEDERATION_ACTORS_ENV } from './federation-token';
+import { ProjectCaller } from './project-visibility';
 import {
   DEFAULT_WORKSPACE_FALLBACK,
   resolveWorkspaceId,
@@ -73,6 +74,15 @@ export class WorkspaceContextService {
     await this.membership.assertCanWrite(user, workspaceId);
   }
 
+  /** `assertCanWrite`, except that an active project GUEST also passes the floor. */
+  async assertCanWriteProjectScoped(
+    user: User & Partial<WithWorkspaceClaim>,
+    requestedWorkspaceId?: string | null,
+  ): Promise<void> {
+    const workspaceId = await this.resolveAuthorized(user, requestedWorkspaceId);
+    await this.membership.assertCanWriteProjectScoped(user, workspaceId);
+  }
+
   /**
    * Resolve an on-behalf-of delegate for a federation READ (see
    * federation-delegation.ts for the full rule set). `none` = not a federation
@@ -111,6 +121,14 @@ export class WorkspaceContextService {
       !this.membership.isTenancyEnabled() &&
       (user.role === UserRole.ADMIN || user.role === UserRole.MANAGER)
     );
+  }
+
+  /** The caller for the project visibility rule; see MembershipService.projectCaller. */
+  async projectCaller(
+    user: Pick<User, 'id' | 'role' | 'keycloakId'>,
+    workspaceId: string,
+  ): Promise<ProjectCaller> {
+    return this.membership.projectCaller(user, workspaceId);
   }
 
   /**

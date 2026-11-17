@@ -257,6 +257,8 @@ describe('ProjectsService.findOne — visibility (a project id is not a pass)', 
             { assignedToId: 's1' },
             { createdById: 's1' },
             { tasks: { some: { assignedToId: 's1' } } },
+            // New with project members: a row on the project also grants it.
+            { members: { some: { userKey: 's1' } } },
           ],
         },
       ],
@@ -268,7 +270,16 @@ describe('ProjectsService.findOne — visibility (a project id is not a pass)', 
     const client = { id: 'c1', role: 'CLIENT' } as any;
     await expect(svc.findOne('ws1', client, 'p1')).rejects.toBeInstanceOf(NotFoundException);
     expect(whereOf(findFirst)).toEqual({
-      AND: [{ id: 'p1' }, { OR: [{ createdById: 'c1' }, { contact: { userId: 'c1' } }] }],
+      AND: [
+        { id: 'p1' },
+        {
+          OR: [
+            { createdById: 'c1' },
+            { contact: { userId: 'c1' } },
+            { members: { some: { userKey: 'c1' } } },
+          ],
+        },
+      ],
     });
   });
 

@@ -391,6 +391,8 @@ describe('TriageService list visibility', () => {
               { assignedToId: 'staff-1' },
               { createdById: 'staff-1' },
               { tasks: { some: { assignedToId: 'staff-1' } } },
+              // New with project members: a row on the project also grants it.
+              { members: { some: { userKey: 'staff-1' } } },
             ],
           },
         },
@@ -423,11 +425,18 @@ describe('TriageService list visibility', () => {
     const { service, findMany } = makeService();
     await service.listProposals('ws-1', client);
     const where = findMany.mock.calls[0][0].where;
+    // Same as main: routed proposals plus the unassigned ones they submitted.
     expect(where.AND[1]).toEqual({
       OR: [
         {
           proposedProject: {
-            is: { OR: [{ createdById: 'client-1' }, { contact: { userId: 'client-1' } }] },
+            is: {
+              OR: [
+                { createdById: 'client-1' },
+                { contact: { userId: 'client-1' } },
+                { members: { some: { userKey: 'client-1' } } },
+              ],
+            },
           },
         },
         { proposedProjectId: null, createdById: 'client-1' },

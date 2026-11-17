@@ -37,6 +37,7 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { CurrentWorkspace } from '../common/workspace/current-workspace.decorator';
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
+import { GuestAccess, guestTarget } from '../common/workspace/guest-access.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { UserRole, User, DocumentStatus } from '@prisma/client';
 
@@ -148,6 +149,7 @@ export class DocumentsController {
     return await this.documentsService.uploadFileProxy(workspaceId, user, file, projectId);
   }
 
+  @GuestAccess('project', { target: guestTarget.documentParam('id') })
   @Get(':id/download-url')
   @ApiOperation({ summary: 'Generate presigned URL for document download' })
   @ApiResponse({ status: 200, description: 'Returns presigned download URL' })
@@ -160,6 +162,7 @@ export class DocumentsController {
     return { url }; // Return as 'url' not 'downloadUrl' to match frontend expectation
   }
 
+  @GuestAccess('project', { target: guestTarget.documentParam('id') })
   @Get(':id/download')
   @ApiOperation({ summary: 'Download document directly through backend proxy' })
   @ApiResponse({ status: 200, description: 'Returns file stream' })
@@ -184,6 +187,7 @@ export class DocumentsController {
     stream.pipe(res);
   }
 
+  @GuestAccess('project', { target: guestTarget.documentParam('id') })
   @Get(':id/view')
   @ApiOperation({ summary: 'View document in browser (inline display)' })
   @ApiResponse({ status: 200, description: 'Returns file stream for inline viewing' })
@@ -220,6 +224,7 @@ export class DocumentsController {
     return this.documentsService.create(workspaceId, user, createDocumentDto);
   }
 
+  @GuestAccess('project')
   @Get()
   @ApiOperation({ summary: 'Get all documents with pagination' })
   @ApiQuery({ name: 'page', required: false, type: Number })
@@ -259,6 +264,7 @@ export class DocumentsController {
     };
   }
 
+  @GuestAccess('project', { target: guestTarget.projectParam('projectId') })
   @Get('project/:projectId')
   @ApiOperation({ summary: 'Get all documents for a project' })
   @ApiResponse({ status: 200, description: 'Returns project documents' })
@@ -270,6 +276,7 @@ export class DocumentsController {
     return this.documentsService.findByProjectId(workspaceId, user, projectId);
   }
 
+  @GuestAccess('project', { target: guestTarget.documentParam('id') })
   @Get(':id')
   @ApiOperation({ summary: 'Get document by ID' })
   @ApiResponse({ status: 200, description: 'Returns document details' })

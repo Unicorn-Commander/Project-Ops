@@ -25,6 +25,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { CurrentWorkspace } from '../common/workspace/current-workspace.decorator';
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
 import { MembershipService } from '../common/workspace/membership.service';
+import { GuestAccess, guestTarget } from '../common/workspace/guest-access.decorator';
 import { clampLimit } from '../common/pagination/clamp';
 import { Prisma, UserRole, ProjectStatus, ProjectPriority, User } from '@prisma/client';
 
@@ -73,6 +74,7 @@ export class ProjectsController {
     return this.projectsService.clone(user, projectId, cloneProjectDto, workspaceId);
   }
 
+  @GuestAccess('project')
   @Get()
   @ApiOperation({ summary: 'Get all projects with pagination, search, filters and sort' })
   @ApiQuery({ name: 'page', required: false, type: Number })
@@ -143,20 +145,9 @@ export class ProjectsController {
       ];
     }
 
-    // Row-level security based on user role. Applied AFTER search so the
-    // role scope (createdById / assignedToId) is ANDed with the OR-search,
-    // never widened by it.
-    if (user?.role === UserRole.CLIENT) {
-      // Clients can only see projects they created
-      where.createdById = user.id;
-    } else if (
-      user?.role === UserRole.STAFF &&
-      !(await this.membership?.hasManagementRole(user, workspaceId))
-    ) {
-      // Ordinary staff see assigned projects; workspace managers see their workspace.
-      where.assignedToId = user.id;
-    }
-    // ADMIN and MANAGER can see all projects (no additional filter)
+    // Which projects the caller may see is decided in ProjectsService.findAll
+    // (the shared project visibility rule), which ANDs it with these filters,
+    // so the role scope is never widened by the OR-search.
 
     // Sort: validated allow-list column + direction (default newest-first).
     const sortBy = query.sortBy ?? 'createdAt';
@@ -197,6 +188,7 @@ export class ProjectsController {
     return this.projectsService.getStatsByPriority(workspaceId, user);
   }
 
+  @GuestAccess('project', { target: guestTarget.projectParam('id') })
   @Get(':id')
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @ApiOperation({ summary: 'Get project by ID' })

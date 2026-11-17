@@ -27,7 +27,7 @@ export class AddMemberDto {
     required: false,
     default: WorkspaceRole.MEMBER,
     description:
-      'Role to grant. Defaults to MEMBER. OWNER cannot be granted here; use the role-change endpoint.',
+      'Role to grant to a new or revoked member. Defaults to MEMBER. OWNER cannot be granted here, and an existing active member answers 409; use the role-change endpoint for both.',
   })
   @IsOptional()
   @IsEnum(WorkspaceRole)

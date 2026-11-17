@@ -1,4 +1,5 @@
 import { WorkspaceWriteException } from '../../common/workspace/workspace-write-policy.decorator';
+import { GuestAccess } from '../../common/workspace/guest-access.decorator';
 import {
   Body,
   Controller,
@@ -29,6 +30,9 @@ import { PatService } from './pat.service';
  */
 @ApiTags('auth')
 @Controller('auth/pats')
+// A project guest (a person or an agent) manages their own tokens; what a
+// token can reach is still decided per call from the owner's membership.
+@GuestAccess('self')
 @UseGuards(JwtAuthGuard, PatManagementGuard)
 export class PatController {
   constructor(private readonly pats: PatService) {}

@@ -7,6 +7,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { resolveUserAccess } from '../../auth/access-list';
 import { tenancyEnabled } from './feature-flags';
 import { DEFAULT_WORKSPACE_FALLBACK } from './workspace.util';
+import { ProjectCaller, projectCallerFrom } from './project-visibility';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -239,6 +240,55 @@ export class MembershipService {
         [WorkspaceRole.OWNER, WorkspaceRole.ADMIN, WorkspaceRole.MANAGER] as WorkspaceRole[]
       ).includes(member.role)
     );
+  }
+
+  /**
+   * Who is asking, for the project visibility rule (project-visibility.ts):
+   * the caller's global role plus their membership role in `workspaceId`.
+   * One primary-key read, never cached, so a role change applies to the very
+   * next call.
+   *
+   * A GUEST row is reported as GUEST even while tenancy is off or the row is
+   * not active, so nothing downstream can mistake a guest for a member. Every
+   * other role is reported only for an ACTIVE membership with tenancy on,
+   * which is exactly when `hasManagementRole` honours it.
+   */
+  async projectCaller(
+    user: Pick<User, 'id' | 'role' | 'keycloakId'>,
+    workspaceId: string,
+  ): Promise<ProjectCaller> {
+    const member = await this.prisma.membership.findUnique({
+      where: {
+        userKey_workspaceId: { userKey: MembershipService.membershipKey(user), workspaceId },
+      },
+      select: { role: true, status: true, workspace: { select: { status: true } } },
+    });
+    return projectCallerFrom(user, member, this.enabled);
+  }
+
+  /**
+   * The write floor for routes a project GUEST may use (task and comment
+   * writes). Identical to `assertCanWrite` for every existing role: VIEWER is
+   * still refused. The one addition is that an ACTIVE GUEST passes HERE; the
+   * guest access guard then checks the caller's role on the target project
+   * before the handler runs, so passing this floor grants nothing by itself.
+   */
+  async assertCanWriteProjectScoped(user: User, workspaceId: string): Promise<void> {
+    if (!this.enabled) return;
+    const member = await this.prisma.membership.findUnique({
+      where: {
+        userKey_workspaceId: { userKey: MembershipService.membershipKey(user), workspaceId },
+      },
+      include: { workspace: { select: { status: true } } },
+    });
+    if (
+      member?.status === MembershipStatus.ACTIVE &&
+      member.workspace.status === 'active' &&
+      member.role === WorkspaceRole.GUEST
+    ) {
+      return;
+    }
+    return this.assertCanWrite(user, workspaceId);
   }
 
   /** Re-read authority for every write, including calls on an existing MCP server. */

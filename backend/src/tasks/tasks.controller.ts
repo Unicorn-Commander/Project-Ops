@@ -26,6 +26,7 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { CurrentWorkspace } from '../common/workspace/current-workspace.decorator';
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
+import { GuestAccess, guestTarget } from '../common/workspace/guest-access.decorator';
 import { User, UserRole } from '@prisma/client';
 
 /**
@@ -41,6 +42,7 @@ import { User, UserRole } from '@prisma/client';
 export class TasksController {
   constructor(private readonly tasksService: TasksService) {}
 
+  @GuestAccess('project', { target: guestTarget.projectBody('projectId'), write: true })
   @Post()
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @ApiOperation({ summary: 'Create a new task' })
@@ -55,6 +57,7 @@ export class TasksController {
     return this.tasksService.create(workspaceId, user, createTaskDto);
   }
 
+  @GuestAccess('project')
   @Get()
   @ApiOperation({
     summary:
@@ -87,6 +90,7 @@ export class TasksController {
     });
   }
 
+  @GuestAccess('project')
   @Get('my-tasks')
   @ApiOperation({ summary: 'Get tasks assigned to current user' })
   @ApiResponse({ status: 200, description: 'User tasks retrieved successfully' })
@@ -101,6 +105,7 @@ export class TasksController {
     return this.tasksService.getOverdueTasks(workspaceId, user);
   }
 
+  @GuestAccess('project', { target: guestTarget.projectParam('projectId') })
   @Get('project/:projectId')
   @ApiOperation({ summary: 'Get all tasks for a specific project' })
   @ApiResponse({ status: 200, description: 'Project tasks retrieved successfully' })
@@ -123,6 +128,7 @@ export class TasksController {
     return this.tasksService.getUserTasks(workspaceId, user, userId);
   }
 
+  @GuestAccess('project', { target: guestTarget.taskParam('id') })
   @Get(':id')
   @ApiOperation({ summary: 'Get task by ID' })
   @ApiResponse({ status: 200, description: 'Task retrieved successfully' })
@@ -135,6 +141,7 @@ export class TasksController {
     return this.tasksService.findOne(workspaceId, user, id);
   }
 
+  @GuestAccess('project', { target: guestTarget.taskParam('id'), write: true })
   @Patch(':id')
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @ApiOperation({ summary: 'Update a task' })
@@ -151,6 +158,7 @@ export class TasksController {
     return this.tasksService.update(workspaceId, user, id, updateTaskDto, user.role);
   }
 
+  @GuestAccess('project', { target: guestTarget.taskParam('id'), write: true })
   @Patch(':id/status')
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @ApiOperation({ summary: 'Update task status' })
@@ -186,6 +194,7 @@ export class TasksController {
     return this.tasksService.assignTask(workspaceId, user, id, assignTaskDto.assignedToId);
   }
 
+  @GuestAccess('project', { target: guestTarget.taskParam('id'), write: true })
   @Post(':id/complete')
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @ApiOperation({ summary: 'Mark task as completed' })
@@ -219,6 +228,7 @@ export class TasksController {
     return this.tasksService.remove(workspaceId, user, id);
   }
 
+  @GuestAccess('project', { target: guestTarget.taskParam('id'), write: true })
   @Post(':id/comments')
   @ApiOperation({ summary: 'Add a comment to a task' })
   @ApiResponse({ status: 201, description: 'Comment added successfully' })
@@ -232,6 +242,7 @@ export class TasksController {
     return this.tasksService.addComment(workspaceId, user, id, createCommentDto);
   }
 
+  @GuestAccess('project', { target: guestTarget.taskParam('id') })
   @Get(':id/comments')
   @ApiOperation({ summary: 'Get all comments for a task' })
   @ApiResponse({ status: 200, description: 'Comments retrieved successfully' })
@@ -244,6 +255,7 @@ export class TasksController {
     return this.tasksService.getTaskComments(workspaceId, user, id);
   }
 
+  @GuestAccess('project', { target: guestTarget.taskCommentParam('commentId'), write: true })
   @Patch('comments/:commentId')
   @ApiOperation({ summary: 'Update a task comment (author or ADMIN)' })
   @ApiResponse({ status: 200, description: 'Comment updated successfully' })
@@ -275,6 +287,7 @@ export class TasksController {
     return this.tasksService.removeComment(workspaceId, user, commentId);
   }
 
+  @GuestAccess('project', { target: guestTarget.taskParam('id') })
   @Get(':id/subtasks')
   @ApiOperation({ summary: 'Get the direct subtasks of a task' })
   @ApiResponse({ status: 200, description: 'Subtasks retrieved successfully' })

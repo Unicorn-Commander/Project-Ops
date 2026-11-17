@@ -1,6 +1,11 @@
-import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { MembershipStatus, User, WorkspaceRole } from '@prisma/client';
+import { MembershipStatus, Prisma, User, WorkspaceRole } from '@prisma/client';
 import { WorkspacesService } from './workspaces.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { MembershipService } from '../common/workspace/membership.service';
@@ -77,6 +82,13 @@ describe('WorkspacesService', () => {
         ),
         delete: jest.fn().mockResolvedValue({}),
         deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: jest.fn(({ where }: any) =>
+          Promise.resolve({
+            ...membershipByKey[where.userKey_workspaceId.userKey],
+            status: MembershipStatus.ACTIVE,
+          }),
+        ),
         create: jest.fn(({ data }: any) => Promise.resolve(data)),
       },
       personalAccessToken: {
@@ -292,10 +304,133 @@ describe('WorkspacesService', () => {
       });
       expect(result.kind).toBe('member');
       expect(result.invited).toBe(false);
-      const upsertArg = (prisma.membership as any).upsert.mock.calls[0][0];
-      expect(upsertArg.where.userKey_workspaceId.userKey).toBe('kc-new');
-      expect(upsertArg.create.status).toBe(MembershipStatus.ACTIVE);
-      expect(upsertArg.create.role).toBe(WorkspaceRole.MEMBER);
+      const createArg = (prisma.membership as any).create.mock.calls[0][0];
+      expect(createArg.data.userKey).toBe('kc-new');
+      expect(createArg.data.status).toBe(MembershipStatus.ACTIVE);
+      expect(createArg.data.role).toBe(WorkspaceRole.MEMBER);
+      expect((prisma.membership as any).upsert).not.toHaveBeenCalled();
+    });
+
+    // Review 219dcb63 finding 3: re-adding by e-mail used to overwrite the role.
+    function noMembershipWrites(prisma: PrismaService) {
+      const m = prisma.membership as any;
+      for (const write of [m.upsert, m.update, m.updateMany, m.create]) {
+        expect(write).not.toHaveBeenCalled();
+      }
+    }
+
+    it('answers 409 for an existing ACTIVE OWNER and leaves them OWNER (the sole owner too)', async () => {
+      const owner2 = { id: 'u-owner2', email: 'owner2@example.com', keycloakId: 'kc-owner2' };
+      for (const [caller, callerKey] of [
+        [owner, 'kc-owner'],
+        [admin, 'kc-admin'],
+      ] as const) {
+        const { svc, prisma } = make({
+          membershipByKey: {
+            [callerKey]: membershipRow(
+              callerKey === 'kc-owner' ? WorkspaceRole.OWNER : WorkspaceRole.ADMIN,
+              callerKey,
+            ),
+            'kc-owner2': membershipRow(WorkspaceRole.OWNER, 'kc-owner2'),
+          },
+          ownerCount: 1,
+          userByEmail: { 'owner2@example.com': owner2, 'owner@example.com': owner },
+        });
+        for (const role of [WorkspaceRole.MEMBER, WorkspaceRole.GUEST, WorkspaceRole.ADMIN]) {
+          await expect(
+            svc.addMember(caller, WS, { email: 'OWNER2@example.com', role }),
+          ).rejects.toThrow(ConflictException);
+        }
+        noMembershipWrites(prisma);
+      }
+    });
+
+    it('an OWNER cannot demote themselves through add either', async () => {
+      const { svc, prisma } = make({
+        membershipByKey: { 'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner') },
+        ownerCount: 1,
+        userByEmail: { 'owner@example.com': owner },
+      });
+      await expect(
+        svc.addMember(owner, WS, { email: 'owner@example.com', role: WorkspaceRole.GUEST }),
+      ).rejects.toThrow(ConflictException);
+      noMembershipWrites(prisma);
+    });
+
+    it('answers 409 for any existing ACTIVE member, even with the same role', async () => {
+      for (const role of [WorkspaceRole.MEMBER, WorkspaceRole.MANAGER]) {
+        const { svc, prisma } = make({
+          membershipByKey: {
+            'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+            'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+          },
+          userByEmail: { 'member@example.com': member },
+        });
+        await expect(
+          svc.addMember(owner, WS, { email: 'member@example.com', role }),
+        ).rejects.toThrow(/already a member.*change role/);
+        noMembershipWrites(prisma);
+      }
+    });
+
+    it('reactivates a REVOKED member with the requested role, only while still REVOKED', async () => {
+      const { svc, prisma, audit } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.ADMIN, 'kc-member', MembershipStatus.REVOKED),
+        },
+        userByEmail: { 'member@example.com': member },
+      });
+      (prisma.membership as any).findUniqueOrThrow.mockResolvedValueOnce(
+        membershipRow(WorkspaceRole.VIEWER, 'kc-member'),
+      );
+      const res = await svc.addMember(owner, WS, {
+        email: 'member@example.com',
+        role: WorkspaceRole.VIEWER,
+      });
+      expect(res).toMatchObject({
+        kind: 'member',
+        userKey: 'kc-member',
+        role: WorkspaceRole.VIEWER,
+      });
+      expect((prisma.membership as any).updateMany).toHaveBeenCalledWith({
+        where: { userKey: 'kc-member', workspaceId: WS, status: MembershipStatus.REVOKED },
+        data: { role: WorkspaceRole.VIEWER, status: MembershipStatus.ACTIVE },
+      });
+      expect((prisma.membership as any).upsert).not.toHaveBeenCalled();
+      expect((prisma.membership as any).create).not.toHaveBeenCalled();
+      expect((audit as any).log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          details: expect.objectContaining({ mode: 'reactivated-user' }),
+        }),
+      );
+    });
+
+    it('answers 409 when the REVOKED row changed before the reactivation landed', async () => {
+      const { svc, prisma } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member', MembershipStatus.REVOKED),
+        },
+        userByEmail: { 'member@example.com': member },
+      });
+      (prisma.membership as any).updateMany.mockResolvedValueOnce({ count: 0 });
+      await expect(
+        svc.addMember(owner, WS, { email: 'member@example.com', role: WorkspaceRole.MEMBER }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('answers 409 when a membership was created meanwhile (unique violation)', async () => {
+      const { svc, prisma } = make({
+        membershipByKey: { 'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner') },
+        userByEmail: { 'member@example.com': member },
+      });
+      (prisma.membership as any).create.mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError('unique', { code: 'P2002', clientVersion: 'x' }),
+      );
+      await expect(
+        svc.addMember(owner, WS, { email: 'member@example.com', role: WorkspaceRole.MEMBER }),
+      ).rejects.toThrow(ConflictException);
     });
 
     it('does not reactivate a paused member through add', async () => {
@@ -309,7 +444,7 @@ describe('WorkspacesService', () => {
       await expect(
         svc.addMember(owner, WS, { email: 'member@example.com', role: WorkspaceRole.MEMBER }),
       ).rejects.toThrow(BadRequestException);
-      expect((prisma.membership as any).upsert).not.toHaveBeenCalled();
+      noMembershipWrites(prisma);
     });
 
     it('refuses the incomplete client-portal path for a new workspace user', async () => {
@@ -386,6 +521,44 @@ describe('WorkspacesService', () => {
       await expect(
         svc.updateMemberRole(owner, WS, 'kc-nobody', WorkspaceRole.MEMBER),
       ).rejects.toThrow(NotFoundException);
+    });
+
+    it('sets a member to GUEST (the role that sees only their projects)', async () => {
+      const { svc, prisma } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+        },
+      });
+      const res = await svc.updateMemberRole(owner, WS, 'kc-member', WorkspaceRole.GUEST);
+      expect(res.role).toBe(WorkspaceRole.GUEST);
+      expect((prisma.membership as any).update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { role: WorkspaceRole.GUEST } }),
+      );
+    });
+
+    it('still protects the last owner when the new role is GUEST', async () => {
+      const { svc } = make({
+        membershipByKey: { 'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner') },
+        ownerCount: 1,
+      });
+      await expect(
+        svc.updateMemberRole(owner, WS, 'kc-owner', WorkspaceRole.GUEST),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('ranks GUEST below every other role, so a guest never passes a role gate', () => {
+      for (const role of [
+        WorkspaceRole.VIEWER,
+        WorkspaceRole.MEMBER,
+        WorkspaceRole.MANAGER,
+        WorkspaceRole.ADMIN,
+        WorkspaceRole.OWNER,
+      ]) {
+        expect(WorkspacesService.rank(WorkspaceRole.GUEST)).toBeLessThan(
+          WorkspacesService.rank(role),
+        );
+      }
     });
   });
 
