@@ -7,6 +7,28 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Security
+
+- **A customer workspace owner can no longer rewrite the global account of a
+  shared user.** Every Ops-Center org OWNER is a global `UserRole.ADMIN` after
+  JIT sign-in, and `PATCH /users/:id` wrote `PartialType(CreateUserDto)` into
+  the shared `users` row, so the owner of workspace A could set the `email`,
+  `keycloakId`, `password`, `role` or `isActive` of any account also in A (an
+  operator invited in, or a member of workspace B): account takeover in every
+  workspace. Now `PATCH /users/:id` accepts `firstName` / `lastName` only
+  (anything else is a 400); `PATCH`, `DELETE`, `activate`, `deactivate`,
+  `reset-password` and `force-password-change` on `/users/:id` refuse (409)
+  from a non-operator workspace when the target belongs to any other
+  workspace or is an instance operator; `DELETE` and `deactivate` never remove
+  a workspace's last active OWNER (400); `POST /users` no longer accepts
+  `role`, `keycloakId` or `isActive` and always creates `STAFF`. Global edits
+  (email, username, role, isActive) and operator-chosen roles on create move
+  to `POST /operator/users` and `PATCH /operator/users/:id`, fenced by
+  `InstanceOperatorGuard`. `password`, `forcePasswordChange` and `keycloakId`
+  are not writable through any PATCH route. The settings profile form sends
+  display fields only (email and username are read-only, SSO owns them) and
+  the admin edit-user modal routes global fields to the operator endpoint.
+
 ### Changed
 
 - **MCP `get_project` masks the studio's commercial columns for `CLIENT`
