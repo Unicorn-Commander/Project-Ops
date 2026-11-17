@@ -43,9 +43,11 @@ import { ProvisionedWorkspace, ProvisioningService } from './provisioning.servic
  * { "org_id", "slug", "display_name", "plan_tier"?: string|null, "entitlements"?,
  *   "owner"?: { "subject"?: string, "email"?: string }, "timezone"?, "workspace_id"?, "status"? }
  * Unknown create fields are ignored. owner.subject names the workspace owner:
- * that subject's membership is set to OWNER (created ACTIVE when missing, an
- * ACTIVE member raised, a suspended or revoked membership left alone; sent
- * again, nothing changes). owner.email is accepted but never stored.
+ * when that subject has NO membership in the workspace one is created ACTIVE
+ * as OWNER. Any existing membership row (any role, any status) is left as it
+ * is: provisioning never promotes, so a delayed or retried POST cannot undo
+ * a demotion. Promoting an existing member is an in-app owner action or an
+ * operator action. owner.email is accepted but never stored.
  * A supplied Idempotency-Key must equal "<org_id>:project-ops".
  * → 201 first time, 200 when the org already has a workspace (same workspace_id)
  *

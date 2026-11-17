@@ -636,38 +636,48 @@ describe('provisioning workspaces API', () => {
         .set('Idempotency-Key', `${ORG}:project-ops`)
         .send(body);
 
-    it('raises an ACTIVE MEMBER to OWNER, writes one audit row, and sign-in keeps OWNER', async () => {
+    it('leaves an existing ACTIVE MEMBER a MEMBER: no write, no audit row', async () => {
       const id = await provision({ ...contractBody, owner: {} });
-      const dana = addDana();
+      addDana();
       db.members.push({ userKey: DANA_SUBJECT, workspaceId: id, role: 'MEMBER', status: 'ACTIVE' });
+      const before = JSON.stringify(db.members);
 
-      const transfer = await post(contractBody);
-      expect(transfer.status).toBe(200);
-      expect(transfer.body.workspace_id).toBe(id);
+      const replay = await post(contractBody);
+      expect(replay.status).toBe(200);
+      expect(replay.body.workspace_id).toBe(id);
+      expect(JSON.stringify(db.members)).toBe(before);
+      expect(danaRow(id)).toMatchObject({ role: 'MEMBER', status: 'ACTIVE' });
+      expect(auditRows).toHaveLength(0);
+    });
+
+    it('cannot re-promote through a delayed POST after a fresh entitlement demoted the owner', async () => {
+      // Provisioning created Dana as OWNER; she signs in and Ops-Center,
+      // asked fresh, now says MEMBER: the sign-in demotes her.
+      const id = await provision(contractBody);
+      const dana = addDana();
       expect(danaRow(id)).toMatchObject({ role: 'OWNER', status: 'ACTIVE' });
-      expect(db.members).toHaveLength(1);
-      expect(auditRows).toEqual([
-        expect.objectContaining({
-          workspaceId: id,
-          action: 'UPDATE',
-          resource: 'Membership',
-          resourceId: DANA_SUBJECT,
-          details: { actor: 'ops-center-provisioning', from: 'MEMBER', to: 'OWNER' },
-        }),
-      ]);
-      expect(auditRows[0].userId).toBeUndefined();
-
-      // The entitled sign-in that follows (Ops-Center now says owner) keeps it.
+      expect(auditRows).toHaveLength(1);
       SIGN_IN_ENV();
-      expect(await membership.ensureEntitledWorkspace(dana, ORG, WorkspaceRole.OWNER)).toBe(id);
-      expect(danaRow(id)).toMatchObject({ role: 'OWNER', status: 'ACTIVE' });
+      await membership.ensureEntitledWorkspace(dana, ORG, WorkspaceRole.MEMBER, null, {
+        freshRole: async () => WorkspaceRole.MEMBER,
+      });
+      expect(danaRow(id)).toMatchObject({ role: 'MEMBER', status: 'ACTIVE' });
+
+      // A delayed or retried provisioning POST, still naming Dana as owner,
+      // carries no ownership revision: it must not undo the demotion.
+      await post(contractBody).expect(200);
+      expect(danaRow(id)).toMatchObject({ role: 'MEMBER', status: 'ACTIVE' });
       expect(db.members).toHaveLength(1);
+      expect(auditRows).toHaveLength(1);
+
+      // Nor does a replayed owner bearer at sign-in.
+      await membership.ensureEntitledWorkspace(dana, ORG, WorkspaceRole.OWNER);
+      expect(danaRow(id)).toMatchObject({ role: 'MEMBER', status: 'ACTIVE' });
     });
 
     it('is not demoted by a replayed member bearer unless the fresh entitlement says member', async () => {
       const id = await provision(contractBody);
       const dana = addDana();
-      expect(danaRow(id)).toMatchObject({ role: 'OWNER' });
       SIGN_IN_ENV();
 
       // A cached decision from before the transfer says MEMBER; Ops-Center,
@@ -677,18 +687,6 @@ describe('provisioning workspaces API', () => {
         freshRole: freshOwner,
       });
       expect(freshOwner).toHaveBeenCalledTimes(1);
-      expect(danaRow(id)).toMatchObject({ role: 'OWNER', status: 'ACTIVE' });
-
-      // Only a fresh answer of member demotes.
-      await membership.ensureEntitledWorkspace(dana, ORG, WorkspaceRole.MEMBER, null, {
-        freshRole: async () => WorkspaceRole.MEMBER,
-      });
-      expect(danaRow(id)).toMatchObject({ role: 'MEMBER', status: 'ACTIVE' });
-
-      // And sign-in never promotes it back: that takes the provisioning path.
-      await membership.ensureEntitledWorkspace(dana, ORG, WorkspaceRole.OWNER);
-      expect(danaRow(id)).toMatchObject({ role: 'MEMBER' });
-      await post(contractBody).expect(200);
       expect(danaRow(id)).toMatchObject({ role: 'OWNER', status: 'ACTIVE' });
     });
 
@@ -717,6 +715,7 @@ describe('provisioning workspaces API', () => {
           details: { actor: 'ops-center-provisioning', from: null, to: 'OWNER' },
         }),
       ]);
+      expect(auditRows[0].userId).toBeUndefined();
       // The other workspace's row is not touched.
       expect(db.members.find((m) => m.workspaceId === OTHER_WORKSPACE)).toMatchObject({
         role: 'MEMBER',
@@ -736,18 +735,18 @@ describe('provisioning workspaces API', () => {
       expect(danaRow(id)).toMatchObject({ role: 'OWNER' });
     });
 
-    it('never reactivates a SUSPENDED or REVOKED membership', async () => {
+    it('never reactivates or promotes a SUSPENDED or REVOKED membership', async () => {
       const id = await provision({ ...contractBody, owner: {} });
       for (const status of ['SUSPENDED', 'REVOKED']) {
-        db.members.splice(0, db.members.length);
-        auditRows.splice(0, auditRows.length);
-        db.members.push({ userKey: DANA_SUBJECT, workspaceId: id, role: 'MEMBER', status });
+        for (const role of ['MEMBER', 'OWNER']) {
+          db.members.splice(0, db.members.length);
+          auditRows.splice(0, auditRows.length);
+          db.members.push({ userKey: DANA_SUBJECT, workspaceId: id, role, status });
 
-        await post(contractBody).expect(200);
-        expect(db.members).toEqual([
-          { userKey: DANA_SUBJECT, workspaceId: id, role: 'MEMBER', status },
-        ]);
-        expect(auditRows).toHaveLength(0);
+          await post(contractBody).expect(200);
+          expect(db.members).toEqual([{ userKey: DANA_SUBJECT, workspaceId: id, role, status }]);
+          expect(auditRows).toHaveLength(0);
+        }
       }
     });
 
@@ -768,7 +767,7 @@ describe('provisioning workspaces API', () => {
 
     it('sets no owner without a valid service token', async () => {
       const id = await provision({ ...contractBody, owner: {} });
-      db.members.push({ userKey: DANA_SUBJECT, workspaceId: id, role: 'MEMBER', status: 'ACTIVE' });
+      expect(danaRow(id)).toBeUndefined();
       const base = '/api/v1/provisioning/workspaces';
       const bad = [
         () => request(server()).post(base).send(contractBody),
@@ -787,7 +786,8 @@ describe('provisioning workspaces API', () => {
         const response = await call();
         expect(response.status).toBe(401);
       }
-      expect(danaRow(id)).toMatchObject({ role: 'MEMBER' });
+      expect(danaRow(id)).toBeUndefined();
+      expect(db.members).toHaveLength(0);
       expect(auditRows).toHaveLength(0);
     });
   });

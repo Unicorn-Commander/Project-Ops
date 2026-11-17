@@ -117,20 +117,25 @@ export class ProvisioningService {
   }
 
   /**
-   * Make `subject` an OWNER of the workspace: the one path that PROMOTES an
-   * existing membership from the control plane. Sign-in never promotes (a
-   * replayed bearer must not hand OWNER back after a demotion), so an
-   * ownership transfer or restore that Ops-Center decides lands here.
+   * Create the FIRST owner membership for `subject` in the workspace. This
+   * is the only write provisioning makes to a membership, and it only ever
+   * creates: when ANY membership row already exists for the subject in the
+   * workspace (any role, any status) nothing is changed, no audit row is
+   * written and the call is logged as "owner exists as member".
+   *
+   * Why create-only: the provisioning body carries no ownership revision, so
+   * a delayed or retried POST cannot be told apart from a fresh one. If it
+   * could raise an existing row, a stale command would hand OWNER back to
+   * someone Ops-Center has since demoted at sign-in. Promoting an EXISTING
+   * member to owner is an in-app owner action or an operator action
+   * (/operator, InstanceOperatorGuard), never this route. A follow-up adds a
+   * monotonic ownership revision from Ops-Center.
    *
    *  - No membership: create it ACTIVE as OWNER (the person's first
    *    workspace becomes their default, as at sign-in). Their user row is
    *    created just in time when they sign in; the key is the IdP subject.
-   *  - ACTIVE membership below OWNER: raise the role. Nothing else changes.
-   *  - ACTIVE OWNER already: no write, no audit row (idempotent).
-   *  - SUSPENDED or REVOKED membership: left exactly as it is. Only an
-   *    explicit owner resume reactivates a paused member, and a removed one
-   *    is re-added by invite; the control plane naming them owner does not
-   *    bypass either.
+   *  - Any membership row, ACTIVE or not, OWNER or not: left exactly as it
+   *    is. No promotion, no reactivation, no audit row.
    *
    * No other member is demoted: co-owners are allowed, and the previous
    * owner's demotion is Ops-Center's to send through the entitlement.
@@ -141,76 +146,50 @@ export class ProvisioningService {
     const userKey = subject?.trim();
     if (!userKey) return;
 
-    const write = await this.promoteToOwner(workspaceId, userKey);
-    if (write === 'unchanged') return;
-    if (write === 'inactive') {
-      this.logger.warn(
-        `Provisioning named an owner whose membership is not active; left unchanged ` +
-          `(workspace ${workspaceId})`,
+    const created = await this.createOwnerMembership(workspaceId, userKey);
+    if (!created) {
+      this.logger.log(
+        `Provisioning owner exists as member: not promoted by provisioning (workspace ${workspaceId})`,
       );
       return;
     }
     await this.audit.log({
       workspaceId,
-      action: write.action,
+      action: 'CREATE',
       resource: 'Membership',
       resourceId: userKey,
-      details: { actor: 'ops-center-provisioning', from: write.from, to: WorkspaceRole.OWNER },
+      details: { actor: 'ops-center-provisioning', from: null, to: WorkspaceRole.OWNER },
     });
-    this.logger.log(
-      `Provisioning set OWNER on workspace ${workspaceId} (${write.action === 'CREATE' ? 'new membership' : `was ${write.from}`})`,
-    );
+    this.logger.log(`Provisioning created the OWNER membership on workspace ${workspaceId}`);
   }
 
-  private async promoteToOwner(
-    workspaceId: string,
-    userKey: string,
-  ): Promise<
-    'unchanged' | 'inactive' | { action: 'CREATE' | 'UPDATE'; from: WorkspaceRole | null }
-  > {
+  /**
+   * Insert the OWNER row only when none exists. The existence check and the
+   * insert are not one statement, so a sign-in or a concurrent provisioning
+   * call can create the row in between; the unique violation that follows
+   * is treated the same as a pre-existing row (nothing changed).
+   */
+  private async createOwnerMembership(workspaceId: string, userKey: string): Promise<boolean> {
     const current = await this.prisma.membership.findUnique({
       where: { userKey_workspaceId: { userKey, workspaceId } },
     });
-    if (!current) {
-      const hasAny = await this.prisma.membership.findFirst({ where: { userKey } });
-      try {
-        await this.prisma.membership.create({
-          data: {
-            userKey,
-            workspaceId,
-            role: WorkspaceRole.OWNER,
-            status: MembershipStatus.ACTIVE,
-            isDefault: !hasAny,
-          },
-        });
-        return { action: 'CREATE', from: null };
-      } catch (err) {
-        // A sign-in or a concurrent provisioning call created the row first:
-        // fall through to the conditional update on what is there now.
-        if (!isUniqueViolation(err)) throw err;
-      }
-    }
-    if (current && current.status !== MembershipStatus.ACTIVE) return 'inactive';
-    // Conditional on status and role, so it can never reactivate a row that
-    // was suspended or revoked in between, and a repeat is a no-op.
-    const { count } = await this.prisma.membership.updateMany({
-      where: {
-        userKey,
-        workspaceId,
-        status: MembershipStatus.ACTIVE,
-        role: { not: WorkspaceRole.OWNER },
-      },
-      data: { role: WorkspaceRole.OWNER },
-    });
-    if (count === 0) {
-      if (current) return 'unchanged';
-      // The row appeared during the create race; report what it is now.
-      const raced = await this.prisma.membership.findUnique({
-        where: { userKey_workspaceId: { userKey, workspaceId } },
+    if (current) return false;
+    const hasAny = await this.prisma.membership.findFirst({ where: { userKey } });
+    try {
+      await this.prisma.membership.create({
+        data: {
+          userKey,
+          workspaceId,
+          role: WorkspaceRole.OWNER,
+          status: MembershipStatus.ACTIVE,
+          isDefault: !hasAny,
+        },
       });
-      return raced && raced.status !== MembershipStatus.ACTIVE ? 'inactive' : 'unchanged';
+      return true;
+    } catch (err) {
+      if (!isUniqueViolation(err)) throw err;
+      return false;
     }
-    return { action: 'UPDATE', from: current?.role ?? null };
   }
 
   async getByOrg(orgId: string): Promise<ProvisionedWorkspace> {

@@ -20,14 +20,16 @@ export const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,254}$/;
 
 /**
  * The workspace owner as Ops-Center sends it. `subject` is the identity
- * provider subject (the membership key): when present, that person's
- * membership in the workspace is set to OWNER by ProvisioningService.setOwner.
+ * provider subject (the membership key): when present and the person has no
+ * membership in the workspace yet, ProvisioningService.setOwner creates it
+ * ACTIVE as OWNER. An existing membership is never changed by this route.
  * The user row itself is created just in time when the person signs in. The
  * email is never stored or logged here.
  */
 export class ProvisionedOwnerDto {
   @ApiPropertyOptional({
-    description: 'Identity-provider subject; empty until an owner exists. Set to OWNER when given.',
+    description:
+      'Identity-provider subject; empty until an owner exists. Creates the OWNER membership when none exists.',
   })
   @IsOptional()
   @IsString()
