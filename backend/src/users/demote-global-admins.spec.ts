@@ -2,6 +2,7 @@ import { MembershipStatus, UserRole } from '@prisma/client';
 import {
   DemotionPrisma,
   applyDemotion,
+  buildRecord,
   parseRecord,
   planDemotion,
   runDemotion,
@@ -52,6 +53,7 @@ function memoryPrisma(users: URow[], memberships: MRow[]) {
           .map((m) => ({ userKey: m.userKey })),
       ),
     },
+    $transaction: jest.fn(async (fn: any) => fn(prisma)),
   };
   return prisma;
 }
@@ -98,7 +100,11 @@ function io() {
       if (v === undefined) throw new Error(`no such file: ${p}`);
       return v;
     },
-    writeFile: (p: string, c: string) => void files.set(p, c),
+    fileExists: (p: string) => files.has(p),
+    writeFile: (p: string, c: string) => {
+      if (files.has(p)) throw new Error(`EEXIST: ${p}`);
+      files.set(p, c);
+    },
     log: (l: string) => void lines.push(l),
   };
 }
@@ -125,10 +131,15 @@ describe('planDemotion', () => {
 });
 
 describe('applyDemotion / undoDemotion', () => {
-  it('apply writes STAFF for the planned ids only, and is idempotent', async () => {
+  it('apply writes STAFF for the planned ids only, in one transaction, and is idempotent', async () => {
     const prisma = fixture();
     const plan = await planDemotion(prisma, OP);
-    expect(await applyDemotion(prisma, plan.demoteIds)).toBe(3);
+    expect((await applyDemotion(prisma, plan.demoteIds)).sort()).toEqual([
+      'u-orphan',
+      'u-owner-a',
+      'u-revoked',
+    ]);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     for (const id of ['u-orphan', 'u-owner-a', 'u-revoked'])
       expect(roleOf(prisma, id)).toBe('STAFF');
     for (const id of ['u-op-active', 'u-op-paused', 'u-op-local']) {
@@ -137,7 +148,14 @@ describe('applyDemotion / undoDemotion', () => {
     expect(roleOf(prisma, 'u-manager')).toBe('MANAGER');
     // A second plan finds nothing left to do.
     expect((await planDemotion(prisma, OP)).demoteIds).toEqual([]);
-    expect(await applyDemotion(prisma, plan.demoteIds)).toBe(0);
+    expect(await applyDemotion(prisma, plan.demoteIds)).toEqual([]);
+  });
+
+  it('apply returns only the ids it changed when a row was demoted in between', async () => {
+    const prisma = fixture();
+    const plan = await planDemotion(prisma, OP);
+    prisma.users.find((u) => u.id === 'u-revoked')!.role = UserRole.STAFF;
+    expect((await applyDemotion(prisma, plan.demoteIds)).sort()).toEqual(['u-orphan', 'u-owner-a']);
   });
 
   it('undo restores ADMIN only for rows that are still STAFF', async () => {
@@ -157,7 +175,7 @@ describe('applyDemotion / undoDemotion', () => {
 describe('runDemotion (the CLI flow)', () => {
   it('dry run changes nothing, writes the planned ids, prints counts only', async () => {
     const prisma = fixture();
-    const { files, lines, readFile, writeFile, log } = io();
+    const { files, lines, readFile, fileExists, writeFile, log } = io();
     const result = await runDemotion(prisma, {
       operatorWorkspaceId: OP,
       apply: false,
@@ -165,6 +183,7 @@ describe('runDemotion (the CLI flow)', () => {
       now: () => new Date('2026-11-17T00:00:00.000Z'),
       readFile,
       writeFile,
+      fileExists,
       log,
     });
     expect(result).toMatchObject({
@@ -189,13 +208,14 @@ describe('runDemotion (the CLI flow)', () => {
 
   it('apply demotes and writes an applied record that undo restores', async () => {
     const prisma = fixture();
-    const { files, readFile, writeFile, log } = io();
+    const { files, readFile, fileExists, writeFile, log } = io();
     const applied = await runDemotion(prisma, {
       operatorWorkspaceId: OP,
       apply: true,
       outFile: '/tmp/applied.json',
       readFile,
       writeFile,
+      fileExists,
       log,
     });
     expect(applied).toMatchObject({ mode: 'demote', applied: true, changedCount: 3 });
@@ -210,6 +230,7 @@ describe('runDemotion (the CLI flow)', () => {
       outFile: '/tmp/unused.json',
       readFile,
       writeFile,
+      fileExists,
       log,
     });
     expect(preview).toEqual({ mode: 'undo', applied: false, candidateCount: 3, changedCount: 0 });
@@ -224,6 +245,7 @@ describe('runDemotion (the CLI flow)', () => {
       outFile: '/tmp/unused.json',
       readFile,
       writeFile,
+      fileExists,
       log,
     });
     expect(restored).toEqual({ mode: 'undo', applied: true, candidateCount: 3, changedCount: 3 });
@@ -231,15 +253,83 @@ describe('runDemotion (the CLI flow)', () => {
       expect(roleOf(prisma, id)).toBe('ADMIN');
   });
 
+  it('records only what this run changed, so undo restores exactly that', async () => {
+    const prisma = fixture();
+    const { files, lines, readFile, fileExists, writeFile, log } = io();
+    // Between planning and this run, someone demoted u-revoked in-app.
+    prisma.users.find((u) => u.id === 'u-revoked')!.role = UserRole.STAFF;
+    const applied = await runDemotion(prisma, {
+      operatorWorkspaceId: OP,
+      apply: true,
+      outFile: '/tmp/exact.json',
+      readFile,
+      fileExists,
+      writeFile,
+      log,
+    });
+    expect(applied).toMatchObject({ candidateCount: 2, changedCount: 2 });
+    const record = parseRecord(files.get('/tmp/exact.json')!);
+    expect(record.ids.sort()).toEqual(['u-orphan', 'u-owner-a']);
+    expect(lines.join('\n')).toMatch(/demoted: 2; skipped \(no longer ADMIN\): 0/);
+
+    // A plan made earlier than the in-app demotion still lists u-revoked;
+    // apply writes and records only the two it changed.
+    const prisma2 = fixture();
+    const plan = await planDemotion(prisma2, OP);
+    expect(plan.demoteIds).toContain('u-revoked');
+    prisma2.users.find((u) => u.id === 'u-revoked')!.role = UserRole.STAFF;
+    const changed = await applyDemotion(prisma2, plan.demoteIds);
+    const rec = buildRecord(OP, true, changed);
+    expect(rec.ids.sort()).toEqual(['u-orphan', 'u-owner-a']);
+    files.set('/tmp/exact2.json', JSON.stringify(rec));
+    await runDemotion(prisma2, {
+      operatorWorkspaceId: OP,
+      apply: true,
+      undoFile: '/tmp/exact2.json',
+      outFile: '/tmp/unused.json',
+      readFile,
+      fileExists,
+      writeFile,
+      log,
+    });
+    expect(roleOf(prisma2, 'u-owner-a')).toBe('ADMIN');
+    expect(roleOf(prisma2, 'u-orphan')).toBe('ADMIN');
+    // Not ours to restore: the in-app demotion stands.
+    expect(roleOf(prisma2, 'u-revoked')).toBe('STAFF');
+  });
+
+  it('refuses an existing --out file before reading or writing the database', async () => {
+    const prisma = fixture();
+    const { files, readFile, fileExists, writeFile, log } = io();
+    files.set('/tmp/taken.json', "someone else's file");
+    await expect(
+      runDemotion(prisma, {
+        operatorWorkspaceId: OP,
+        apply: true,
+        outFile: '/tmp/taken.json',
+        readFile,
+        fileExists,
+        writeFile,
+        log,
+      }),
+    ).rejects.toThrow(/already exists/);
+    expect(prisma.user.findMany).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(files.get('/tmp/taken.json')).toBe("someone else's file");
+    expect(roleOf(prisma, 'u-owner-a')).toBe('ADMIN');
+  });
+
   it('refuses to undo from a dry-run record, another workspace, or a malformed file', async () => {
     const prisma = fixture();
-    const { files, readFile, writeFile, log } = io();
+    const { files, readFile, fileExists, writeFile, log } = io();
     await runDemotion(prisma, {
       operatorWorkspaceId: OP,
       apply: false,
       outFile: '/tmp/dry.json',
       readFile,
       writeFile,
+      fileExists,
       log,
     });
     const undo = (undoFile: string, operatorWorkspaceId = OP) =>
@@ -250,6 +340,7 @@ describe('runDemotion (the CLI flow)', () => {
         outFile: '/tmp/x.json',
         readFile,
         writeFile,
+        fileExists,
         log,
       });
     await expect(undo('/tmp/dry.json')).rejects.toThrow(/dry run/);

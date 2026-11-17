@@ -42,7 +42,12 @@ export interface DemotionPrisma {
       select: { userKey: true };
     }): Promise<{ userKey: string }[]>;
   };
+  /** Interactive transaction: the apply step runs its per-row updates in one. */
+  $transaction<T>(fn: (tx: DemotionTx) => Promise<T>): Promise<T>;
 }
+
+/** What runs inside the transaction: the same two delegates, no nesting. */
+export type DemotionTx = Pick<DemotionPrisma, 'user' | 'membership'>;
 
 export interface DemotionPlan {
   operatorWorkspaceId: string;
@@ -64,6 +69,7 @@ export interface DemotionRecord {
   applied: boolean;
   previousRole: 'ADMIN';
   newRole: 'STAFF';
+  /** Dry run: the planned ids. Applied: ONLY the ids this run changed. */
   ids: string[];
 }
 
@@ -99,14 +105,26 @@ export async function planDemotion(
   };
 }
 
-/** ADMIN -> STAFF for `ids`; a row that is no longer ADMIN is left alone. Returns the count. */
-export async function applyDemotion(prisma: DemotionPrisma, ids: string[]): Promise<number> {
-  if (ids.length === 0) return 0;
-  const { count } = await prisma.user.updateMany({
-    where: { id: { in: ids }, role: UserRole.ADMIN },
-    data: { role: UserRole.STAFF },
+/**
+ * ADMIN -> STAFF for `ids`; a row that is no longer ADMIN is left alone.
+ * Returns the ids actually changed, decided row by row inside ONE
+ * transaction, so the record file (and therefore `--undo`) covers exactly
+ * what this run did: a row demoted in-app between plan and apply is neither
+ * written nor recorded, and undo will not restore it.
+ */
+export async function applyDemotion(prisma: DemotionPrisma, ids: string[]): Promise<string[]> {
+  if (ids.length === 0) return [];
+  return prisma.$transaction(async (tx) => {
+    const changed: string[] = [];
+    for (const id of ids) {
+      const { count } = await tx.user.updateMany({
+        where: { id: { in: [id] }, role: UserRole.ADMIN },
+        data: { role: UserRole.STAFF },
+      });
+      if (count === 1) changed.push(id);
+    }
+    return changed;
   });
-  return count;
 }
 
 /**
@@ -123,19 +141,20 @@ export async function undoDemotion(prisma: DemotionPrisma, ids: string[]): Promi
 }
 
 export function buildRecord(
-  plan: DemotionPlan,
+  operatorWorkspaceId: string,
   applied: boolean,
+  ids: string[],
   now: Date = new Date(),
 ): DemotionRecord {
   return {
     kind: 'demote-global-admins',
     version: 1,
     generatedAt: now.toISOString(),
-    operatorWorkspaceId: plan.operatorWorkspaceId,
+    operatorWorkspaceId,
     applied,
     previousRole: 'ADMIN',
     newRole: 'STAFF',
-    ids: [...plan.demoteIds],
+    ids: [...ids],
   };
 }
 
@@ -169,6 +188,8 @@ export interface RunOptions {
   outFile: string;
   now?: () => Date;
   readFile: (path: string) => string;
+  /** Checked BEFORE any database write: an existing record file is never overwritten. */
+  fileExists: (path: string) => boolean;
   writeFile: (path: string, content: string) => void;
   log: (line: string) => void;
 }
@@ -214,17 +235,31 @@ export async function runDemotion(prisma: DemotionPrisma, opts: RunOptions): Pro
     };
   }
 
+  // The record file is the only way back, so it must be a fresh file: refuse
+  // an existing path before reading, let alone writing, the database.
+  if (opts.fileExists(opts.outFile)) {
+    throw new Error(`record file already exists: ${opts.outFile}; choose another --out path`);
+  }
+
   const plan = await planDemotion(prisma, opts.operatorWorkspaceId);
   opts.log(
     `demote (${mode}): global ADMIN rows: ${plan.adminCount}; operator-workspace members kept: ` +
       `${plan.operatorCount}; to demote to STAFF: ${plan.demoteIds.length}`,
   );
-  const changedCount = opts.apply ? await applyDemotion(prisma, plan.demoteIds) : 0;
-  const record = buildRecord(plan, opts.apply, now());
+  const changedIds = opts.apply ? await applyDemotion(prisma, plan.demoteIds) : [];
+  // Applied: record exactly the ids this run changed. Dry run: the plan.
+  const record = buildRecord(
+    plan.operatorWorkspaceId,
+    opts.apply,
+    opts.apply ? changedIds : plan.demoteIds,
+    now(),
+  );
   opts.writeFile(opts.outFile, JSON.stringify(record, null, 2) + '\n');
   opts.log(
     opts.apply
-      ? `demoted: ${changedCount}; record written to ${opts.outFile} (use --undo <file> to restore)`
+      ? `demoted: ${changedIds.length}; skipped (no longer ADMIN): ` +
+          `${plan.demoteIds.length - changedIds.length}; record written to ${opts.outFile} ` +
+          `(use --undo <file> to restore)`
       : `no rows changed; planned ids written to ${opts.outFile}; re-run with --apply to write`,
   );
   return {
@@ -233,7 +268,7 @@ export async function runDemotion(prisma: DemotionPrisma, opts: RunOptions): Pro
     adminCount: plan.adminCount,
     operatorCount: plan.operatorCount,
     candidateCount: plan.demoteIds.length,
-    changedCount,
+    changedCount: changedIds.length,
     recordFile: opts.outFile,
   };
 }

@@ -22,12 +22,16 @@
  * Reads DATABASE_URL (the BYPASSRLS admin URL; `users` has no RLS policy
  * anyway) and DEFAULT_WORKSPACE_ID from the environment. stdout carries
  * COUNTS ONLY: no id, email or name is ever printed. The record file holds
- * user ids only.
+ * user ids only, is created mode 0600, and is never an existing file: an
+ * --out path that already exists is refused before anything is read or
+ * written in the database (and the write itself is exclusive-create, so a
+ * file that appears in between fails the write instead of being reused with
+ * its old permissions).
  */
-import { writeFileSync, readFileSync } from 'fs';
+import { existsSync, writeFileSync, readFileSync } from 'fs';
 import { resolve } from 'path';
 import { PrismaClient } from '@prisma/client';
-import { runDemotion } from '../src/users/demote-global-admins';
+import { DemotionPrisma, runDemotion } from '../src/users/demote-global-admins';
 import { defaultWorkspaceId } from '../src/common/workspace/workspace.util';
 
 const USAGE = `usage: demote-global-admins.ts [--apply] [--out <file>] [--undo <file>]
@@ -67,14 +71,24 @@ async function main() {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const outFile = resolve(args.out ?? `demote-global-admins-${stamp}.json`);
   const prisma = new PrismaClient();
+  // The step's narrow Prisma surface; the interactive-transaction overload is
+  // spelled out because PrismaClient.$transaction is overloaded.
+  const db: DemotionPrisma = {
+    user: prisma.user,
+    membership: prisma.membership,
+    $transaction: (fn) => prisma.$transaction((tx) => fn(tx)),
+  };
   try {
-    await runDemotion(prisma, {
+    await runDemotion(db, {
       operatorWorkspaceId,
       apply: args.apply,
       undoFile: args.undo ? resolve(args.undo) : undefined,
       outFile,
       readFile: (p) => readFileSync(p, 'utf8'),
-      writeFile: (p, c) => writeFileSync(p, c, { mode: 0o600 }),
+      fileExists: (p) => existsSync(p),
+      // 'wx': exclusive create. mode applies only to a file this call creates,
+      // which with 'wx' is the only file it ever writes.
+      writeFile: (p, c) => writeFileSync(p, c, { mode: 0o600, flag: 'wx' }),
       log: (line) => console.log(line),
     });
   } finally {
