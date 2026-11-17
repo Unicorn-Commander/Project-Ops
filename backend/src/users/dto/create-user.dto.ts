@@ -1,4 +1,4 @@
-import { IsEmail, IsNotEmpty, IsString, IsOptional, MinLength } from 'class-validator';
+import { IsEmail, IsNotEmpty, IsString, MinLength } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 /**
@@ -12,6 +12,13 @@ import { ApiProperty } from '@nestjs/swagger';
  * `OperatorCreateUserDto` (instance-operator route). The service forces
  * `role = STAFF` for users created through this DTO. The global ValidationPipe
  * runs with `forbidNonWhitelisted`, so a body carrying any other key is a 400.
+ *
+ * No `password` either (invite-style create: email and names only). A
+ * workspace admin who could plant a password on a row with a then-unused
+ * email could wait for the real owner of that email to sign in through SSO,
+ * which links the row, and then open the linked account with the planted
+ * password (account pre-squatting). The person signs in through SSO, or the
+ * instance operator sets a password through `/operator/users`.
  */
 export class CreateUserDto {
   @ApiProperty({ example: 'user@example.com' })
@@ -34,10 +41,4 @@ export class CreateUserDto {
   @IsString()
   @IsNotEmpty()
   lastName: string;
-
-  @ApiProperty({ example: 'SecurePassword123!', minLength: 8, required: false })
-  @IsString()
-  @MinLength(8)
-  @IsOptional()
-  password?: string;
 }

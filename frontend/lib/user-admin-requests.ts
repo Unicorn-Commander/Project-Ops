@@ -5,13 +5,14 @@
  * belongs to), so the backend splits user writes in two:
  *
  *  - `POST /users` and `PATCH /users/:id` (workspace scope): a workspace admin
- *    may create a STAFF member or change display fields (firstName, lastName).
- *    The DTOs are strict allow-lists and the ValidationPipe forbids unknown
- *    keys, so a body carrying `role`, `isActive` or `keycloakId` is a 400 for
- *    everyone, operators included.
+ *    may create a STAFF member (email and names only, no password: the
+ *    person signs in through SSO) or change display fields (firstName,
+ *    lastName). The DTOs are strict allow-lists and the ValidationPipe
+ *    forbids unknown keys, so a body carrying `role`, `isActive`,
+ *    `keycloakId` or `password` is a 400 for everyone, operators included.
  *  - `POST /operator/users` and `PATCH /operator/users/:id` (InstanceOperatorGuard):
  *    only a caller acting INSIDE the operator workspace may choose the global
- *    role, the active flag, or rewrite email / username.
+ *    role, the active flag, a local password, or rewrite email / username.
  *
  * These helpers pick the route and build exactly the body that route accepts,
  * so a modal never posts a field the caller is not allowed to set. They are
@@ -61,9 +62,10 @@ export function isInstanceOperator(
 
 /**
  * Build the create request. Workspace caller: `POST /users` with the
- * CreateUserDto fields only (the server creates a STAFF member; `role` and
- * `isActive` are dropped here, never sent). Operator: `POST /operator/users`
- * with role and isActive as chosen.
+ * CreateUserDto fields only (the server creates a STAFF member without a
+ * password; `password`, `role` and `isActive` are dropped here, never sent).
+ * Operator: `POST /operator/users` with the password, role and isActive as
+ * chosen.
  */
 export function buildCreateUserRequest(
   form: CreateUserForm,
@@ -74,7 +76,6 @@ export function buildCreateUserRequest(
     lastName: form.lastName,
     email: form.email,
     username: form.username,
-    password: form.password,
   };
   if (!operator) {
     return { method: "post", path: "/users", body: base };
@@ -82,7 +83,7 @@ export function buildCreateUserRequest(
   return {
     method: "post",
     path: "/operator/users",
-    body: { ...base, role: form.role, isActive: form.isActive },
+    body: { ...base, password: form.password, role: form.role, isActive: form.isActive },
   };
 }
 

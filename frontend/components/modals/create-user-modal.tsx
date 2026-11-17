@@ -76,8 +76,9 @@ export function CreateUserModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    // Validate password
-    if (!validatePassword(formData.password)) {
+    // Validate password (operator only: a workspace create carries none, the
+    // new member signs in through SSO).
+    if (operator && !validatePassword(formData.password)) {
       return;
     }
 
@@ -207,6 +208,7 @@ export function CreateUserModal({
             </div>
           </div>
 
+          {operator ? (
           <div>
             <label className="block text-sm font-medium text-foreground mb-2">
               Password <span className="text-red-500">*</span>
@@ -245,6 +247,12 @@ export function CreateUserModal({
               </p>
             )}
           </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              No password is set here. The new member signs in through single
+              sign-on with this email address.
+            </p>
+          )}
 
           {operator ? (
             <>

@@ -39,16 +39,18 @@ test("workspace caller: create posts to /users with CreateUserDto fields only", 
   ok(!("role" in req.body), "role must not be sent");
   ok(!("isActive" in req.body), "isActive must not be sent");
   ok(!("keycloakId" in req.body), "keycloakId must not be sent");
+  // A password planted from a customer workspace would survive a later SSO
+  // link of the row (account pre-squatting); only the operator sets one.
+  ok(!("password" in req.body), "password must not be sent");
   deepEqual(req.body, {
     firstName: "Dana",
     lastName: "Example",
     email: "dana@example.com",
     username: "dana",
-    password: "correct-horse-battery",
   });
 });
 
-test("operator: create goes to /operator/users carrying role and isActive", () => {
+test("operator: create goes to /operator/users carrying password, role and isActive", () => {
   const req = buildCreateUserRequest(createForm, true);
   equal(req.method, "post");
   equal(req.path, "/operator/users");

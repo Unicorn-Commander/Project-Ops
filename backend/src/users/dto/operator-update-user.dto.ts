@@ -52,4 +52,14 @@ export class OperatorUpdateUserDto {
   @IsBoolean()
   @IsOptional()
   isActive?: boolean;
+
+  /**
+   * Whether this row may sign in with a local password although it is
+   * SSO-linked (operator-created local accounts). Operator only: it is the
+   * single exception to "SSO-linked accounts sign in through SSO".
+   */
+  @ApiProperty({ required: false })
+  @IsBoolean()
+  @IsOptional()
+  localLoginAllowed?: boolean;
 }

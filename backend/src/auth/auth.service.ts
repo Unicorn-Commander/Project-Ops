@@ -44,6 +44,18 @@ export interface JwtPayload {
   role: string;
   username: string;
   email_verified?: boolean;
+  /**
+   * Session generation: `User.tokenVersion` at issue time. Validation refuses
+   * a locally signed token whose `ver` is not the row's current value, which
+   * is how every session issued BEFORE an SSO link is retired. Absent on
+   * tokens minted before this claim existed; read as 0.
+   */
+  ver?: number;
+}
+
+/** The `ver` claim to stamp on a locally signed token for `user`. */
+function sessionVersion(user: Pick<User, 'tokenVersion'>): number {
+  return user.tokenVersion ?? 0;
 }
 
 type SsoAccessResolution = {
@@ -138,6 +150,16 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
+    // An SSO-linked row signs in through SSO only. The one exception is an
+    // operator-created local account (`localLoginAllowed`, set solely through
+    // /operator/users). Without this, a password planted on a row BEFORE it
+    // was linked (account pre-squatting) would still open the linked account.
+    // Checked after the compare so a wrong password learns nothing extra.
+    if (user.keycloakId && !user.localLoginAllowed) {
+      this.logger.warn(`Refused password login for SSO-linked account ${user.email}`);
+      throw new UnauthorizedException('This account signs in through single sign-on.');
+    }
+
     await this.usersService.updateLastLogin(user.id);
 
     const payload: JwtPayload = {
@@ -145,6 +167,7 @@ export class AuthService {
       email: user.email,
       role: user.role,
       username: user.username,
+      ver: sessionVersion(user),
     };
 
     return {
@@ -246,10 +269,7 @@ export class AuthService {
         if (!user.keycloakId && profile.email_verified !== true) {
           throw new UnauthorizedException('Verified email required to link an identity.');
         }
-        await this.prisma.user.updateMany({
-          where: { id: user.id, keycloakId: null },
-          data: { keycloakId },
-        });
+        await this.linkIdentity(user.id, keycloakId);
         user = await this.prisma.user.findUniqueOrThrow({ where: { id: user.id } });
         if (user.keycloakId !== keycloakId) {
           throw new UnauthorizedException('This email is linked to a different identity.');
@@ -361,6 +381,45 @@ export class AuthService {
         profile.email_verified === true &&
         typeof email === 'string' &&
         email.trim().toLowerCase() === user.email.trim().toLowerCase(),
+    });
+  }
+
+  /**
+   * Bind an unbound local row to an IdP subject and retire everything that
+   * was issued for the row before the link.
+   *
+   * The row may have been created by anyone who could reach POST /users with
+   * a then-unused email (account pre-squatting). Linking it to the person who
+   * proved that email at the IdP must therefore hand them a CLEAN account:
+   * the local password and the force-change flag go, the session generation
+   * is bumped so every locally signed JWT minted before now is refused, and
+   * every personal access token of the row is revoked. All in one
+   * transaction, so a failure leaves the row unlinked and untouched.
+   *
+   * `keycloakId: null` in the where keeps the update conditional: a
+   * concurrent link to another subject wins and the caller's re-read refuses.
+   */
+  private async linkIdentity(userId: string, keycloakId: string): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      const linked = await tx.user.updateMany({
+        where: { id: userId, keycloakId: null },
+        data: {
+          keycloakId,
+          password: null,
+          forcePasswordChange: false,
+          tokenVersion: { increment: 1 },
+        },
+      });
+      if (linked.count === 0) return;
+      const revoked = await tx.personalAccessToken.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      if (revoked.count > 0) {
+        this.logger.warn(
+          `Revoked ${revoked.count} personal access token(s) issued before user ${userId} was linked to SSO`,
+        );
+      }
     });
   }
 
@@ -548,6 +607,7 @@ export class AuthService {
       role: user.role,
       username: user.username,
       email_verified: (user as any).__verifiedEmail === true,
+      ver: sessionVersion(user),
     };
 
     return {
@@ -664,10 +724,19 @@ export class AuthService {
       return this.validateKeycloakUser(payload.sub, profile, accessToken, issuer);
     }
 
-    // Locally-signed token: existing behavior.
+    // Locally-signed token: existing behavior, plus the session generation.
     const user = await this.usersService.findOne(payload.sub);
     if (!user || !user.isActive) {
       throw new UnauthorizedException('User not found or inactive');
+    }
+    // A token minted before the row's last SSO link (or before `ver` existed)
+    // carries an older generation than the row and is refused.
+    const tokenVersion = typeof payload.ver === 'number' ? payload.ver : 0;
+    if (tokenVersion !== sessionVersion(user)) {
+      this.logger.warn(
+        `Rejected stale session for user ${user.id}: token ver=${tokenVersion} row=${sessionVersion(user)}`,
+      );
+      throw new UnauthorizedException('Session is no longer valid; sign in again');
     }
     return Object.assign(user, {
       __verifiedEmail:
@@ -931,6 +1000,7 @@ export class AuthService {
       email: user.email,
       role: user.role,
       username: user.username,
+      ver: sessionVersion(user),
     };
 
     return {

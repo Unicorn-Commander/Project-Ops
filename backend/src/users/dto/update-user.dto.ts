@@ -19,4 +19,6 @@ export interface UpdateUserDto {
   /** bcrypt hash; callers hash before calling update(). */
   password?: string;
   forcePasswordChange?: boolean;
+  /** Operator only (OperatorUpdateUserDto / OperatorCreateUserDto). */
+  localLoginAllowed?: boolean;
 }

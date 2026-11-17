@@ -162,13 +162,16 @@ export class UsersController {
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF, UserRole.CLIENT)
   @ApiOperation({ summary: 'Get user by ID (must be in the caller workspace)' })
   @ApiResponse({ status: 200, description: 'Returns user details' })
-  @ApiResponse({ status: 404, description: 'User not found' })
+  @ApiResponse({ status: 404, description: 'User not found in this workspace' })
   findOne(
     @Param('id') id: string,
     @CurrentUser() user: User,
     @CurrentWorkspace() workspaceId: string,
   ) {
-    return this.usersService.findPublicOne(id, user, workspaceId);
+    // Admins included: `users` has no RLS, so without the membership check an
+    // OWNER of any customer workspace could read any account on the instance.
+    // The lookup is global only from the operator workspace.
+    return this.usersService.findPublicOne(id, user, workspaceId, this.operatorWorkspaceId());
   }
 
   @Patch(':id')

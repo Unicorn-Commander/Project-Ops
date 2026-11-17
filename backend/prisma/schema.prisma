@@ -262,6 +262,15 @@ model User {
   updatedAt           DateTime  @updatedAt
   password            String?
   forcePasswordChange Boolean?  @default(false)
+  // Session generation. Carried as `ver` in every locally signed JWT and
+  // compared at validation; bumped when the row is linked to an IdP subject
+  // so every session issued for the row before the link is refused.
+  tokenVersion        Int       @default(0)
+  // Set only by the instance operator (/operator/users): this row is an
+  // operator-created local account and may sign in with its password even
+  // when it also carries a keycloakId. Every other SSO-linked row signs in
+  // through SSO only.
+  localLoginAllowed   Boolean   @default(false)
   // Capacity planning (Wave 2): the user's weekly working-hours budget.
   weeklyCapacityHours Int?      @default(40)
   // Per-user email notification preferences (v1.10): { events: {...}, digest?: ... }.

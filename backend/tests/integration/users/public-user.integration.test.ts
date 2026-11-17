@@ -194,10 +194,14 @@ suite('public user lookup and nested response disclosure: real HTTP/PostgreSQL',
     expect(r.status).toBe(200);
     expect(r.body._count).toEqual({ createdProjects: 1, assignedProjects: 1, comments: 1 });
   });
-  it('retains explicit global administrator lookup but rejects a revoked caller membership', async () => {
+  it('refuses a global administrator lookup outside the workspace and a revoked caller membership', async () => {
     const f = await fixture();
     const manager = await f.make(UserRole.ADMIN);
-    expect((await get(manager, f.ws.id, '/users/' + f.foreign.id)).status).toBe(200);
+    // `users` has no RLS: an admin of this (non-operator) workspace must not
+    // reach a user who holds no membership here. 404, never an existence oracle.
+    expect((await get(manager, f.ws.id, '/users/' + f.foreign.id)).status).toBe(404);
+    // Same admin, a member of this workspace: visible.
+    expect((await get(manager, f.ws.id, '/users/' + f.peer.id)).status).toBe(200);
     await admin.membership.update({
       where: { userKey_workspaceId: { userKey: f.caller.keycloakId!, workspaceId: f.ws.id } },
       data: { status: 'REVOKED' },

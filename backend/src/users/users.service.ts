@@ -220,21 +220,30 @@ export class UsersService {
    */
   async createInWorkspace(workspaceId: string, createUserDto: CreateUserDto): Promise<SafeUser> {
     // Field-by-field on purpose: a workspace admin never chooses the GLOBAL
-    // role (always STAFF), never pre-links an SSO identity and never sets the
-    // active flag, even if a caller somehow bypassed the whitelist pipe.
+    // role (always STAFF), never pre-links an SSO identity, never sets the
+    // active flag and never sets a PASSWORD (the row is created without a
+    // usable credential; the person signs in through SSO or the operator sets
+    // a password), even if a caller somehow bypassed the whitelist pipe.
     return this.createMember(workspaceId, {
       email: createUserDto.email,
       username: createUserDto.username,
       firstName: createUserDto.firstName,
       lastName: createUserDto.lastName,
-      password: createUserDto.password,
       role: UserRole.STAFF,
     });
   }
 
-  /** Instance-operator create: may choose the global role (incl. ADMIN). */
+  /**
+   * Instance-operator create: may choose the global role (incl. ADMIN) and set
+   * a password. A password makes it an operator-created local account unless
+   * the operator says otherwise, so it keeps password login when SSO-linked.
+   */
   async createAsOperator(workspaceId: string, dto: OperatorCreateUserDto): Promise<SafeUser> {
-    return this.createMember(workspaceId, { ...dto, role: dto.role ?? UserRole.STAFF });
+    return this.createMember(workspaceId, {
+      ...dto,
+      role: dto.role ?? UserRole.STAFF,
+      localLoginAllowed: dto.localLoginAllowed ?? !!dto.password,
+    });
   }
 
   private async createMember(workspaceId: string, data: OperatorCreateUserDto): Promise<SafeUser> {
@@ -321,15 +330,27 @@ export class UsersService {
     return user;
   }
 
-  /** Public lookup; internal auth lookups above deliberately retain the full record. */
-  async findPublicOne(id: string, caller: User, workspaceId: string) {
+  /**
+   * Public lookup; internal auth lookups above deliberately retain the full
+   * record.
+   *
+   * `users` has no RLS, so the membership check here IS the tenant boundary.
+   * A caller may always read themselves. Anyone else must hold a membership
+   * in the caller's workspace: ACTIVE, and the row active, for ordinary
+   * callers; any non-REVOKED membership for an effective admin (they
+   * administer suspended and deactivated members). Only from the operator
+   * workspace is the lookup global. Every refusal is a 404 so the route is
+   * not an existence oracle for users of other workspaces.
+   */
+  async findPublicOne(id: string, caller: User, workspaceId: string, operatorWorkspaceId: string) {
     return this.prisma.withWorkspace(
       workspaceId,
       MembershipService.membershipKey(caller),
       async (tx) => {
         const target = await tx.user.findUnique({ where: { id } });
         if (!target) throw new NotFoundException('User not found');
-        if (!isEffectiveAdmin(caller) && caller.id !== id) {
+        const global = isEffectiveAdmin(caller) && workspaceId === operatorWorkspaceId;
+        if (caller.id !== id && !global) {
           const member = await tx.membership.findUnique({
             where: {
               userKey_workspaceId: {
@@ -338,8 +359,15 @@ export class UsersService {
               },
             },
           });
-          if (!target.isActive || member?.status !== 'ACTIVE')
+          const visible = isEffectiveAdmin(caller)
+            ? !!member && member.status !== MembershipStatus.REVOKED
+            : target.isActive && member?.status === MembershipStatus.ACTIVE;
+          if (!visible) {
+            this.logger.warn(
+              `Blocked out-of-workspace user read: user=${id} workspace=${workspaceId}`,
+            );
             throw new NotFoundException('User not found');
+          }
         }
         // Counts are scoped too: the identity table is global, its related work is not.
         return tx.user.findUnique({
@@ -399,6 +427,7 @@ export class UsersService {
     if (dto.lastName !== undefined) data.lastName = dto.lastName;
     if (dto.role !== undefined) data.role = dto.role;
     if (dto.isActive !== undefined) data.isActive = dto.isActive;
+    if (dto.localLoginAllowed !== undefined) data.localLoginAllowed = dto.localLoginAllowed;
     return this.update(id, data);
   }
 
