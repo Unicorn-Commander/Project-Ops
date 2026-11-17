@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma, ProjectStatus, TaskStatus, User, UserRole } from '@prisma/client';
+import { effectiveRoleOf, isEffectiveManagerOrAdmin } from '../common/workspace/effective-role';
 import { Decimal } from '@prisma/client/runtime/library';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
@@ -189,7 +190,7 @@ export class ReportingService {
    * MANAGER/ADMIN only (enforced at the controller). Cost/margin are internal.
    */
   async getProfitability(workspaceId: string, user: User, period: Period) {
-    const isPrivileged = user.role === UserRole.ADMIN || user.role === UserRole.MANAGER;
+    const isPrivileged = isEffectiveManagerOrAdmin(user);
     const baseWhere = this.timeEntryWhere(user, workspaceId, period);
 
     return this.workspaceContext.runForUser(
@@ -458,12 +459,17 @@ export class ReportingService {
     return {};
   }
 
-  /** Task where-filter mirroring project visibility (via the parent project). */
+  /**
+   * Task where-filter mirroring project visibility (via the parent project).
+   * Reads the EFFECTIVE role: a workspace OWNER / ADMIN / MANAGER who is STAFF
+   * globally sees the workspace's tasks, as they do its projects.
+   */
   private taskVisibilityWhere(user: User): Prisma.TaskWhereInput {
-    if (user.role === UserRole.CLIENT) {
+    const role = effectiveRoleOf(user);
+    if (role === UserRole.CLIENT) {
       return { project: { contactId: user.id } };
     }
-    if (user.role === UserRole.STAFF) {
+    if (role === UserRole.STAFF) {
       return {
         OR: [
           { assignedToId: user.id },

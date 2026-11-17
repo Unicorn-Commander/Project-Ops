@@ -8,6 +8,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { User, UserRole } from '@prisma/client';
+import { isEffectiveManagerOrAdmin, WithEffectiveRole } from '../common/workspace/effective-role';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { AuditService } from '../audit/audit.service';
@@ -26,8 +27,8 @@ export class TimesheetService {
     private readonly workspaceContext: WorkspaceContextService,
   ) {}
 
-  private assertApprover(user: Pick<User, 'role'>) {
-    if (user.role !== UserRole.ADMIN && user.role !== UserRole.MANAGER) {
+  private assertApprover(user: Pick<User, 'role'> & Partial<WithEffectiveRole>) {
+    if (!isEffectiveManagerOrAdmin(user)) {
       throw new ForbiddenException('Only MANAGER or ADMIN can approve or reject time');
     }
   }

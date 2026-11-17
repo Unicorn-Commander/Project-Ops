@@ -29,6 +29,7 @@ import { EditProjectModal } from "@/components/modals/edit-project-modal";
 import { CloneProjectDialog } from "@/components/modals/clone-project-dialog";
 import { StatusUpdate } from "@/components/project/status-update";
 import { useWorkspace } from "@/components/workspace-provider";
+import { useEffectiveRole } from "@/hooks/use-effective-role";
 import { AssignProject } from "@/components/project/assign-project";
 import { CommentThread } from "@/components/comments/comment-thread";
 import { SITE_HOST } from "@/lib/site";
@@ -131,7 +132,9 @@ export default function ProjectDetailPage() {
   const [budget, setBudget] = useState<ProjectBudget | null>(null);
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [cloneDialogOpen, setCloneDialogOpen] = useState(false);
-  const [userRole, setUserRole] = useState<string | null>(null);
+  // The effective role in the active workspace (a workspace OWNER who is
+  // STAFF globally is ADMIN here), matching the backend RolesGuard.
+  const userRole = useEffectiveRole() ?? null;
   const { activeWorkspace, isLoading: workspaceLoading } = useWorkspace();
   const workspaceCanWrite =
     !workspaceLoading &&
@@ -167,21 +170,10 @@ export default function ProjectDetailPage() {
 
   useEffect(() => {
     fetchProjectDetails();
-    fetchUserRole();
     fetchProjectTasks();
     fetchBudget();
     fetchProjectApprovals();
   }, [projectId]);
-
-  const fetchUserRole = () => {
-    if (typeof window !== "undefined") {
-      const user = localStorage.getItem("user");
-      if (user) {
-        const userData = JSON.parse(user);
-        setUserRole(userData.role);
-      }
-    }
-  };
 
   const fetchProjectDetails = async () => {
     try {

@@ -2,10 +2,12 @@ import { Controller, Get, INestApplication, Post, UseGuards, ValidationPipe } fr
 import { ConfigService } from '@nestjs/config';
 import { HttpAdapterHost } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
-import { PersonalAccessToken, Prisma, User, UserRole } from '@prisma/client';
+import { PersonalAccessToken, Prisma, User, UserRole, WorkspaceRole } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import jsonwebtoken from 'jsonwebtoken';
 import request from 'supertest';
+import { AuditService } from '../audit/audit.service';
+import { CreateAuditLogDto } from '../audit/dto/create-audit-log.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { PatService } from '../auth/pat/pat.service';
 import { SentryFilter } from '../common/filters/sentry.filter';
@@ -41,6 +43,23 @@ interface MemberRow {
   workspaceId: string;
   role: string;
   status: string;
+  isDefault?: boolean;
+}
+
+interface MemberWhere {
+  userKey: string;
+  workspaceId?: string;
+  status?: string;
+  role?: string | { not: string };
+}
+
+function matchesMember(m: MemberRow, where: MemberWhere): boolean {
+  if (m.userKey !== where.userKey) return false;
+  if (where.workspaceId !== undefined && m.workspaceId !== where.workspaceId) return false;
+  if (where.status !== undefined && m.status !== where.status) return false;
+  if (typeof where.role === 'string' && m.role !== where.role) return false;
+  if (typeof where.role === 'object' && m.role === where.role.not) return false;
+  return true;
 }
 
 function uniqueError(): Prisma.PrismaClientKnownRequestError {
@@ -100,14 +119,60 @@ function memoryPrisma() {
       },
     },
     membership: {
-      findFirst: async ({ where }: { where: { userKey: string; status?: string } }) =>
-        members.find(
-          (m) => m.userKey === where.userKey && (!where.status || m.status === where.status),
-        ) ?? null,
-      findMany: async ({ where }: { where: { userKey: string; status?: string } }) =>
-        members.filter(
-          (m) => m.userKey === where.userKey && (!where.status || m.status === where.status),
-        ),
+      // The membership guard's effective-role stamp (projectCaller) reads the
+      // caller's row by primary key, joined to the workspace status.
+      findUnique: async ({
+        where,
+      }: {
+        where: { userKey_workspaceId: { userKey: string; workspaceId: string } };
+      }) => {
+        const m = members.find(
+          (row) =>
+            row.userKey === where.userKey_workspaceId.userKey &&
+            row.workspaceId === where.userKey_workspaceId.workspaceId,
+        );
+        if (!m) return null;
+        const workspace = rows.find((row) => row.id === m.workspaceId) ?? null;
+        return { ...m, workspace: workspace ? { status: workspace.status } : null };
+      },
+      findFirst: async ({ where }: { where: MemberWhere }) =>
+        members.find((m) => matchesMember(m, where)) ?? null,
+      findMany: async ({ where }: { where: MemberWhere }) =>
+        members.filter((m) => matchesMember(m, where)),
+      create: async ({ data }: { data: MemberRow }) => {
+        if (members.some((m) => m.userKey === data.userKey && m.workspaceId === data.workspaceId)) {
+          throw uniqueError();
+        }
+        const row: MemberRow = { ...data };
+        members.push(row);
+        return row;
+      },
+      // The sign-in reconcile (ensureEntitledWorkspace): upsert, then a
+      // conditional updateMany on (userKey, workspaceId, role).
+      upsert: async ({
+        where,
+        update,
+        create,
+      }: {
+        where: { userKey_workspaceId: { userKey: string; workspaceId: string } };
+        update: Partial<MemberRow>;
+        create: MemberRow;
+      }) => {
+        const found = members.find(
+          (m) =>
+            m.userKey === where.userKey_workspaceId.userKey &&
+            m.workspaceId === where.userKey_workspaceId.workspaceId,
+        );
+        if (found) return Object.assign(found, update);
+        const row: MemberRow = { ...create };
+        members.push(row);
+        return row;
+      },
+      updateMany: async ({ where, data }: { where: MemberWhere; data: Partial<MemberRow> }) => {
+        const hits = members.filter((m) => matchesMember(m, where));
+        hits.forEach((m) => Object.assign(m, data));
+        return { count: hits.length };
+      },
       deleteMany: async ({ where }: { where: { userKey: string; workspaceId: string } }) => {
         let count = 0;
         for (let i = members.length - 1; i >= 0; i -= 1) {
@@ -216,6 +281,13 @@ describe('provisioning workspaces API', () => {
   } as unknown as ConfigService;
   const membership = new MembershipService(db as never, config);
   const pats = new PatService(db as never, membership);
+  const auditRows: CreateAuditLogDto[] = [];
+  const audit = {
+    log: async (dto: CreateAuditLogDto) => {
+      auditRows.push(dto);
+      return null;
+    },
+  };
   let app: INestApplication;
 
   const server = () => app.getHttpServer();
@@ -233,6 +305,7 @@ describe('provisioning workspaces API', () => {
         { provide: PrismaService, useValue: db },
         { provide: MembershipService, useValue: membership },
         { provide: PatService, useValue: pats },
+        { provide: AuditService, useValue: audit },
         { provide: WorkspacesService, useValue: { create: jest.fn() } },
         { provide: ConfigService, useValue: config },
       ],
@@ -259,6 +332,7 @@ describe('provisioning workspaces API', () => {
     db.members.splice(0, db.members.length);
     db.users.splice(0, db.users.length);
     db.tokens.splice(0, db.tokens.length);
+    auditRows.splice(0, auditRows.length);
     for (const key of Object.keys(env)) delete env[key];
     env.PROVISIONING_ENABLED = 'true';
     env.PROVISIONING_JWT_SECRET = SECRET;
@@ -441,8 +515,20 @@ describe('provisioning workspaces API', () => {
       expect(response.body.status).toBe('active');
       expect(response.body).toMatchObject({ org_id: ORG, slug: 'acme', display_name: 'Acme' });
       expect(db.rows).toHaveLength(1);
+      // The owner subject is an OWNER of the new workspace before they ever sign in.
+      expect(db.members).toEqual([
+        {
+          userKey: DANA_SUBJECT,
+          workspaceId: response.body.workspace_id,
+          role: 'OWNER',
+          status: 'ACTIVE',
+          isDefault: true,
+        },
+      ]);
       // The owner's email is not stored anywhere.
       expect(JSON.stringify(db.rows)).not.toContain('dana@example.com');
+      expect(JSON.stringify(db.members)).not.toContain('dana@example.com');
+      expect(JSON.stringify(auditRows)).not.toContain('dana@example.com');
       expect(JSON.stringify(response.body)).not.toContain('dana@example.com');
     });
 
@@ -533,6 +619,176 @@ describe('provisioning workspaces API', () => {
       expect(adopted.body.workspace_id).toBe(LEGACY_ORG);
       expect(adopted.body.org_id).toBe(LEGACY_ORG);
       expect(db.rows).toHaveLength(1);
+    });
+  });
+
+  describe('POST owner', () => {
+    const SIGN_IN_ENV = () => {
+      env.PROJECT_OPS_TENANCY_ENABLED = 'true';
+      env.DEFAULT_WORKSPACE_ID = OTHER_WORKSPACE;
+    };
+    const danaRow = (id: string) =>
+      db.members.find((m) => m.userKey === DANA_SUBJECT && m.workspaceId === id);
+    const post = (body: object) =>
+      request(server())
+        .post('/api/v1/provisioning/workspaces')
+        .set(auth())
+        .set('Idempotency-Key', `${ORG}:project-ops`)
+        .send(body);
+
+    it('leaves an existing ACTIVE MEMBER a MEMBER: no write, no audit row', async () => {
+      const id = await provision({ ...contractBody, owner: {} });
+      addDana();
+      db.members.push({ userKey: DANA_SUBJECT, workspaceId: id, role: 'MEMBER', status: 'ACTIVE' });
+      const before = JSON.stringify(db.members);
+
+      const replay = await post(contractBody);
+      expect(replay.status).toBe(200);
+      expect(replay.body.workspace_id).toBe(id);
+      expect(JSON.stringify(db.members)).toBe(before);
+      expect(danaRow(id)).toMatchObject({ role: 'MEMBER', status: 'ACTIVE' });
+      expect(auditRows).toHaveLength(0);
+    });
+
+    it('cannot re-promote through a delayed POST after a fresh entitlement demoted the owner', async () => {
+      // Provisioning created Dana as OWNER; she signs in and Ops-Center,
+      // asked fresh, now says MEMBER: the sign-in demotes her.
+      const id = await provision(contractBody);
+      const dana = addDana();
+      expect(danaRow(id)).toMatchObject({ role: 'OWNER', status: 'ACTIVE' });
+      expect(auditRows).toHaveLength(1);
+      SIGN_IN_ENV();
+      await membership.ensureEntitledWorkspace(dana, ORG, WorkspaceRole.MEMBER, null, {
+        freshRole: async () => WorkspaceRole.MEMBER,
+      });
+      expect(danaRow(id)).toMatchObject({ role: 'MEMBER', status: 'ACTIVE' });
+
+      // A delayed or retried provisioning POST, still naming Dana as owner,
+      // carries no ownership revision: it must not undo the demotion.
+      await post(contractBody).expect(200);
+      expect(danaRow(id)).toMatchObject({ role: 'MEMBER', status: 'ACTIVE' });
+      expect(db.members).toHaveLength(1);
+      expect(auditRows).toHaveLength(1);
+
+      // Nor does a replayed owner bearer at sign-in.
+      await membership.ensureEntitledWorkspace(dana, ORG, WorkspaceRole.OWNER);
+      expect(danaRow(id)).toMatchObject({ role: 'MEMBER', status: 'ACTIVE' });
+    });
+
+    it('is not demoted by a replayed member bearer unless the fresh entitlement says member', async () => {
+      const id = await provision(contractBody);
+      const dana = addDana();
+      SIGN_IN_ENV();
+
+      // A cached decision from before the transfer says MEMBER; Ops-Center,
+      // asked fresh, says OWNER: nothing changes.
+      const freshOwner = jest.fn(async () => WorkspaceRole.OWNER);
+      await membership.ensureEntitledWorkspace(dana, ORG, WorkspaceRole.MEMBER, null, {
+        freshRole: freshOwner,
+      });
+      expect(freshOwner).toHaveBeenCalledTimes(1);
+      expect(danaRow(id)).toMatchObject({ role: 'OWNER', status: 'ACTIVE' });
+    });
+
+    it('creates the membership for a subject who has not signed in yet, as their default when it is their first', async () => {
+      db.members.push({
+        userKey: 'idp-subject-erin',
+        workspaceId: OTHER_WORKSPACE,
+        role: 'MEMBER',
+        status: 'ACTIVE',
+        isDefault: true,
+      });
+      const id = await provision({ ...contractBody, owner: { subject: 'idp-subject-erin' } });
+      expect(db.members.find((m) => m.workspaceId === id)).toEqual({
+        userKey: 'idp-subject-erin',
+        workspaceId: id,
+        role: 'OWNER',
+        status: 'ACTIVE',
+        isDefault: false,
+      });
+      expect(auditRows).toEqual([
+        expect.objectContaining({
+          workspaceId: id,
+          action: 'CREATE',
+          resource: 'Membership',
+          resourceId: 'idp-subject-erin',
+          details: { actor: 'ops-center-provisioning', from: null, to: 'OWNER' },
+        }),
+      ]);
+      expect(auditRows[0].userId).toBeUndefined();
+      // The other workspace's row is not touched.
+      expect(db.members.find((m) => m.workspaceId === OTHER_WORKSPACE)).toMatchObject({
+        role: 'MEMBER',
+        isDefault: true,
+      });
+    });
+
+    it('changes nothing and writes no audit row when the subject is already OWNER', async () => {
+      const id = await provision(contractBody);
+      expect(auditRows).toHaveLength(1);
+      const before = JSON.stringify(db.members);
+
+      await post(contractBody).expect(200);
+      await post({ ...contractBody, owner: { subject: `  ${DANA_SUBJECT}  ` } }).expect(200);
+      expect(JSON.stringify(db.members)).toBe(before);
+      expect(auditRows).toHaveLength(1);
+      expect(danaRow(id)).toMatchObject({ role: 'OWNER' });
+    });
+
+    it('never reactivates or promotes a SUSPENDED or REVOKED membership', async () => {
+      const id = await provision({ ...contractBody, owner: {} });
+      for (const status of ['SUSPENDED', 'REVOKED']) {
+        for (const role of ['MEMBER', 'OWNER']) {
+          db.members.splice(0, db.members.length);
+          auditRows.splice(0, auditRows.length);
+          db.members.push({ userKey: DANA_SUBJECT, workspaceId: id, role, status });
+
+          await post(contractBody).expect(200);
+          expect(db.members).toEqual([{ userKey: DANA_SUBJECT, workspaceId: id, role, status }]);
+          expect(auditRows).toHaveLength(0);
+        }
+      }
+    });
+
+    it('does not demote any other owner', async () => {
+      const id = await provision({ ...contractBody, owner: { subject: 'idp-subject-erin' } });
+      await post(contractBody).expect(200);
+      expect(db.members.filter((m) => m.workspaceId === id && m.role === 'OWNER')).toHaveLength(2);
+    });
+
+    it('refuses a blank, oversized or non-string subject', async () => {
+      await post({ ...contractBody, owner: { subject: 'x'.repeat(256) } }).expect(400);
+      await post({ ...contractBody, owner: { subject: 42 } }).expect(400);
+      expect(db.rows).toHaveLength(0);
+      expect(db.members).toHaveLength(0);
+      await post({ ...contractBody, owner: { subject: '   ' } }).expect(201);
+      expect(db.members).toHaveLength(0);
+    });
+
+    it('sets no owner without a valid service token', async () => {
+      const id = await provision({ ...contractBody, owner: {} });
+      expect(danaRow(id)).toBeUndefined();
+      const base = '/api/v1/provisioning/workspaces';
+      const bad = [
+        () => request(server()).post(base).send(contractBody),
+        () =>
+          request(server())
+            .post(base)
+            .set('Authorization', `Bearer ${sign({ issuer: 'someone-else' })}`)
+            .send(contractBody),
+        () =>
+          request(server())
+            .post(base)
+            .set('Authorization', `Bearer ${sign({ expiresIn: -5 })}`)
+            .send(contractBody),
+      ];
+      for (const call of bad) {
+        const response = await call();
+        expect(response.status).toBe(401);
+      }
+      expect(danaRow(id)).toBeUndefined();
+      expect(db.members).toHaveLength(0);
+      expect(auditRows).toHaveLength(0);
     });
   });
 
@@ -704,7 +960,7 @@ describe('provisioning workspaces API', () => {
 
   describe('DELETE member', () => {
     async function setUpDana() {
-      const id = await provision();
+      const id = await provision({ ...contractBody, owner: { email: 'dana@example.com' } });
       const dana = addDana();
       db.members.push({ userKey: DANA_SUBJECT, workspaceId: id, role: 'MEMBER', status: 'ACTIVE' });
       const here = await pats.create(dana, { name: 'Dana laptop', workspaceId: id });

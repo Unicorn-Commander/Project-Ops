@@ -1,9 +1,12 @@
 import { Prisma, User, UserRole } from '@prisma/client';
+import { effectiveRoleOf, WithEffectiveRole } from './effective-role';
 
 /**
  * Workspace + role scoping for TimeEntry queries. Mirrors the project
  * visibility model (see buildVisibilityFilter in mcp.tools.ts) but expressed
- * against TimeEntry, and always pinned to the active workspace.
+ * against TimeEntry, and always pinned to the active workspace. Roles are the
+ * EFFECTIVE ones (effective-role.ts): a workspace OWNER who is STAFF globally
+ * reads as ADMIN here.
  *
  *   ADMIN / MANAGER : every entry in the workspace
  *   STAFF           : their own entries, plus entries on projects they
@@ -13,16 +16,19 @@ import { Prisma, User, UserRole } from '@prisma/client';
  *                     way out — see redactCost*)
  */
 export function buildTimeEntryVisibilityFilter(
-  user: Pick<User, 'id' | 'role'>,
+  user: Pick<User, 'id' | 'role'> & Partial<WithEffectiveRole>,
   workspaceId: string,
 ): Prisma.TimeEntryWhereInput {
   const base: Prisma.TimeEntryWhereInput = { workspaceId };
+  // The effective role in the active workspace: a workspace OWNER / ADMIN /
+  // MANAGER membership counts, a global ADMIN still does.
+  const role = effectiveRoleOf(user);
 
-  if (user.role === UserRole.ADMIN || user.role === UserRole.MANAGER) {
+  if (role === UserRole.ADMIN || role === UserRole.MANAGER) {
     return base;
   }
 
-  if (user.role === UserRole.STAFF) {
+  if (role === UserRole.STAFF) {
     return {
       ...base,
       OR: [

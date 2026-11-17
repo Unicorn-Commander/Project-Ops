@@ -32,6 +32,7 @@ import {
   User,
   UserRole,
 } from '@prisma/client';
+import { isEffectiveManagerOrAdmin } from '../common/workspace/effective-role';
 import { Decimal } from '@prisma/client/runtime/library';
 import { AuditService } from '../audit/audit.service';
 import { CUSTOM_FIELDS_SERVICE, CustomFieldsValidator } from './custom-fields.contract';
@@ -796,7 +797,7 @@ export class ProjectsService {
     user: User,
     workspaceId: string,
   ): Promise<Prisma.ProjectWhereInput> {
-    if (user.role === UserRole.ADMIN || user.role === UserRole.MANAGER) return {};
+    if (isEffectiveManagerOrAdmin(user)) return {};
     if (
       user.role === UserRole.STAFF &&
       !(await this.membership?.hasManagementRole(user, workspaceId))

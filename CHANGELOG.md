@@ -7,6 +7,140 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Security
+
+- **A customer workspace owner can no longer rewrite the global account of a
+  shared user.** Every Ops-Center org OWNER is a global `UserRole.ADMIN` after
+  JIT sign-in, and `PATCH /users/:id` wrote `PartialType(CreateUserDto)` into
+  the shared `users` row, so the owner of workspace A could set the `email`,
+  `keycloakId`, `password`, `role` or `isActive` of any account also in A (an
+  operator invited in, or a member of workspace B): account takeover in every
+  workspace. Now `PATCH /users/:id` accepts `firstName` / `lastName` only
+  (anything else is a 400); `PATCH`, `DELETE`, `activate`, `deactivate`,
+  `reset-password` and `force-password-change` on `/users/:id` refuse (409)
+  from a non-operator workspace when the target belongs to any other
+  workspace or is an instance operator; `DELETE` and `deactivate` never remove
+  a workspace's last usable OWNER (400), where usable means an ACTIVE OWNER
+  membership whose user row is still active, and the check runs in the same
+  transaction as the write behind a lock on the workspace's owner rows, so two
+  owners cannot deactivate each other in turn; `POST /users` no longer accepts
+  `role`, `keycloakId` or `isActive` and always creates `STAFF`. Global edits
+  (email, username, role, isActive) and operator-chosen roles on create move
+  to `POST /operator/users` and `PATCH /operator/users/:id`, fenced by
+  `InstanceOperatorGuard`. `password`, `forcePasswordChange` and `keycloakId`
+  are not writable through any PATCH route. The settings profile form sends
+  display fields only (email and username are read-only, SSO owns them). The
+  admin Add User and Edit User modals build their request from
+  `lib/user-admin-requests.ts`: from a customer workspace they send only the
+  fields the workspace routes accept (create: name, email, username,
+  password, the server creates STAFF; edit: first and last name) and hide the
+  role and active controls; from the operator workspace they send role and
+  active state to `POST /operator/users` and changed global fields to
+  `PATCH /operator/users/:id`. The switcher membership list (`workspaces[]`
+  on login and `/auth/profile`) carries `isOperator` so the frontend applies
+  the same operator-workspace test as `InstanceOperatorGuard`.
+- **Account pre-squatting through `POST /users` no longer survives the SSO
+  link.** A workspace admin could create a row for a not-yet-used email with a
+  local password; when the real owner of that email first signed in through
+  SSO, the verified-email link bound that row to their IdP subject and kept
+  the password, and password login ignored the link, so the admin could then
+  sign in as that person (for example as the owner of another workspace, whose
+  ownership provisioning keys by the IdP subject). Now linking an unbound row
+  to an IdP subject clears `password` and `forcePasswordChange`, bumps the new
+  `users.tokenVersion` and revokes every personal access token of the row, in
+  one transaction; locally signed JWTs carry that generation as `ver` and
+  validation refuses a token whose `ver` is not the row's current value
+  (tokens from before the claim existed read as 0, so nothing is logged out
+  by the deploy); password login refuses a row that has a `keycloakId`
+  unless the instance operator marked it `localLoginAllowed`, a flag set
+  only through `POST /operator/users` (defaults to true when the operator
+  supplies a password) and `PATCH /operator/users/:id`; and `POST /users`
+  from a workspace no longer accepts `password` at all (the member is
+  created without a usable credential and signs in through SSO; the Add
+  User modal hides the password field outside the operator workspace).
+  The link also clears `localLoginAllowed`, so an operator-created local
+  account that is bound to an IdP subject at sign-in signs in through SSO
+  from then on unless the operator re-enables it; and
+  `POST /users/:id/reset-password` and `PATCH /users/:id/force-password-change`
+  refuse (409) a target that has a `keycloakId` unless the caller acts from
+  the operator workspace, so a workspace admin cannot plant a password on a
+  linked row for the operator to unknowingly re-enable later. Rows that were
+  linked BEFORE this release never pass through the new link path, so a
+  locally signed JWT minted for such a row before its link (a token without
+  `ver` reads as generation 0) would keep opening the account: run the
+  one-time `backend/scripts/retire-pre-link-credentials.ts` per ring right
+  after the migration (dry run by default, `--apply` to write; counts only
+  on stdout, never an id or a path). It does exactly one thing: one UPDATE
+  that bumps `tokenVersion` on every row with a `keycloakId`, one forced
+  re-login of pre-release local sessions (SSO users sign in again through
+  SSO). It changes no password and revokes no personal access token, and
+  there is nothing to undo. The PATs of pre-linked rows are reviewed by
+  hand instead: after the script, the operator runs the read-only query in
+  `docs/ops/retire-pre-link-credentials.md` (user ids and PAT created dates,
+  no names), and revokes any PAT on an SSO-linked user that is not a known
+  agent or operator token. Additive migration
+  `20261117180000_user_token_version_local_login`.
+- **`GET /users/:id` is bounded by the caller's workspace for admins too.**
+  `users` has no RLS and the lookup skipped the membership check for every
+  effective admin, so the OWNER of any customer workspace could read any
+  account on the instance (email, username, global role, active flag, last
+  login) and probe which ids exist. An admin now sees a target only when it
+  holds a non-REVOKED membership in the caller's workspace (suspended and
+  deactivated members stay visible to admins); other callers keep the
+  ACTIVE-member rule; only the operator workspace looks up globally. Every
+  refusal is a 404.
+- **An Ops-Center org owner is no longer a global `ADMIN` at sign-in.**
+  `mapEntitlementRole` minted `UserRole.ADMIN` for every org `owner`, so every
+  paying customer was an admin of the shared `users` table and of every
+  `@Roles(ADMIN)` route; `User.role` has no workspace dimension. Owners now
+  sign in as `STAFF` globally and `OWNER` of their org workspace (the operator
+  org's owner, `org_id` equal to `DEFAULT_WORKSPACE_ID`, keeps global `ADMIN`).
+  `WorkspaceMembershipGuard` stamps the caller's EFFECTIVE role for the resolved
+  workspace (OWNER / ADMIN membership -> ADMIN, MANAGER -> MANAGER, global ADMIN
+  unchanged, CLIENT never raised) and `RolesGuard`, the MCP tools, the websocket
+  approver check and the services that branched on ADMIN / MANAGER read it, so
+  an owner keeps the owner abilities in THEIR workspace only. The frontend
+  gates its admin and manager surfaces on the same rule
+  (`useEffectiveRole`). Operator-only routes (`/operator/users`, `/email`)
+  stay fenced by `InstanceOperatorGuard` on the workspace. The dashboard and
+  reporting aggregates narrow by the same effective role, so an owner keeps
+  the workspace totals, deadlines and throughput. At an entitled sign-in,
+  OWNER is granted only when the membership is first created; an EXISTING
+  membership is only ever demoted (`OWNER` to `MEMBER` when Ops-Center no
+  longer says owner), never promoted, so a bearer whose cached decision
+  (up to 900 s old) still says owner cannot hand OWNER back after a demotion.
+  The demotion is decided on a fresh, uncached Ops-Center answer; if that
+  answer cannot decide, or the role write fails, the sign-in is refused (403
+  `ownership_reconcile_failed`, "try again") with the membership unchanged
+  rather than continuing as OWNER. The provisioning route
+  (`POST /api/v1/provisioning/workspaces`, Ops-Center service JWT,
+  flag-gated) now applies `owner.subject`, but only to create the FIRST
+  owner membership: when the subject has no membership in the workspace one
+  is created ACTIVE as OWNER with an audit row; when any membership row
+  exists (any role, any status) nothing is changed, no promotion, no
+  reactivation, no audit row. The provisioning body carries no ownership
+  revision, so a delayed or retried POST must not be able to re-promote
+  someone Ops-Center has since demoted at sign-in. Promoting an EXISTING
+  member to owner is an in-app owner action or an operator action
+  (`/operator`, `InstanceOperatorGuard`); a follow-up adds a monotonic
+  ownership revision from Ops-Center (APPS files it). `owner.email` is still
+  never stored. A replayed member bearer cannot demote an owner unless the
+  fresh entitlement says member. In-app `MANAGER` / `ADMIN` / `VIEWER` /
+  `GUEST` grants are left alone, and a `SUSPENDED` or `REVOKED` membership
+  is never reactivated. Every path that can take a workspace's last usable
+  owner out of play (deactivate or delete the user, pause, demote or remove
+  the membership) now runs through one helper that locks the owner rows,
+  counts and writes in a single transaction, so deactivating owner A while
+  pausing owner B leaves one of them refused. Existing customer accounts
+  still hold the stale global `ADMIN`: run the one-time, reversible
+  `backend/scripts/demote-global-admins.ts` per ring (dry run by default,
+  `--apply` to write, `--undo <file> --apply` to restore; counts only on
+  stdout). The record file is created exclusively (mode 0600, fsynced) with
+  the planned ids BEFORE the demotion transaction, and the ids actually
+  changed are written into it inside the transaction before commit: a record
+  that cannot be created changes nothing, a record that cannot be finalized
+  rolls the demotions back, and `--undo` restores exactly what one run did.
+
 ### Changed
 
 - **MCP `get_project` masks the studio's commercial columns for `CLIENT`

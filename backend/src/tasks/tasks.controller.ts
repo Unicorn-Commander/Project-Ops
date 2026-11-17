@@ -28,6 +28,7 @@ import { CurrentWorkspace } from '../common/workspace/current-workspace.decorato
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
 import { GuestAccess, guestTarget } from '../common/workspace/guest-access.decorator';
 import { User, UserRole } from '@prisma/client';
+import { effectiveRoleOf } from '../common/workspace/effective-role';
 
 /**
  * Suite tenancy (Phase 2, B2): every route resolves the active workspace via
@@ -155,7 +156,7 @@ export class TasksController {
     @Param('id') id: string,
     @Body() updateTaskDto: UpdateTaskDto,
   ) {
-    return this.tasksService.update(workspaceId, user, id, updateTaskDto, user.role);
+    return this.tasksService.update(workspaceId, user, id, updateTaskDto, effectiveRoleOf(user));
   }
 
   @GuestAccess('project', { target: guestTarget.taskParam('id'), write: true })

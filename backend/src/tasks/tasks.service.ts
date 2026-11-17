@@ -30,6 +30,7 @@ import {
   User,
   Prisma,
 } from '@prisma/client';
+import { isEffectiveAdmin, isEffectiveManagerOrAdmin } from '../common/workspace/effective-role';
 import { withTaskMetadataForRole } from '../common/serializers/client-metadata';
 import { Decimal } from '@prisma/client/runtime/library';
 import { acceptancePin, withAcceptancePin } from './acceptance-pin';
@@ -161,7 +162,7 @@ export class TasksService {
     }
     // Minimal unit-test doubles predate the workspace-management helper. Keep
     // their legacy app-role behavior without weakening the real path above.
-    return user.role === UserRole.ADMIN || user.role === UserRole.MANAGER;
+    return isEffectiveManagerOrAdmin(user);
   }
 
   /**
@@ -1395,7 +1396,7 @@ export class TasksService {
         }
 
         // A guest edits only their own comments, whatever their global role.
-        const canEdit = comment.authorId === user.id || (!guest && user.role === UserRole.ADMIN);
+        const canEdit = comment.authorId === user.id || (!guest && isEffectiveAdmin(user));
         if (!canEdit) {
           throw new ForbiddenException('Only the author or an ADMIN can update this comment');
         }
@@ -1453,8 +1454,7 @@ export class TasksService {
 
         // A guest deletes only their own comments, whatever their global role.
         const canDelete =
-          comment.authorId === user.id ||
-          (!guest && (user.role === UserRole.ADMIN || user.role === UserRole.MANAGER));
+          comment.authorId === user.id || (!guest && isEffectiveManagerOrAdmin(user));
         if (!canDelete) {
           throw new ForbiddenException(
             'Only the author, ADMIN, or MANAGER can delete this comment',

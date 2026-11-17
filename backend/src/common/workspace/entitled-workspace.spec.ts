@@ -69,17 +69,29 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
         findFirst: jest.fn(
           async ({ where }: any) => memberships.find((m) => m.userKey === where.userKey) ?? null,
         ),
-        upsert: jest.fn(async ({ where, create }: any) => {
+        upsert: jest.fn(async ({ where, update, create }: any) => {
           const k = where.userKey_workspaceId;
           const found = memberships.find(
             (m) => m.userKey === k.userKey && m.workspaceId === k.workspaceId,
           );
           if (found) {
-            found.status = MembershipStatus.ACTIVE;
+            Object.assign(found, update);
             return found;
           }
           memberships.push({ ...create });
           return { ...create };
+        }),
+        // The OWNER reconcile: a conditional updateMany on (userKey, workspaceId, role).
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          let count = 0;
+          for (const m of memberships) {
+            if (m.userKey !== where.userKey || m.workspaceId !== where.workspaceId) continue;
+            if (where.role?.not !== undefined ? m.role === where.role.not : m.role !== where.role)
+              continue;
+            Object.assign(m, data);
+            count++;
+          }
+          return { count };
         }),
       },
     };
@@ -98,7 +110,7 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
   it('is inert while tenancy is disabled', async () => {
     const prisma = fakePrisma();
     const svc = make({ DEFAULT_WORKSPACE_ID: BOOTSTRAP }, prisma);
-    const id = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, 'ADMIN');
+    const id = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
     expect(id).toBeNull();
     expect(prisma.workspace.create).not.toHaveBeenCalled();
   });
@@ -106,8 +118,8 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
   it('returns null when the entitlement carries no org id', async () => {
     const prisma = fakePrisma();
     const svc = make(ENV_ON, prisma);
-    expect(await svc.ensureEntitledWorkspace(customer, null, 'ADMIN')).toBeNull();
-    expect(await svc.ensureEntitledWorkspace(customer, '   ', 'ADMIN')).toBeNull();
+    expect(await svc.ensureEntitledWorkspace(customer, null, WorkspaceRole.OWNER)).toBeNull();
+    expect(await svc.ensureEntitledWorkspace(customer, '   ', WorkspaceRole.OWNER)).toBeNull();
     expect(prisma.workspace.create).not.toHaveBeenCalled();
   });
 
@@ -115,7 +127,7 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     const prisma = fakePrisma();
     const svc = make(ENV_ON, prisma);
 
-    const wsId = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, 'ADMIN');
+    const wsId = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
 
     expect(wsId).toBe(CUSTOMER_ORG);
     expect(wsId).not.toBe(BOOTSTRAP);
@@ -139,7 +151,12 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     const prisma = fakePrisma();
     const svc = make(ENV_ON, prisma);
 
-    await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, 'STAFF', 'Fictional Acme Studio');
+    await svc.ensureEntitledWorkspace(
+      customer,
+      CUSTOMER_ORG,
+      WorkspaceRole.MEMBER,
+      'Fictional Acme Studio',
+    );
 
     expect(prisma._workspaces[0].displayName).toBe('Fictional Acme Studio');
   });
@@ -148,8 +165,8 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     const prisma = fakePrisma();
     const svc = make(ENV_ON, prisma);
 
-    const first = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, 'ADMIN');
-    const second = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, 'ADMIN');
+    const first = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
+    const second = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
 
     expect(second).toBe(first);
     expect(prisma._workspaces).toHaveLength(1);
@@ -160,8 +177,12 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     const prisma = fakePrisma();
     const svc = make(ENV_ON, prisma);
 
-    const ownerWs = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, 'ADMIN');
-    const staffWs = await svc.ensureEntitledWorkspace(colleague, CUSTOMER_ORG, 'STAFF');
+    const ownerWs = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
+    const staffWs = await svc.ensureEntitledWorkspace(
+      colleague,
+      CUSTOMER_ORG,
+      WorkspaceRole.MEMBER,
+    );
 
     expect(staffWs).toBe(ownerWs);
     expect(prisma._workspaces).toHaveLength(1);
@@ -171,12 +192,105 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     );
   });
 
+  describe('OWNER reconcile on every sign-in', () => {
+    const membershipOf = (prisma: any, key: string) =>
+      prisma._memberships.find((m: any) => m.userKey === key);
+
+    it('an owner whose Ops-Center role dropped to member signs in as MEMBER', async () => {
+      const prisma = fakePrisma();
+      const svc = make(ENV_ON, prisma);
+      await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
+      expect(membershipOf(prisma, 'kc-customer-sub').role).toBe(WorkspaceRole.OWNER);
+
+      await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.MEMBER);
+
+      const row = membershipOf(prisma, 'kc-customer-sub');
+      expect(row.role).toBe(WorkspaceRole.MEMBER);
+      expect(row.status).toBe(MembershipStatus.ACTIVE);
+      expect(prisma._memberships).toHaveLength(1);
+    });
+
+    it('never promotes an existing member at sign-in, even when the entitlement says owner', async () => {
+      // The sign-in decision may be a cached one up to 900 s old, so an
+      // existing membership is only ever demoted here. The new org owner is
+      // promoted in-app by an owner or through the provisioning path.
+      const prisma = fakePrisma();
+      const svc = make(ENV_ON, prisma);
+      await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
+      await svc.ensureEntitledWorkspace(colleague, CUSTOMER_ORG, WorkspaceRole.MEMBER);
+      prisma.membership.updateMany.mockClear();
+
+      await svc.ensureEntitledWorkspace(colleague, CUSTOMER_ORG, WorkspaceRole.OWNER);
+
+      expect(membershipOf(prisma, 'kc-colleague-sub').role).toBe(WorkspaceRole.MEMBER);
+      expect(prisma.membership.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('a new user whose entitlement says owner is created as OWNER', async () => {
+      const prisma = fakePrisma();
+      const svc = make(ENV_ON, prisma);
+      await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.MEMBER);
+
+      await svc.ensureEntitledWorkspace(colleague, CUSTOMER_ORG, WorkspaceRole.OWNER);
+
+      expect(membershipOf(prisma, 'kc-colleague-sub').role).toBe(WorkspaceRole.OWNER);
+      expect(membershipOf(prisma, 'kc-customer-sub').role).toBe(WorkspaceRole.MEMBER);
+    });
+
+    it('a SUSPENDED owner is demoted but stays SUSPENDED; a REVOKED one stays REVOKED', async () => {
+      const prisma = fakePrisma();
+      const svc = make(ENV_ON, prisma);
+      await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
+      await svc.ensureEntitledWorkspace(colleague, CUSTOMER_ORG, WorkspaceRole.OWNER);
+      membershipOf(prisma, 'kc-customer-sub').status = MembershipStatus.SUSPENDED;
+      membershipOf(prisma, 'kc-colleague-sub').status = MembershipStatus.REVOKED;
+      prisma.membership.updateMany.mockClear();
+      prisma.membership.upsert.mockClear();
+
+      await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.MEMBER);
+      await svc.ensureEntitledWorkspace(colleague, CUSTOMER_ORG, WorkspaceRole.MEMBER);
+
+      expect(membershipOf(prisma, 'kc-customer-sub')).toMatchObject({
+        role: WorkspaceRole.MEMBER,
+        status: MembershipStatus.SUSPENDED,
+      });
+      expect(membershipOf(prisma, 'kc-colleague-sub')).toMatchObject({
+        role: WorkspaceRole.MEMBER,
+        status: MembershipStatus.REVOKED,
+      });
+      for (const call of prisma.membership.updateMany.mock.calls) {
+        expect(call[0].data).toEqual({ role: WorkspaceRole.MEMBER });
+      }
+      for (const call of prisma.membership.upsert.mock.calls) {
+        expect(call[0].update).toEqual({});
+      }
+    });
+
+    it('leaves an in-app MANAGER, ADMIN, VIEWER or GUEST grant alone when the entitlement says member', async () => {
+      for (const granted of [
+        WorkspaceRole.MANAGER,
+        WorkspaceRole.ADMIN,
+        WorkspaceRole.VIEWER,
+        WorkspaceRole.GUEST,
+      ]) {
+        const prisma = fakePrisma();
+        const svc = make(ENV_ON, prisma);
+        await svc.ensureEntitledWorkspace(colleague, CUSTOMER_ORG, WorkspaceRole.MEMBER);
+        membershipOf(prisma, 'kc-colleague-sub').role = granted;
+
+        await svc.ensureEntitledWorkspace(colleague, CUSTOMER_ORG, WorkspaceRole.MEMBER);
+
+        expect(membershipOf(prisma, 'kc-colleague-sub').role).toBe(granted);
+      }
+    });
+  });
+
   it('handles a non-UUID org id via a deterministic slug', async () => {
     const prisma = fakePrisma();
     const svc = make(ENV_ON, prisma);
 
-    const a = await svc.ensureEntitledWorkspace(customer, 'Acme Corp!', 'ADMIN');
-    const b = await svc.ensureEntitledWorkspace(colleague, 'Acme Corp!', 'STAFF');
+    const a = await svc.ensureEntitledWorkspace(customer, 'Acme Corp!', WorkspaceRole.OWNER);
+    const b = await svc.ensureEntitledWorkspace(colleague, 'Acme Corp!', WorkspaceRole.MEMBER);
 
     expect(a).toBe(b);
     expect(prisma._workspaces).toHaveLength(1);
@@ -188,7 +302,7 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     const prisma = fakePrisma();
     const svc = make(ENV_ON, prisma);
 
-    const id = await svc.ensureEntitledWorkspace(customer, BOOTSTRAP, 'ADMIN');
+    const id = await svc.ensureEntitledWorkspace(customer, BOOTSTRAP, WorkspaceRole.OWNER);
 
     expect(id).toBe(BOOTSTRAP);
     expect(prisma.workspace.create).not.toHaveBeenCalled();

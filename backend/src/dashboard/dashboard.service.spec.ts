@@ -1,5 +1,6 @@
-import { UserRole } from '@prisma/client';
+import { UserRole, WorkspaceRole } from '@prisma/client';
 import { DashboardService } from './dashboard.service';
+import { stampEffectiveRole } from '../common/workspace/effective-role';
 
 /**
  * Unit tests for DashboardService.getProjectBreakdown (audit fix).
@@ -24,6 +25,17 @@ function makeService(groupByImpl: (args: any) => Promise<any[]>) {
 
 const admin = { id: 'u1', role: UserRole.ADMIN, email: 'a@x.co' } as any;
 const client = { id: 'c1', role: UserRole.CLIENT, email: 'c@x.co' } as any;
+/** A customer org owner: STAFF globally, OWNER of the active workspace. */
+const ownerStaff = (() => {
+  const u = { id: 'o1', role: UserRole.STAFF, email: 'o@x.co' } as any;
+  stampEffectiveRole(u, WorkspaceRole.OWNER);
+  return u;
+})();
+const plainStaff = (() => {
+  const u = { id: 's1', role: UserRole.STAFF, email: 's@x.co' } as any;
+  stampEffectiveRole(u, WorkspaceRole.MEMBER);
+  return u;
+})();
 
 describe('DashboardService — date-only upcoming bounds', () => {
   afterEach(() => {
@@ -125,6 +137,68 @@ describe('DashboardService.getProjectBreakdown', () => {
     for (const call of groupBy.mock.calls) {
       expect(call[0].where).toEqual({});
     }
+  });
+
+  it('applies no role filter for a workspace OWNER who is STAFF globally (effective ADMIN)', async () => {
+    const { svc, groupBy } = makeService(async () => []);
+
+    await svc.getProjectBreakdown('ws1', ownerStaff);
+
+    expect(groupBy).toHaveBeenCalledTimes(2);
+    for (const call of groupBy.mock.calls) {
+      expect(call[0].where).toEqual({});
+    }
+  });
+
+  it('still narrows a plain STAFF member to assigned projects', async () => {
+    const { svc, groupBy } = makeService(async () => []);
+
+    await svc.getProjectBreakdown('ws1', plainStaff);
+
+    for (const call of groupBy.mock.calls) {
+      expect(call[0].where).toEqual({ assignedToId: 's1' });
+    }
+  });
+});
+
+describe('DashboardService.getOverview: effective role', () => {
+  function makeOverviewService() {
+    const projectCount = jest.fn(async (..._args: any[]) => 0);
+    const tx = {
+      project: { count: projectCount },
+      document: { count: jest.fn(async (..._args: any[]) => 0) },
+      user: { count: jest.fn(async (..._args: any[]) => 0) },
+      membership: { findMany: jest.fn(async (..._args: any[]) => []) },
+    };
+    const workspaceContext = {
+      runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
+    };
+    const svc = new DashboardService({} as any, workspaceContext as any);
+    return { svc, projectCount, tx };
+  }
+
+  it('gives a STAFF-global workspace OWNER the workspace totals, not only assigned items', async () => {
+    const { svc, projectCount, tx } = makeOverviewService();
+
+    await svc.getOverview('ws1', ownerStaff);
+
+    expect(projectCount).toHaveBeenCalled();
+    for (const [args] of projectCount.mock.calls) {
+      expect(args.where?.assignedToId).toBeUndefined();
+    }
+    // The admin/manager-only user count ran for them too.
+    expect(tx.membership.findMany).toHaveBeenCalled();
+  });
+
+  it('keeps a plain STAFF member on their assigned projects', async () => {
+    const { svc, projectCount, tx } = makeOverviewService();
+
+    await svc.getOverview('ws1', plainStaff);
+
+    for (const [args] of projectCount.mock.calls) {
+      expect(args.where?.assignedToId).toBe('s1');
+    }
+    expect(tx.membership.findMany).not.toHaveBeenCalled();
   });
 });
 

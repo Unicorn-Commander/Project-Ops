@@ -16,6 +16,7 @@ import { ProjectsService } from '../projects/projects.service';
 import { ClientPortalService } from '../client-portal/client-portal.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { isGuest } from '../common/workspace/project-visibility';
+import { effectiveUserRole } from '../common/workspace/effective-role';
 import { redactForGuest } from '../common/workspace/guest-view';
 import { OnEvent } from '@nestjs/event-emitter';
 import { JwtService } from '@nestjs/jwt';
@@ -194,17 +195,25 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
         const user = await this.freshUser(client);
         await this.workspace.resolveAuthorized(user, payload.workspaceId);
         const owner = user.id === payload.userId || (payload.userIds ?? []).includes(user.id);
-        let approver = [UserRole.ADMIN, UserRole.MANAGER].includes(user.role as any);
-        if (approver) {
-          try {
-            // A project guest is never an approver, whatever their global role.
-            if (isGuest(await this.workspace.projectCaller(user, payload.workspaceId))) {
-              throw new ForbiddenException();
-            }
-            await this.workspace.assertCanWrite(user, payload.workspaceId);
-          } catch {
-            approver = false;
+        // Approvers are the EFFECTIVE ADMIN / MANAGER of this workspace: the
+        // global role raised by the membership row (a workspace OWNER who is
+        // STAFF globally approves; a project guest never does, whatever their
+        // global role). `user` is fresh from the database, so the membership is
+        // read here rather than taken from a request stamp.
+        let approver = false;
+        try {
+          const caller = await this.workspace.projectCaller(user, payload.workspaceId);
+          const role = effectiveUserRole(
+            caller.role,
+            caller.workspaceActive ? caller.workspaceRole : null,
+          );
+          if (isGuest(caller) || (role !== UserRole.ADMIN && role !== UserRole.MANAGER)) {
+            throw new ForbiddenException();
           }
+          await this.workspace.assertCanWrite(user, payload.workspaceId);
+          approver = true;
+        } catch {
+          approver = false;
         }
         if (approversOnly ? approver : owner || approver)
           client.emit(event, publicUserPayload(data));

@@ -1,4 +1,5 @@
 import { ExecutionContext, ForbiddenException } from '@nestjs/common';
+import { UserRole, WorkspaceRole } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { ProblemDocumentException } from '../http/problem-document';
@@ -301,5 +302,76 @@ describe('WorkspaceMembershipGuard', () => {
         else process.env[key] = value;
       }
     }
+  });
+});
+
+/**
+ * Effective role stamping: once the workspace is resolved, the guard reads the
+ * caller's membership there and stamps `__workspaceRole` + `__effectiveRole`
+ * on the request user, so RolesGuard and the services see a workspace OWNER
+ * who is STAFF globally as an ADMIN of THIS workspace.
+ */
+describe('WorkspaceMembershipGuard effective role stamp', () => {
+  const ctxFor = (req: any): ExecutionContext =>
+    ({
+      getType: () => 'http',
+      switchToHttp: () => ({ getRequest: () => req }),
+      getHandler: () => () => undefined,
+      getClass: () => class {},
+    }) as unknown as ExecutionContext;
+
+  function make(opts: {
+    tenancy: boolean;
+    workspaceRole: WorkspaceRole | null;
+    workspaceActive?: boolean;
+  }) {
+    const projectCaller = jest.fn(async (user: any) => ({
+      id: user.id,
+      role: user.role,
+      userKey: user.id,
+      workspaceRole: opts.workspaceRole,
+      workspaceActive: opts.workspaceActive ?? true,
+    }));
+    const guard = new WorkspaceMembershipGuard({
+      resolveAndAuthorize: jest.fn().mockResolvedValue('WS-A'),
+      isTenancyEnabled: () => opts.tenancy,
+      projectCaller,
+    } as unknown as MembershipService);
+    return { guard, projectCaller };
+  }
+
+  it('stamps ADMIN for a STAFF user who is OWNER of the resolved workspace', async () => {
+    const { guard, projectCaller } = make({ tenancy: true, workspaceRole: WorkspaceRole.OWNER });
+    const req: any = { user: { id: 'owner', role: UserRole.STAFF }, method: 'GET' };
+    await expect(guard.canActivate(ctxFor(req))).resolves.toBe(true);
+    expect(projectCaller).toHaveBeenCalledWith(req.user, 'WS-A');
+    expect(req.user.__workspaceRole).toBe(WorkspaceRole.OWNER);
+    expect(req.user.__effectiveRole).toBe(UserRole.ADMIN);
+    expect(req.user.role).toBe(UserRole.STAFF);
+  });
+
+  it('leaves a MEMBER at their global role, and a suspended workspace grants nothing', async () => {
+    const member = make({ tenancy: true, workspaceRole: WorkspaceRole.MEMBER });
+    const req: any = { user: { id: 'm', role: UserRole.STAFF }, method: 'GET' };
+    await member.guard.canActivate(ctxFor(req));
+    expect(req.user.__effectiveRole).toBe(UserRole.STAFF);
+
+    const paused = make({
+      tenancy: true,
+      workspaceRole: WorkspaceRole.OWNER,
+      workspaceActive: false,
+    });
+    const req2: any = { user: { id: 'o', role: UserRole.STAFF }, method: 'GET' };
+    await paused.guard.canActivate(ctxFor(req2));
+    expect(req2.user.__workspaceRole).toBeNull();
+    expect(req2.user.__effectiveRole).toBe(UserRole.STAFF);
+  });
+
+  it('does not consult the membership while tenancy is off', async () => {
+    const { guard, projectCaller } = make({ tenancy: false, workspaceRole: WorkspaceRole.OWNER });
+    const req: any = { user: { id: 'owner', role: UserRole.STAFF }, method: 'GET' };
+    await guard.canActivate(ctxFor(req));
+    expect(projectCaller).not.toHaveBeenCalled();
+    expect(req.user.__effectiveRole).toBeUndefined();
   });
 });

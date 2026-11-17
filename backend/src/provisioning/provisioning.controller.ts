@@ -42,7 +42,12 @@ import { ProvisionedWorkspace, ProvisioningService } from './provisioning.servic
  * POST /api/v1/provisioning/workspaces
  * { "org_id", "slug", "display_name", "plan_tier"?: string|null, "entitlements"?,
  *   "owner"?: { "subject"?: string, "email"?: string }, "timezone"?, "workspace_id"?, "status"? }
- * Unknown create fields are ignored; owner fields are accepted but never stored.
+ * Unknown create fields are ignored. owner.subject names the workspace owner:
+ * when that subject has NO membership in the workspace one is created ACTIVE
+ * as OWNER. Any existing membership row (any role, any status) is left as it
+ * is: provisioning never promotes, so a delayed or retried POST cannot undo
+ * a demotion. Promoting an existing member is an in-app owner action or an
+ * operator action. owner.email is accepted but never stored.
  * A supplied Idempotency-Key must equal "<org_id>:project-ops".
  * → 201 first time, 200 when the org already has a workspace (same workspace_id)
  *
@@ -85,7 +90,7 @@ export class ProvisioningController {
   @ApiResponse({ status: 404, description: 'Provisioning is disabled' })
   async create(
     // `object` skips the strict global pipe; this parameter pipe validates and
-    // strips unknown create fields, including nested owner fields.
+    // strips unknown create fields, including unknown nested owner fields.
     @Body(
       new ValidationPipe({
         expectedType: CreateProvisionedWorkspaceDto,
@@ -107,6 +112,7 @@ export class ProvisioningController {
       slug: dto.slug,
       displayName: dto.display_name.trim().slice(0, 120),
       status: dto.status,
+      ownerSubject: dto.owner?.subject,
     });
     res.status(result.created ? 201 : 200);
     return toWire(result.workspace);

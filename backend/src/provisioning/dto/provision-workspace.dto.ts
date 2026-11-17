@@ -19,14 +19,21 @@ export type ProvisionedStatus = (typeof PROVISIONED_STATUSES)[number];
 export const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,254}$/;
 
 /**
- * The workspace owner as Ops-Center sends it. Accepted and validated, not
- * stored: membership is created just in time when the person signs in, and
- * the email is never stored or logged here.
+ * The workspace owner as Ops-Center sends it. `subject` is the identity
+ * provider subject (the membership key): when present and the person has no
+ * membership in the workspace yet, ProvisioningService.setOwner creates it
+ * ACTIVE as OWNER. An existing membership is never changed by this route.
+ * The user row itself is created just in time when the person signs in. The
+ * email is never stored or logged here.
  */
 export class ProvisionedOwnerDto {
-  @ApiPropertyOptional({ description: 'Identity-provider subject; empty until an owner signs in' })
+  @ApiPropertyOptional({
+    description:
+      'Identity-provider subject; empty until an owner exists. Creates the OWNER membership when none exists.',
+  })
   @IsOptional()
   @IsString()
+  @MaxLength(255)
   subject?: string;
 
   @ApiPropertyOptional()
@@ -40,9 +47,10 @@ export class ProvisionedOwnerDto {
  * Snake case matches the cross-app Ops-Center contract. A second POST with
  * the same org_id returns the existing workspace id.
  *
- * plan_tier, entitlements, owner and timezone are the Ops-Center contract
- * fields. They are accepted so the body validates; this app reads plan and
- * entitlements at sign-in from the control plane and has no column for them.
+ * plan_tier, entitlements and timezone are Ops-Center contract fields. They
+ * are accepted so the body validates; this app reads plan and entitlements at
+ * sign-in from the control plane and has no column for them. owner.subject
+ * is applied (see ProvisionedOwnerDto).
  */
 export class CreateProvisionedWorkspaceDto {
   @ApiProperty({ format: 'uuid' })

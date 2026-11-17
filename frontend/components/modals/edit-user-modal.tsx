@@ -4,7 +4,12 @@ import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { useToast } from "@/components/ui/use-toast";
+import { useWorkspace } from "@/components/workspace-provider";
 import api from "@/lib/api";
+import {
+  buildUpdateUserRequests,
+  isInstanceOperator,
+} from "@/lib/user-admin-requests";
 import { X, Key, AlertCircle, Eye, EyeOff } from "lucide-react";
 
 interface User {
@@ -51,6 +56,12 @@ export function EditUserModal({
   const [showPassword, setShowPassword] = useState(false);
   const [forcePasswordChange, setForcePasswordChange] = useState(false);
   const { toast } = useToast();
+  // Same test the create modal makes: global fields (email, username, role,
+  // isActive) are writable only from the instance-operator workspace via
+  // PATCH /operator/users/:id. Elsewhere they are shown read-only and never
+  // sent (the workspace route accepts display fields only).
+  const { activeWorkspace } = useWorkspace();
+  const operator = isInstanceOperator(activeWorkspace);
 
   useEffect(() => {
     if (user) {
@@ -71,7 +82,12 @@ export function EditUserModal({
 
     setLoading(true);
     try {
-      await api.patch(`/users/${user.id}`, formData);
+      // The workspace route accepts display fields only. Identity, role and
+      // active state are GLOBAL (the user row is shared by every workspace the
+      // person belongs to) and go to /operator/users/:id, operator only.
+      for (const request of buildUpdateUserRequests(user.id, user, formData, operator)) {
+        await api.patch(request.path, request.body);
+      }
       toast({
         title: "Success",
         description: "User updated successfully",
@@ -215,8 +231,10 @@ export function EditUserModal({
                 onChange={(e) =>
                   setFormData({ ...formData, email: e.target.value })
                 }
-                className="w-full px-3 py-2 border border-input rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full px-3 py-2 border border-input rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary disabled:opacity-60"
                 required
+                readOnly={!operator}
+                disabled={!operator}
               />
             </div>
 
@@ -230,62 +248,75 @@ export function EditUserModal({
                 onChange={(e) =>
                   setFormData({ ...formData, username: e.target.value })
                 }
-                className="w-full px-3 py-2 border border-input rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full px-3 py-2 border border-input rounded-md bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary disabled:opacity-60"
                 required
+                readOnly={!operator}
+                disabled={!operator}
               />
             </div>
           </div>
+          {!operator && (
+            <p className="text-xs text-muted-foreground border rounded-md p-3 bg-muted/30">
+              Email, username, role and active state are global to this
+              account and are managed by the instance operator. You can edit
+              the display name here.
+            </p>
+          )}
 
-          <div>
-            <label className="block text-sm font-medium text-foreground mb-3">
-              User Role
-            </label>
-            <div className="grid grid-cols-2 gap-3">
-              {USER_ROLES.map((role) => (
-                <div
-                  key={role.value}
-                  onClick={() => setFormData({ ...formData, role: role.value })}
-                  className={`p-4 border-2 rounded-lg cursor-pointer transition-all ${
-                    formData.role === role.value
-                      ? "border-primary bg-primary/5"
-                      : "border-border hover:border-primary/50"
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-semibold text-foreground">
-                      {role.label}
-                    </span>
-                    {formData.role === role.value && (
-                      <div className="h-4 w-4 rounded-full bg-primary flex items-center justify-center">
-                        <div className="h-2 w-2 rounded-full bg-primary-foreground" />
+          {operator && (
+            <>
+              <div>
+                <label className="block text-sm font-medium text-foreground mb-3">
+                  User Role
+                </label>
+                <div className="grid grid-cols-2 gap-3">
+                  {USER_ROLES.map((role) => (
+                    <div
+                      key={role.value}
+                      onClick={() => setFormData({ ...formData, role: role.value })}
+                      className={`p-4 border-2 rounded-lg cursor-pointer transition-all ${
+                        formData.role === role.value
+                          ? "border-primary bg-primary/5"
+                          : "border-border hover:border-primary/50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="font-semibold text-foreground">
+                          {role.label}
+                        </span>
+                        {formData.role === role.value && (
+                          <div className="h-4 w-4 rounded-full bg-primary flex items-center justify-center">
+                            <div className="h-2 w-2 rounded-full bg-primary-foreground" />
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {role.description}
-                  </p>
+                      <p className="text-xs text-muted-foreground">
+                        {role.description}
+                      </p>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          </div>
+              </div>
 
-          <div className="flex items-center gap-3">
-            <input
-              type="checkbox"
-              id="isActive"
-              checked={formData.isActive}
-              onChange={(e) =>
-                setFormData({ ...formData, isActive: e.target.checked })
-              }
-              className="h-4 w-4 rounded border-input text-primary focus:ring-2 focus:ring-primary"
-            />
-            <label
-              htmlFor="isActive"
-              className="text-sm font-medium text-foreground cursor-pointer"
-            >
-              Active User
-            </label>
-          </div>
+              <div className="flex items-center gap-3">
+                <input
+                  type="checkbox"
+                  id="isActive"
+                  checked={formData.isActive}
+                  onChange={(e) =>
+                    setFormData({ ...formData, isActive: e.target.checked })
+                  }
+                  className="h-4 w-4 rounded border-input text-primary focus:ring-2 focus:ring-primary"
+                />
+                <label
+                  htmlFor="isActive"
+                  className="text-sm font-medium text-foreground cursor-pointer"
+                >
+                  Active User
+                </label>
+              </div>
+            </>
+          )}
 
           {/* Password Management Section */}
           <div className="border-t pt-4">

@@ -10,10 +10,12 @@
  *            "entitlements": ["project_ops_access", ...] }
  *
  * PO allows sign-in iff PROJECT_OPS_FEATURE_KEY (default "project_ops_access")
- * is present in `entitlements`, and seeds the JIT role from `role`
- * (owner -> ADMIN, everything else -> STAFF). MANAGER/CLIENT are refined in-app
- * and are NEVER auto-assigned from here (CLIENT in particular is reserved for
- * portal-invited, non-Keycloak users). This REPLACES the static
+ * is present in `entitlements`, and seeds the JIT roles from `role`: the GLOBAL
+ * User.role is STAFF for every org role (an org owner is NOT a global ADMIN;
+ * only the operator org's owner is), and the org's own workspace membership is
+ * OWNER for `owner`, MEMBER for everything else. MANAGER/CLIENT are refined
+ * in-app and are NEVER auto-assigned from here (CLIENT in particular is
+ * reserved for portal-invited, non-Keycloak users). This REPLACES the static
  * PROJECT_OPS_ACCESS_LIST gate when armed.
  *
  * ARMED only when PROJECT_OPS_ENTITLEMENTS_ENABLED is truthy AND
@@ -37,7 +39,8 @@
  * trivially unit-testable and has no NestJS coupling.
  */
 
-import { UserRole } from '@prisma/client';
+import { UserRole, WorkspaceRole } from '@prisma/client';
+import { defaultWorkspaceId } from '../common/workspace/workspace.util';
 
 /** Default request timeout (ms). Override via UC_ENTITLEMENTS_TIMEOUT_MS. */
 export const UC_ENTITLEMENTS_DEFAULT_TIMEOUT_MS = 5_000;
@@ -70,8 +73,10 @@ export interface EntitlementResolution {
    *                   timeout / 5xx / unparseable). The caller resolves this.
    */
   outcome: 'allowed' | 'denied' | 'indeterminate';
-  /** The mapped Project-Ops JIT role when `allowed`; null otherwise. */
+  /** The mapped GLOBAL Project-Ops JIT role when `allowed`; null otherwise. */
   role: UserRole | null;
+  /** The WorkspaceRole for the org's own workspace when `allowed`; null otherwise. */
+  workspaceRole: WorkspaceRole | null;
   orgId: string | null;
   tier: string | null;
   /** Preferred display name for a just-in-time workspace, when supplied. */
@@ -137,14 +142,44 @@ function timeoutMs(getEnv: EnvGetter): number {
   return Number.isFinite(n) && n > 0 ? n : UC_ENTITLEMENTS_DEFAULT_TIMEOUT_MS;
 }
 
+function isOwnerRole(role: string | null | undefined): boolean {
+  return (role ?? '').trim().toLowerCase() === 'owner';
+}
+
 /**
- * Map the Ops-Center org membership role to a Project-Ops JIT role.
- * `owner` -> ADMIN; everything else (admin / billing_admin / member / unknown)
- * -> STAFF. Deliberately never returns MANAGER or CLIENT: those are refined
- * in-app, and CLIENT is reserved for portal-invited non-Keycloak users.
+ * Map the Ops-Center org membership role to the GLOBAL Project-Ops JIT role.
+ *
+ * `User.role` has no workspace dimension, so a global ADMIN is an admin in
+ * every workspace the account belongs to and on every ADMIN-only route that
+ * touches shared state. That is the instance operator's role, not a
+ * customer's: every org role, `owner` included, maps to STAFF. An owner's
+ * authority lives in their workspace membership instead
+ * (`mapEntitlementWorkspaceRole` -> OWNER), which the effective-role seam
+ * (common/workspace/effective-role.ts) turns into app ADMIN inside THAT
+ * workspace only.
+ *
+ * The one exception is the operator's own org (`org_id` equal to
+ * DEFAULT_WORKSPACE_ID, the instance-operator workspace): its owner keeps the
+ * global ADMIN, as before, so operator-workspace admins are unchanged.
+ *
+ * Deliberately never returns MANAGER or CLIENT: those are refined in-app, and
+ * CLIENT is reserved for portal-invited non-Keycloak users.
  */
-export function mapEntitlementRole(role: string | null | undefined): UserRole {
-  return (role ?? '').trim().toLowerCase() === 'owner' ? UserRole.ADMIN : UserRole.STAFF;
+export function mapEntitlementRole(
+  role: string | null | undefined,
+  isOperatorOrg: boolean = false,
+): UserRole {
+  return isOwnerRole(role) && isOperatorOrg ? UserRole.ADMIN : UserRole.STAFF;
+}
+
+/**
+ * Map the Ops-Center org membership role to the WorkspaceRole the user gets in
+ * their org's workspace on JIT sign-in: `owner` -> OWNER, everything else
+ * (admin / billing_admin / member / unknown) -> MEMBER. This is where an org
+ * owner's power now comes from.
+ */
+export function mapEntitlementWorkspaceRole(role: string | null | undefined): WorkspaceRole {
+  return isOwnerRole(role) ? WorkspaceRole.OWNER : WorkspaceRole.MEMBER;
 }
 
 /**
@@ -170,6 +205,7 @@ export async function resolveEntitlement(
       orgId: null,
       tier: null,
       displayNameHint: null,
+      workspaceRole: null,
       reason: 'UC_ENTITLEMENTS_URL unset',
     };
   }
@@ -182,6 +218,7 @@ export async function resolveEntitlement(
       orgId: null,
       tier: null,
       displayNameHint: null,
+      workspaceRole: null,
       reason: 'no bearer token to forward',
     };
   }
@@ -205,6 +242,7 @@ export async function resolveEntitlement(
       orgId: null,
       tier: null,
       displayNameHint: null,
+      workspaceRole: null,
       reason,
     };
   } finally {
@@ -219,6 +257,7 @@ export async function resolveEntitlement(
       orgId: null,
       tier: null,
       displayNameHint: null,
+      workspaceRole: null,
       reason: `entitlements endpoint rejected token (status ${res.status})`,
     };
   }
@@ -231,6 +270,7 @@ export async function resolveEntitlement(
       orgId: null,
       tier: null,
       displayNameHint: null,
+      workspaceRole: null,
       reason,
     };
   }
@@ -247,6 +287,7 @@ export async function resolveEntitlement(
       orgId: null,
       tier: null,
       displayNameHint: null,
+      workspaceRole: null,
       reason,
     };
   }
@@ -300,12 +341,24 @@ export async function resolveEntitlement(
       body ?? {},
     ).join(',')}]; found=[${entitlements.join(',') || 'none'}])`;
     logger.warn(reason);
-    return { outcome: 'denied', role: null, orgId, tier, displayNameHint, reason };
+    return {
+      outcome: 'denied',
+      role: null,
+      orgId,
+      tier,
+      displayNameHint,
+      workspaceRole: null,
+      reason,
+    };
   }
 
+  // The operator's own org keeps the global ADMIN for its owner; every other
+  // org owner is STAFF globally and OWNER of their workspace.
+  const isOperatorOrg = orgId !== null && orgId === defaultWorkspaceId(getEnv);
   return {
     outcome: 'allowed',
-    role: mapEntitlementRole(role),
+    role: mapEntitlementRole(role, isOperatorOrg),
+    workspaceRole: mapEntitlementWorkspaceRole(role),
     orgId,
     tier,
     displayNameHint,

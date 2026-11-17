@@ -31,6 +31,7 @@ import {
   UserRole,
   WorkspaceRole,
 } from '@prisma/client';
+import { effectiveRoleOf, effectiveUserRole } from '../common/workspace/effective-role';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { MinioService } from '../documents/minio.service';
 import { v4 as uuidv4 } from 'uuid';
@@ -146,10 +147,13 @@ async function streamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer> {
 }
 
 export function buildVisibilityFilter(user: User): Prisma.ProjectWhereInput {
-  if (user.role === UserRole.ADMIN || user.role === UserRole.MANAGER) {
+  // The EFFECTIVE role (effective-role.ts): a workspace OWNER / ADMIN / MANAGER
+  // membership counts as ADMIN / MANAGER here; a global ADMIN still does.
+  const role = effectiveRoleOf(user);
+  if (role === UserRole.ADMIN || role === UserRole.MANAGER) {
     return {};
   }
-  if (user.role === UserRole.STAFF) {
+  if (role === UserRole.STAFF) {
     return {
       OR: [{ assignedToId: user.id }, { createdById: user.id }],
     };
@@ -588,9 +592,7 @@ export class ProjectOpsTools {
         { project: { is: this.projectWhere(user) }, projectId: { not: null } },
         // Documents with no project: admin/manager only, and never a guest
         // (a guest may hold a high global role in another workspace).
-        ...(!this.guestOf(user) && (user.role === UserRole.ADMIN || user.role === UserRole.MANAGER)
-          ? [{ projectId: null }]
-          : []),
+        ...(!this.guestOf(user) && this.isManagerOrAdmin(user) ? [{ projectId: null }] : []),
       ],
     };
   }
@@ -810,7 +812,7 @@ export class ProjectOpsTools {
     }
     // Minimal test doubles do not carry the workspace role helper. Preserve the
     // legacy app-role behavior only for that isolated fallback.
-    return user.role === UserRole.ADMIN || user.role === UserRole.MANAGER;
+    return this.isManagerOrAdmin(user);
   }
 
   private async assertCompletionAllowed(
@@ -1849,7 +1851,8 @@ export class ProjectOpsTools {
       }
 
       // A guest edits only their own comments, whatever their global role.
-      const canEdit = comment.authorId === user.id || (!guest && user.role === UserRole.ADMIN);
+      const canEdit =
+        comment.authorId === user.id || (!guest && this.roleOf(user) === UserRole.ADMIN);
       if (!canEdit) {
         throw new Error('Only the author or an ADMIN can update this comment');
       }
@@ -1899,10 +1902,7 @@ export class ProjectOpsTools {
         throw new Error("Comment not found or you don't have access");
       }
 
-      const canDelete =
-        comment.authorId === user.id ||
-        user.role === UserRole.ADMIN ||
-        user.role === UserRole.MANAGER;
+      const canDelete = comment.authorId === user.id || this.isManagerOrAdmin(user);
       if (!canDelete) {
         throw new Error('Only the author, ADMIN, or MANAGER can delete this comment');
       }
@@ -1928,7 +1928,7 @@ export class ProjectOpsTools {
 
   // Org creation mirrors the REST endpoint's @Roles(ADMIN, MANAGER) guard.
   assertCanManageOrgs(user: User) {
-    if (user.role !== UserRole.ADMIN && user.role !== UserRole.MANAGER) {
+    if (!this.isManagerOrAdmin(user)) {
       throw new Error('Only ADMIN or MANAGER roles can create organizations.');
     }
   }
@@ -3706,16 +3706,38 @@ export class ProjectOpsTools {
     return this.requireWorkspace().resolveAuthorized(user, this.requestWorkspaceId);
   }
 
+  /**
+   * The caller's EFFECTIVE app role for this call (effective-role.ts): the
+   * global role raised by their membership in the active workspace, which
+   * `resolveCaller` re-reads at the start of every scoped tool call. So a
+   * workspace OWNER who is STAFF globally is an ADMIN here, in this workspace
+   * only, exactly as RolesGuard treats them on REST. Before the caller is
+   * resolved (unit doubles, the unscoped gates) the request stamp or the
+   * global role applies.
+   */
+  private roleOf(user: User): UserRole {
+    const caller = this.callers.get(user.id);
+    if (caller) {
+      return effectiveUserRole(caller.role, caller.workspaceActive ? caller.workspaceRole : null);
+    }
+    return effectiveRoleOf(user);
+  }
+
+  private isManagerOrAdmin(user: User): boolean {
+    const role = this.roleOf(user);
+    return role === UserRole.ADMIN || role === UserRole.MANAGER;
+  }
+
   /** MANAGER/ADMIN gate — mirrors the controllers' @Roles(ADMIN, MANAGER). */
   private assertManagerOrAdmin(user: User, surface: string) {
-    if (user.role !== UserRole.ADMIN && user.role !== UserRole.MANAGER) {
+    if (!this.isManagerOrAdmin(user)) {
       throw new Error(`Only ADMIN or MANAGER roles can ${surface}.`);
     }
   }
 
   /** ADMIN-only gate — mirrors controllers' @Roles(ADMIN), e.g. DELETE /tasks/:id. */
   private assertAdmin(user: User, surface: string) {
-    if (user.role !== UserRole.ADMIN) {
+    if (this.roleOf(user) !== UserRole.ADMIN) {
       throw new Error(`Only ADMIN can ${surface}.`);
     }
   }

@@ -42,7 +42,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useToast } from "@/components/ui/use-toast";
 import { iconWellClass } from "@/lib/badge-styles";
-import { useAuthStore } from "@/lib/store";
+import { useEffectiveRole } from "@/hooks/use-effective-role";
 import {
   getUtilization,
   getRealization,
@@ -141,7 +141,7 @@ function periodRange(key: PeriodKey): { from?: string; to?: string } {
 // Component
 // ---------------------------------------------------------------------------
 export default function UtilizationPage() {
-  const { user } = useAuthStore();
+  const role = useEffectiveRole();
   const { toast } = useToast();
 
   const [period, setPeriod] = useState<PeriodKey>("month");
@@ -344,7 +344,7 @@ export default function UtilizationPage() {
   }
 
   const hasAnyHours = totalHours > 0;
-  const isStaff = user?.role === "STAFF";
+  const isStaff = role === "STAFF";
 
   // -------------------------------------------------------------------------
   // Loaded

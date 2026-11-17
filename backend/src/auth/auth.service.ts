@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  HttpException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -14,6 +15,7 @@ import { EmailService } from '../email/email.service';
 import { LoginDto } from './dto/login.dto';
 import { ClientSignupDto } from './dto/client-signup.dto';
 import { User, UserRole, WorkspaceRole, MembershipStatus } from '@prisma/client';
+import { isEffectiveAdmin } from '../common/workspace/effective-role';
 import * as bcrypt from 'bcrypt';
 import { createHash } from 'crypto';
 import { resolveUserAccess, describeAccessList } from './access-list';
@@ -28,6 +30,7 @@ import {
   ActiveWorkspaceMembership,
 } from '../common/workspace/membership.service';
 import { NoWorkspaceAccessException } from './no-workspace-access.exception';
+import { OwnershipReconcileException } from '../common/workspace/ownership-reconcile.exception';
 import { assertClientInviteCurrent } from '../contacts/client-invite';
 import {
   isHumanSessionPayload,
@@ -41,14 +44,35 @@ export interface JwtPayload {
   role: string;
   username: string;
   email_verified?: boolean;
+  /**
+   * Session generation: `User.tokenVersion` at issue time. Validation refuses
+   * a locally signed token whose `ver` is not the row's current value, which
+   * is how every session issued BEFORE an SSO link is retired. Absent on
+   * tokens minted before this claim existed; read as 0.
+   */
+  ver?: number;
+}
+
+/** The `ver` claim to stamp on a locally signed token for `user`. */
+function sessionVersion(user: Pick<User, 'tokenVersion'>): number {
+  return user.tokenVersion ?? 0;
 }
 
 type SsoAccessResolution = {
   allowed: boolean;
+  /** The GLOBAL User.role to seed on first sign-in. */
   role: UserRole;
+  /**
+   * The WorkspaceRole for the entitled org's own workspace, when the
+   * entitlements gate decided (owner -> OWNER, else MEMBER). Null on the
+   * allowlist paths, which derive the membership role from `role` as before.
+   */
+  workspaceRole: WorkspaceRole | null;
   reason: string;
   orgId: string | null;
   displayNameHint: string | null;
+  /** Set when Ops-Center could not be asked (outage, timeout): no verdict either way. */
+  indeterminate?: true;
 };
 
 type CachedSsoAccess = {
@@ -126,6 +150,17 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
+    // An SSO-linked row signs in through SSO only. The one exception is an
+    // operator-created local account (`localLoginAllowed`, set solely through
+    // /operator/users and cleared again by the SSO link). Without this, a
+    // password planted on a row BEFORE it was linked (account pre-squatting)
+    // would still open the linked account.
+    // Checked after the compare so a wrong password learns nothing extra.
+    if (user.keycloakId && !user.localLoginAllowed) {
+      this.logger.warn(`Refused password login for SSO-linked account ${user.email}`);
+      throw new UnauthorizedException('This account signs in through single sign-on.');
+    }
+
     await this.usersService.updateLastLogin(user.id);
 
     const payload: JwtPayload = {
@@ -133,6 +168,7 @@ export class AuthService {
       email: user.email,
       role: user.role,
       username: user.username,
+      ver: sessionVersion(user),
     };
 
     return {
@@ -234,10 +270,7 @@ export class AuthService {
         if (!user.keycloakId && profile.email_verified !== true) {
           throw new UnauthorizedException('Verified email required to link an identity.');
         }
-        await this.prisma.user.updateMany({
-          where: { id: user.id, keycloakId: null },
-          data: { keycloakId },
-        });
+        await this.linkIdentity(user.id, keycloakId);
         user = await this.prisma.user.findUniqueOrThrow({ where: { id: user.id } });
         if (user.keycloakId !== keycloakId) {
           throw new UnauthorizedException('This email is linked to a different identity.');
@@ -276,8 +309,10 @@ export class AuthService {
 
       // Auto-create from the Keycloak profile with the resolved role. The role
       // is seeded ONCE here; later logins re-check ACCESS but never clobber an
-      // in-app role change (the entitlements role is coarse — owner->ADMIN, else
-      // ->STAFF; MANAGER/CLIENT are refined in-app).
+      // in-app role change. The entitlements GLOBAL role is STAFF for every
+      // customer (an org owner is OWNER of their workspace, not a global
+      // ADMIN; only the operator org's owner is); MANAGER/CLIENT are refined
+      // in-app.
       user = await this.usersService.create({
         email,
         username: additionalOidcIssuer
@@ -314,11 +349,12 @@ export class AuthService {
     // Best-effort: a provisioning failure must not break a login that the
     // entitlements gate already approved.
     if (resolvedAccess?.allowed && resolvedAccess.orgId) {
+      const orgId = resolvedAccess.orgId;
       try {
         await this.membershipService.ensureEntitledWorkspace(
           user,
-          resolvedAccess.orgId,
-          resolvedAccess.role,
+          orgId,
+          resolvedAccess.workspaceRole ?? MembershipService.suiteRoleForAccess(resolvedAccess.role),
           resolvedAccess.displayNameHint ??
             profile.organization ??
             profile.org_name ??
@@ -326,8 +362,15 @@ export class AuthService {
             profile.displayName ??
             profile.slug ??
             null,
+          // Consulted only when an existing OWNER membership is about to be
+          // demoted: the cached decision above may be 900 s old.
+          { freshRole: () => this.freshWorkspaceRole(email, accessToken!, orgId) },
         );
       } catch (err) {
+        // An access decision (a fresh deny, or an OWNER that could not be
+        // demoted) refuses the login. A provisioning failure must not: the
+        // entitlements gate already approved it.
+        if (err instanceof HttpException) throw err;
         this.logger.error(
           `Entitled workspace provisioning failed for ${email}: ${(err as Error).message}`,
         );
@@ -339,6 +382,49 @@ export class AuthService {
         profile.email_verified === true &&
         typeof email === 'string' &&
         email.trim().toLowerCase() === user.email.trim().toLowerCase(),
+    });
+  }
+
+  /**
+   * Bind an unbound local row to an IdP subject and retire everything that
+   * was issued for the row before the link.
+   *
+   * The row may have been created by anyone who could reach POST /users with
+   * a then-unused email (account pre-squatting). Linking it to the person who
+   * proved that email at the IdP must therefore hand them a CLEAN account:
+   * the local password and the force-change flag go, `localLoginAllowed` is
+   * cleared (an operator-created local account that is linked here signs in
+   * through SSO from now on; the operator can re-enable password login via
+   * PATCH /operator/users/:id), the session generation is bumped so every
+   * locally signed JWT minted before now is refused, and every personal
+   * access token of the row is revoked. All in one transaction, so a failure
+   * leaves the row unlinked and untouched.
+   *
+   * `keycloakId: null` in the where keeps the update conditional: a
+   * concurrent link to another subject wins and the caller's re-read refuses.
+   */
+  private async linkIdentity(userId: string, keycloakId: string): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      const linked = await tx.user.updateMany({
+        where: { id: userId, keycloakId: null },
+        data: {
+          keycloakId,
+          password: null,
+          forcePasswordChange: false,
+          localLoginAllowed: false,
+          tokenVersion: { increment: 1 },
+        },
+      });
+      if (linked.count === 0) return;
+      const revoked = await tx.personalAccessToken.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      if (revoked.count > 0) {
+        this.logger.warn(
+          `Revoked ${revoked.count} personal access token(s) issued before user ${userId} was linked to SSO`,
+        );
+      }
     });
   }
 
@@ -367,6 +453,7 @@ export class AuthService {
       return {
         allowed: a.allowed,
         role: a.role,
+        workspaceRole: null,
         reason: a.reason,
         orgId: null,
         displayNameHint: null,
@@ -395,6 +482,7 @@ export class AuthService {
         return {
           allowed: true,
           role: ent.role ?? UserRole.STAFF,
+          workspaceRole: ent.workspaceRole,
           reason: ent.reason,
           orgId: ent.orgId,
           displayNameHint: ent.displayNameHint,
@@ -417,6 +505,7 @@ export class AuthService {
             return {
               allowed: true,
               role: a.role,
+              workspaceRole: null,
               reason: `entitlement-denied→allowlist-fallback: ${a.reason}`,
               orgId: null,
               displayNameHint: null,
@@ -426,6 +515,7 @@ export class AuthService {
         return {
           allowed: false,
           role: UserRole.STAFF,
+          workspaceRole: null,
           reason: ent.reason,
           orgId: ent.orgId,
           displayNameHint: ent.displayNameHint,
@@ -442,9 +532,11 @@ export class AuthService {
         return {
           allowed: a.allowed,
           role: a.role,
+          workspaceRole: null,
           reason: `entitlements-indeterminate→allowlist: ${a.reason}`,
           orgId: null,
           displayNameHint: null,
+          indeterminate: true,
         };
       }
       this.logger.error(
@@ -453,9 +545,11 @@ export class AuthService {
       return {
         allowed: false,
         role: UserRole.STAFF,
+        workspaceRole: null,
         reason: `entitlements-indeterminate→deny: ${ent.reason}`,
         orgId: null,
         displayNameHint: null,
+        indeterminate: true,
       };
     })();
 
@@ -469,6 +563,36 @@ export class AuthService {
       if (current?.result === result) this.entitlementCache.delete(cacheKey);
     });
     return result;
+  }
+
+  /**
+   * A FRESH Ops-Center answer for the one decision the per-bearer cache may
+   * not make: taking OWNER away from an existing membership. Drops and then
+   * replaces the cached entry for this bearer, so the stateless MCP requests
+   * that follow see the same answer. Fails closed: a fresh deny refuses the
+   * login as no access; an answer that cannot decide the workspace role (an
+   * Ops-Center outage, an allowlist fallback, another org) refuses it as
+   * "try again", with the membership unchanged.
+   */
+  private async freshWorkspaceRole(
+    email: string | undefined,
+    token: string,
+    orgId: string,
+  ): Promise<WorkspaceRole> {
+    this.entitlementCache.delete(entitlementCacheKey(token));
+    const fresh = await this.resolveSsoAccess(email, token);
+    if (!fresh.allowed && !fresh.indeterminate) {
+      this.logger.warn(`Rejected SSO for ${email || '(no email)'} on re-check: ${fresh.reason}`);
+      throw new NoWorkspaceAccessException();
+    }
+    if (!fresh.allowed || !fresh.workspaceRole || fresh.orgId !== orgId) {
+      this.logger.error(
+        `Fresh entitlement could not decide the workspace role for ${email || '(no email)'} ` +
+          `(${fresh.reason}); refusing the sign-in with OWNER unchanged`,
+      );
+      throw new OwnershipReconcileException();
+    }
+    return fresh.workspaceRole;
   }
 
   /** Drop expired entitlement decisions at most once a minute, so bearers that
@@ -488,6 +612,7 @@ export class AuthService {
       role: user.role,
       username: user.username,
       email_verified: (user as any).__verifiedEmail === true,
+      ver: sessionVersion(user),
     };
 
     return {
@@ -604,10 +729,19 @@ export class AuthService {
       return this.validateKeycloakUser(payload.sub, profile, accessToken, issuer);
     }
 
-    // Locally-signed token: existing behavior.
+    // Locally-signed token: existing behavior, plus the session generation.
     const user = await this.usersService.findOne(payload.sub);
     if (!user || !user.isActive) {
       throw new UnauthorizedException('User not found or inactive');
+    }
+    // A token minted before the row's last SSO link (or before `ver` existed)
+    // carries an older generation than the row and is refused.
+    const tokenVersion = typeof payload.ver === 'number' ? payload.ver : 0;
+    if (tokenVersion !== sessionVersion(user)) {
+      this.logger.warn(
+        `Rejected stale session for user ${user.id}: token ver=${tokenVersion} row=${sessionVersion(user)}`,
+      );
+      throw new UnauthorizedException('Session is no longer valid; sign in again');
     }
     return Object.assign(user, {
       __verifiedEmail:
@@ -704,14 +838,20 @@ export class AuthService {
     return { message: 'Password changed successfully' };
   }
 
+  /**
+   * `admin` is the REQUEST user (fresh from the database on every request via
+   * JwtStrategy, and stamped with the effective role for the workspace the
+   * controller resolved), so a workspace OWNER who is STAFF globally passes
+   * here exactly as on the route's @Roles(ADMIN) gate. The controller owns the
+   * target rule (exclusive to the workspace, never an operator).
+   */
   async resetUserPassword(
-    adminUserId: string,
+    admin: User,
     targetUserId: string,
     newPassword: string,
     forceChange: boolean = true,
   ) {
-    const admin = await this.usersService.findOne(adminUserId);
-    if (!admin || admin.role !== 'ADMIN') {
+    if (!admin || !isEffectiveAdmin(admin)) {
       throw new UnauthorizedException('Only admins can reset passwords');
     }
 
@@ -748,9 +888,8 @@ export class AuthService {
     return { message: 'Password reset successfully', forcePasswordChange: forceChange };
   }
 
-  async toggleForcePasswordChange(adminUserId: string, targetUserId: string, force: boolean) {
-    const admin = await this.usersService.findOne(adminUserId);
-    if (!admin || admin.role !== 'ADMIN') {
+  async toggleForcePasswordChange(admin: User, targetUserId: string, force: boolean) {
+    if (!admin || !isEffectiveAdmin(admin)) {
       throw new UnauthorizedException('Only admins can manage password policies');
     }
 
@@ -866,6 +1005,7 @@ export class AuthService {
       email: user.email,
       role: user.role,
       username: user.username,
+      ver: sessionVersion(user),
     };
 
     return {

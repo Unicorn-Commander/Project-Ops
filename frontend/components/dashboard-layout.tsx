@@ -14,6 +14,7 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { useAuthStore } from "@/lib/store";
+import { useEffectiveRole } from "@/hooks/use-effective-role";
 import { useHydrated } from "@/lib/use-hydrated";
 import { loginRedirectHref } from "@/lib/login-redirect";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -184,9 +185,13 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
     router.push(loginRedirectHref(pathname));
   };
 
-  const isManager = user?.role === "ADMIN" || user?.role === "MANAGER";
+  // Navigation gates use the EFFECTIVE role in the active workspace: a
+  // workspace OWNER who is STAFF globally sees the admin items for their
+  // workspace, exactly what the backend RolesGuard lets them call.
+  const role = useEffectiveRole();
+  const isManager = role === "ADMIN" || role === "MANAGER";
   const filteredNavigation = navigation.filter((item) => {
-    if (item.adminOnly && user?.role !== "ADMIN") return false;
+    if (item.adminOnly && role !== "ADMIN") return false;
     if (item.managerOnly && !isManager) return false;
     return true;
   });

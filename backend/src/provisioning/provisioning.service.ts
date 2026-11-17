@@ -1,6 +1,7 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { MembershipStatus, Prisma, WorkspaceRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { AuditService } from '../audit/audit.service';
 import { conflictProblem } from '../common/http/problem-document';
 import { endWorkspaceMembership } from '../auth/pat/pat.service';
 import { ProvisionedStatus } from './dto/provision-workspace.dto';
@@ -19,6 +20,8 @@ export interface UpsertWorkspaceInput {
   slug: string;
   displayName: string;
   status?: ProvisionedStatus;
+  /** Identity-provider subject of the workspace owner, when Ops-Center names one. */
+  ownerSubject?: string;
 }
 
 export interface PatchWorkspaceInput {
@@ -52,9 +55,20 @@ function isUniqueViolation(err: unknown): boolean {
  */
 @Injectable()
 export class ProvisioningService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(ProvisioningService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+  ) {}
 
   async upsert(input: UpsertWorkspaceInput): Promise<UpsertWorkspaceResult> {
+    const result = await this.upsertWorkspace(input);
+    await this.setOwner(result.workspace.id, input.ownerSubject);
+    return result;
+  }
+
+  private async upsertWorkspace(input: UpsertWorkspaceInput): Promise<UpsertWorkspaceResult> {
     const orgId = normalizeUuid(input.orgId);
     const requestedId = input.workspaceId ? normalizeUuid(input.workspaceId) : undefined;
     const slug = input.slug.trim();
@@ -99,6 +113,82 @@ export class ProvisioningService {
         status: input.status,
       });
       return { workspace, created: false };
+    }
+  }
+
+  /**
+   * Create the FIRST owner membership for `subject` in the workspace. This
+   * is the only write provisioning makes to a membership, and it only ever
+   * creates: when ANY membership row already exists for the subject in the
+   * workspace (any role, any status) nothing is changed, no audit row is
+   * written and the call is logged as "owner exists as member".
+   *
+   * Why create-only: the provisioning body carries no ownership revision, so
+   * a delayed or retried POST cannot be told apart from a fresh one. If it
+   * could raise an existing row, a stale command would hand OWNER back to
+   * someone Ops-Center has since demoted at sign-in. Promoting an EXISTING
+   * member to owner is an in-app owner action or an operator action
+   * (/operator, InstanceOperatorGuard), never this route. A follow-up adds a
+   * monotonic ownership revision from Ops-Center.
+   *
+   *  - No membership: create it ACTIVE as OWNER (the person's first
+   *    workspace becomes their default, as at sign-in). Their user row is
+   *    created just in time when they sign in; the key is the IdP subject.
+   *  - Any membership row, ACTIVE or not, OWNER or not: left exactly as it
+   *    is. No promotion, no reactivation, no audit row.
+   *
+   * No other member is demoted: co-owners are allowed, and the previous
+   * owner's demotion is Ops-Center's to send through the entitlement.
+   * The audit row is attributed to no user: the actor is the Ops-Center
+   * service, which has no user row here.
+   */
+  async setOwner(workspaceId: string, subject: string | undefined): Promise<void> {
+    const userKey = subject?.trim();
+    if (!userKey) return;
+
+    const created = await this.createOwnerMembership(workspaceId, userKey);
+    if (!created) {
+      this.logger.log(
+        `Provisioning owner exists as member: not promoted by provisioning (workspace ${workspaceId})`,
+      );
+      return;
+    }
+    await this.audit.log({
+      workspaceId,
+      action: 'CREATE',
+      resource: 'Membership',
+      resourceId: userKey,
+      details: { actor: 'ops-center-provisioning', from: null, to: WorkspaceRole.OWNER },
+    });
+    this.logger.log(`Provisioning created the OWNER membership on workspace ${workspaceId}`);
+  }
+
+  /**
+   * Insert the OWNER row only when none exists. The existence check and the
+   * insert are not one statement, so a sign-in or a concurrent provisioning
+   * call can create the row in between; the unique violation that follows
+   * is treated the same as a pre-existing row (nothing changed).
+   */
+  private async createOwnerMembership(workspaceId: string, userKey: string): Promise<boolean> {
+    const current = await this.prisma.membership.findUnique({
+      where: { userKey_workspaceId: { userKey, workspaceId } },
+    });
+    if (current) return false;
+    const hasAny = await this.prisma.membership.findFirst({ where: { userKey } });
+    try {
+      await this.prisma.membership.create({
+        data: {
+          userKey,
+          workspaceId,
+          role: WorkspaceRole.OWNER,
+          status: MembershipStatus.ACTIVE,
+          isDefault: !hasAny,
+        },
+      });
+      return true;
+    } catch (err) {
+      if (!isUniqueViolation(err)) throw err;
+      return false;
     }
   }
 
