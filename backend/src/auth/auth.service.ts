@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  HttpException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -29,6 +30,7 @@ import {
   ActiveWorkspaceMembership,
 } from '../common/workspace/membership.service';
 import { NoWorkspaceAccessException } from './no-workspace-access.exception';
+import { OwnershipReconcileException } from '../common/workspace/ownership-reconcile.exception';
 import { assertClientInviteCurrent } from '../contacts/client-invite';
 import {
   isHumanSessionPayload,
@@ -57,6 +59,8 @@ type SsoAccessResolution = {
   reason: string;
   orgId: string | null;
   displayNameHint: string | null;
+  /** Set when Ops-Center could not be asked (outage, timeout): no verdict either way. */
+  indeterminate?: true;
 };
 
 type CachedSsoAccess = {
@@ -324,10 +328,11 @@ export class AuthService {
     // Best-effort: a provisioning failure must not break a login that the
     // entitlements gate already approved.
     if (resolvedAccess?.allowed && resolvedAccess.orgId) {
+      const orgId = resolvedAccess.orgId;
       try {
         await this.membershipService.ensureEntitledWorkspace(
           user,
-          resolvedAccess.orgId,
+          orgId,
           resolvedAccess.workspaceRole ?? MembershipService.suiteRoleForAccess(resolvedAccess.role),
           resolvedAccess.displayNameHint ??
             profile.organization ??
@@ -336,8 +341,15 @@ export class AuthService {
             profile.displayName ??
             profile.slug ??
             null,
+          // Consulted only when an existing OWNER membership is about to be
+          // demoted: the cached decision above may be 900 s old.
+          { freshRole: () => this.freshWorkspaceRole(email, accessToken!, orgId) },
         );
       } catch (err) {
+        // An access decision (a fresh deny, or an OWNER that could not be
+        // demoted) refuses the login. A provisioning failure must not: the
+        // entitlements gate already approved it.
+        if (err instanceof HttpException) throw err;
         this.logger.error(
           `Entitled workspace provisioning failed for ${email}: ${(err as Error).message}`,
         );
@@ -460,6 +472,7 @@ export class AuthService {
           reason: `entitlements-indeterminate→allowlist: ${a.reason}`,
           orgId: null,
           displayNameHint: null,
+          indeterminate: true,
         };
       }
       this.logger.error(
@@ -472,6 +485,7 @@ export class AuthService {
         reason: `entitlements-indeterminate→deny: ${ent.reason}`,
         orgId: null,
         displayNameHint: null,
+        indeterminate: true,
       };
     })();
 
@@ -485,6 +499,36 @@ export class AuthService {
       if (current?.result === result) this.entitlementCache.delete(cacheKey);
     });
     return result;
+  }
+
+  /**
+   * A FRESH Ops-Center answer for the one decision the per-bearer cache may
+   * not make: taking OWNER away from an existing membership. Drops and then
+   * replaces the cached entry for this bearer, so the stateless MCP requests
+   * that follow see the same answer. Fails closed: a fresh deny refuses the
+   * login as no access; an answer that cannot decide the workspace role (an
+   * Ops-Center outage, an allowlist fallback, another org) refuses it as
+   * "try again", with the membership unchanged.
+   */
+  private async freshWorkspaceRole(
+    email: string | undefined,
+    token: string,
+    orgId: string,
+  ): Promise<WorkspaceRole> {
+    this.entitlementCache.delete(entitlementCacheKey(token));
+    const fresh = await this.resolveSsoAccess(email, token);
+    if (!fresh.allowed && !fresh.indeterminate) {
+      this.logger.warn(`Rejected SSO for ${email || '(no email)'} on re-check: ${fresh.reason}`);
+      throw new NoWorkspaceAccessException();
+    }
+    if (!fresh.allowed || !fresh.workspaceRole || fresh.orgId !== orgId) {
+      this.logger.error(
+        `Fresh entitlement could not decide the workspace role for ${email || '(no email)'} ` +
+          `(${fresh.reason}); refusing the sign-in with OWNER unchanged`,
+      );
+      throw new OwnershipReconcileException();
+    }
+    return fresh.workspaceRole;
   }
 
   /** Drop expired entitlement decisions at most once a minute, so bearers that

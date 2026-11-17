@@ -1,8 +1,9 @@
 import { ForbiddenException } from '@nestjs/common';
 import { ProblemDocumentException } from '../http/problem-document';
 import { ConfigService } from '@nestjs/config';
-import { MembershipStatus, User, WorkspaceRole } from '@prisma/client';
+import { Membership, MembershipStatus, User, WorkspaceRole } from '@prisma/client';
 import { MembershipService } from './membership.service';
+import { OwnershipReconcileException } from './ownership-reconcile.exception';
 import { PrismaService } from '../../prisma/prisma.service';
 import { __resetAccessListCacheForTests } from '../../auth/access-list';
 
@@ -459,27 +460,147 @@ describe('MembershipService', () => {
     });
   });
 
-  it('does not reactivate a paused membership during entitled sign-in', async () => {
-    const upsert = jest.fn().mockResolvedValue({ status: MembershipStatus.SUSPENDED });
-    const updateMany = jest.fn().mockResolvedValue({ count: 0 });
-    const prisma = {
-      workspace: {
-        findUnique: jest.fn().mockResolvedValue({ id: 'org-example', slug: 'org-example' }),
-      },
-      membership: {
-        findFirst: jest.fn().mockResolvedValue({ status: MembershipStatus.SUSPENDED }),
+  describe('ensureEntitledWorkspace (sign-in may demote an existing OWNER, never promote)', () => {
+    const ON = { PROJECT_OPS_TENANCY_ENABLED: 'true' };
+    const WS = 'org-example';
+
+    /** One existing membership row (or none) and the writes the step makes. */
+    function prismaWithRow(row: Partial<Membership> | null, updateManyImpl?: () => Promise<any>) {
+      const upsert = jest.fn(async ({ create }: any) => row ?? create);
+      const updateMany: jest.Mock = jest.fn(updateManyImpl ?? (async () => ({ count: 1 })));
+      return {
+        prisma: {
+          workspace: { findUnique: jest.fn().mockResolvedValue({ id: WS, slug: WS }) },
+          membership: { findFirst: jest.fn().mockResolvedValue(row), upsert, updateMany },
+        },
         upsert,
         updateMany,
-      },
-    };
-    const svc = make({ PROJECT_OPS_TENANCY_ENABLED: 'true' }, prisma);
-    await expect(svc.ensureEntitledWorkspace(owner, 'example', WorkspaceRole.VIEWER)).resolves.toBe(
-      'org-example',
-    );
-    expect(upsert.mock.calls[0][0].update).toEqual({});
-    // The OWNER reconcile writes the role only, never the status.
-    expect(updateMany).toHaveBeenCalledTimes(1);
-    expect(updateMany.mock.calls[0][0].data).toEqual({ role: WorkspaceRole.VIEWER });
-    expect(updateMany.mock.calls[0][0].where.role).toBe(WorkspaceRole.OWNER);
+      };
+    }
+
+    it('first-ever sign-in as an org owner creates the membership as OWNER', async () => {
+      const { prisma, upsert, updateMany } = prismaWithRow(null);
+      await expect(
+        make(ON, prisma).ensureEntitledWorkspace(owner, 'example', WorkspaceRole.OWNER),
+      ).resolves.toBe(WS);
+      expect(upsert.mock.calls[0][0].create.role).toBe(WorkspaceRole.OWNER);
+      expect(upsert.mock.calls[0][0].update).toEqual({});
+      expect(updateMany).not.toHaveBeenCalled();
+    });
+
+    it('never promotes an existing MEMBER to OWNER, even when the entitlement says owner', async () => {
+      const { prisma, updateMany } = prismaWithRow({
+        role: WorkspaceRole.MEMBER,
+        status: MembershipStatus.ACTIVE,
+      });
+      const freshRole = jest.fn();
+      await expect(
+        make(ON, prisma).ensureEntitledWorkspace(owner, 'example', WorkspaceRole.OWNER, null, {
+          freshRole,
+        }),
+      ).resolves.toBe(WS);
+      expect(updateMany).not.toHaveBeenCalled();
+      expect(freshRole).not.toHaveBeenCalled();
+    });
+
+    it('demotes an existing OWNER on a FRESH non-owner answer, writing the role only', async () => {
+      const { prisma, upsert, updateMany } = prismaWithRow({
+        role: WorkspaceRole.OWNER,
+        status: MembershipStatus.SUSPENDED,
+      });
+      const freshRole = jest.fn().mockResolvedValue(WorkspaceRole.MEMBER);
+      await expect(
+        make(ON, prisma).ensureEntitledWorkspace(owner, 'example', WorkspaceRole.MEMBER, null, {
+          freshRole,
+        }),
+      ).resolves.toBe(WS);
+      expect(freshRole).toHaveBeenCalledTimes(1);
+      // The paused row is not reactivated: the upsert's update is empty and
+      // the demotion writes `role` only, conditioned on the row still being OWNER.
+      expect(upsert.mock.calls[0][0].update).toEqual({});
+      expect(updateMany).toHaveBeenCalledTimes(1);
+      expect(updateMany.mock.calls[0][0]).toEqual({
+        where: { userKey: 'kc-owner-sub', workspaceId: WS, role: WorkspaceRole.OWNER },
+        data: { role: WorkspaceRole.MEMBER },
+      });
+    });
+
+    it('keeps OWNER when the cached decision said member but the fresh answer says owner', async () => {
+      const { prisma, updateMany } = prismaWithRow({
+        role: WorkspaceRole.OWNER,
+        status: MembershipStatus.ACTIVE,
+      });
+      const freshRole = jest.fn().mockResolvedValue(WorkspaceRole.OWNER);
+      await expect(
+        make(ON, prisma).ensureEntitledWorkspace(owner, 'example', WorkspaceRole.MEMBER, null, {
+          freshRole,
+        }),
+      ).resolves.toBe(WS);
+      expect(updateMany).not.toHaveBeenCalled();
+    });
+
+    it('does not consult the fresh lookup when no demotion is pending', async () => {
+      const { prisma, updateMany } = prismaWithRow({
+        role: WorkspaceRole.MANAGER,
+        status: MembershipStatus.ACTIVE,
+      });
+      const freshRole = jest.fn();
+      await make(ON, prisma).ensureEntitledWorkspace(owner, 'example', WorkspaceRole.MEMBER, null, {
+        freshRole,
+      });
+      expect(freshRole).not.toHaveBeenCalled();
+      expect(updateMany).not.toHaveBeenCalled();
+    });
+
+    it('refuses the sign-in (403) when the demotion write fails, leaving OWNER in place', async () => {
+      const { prisma, updateMany } = prismaWithRow(
+        { role: WorkspaceRole.OWNER, status: MembershipStatus.ACTIVE },
+        async () => {
+          throw new Error('connection reset');
+        },
+      );
+      await expect(
+        make(ON, prisma).ensureEntitledWorkspace(owner, 'example', WorkspaceRole.MEMBER, null, {
+          freshRole: async () => WorkspaceRole.MEMBER,
+        }),
+      ).rejects.toBeInstanceOf(OwnershipReconcileException);
+      expect(updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses the sign-in when the fresh lookup cannot decide, and passes its own 403 through', async () => {
+      const row = { role: WorkspaceRole.OWNER, status: MembershipStatus.ACTIVE };
+      const outage = prismaWithRow(row);
+      await expect(
+        make(ON, outage.prisma).ensureEntitledWorkspace(
+          owner,
+          'example',
+          WorkspaceRole.MEMBER,
+          null,
+          {
+            freshRole: async () => {
+              throw new Error('entitlements timeout');
+            },
+          },
+        ),
+      ).rejects.toBeInstanceOf(OwnershipReconcileException);
+      expect(outage.updateMany).not.toHaveBeenCalled();
+
+      const denied = prismaWithRow(row);
+      const refusal = new ForbiddenException('no access');
+      await expect(
+        make(ON, denied.prisma).ensureEntitledWorkspace(
+          owner,
+          'example',
+          WorkspaceRole.MEMBER,
+          null,
+          {
+            freshRole: async () => {
+              throw refusal;
+            },
+          },
+        ),
+      ).rejects.toBe(refusal);
+      expect(denied.updateMany).not.toHaveBeenCalled();
+    });
   });
 });

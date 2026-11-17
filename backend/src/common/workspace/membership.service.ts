@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, HttpException, Injectable, Logger } from '@nestjs/common';
 import { workspaceNotWritableProblem } from '../http/problem-document';
 import { ConfigService } from '@nestjs/config';
 import { Membership, MembershipStatus, User, WorkspaceRole } from '@prisma/client';
@@ -8,6 +8,7 @@ import { resolveUserAccess } from '../../auth/access-list';
 import { tenancyEnabled } from './feature-flags';
 import { DEFAULT_WORKSPACE_FALLBACK } from './workspace.util';
 import { ProjectCaller, projectCallerFrom } from './project-visibility';
+import { OwnershipReconcileException } from './ownership-reconcile.exception';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -19,6 +20,16 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * displayName). It is returned ONLY in JSON response bodies (login / profile)
  * — never embedded in the JWT.
  */
+/** Sign-in hooks for `ensureEntitledWorkspace`. */
+export interface EntitledSignInOptions {
+  /**
+   * An UNCACHED Ops-Center answer for the org's workspace role, consulted only
+   * when an existing OWNER membership is about to be demoted. Throw an
+   * HttpException to refuse the login instead.
+   */
+  freshRole?: () => Promise<WorkspaceRole>;
+}
+
 export interface ActiveWorkspaceMembership {
   workspaceId: string;
   slug: string;
@@ -384,14 +395,22 @@ export class MembershipService {
    *
    * `role` is the WorkspaceRole the entitlement maps to (org `owner` -> OWNER,
    * everything else -> MEMBER; this is where a customer org owner's authority
-   * lives now that they are STAFF globally). A new membership is created with
-   * it. An EXISTING membership is reconciled in the OWNER dimension on every
-   * sign-in, because OWNER is entitlement-derived: an org owner whose
-   * Ops-Center role dropped to member loses OWNER (-> MEMBER) and the new org
-   * owner gains it. The entitlement knows nothing finer than owner / member,
-   * so an in-app MANAGER, ADMIN, VIEWER or GUEST grant is left alone. Status
-   * is never written here: a SUSPENDED or REVOKED membership stays so, only
-   * an explicit owner resume reactivates it.
+   * lives now that they are STAFF globally). A NEW membership is created with
+   * it: that is the only time sign-in grants OWNER. An EXISTING membership is
+   * only ever DEMOTED here (OWNER -> `role` when the entitlement no longer
+   * says owner), never promoted: the sign-in decision may be a cached one up
+   * to 900 s old, so a replayed bearer from before an in-app or Ops-Center
+   * demotion must not hand OWNER back. Promotion to OWNER of an existing
+   * membership happens in-app by an owner or through the Ops-Center
+   * provisioning path. The demotion itself is decided on a FRESH answer:
+   * `opts.freshRole` (the auth service's uncached lookup) is consulted only
+   * when a demotion is pending, and OWNER from it keeps the membership. If
+   * the fresh lookup cannot decide or the role write fails, this throws
+   * `OwnershipReconcileException` (403) and the caller refuses the login
+   * rather than continuing as OWNER. The entitlement knows nothing finer
+   * than owner / member, so an in-app MANAGER, ADMIN, VIEWER or GUEST grant
+   * is left alone. Status is never written here: a SUSPENDED or REVOKED
+   * membership stays so, only an explicit owner resume reactivates it.
    *
    * Returns the workspace id, or null when it cannot provision (no org id, or
    * tenancy disabled) so the caller can fall back to existing behavior.
@@ -401,6 +420,7 @@ export class MembershipService {
     orgId: string | null | undefined,
     role: WorkspaceRole,
     displayNameHint?: string | null,
+    opts?: EntitledSignInOptions,
   ): Promise<string | null> {
     if (!this.enabled) return null;
     const org = orgId?.trim();
@@ -455,10 +475,11 @@ export class MembershipService {
     // The user's FIRST workspace becomes their default; a user who already
     // belongs somewhere keeps their existing default.
     const hasAny = await this.prisma.membership.findFirst({ where: { userKey } });
-    await this.prisma.membership.upsert({
+    const current = await this.prisma.membership.upsert({
       where: { userKey_workspaceId: { userKey, workspaceId: workspace.id } },
       // Authentication may create a missing membership, but only an explicit
-      // owner resume may reactivate a suspended one.
+      // owner resume may reactivate a suspended one, and sign-in never
+      // promotes an existing membership (see the doc comment).
       update: {},
       create: {
         userKey,
@@ -469,30 +490,70 @@ export class MembershipService {
       },
     });
 
-    // Reconcile OWNER against the entitlement (see the doc comment). A
-    // conditional updateMany writes `role` only, so it can never reactivate a
-    // SUSPENDED or REVOKED row, and is a no-op when nothing differs.
-    const reconciled =
-      role === WorkspaceRole.OWNER
-        ? await this.prisma.membership.updateMany({
-            where: { userKey, workspaceId: workspace.id, role: { not: WorkspaceRole.OWNER } },
-            data: { role: WorkspaceRole.OWNER },
-          })
-        : await this.prisma.membership.updateMany({
-            where: { userKey, workspaceId: workspace.id, role: WorkspaceRole.OWNER },
-            data: { role },
-          });
-    if (reconciled.count > 0) {
-      this.logger.warn(
-        `Entitled membership re-ranked from the Ops-Center role: ${user.email} -> workspace ` +
-          `${workspace.id} is now ${role}`,
-      );
+    if (current.role === WorkspaceRole.OWNER && role !== WorkspaceRole.OWNER) {
+      await this.demoteOwnerAtSignIn(user, workspace.id, userKey, role, opts?.freshRole);
     }
 
     this.logger.log(
-      `Entitled membership ensured: ${user.email} -> workspace ${workspace.id} as ${role}`,
+      `Entitled membership ensured: ${user.email} -> workspace ${workspace.id} as ${current.role}`,
     );
     return workspace.id;
+  }
+
+  /**
+   * The one write sign-in may make to an existing membership: OWNER -> the
+   * non-owner role a FRESH entitlement reports. `cachedRole` is what the
+   * (possibly 900 s old) sign-in decision said; `freshRole` re-asks
+   * Ops-Center and wins. Fails closed: a lookup that cannot decide, or a
+   * role write that fails, refuses the login (403) with the row unchanged.
+   */
+  private async demoteOwnerAtSignIn(
+    user: User,
+    workspaceId: string,
+    userKey: string,
+    cachedRole: WorkspaceRole,
+    freshRole: EntitledSignInOptions['freshRole'],
+  ): Promise<void> {
+    let fresh: WorkspaceRole;
+    try {
+      fresh = freshRole ? await freshRole() : cachedRole;
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      this.logger.error(
+        `Fresh entitlement lookup failed for ${user.email} (workspace ${workspaceId}): ` +
+          `${(err as Error).message}; refusing the sign-in, OWNER unchanged`,
+      );
+      throw new OwnershipReconcileException();
+    }
+    if (fresh === WorkspaceRole.OWNER) {
+      this.logger.log(
+        `Entitled membership kept OWNER on a fresh Ops-Center answer: ${user.email} -> ` +
+          `workspace ${workspaceId} (cached decision said ${cachedRole})`,
+      );
+      return;
+    }
+    let count: number;
+    try {
+      // Conditional on role: writes `role` only, so it can never reactivate
+      // a SUSPENDED or REVOKED row, and is a no-op when a concurrent sign-in
+      // already demoted.
+      ({ count } = await this.prisma.membership.updateMany({
+        where: { userKey, workspaceId, role: WorkspaceRole.OWNER },
+        data: { role: fresh },
+      }));
+    } catch (err) {
+      this.logger.error(
+        `Entitled membership demotion failed for ${user.email} (workspace ${workspaceId}): ` +
+          `${(err as Error).message}; refusing the sign-in, OWNER unchanged`,
+      );
+      throw new OwnershipReconcileException();
+    }
+    if (count > 0) {
+      this.logger.warn(
+        `Entitled membership demoted from the Ops-Center role: ${user.email} -> workspace ` +
+          `${workspaceId} is now ${fresh}`,
+      );
+    }
   }
 
   /**
