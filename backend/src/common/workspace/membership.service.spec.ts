@@ -461,6 +461,7 @@ describe('MembershipService', () => {
 
   it('does not reactivate a paused membership during entitled sign-in', async () => {
     const upsert = jest.fn().mockResolvedValue({ status: MembershipStatus.SUSPENDED });
+    const updateMany = jest.fn().mockResolvedValue({ count: 0 });
     const prisma = {
       workspace: {
         findUnique: jest.fn().mockResolvedValue({ id: 'org-example', slug: 'org-example' }),
@@ -468,6 +469,7 @@ describe('MembershipService', () => {
       membership: {
         findFirst: jest.fn().mockResolvedValue({ status: MembershipStatus.SUSPENDED }),
         upsert,
+        updateMany,
       },
     };
     const svc = make({ PROJECT_OPS_TENANCY_ENABLED: 'true' }, prisma);
@@ -475,5 +477,9 @@ describe('MembershipService', () => {
       'org-example',
     );
     expect(upsert.mock.calls[0][0].update).toEqual({});
+    // The OWNER reconcile writes the role only, never the status.
+    expect(updateMany).toHaveBeenCalledTimes(1);
+    expect(updateMany.mock.calls[0][0].data).toEqual({ role: WorkspaceRole.VIEWER });
+    expect(updateMany.mock.calls[0][0].where.role).toBe(WorkspaceRole.OWNER);
   });
 });

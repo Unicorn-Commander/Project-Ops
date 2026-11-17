@@ -382,10 +382,16 @@ export class MembershipService {
    *   - anything else -> a stable `org-<sanitized>` slug is the lookup key and
    *     the id is minted locally.
    *
-   * `role` is the WorkspaceRole the membership is created with (the
-   * entitlements gate maps org `owner` -> OWNER, everything else -> MEMBER;
-   * this is where a customer org owner's authority lives now that they are
-   * STAFF globally). An existing membership is never re-ranked here.
+   * `role` is the WorkspaceRole the entitlement maps to (org `owner` -> OWNER,
+   * everything else -> MEMBER; this is where a customer org owner's authority
+   * lives now that they are STAFF globally). A new membership is created with
+   * it. An EXISTING membership is reconciled in the OWNER dimension on every
+   * sign-in, because OWNER is entitlement-derived: an org owner whose
+   * Ops-Center role dropped to member loses OWNER (-> MEMBER) and the new org
+   * owner gains it. The entitlement knows nothing finer than owner / member,
+   * so an in-app MANAGER, ADMIN, VIEWER or GUEST grant is left alone. Status
+   * is never written here: a SUSPENDED or REVOKED membership stays so, only
+   * an explicit owner resume reactivates it.
    *
    * Returns the workspace id, or null when it cannot provision (no org id, or
    * tenancy disabled) so the caller can fall back to existing behavior.
@@ -462,6 +468,26 @@ export class MembershipService {
         isDefault: !hasAny,
       },
     });
+
+    // Reconcile OWNER against the entitlement (see the doc comment). A
+    // conditional updateMany writes `role` only, so it can never reactivate a
+    // SUSPENDED or REVOKED row, and is a no-op when nothing differs.
+    const reconciled =
+      role === WorkspaceRole.OWNER
+        ? await this.prisma.membership.updateMany({
+            where: { userKey, workspaceId: workspace.id, role: { not: WorkspaceRole.OWNER } },
+            data: { role: WorkspaceRole.OWNER },
+          })
+        : await this.prisma.membership.updateMany({
+            where: { userKey, workspaceId: workspace.id, role: WorkspaceRole.OWNER },
+            data: { role },
+          });
+    if (reconciled.count > 0) {
+      this.logger.warn(
+        `Entitled membership re-ranked from the Ops-Center role: ${user.email} -> workspace ` +
+          `${workspace.id} is now ${role}`,
+      );
+    }
 
     this.logger.log(
       `Entitled membership ensured: ${user.email} -> workspace ${workspace.id} as ${role}`,
