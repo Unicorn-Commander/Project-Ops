@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  HttpException,
   HttpStatus,
   Post,
   Req,
@@ -15,6 +16,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { FederationActorGuard } from '../common/workspace/federation-actor.guard';
 import { SkipWorkspaceMembership } from '../common/workspace/skip-workspace-membership.decorator';
+import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { QuoteAcceptedDto } from './dto/quote-accepted.dto';
 import { FederationStatusFilter } from './federation-status.filter';
 import { QUOTE_FEDERATION_ACTOR, federationError } from './quote-federation.util';
@@ -49,7 +51,10 @@ interface FederationRequest {
 @UseFilters(FederationStatusFilter)
 @Controller('federation/quotes')
 export class QuotesFederationController {
-  constructor(private readonly quotes: QuotesFederationService) {}
+  constructor(
+    private readonly quotes: QuotesFederationService,
+    private readonly workspace: WorkspaceContextService,
+  ) {}
 
   @Post('accepted')
   @SkipWorkspaceMembership()
@@ -82,6 +87,26 @@ export class QuotesFederationController {
           '(Brigade token exchange with aud=project-ops and act.client_id=customer-ops, ' +
           'allow-listed in PROJECT_OPS_FEDERATION_ACTORS, carrying a workspace_id claim).',
       );
+    }
+
+    // This route opts out of WorkspaceMembershipGuard, so the #126 workspace
+    // lock never runs for it: re-check the lifecycle here before any write.
+    // The problem document is reshaped into the A7 envelope so the stable
+    // workspace_suspended / workspace_archived code survives FederationStatusFilter.
+    try {
+      await this.workspace.assertWorkspaceOpen(workspaceId);
+    } catch (err) {
+      if (err instanceof HttpException) {
+        const body = err.getResponse() as Record<string, unknown>;
+        if (body && typeof body === 'object' && typeof body.code === 'string') {
+          throw federationError(
+            HttpStatus.FORBIDDEN,
+            body.code,
+            typeof body.detail === 'string' ? body.detail : err.message,
+          );
+        }
+      }
+      throw err;
     }
 
     const result = await this.quotes.acceptQuote(workspaceId, user, dto, {

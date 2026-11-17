@@ -26,7 +26,13 @@ describe('QuotesFederationController.quoteAccepted — actor gating', () => {
       })),
     };
     const res = { status: jest.fn() };
-    return { ctrl: new QuotesFederationController(service as any), service, res };
+    const workspace = { assertWorkspaceOpen: jest.fn(async () => undefined) };
+    return {
+      ctrl: new QuotesFederationController(service as any, workspace as any),
+      service,
+      workspace,
+      res,
+    };
   }
 
   it('runs for the customer-ops actor in the guard-stamped workspace and answers 201 on create', async () => {
