@@ -66,20 +66,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   the operator workspace, so a workspace admin cannot plant a password on a
   linked row for the operator to unknowingly re-enable later. Rows that were
   linked BEFORE this release never pass through the new link path, so a
-  pre-squatted account would keep the attacker's password, JWTs (a token
-  without `ver` reads as generation 0) and personal access tokens (which may
-  never expire): run the one-time `backend/scripts/retire-pre-link-credentials.ts`
-  per ring right after the migration (dry run by default, `--apply` to
-  write; counts only on stdout). For every linked row that still holds a
-  local password and is not an operator-flagged local account it clears the
-  password and the force-change flag, bumps `tokenVersion` and revokes every
-  PAT of the row; for every other linked row it bumps `tokenVersion` only
-  (one re-login of local sessions; SSO users sign in again through SSO; PATs
-  untouched). The record file is created exclusively (mode 0600, fsynced)
-  before the transaction and finalized inside it with exactly the ids
-  changed; `--undo <file> --apply` restores the PATs that run revoked
-  (matched by the run's revocation stamp), never the password or the
-  generation. Additive migration
+  locally signed JWT minted for such a row before its link (a token without
+  `ver` reads as generation 0) would keep opening the account: run the
+  one-time `backend/scripts/retire-pre-link-credentials.ts` per ring right
+  after the migration (dry run by default, `--apply` to write; counts only
+  on stdout, never an id or a path). It does exactly one thing: one UPDATE
+  that bumps `tokenVersion` on every row with a `keycloakId`, one forced
+  re-login of pre-release local sessions (SSO users sign in again through
+  SSO). It changes no password and revokes no personal access token, and
+  there is nothing to undo. The PATs of pre-linked rows are reviewed by
+  hand instead: after the script, the operator runs the read-only query in
+  `docs/ops/retire-pre-link-credentials.md` (user ids and PAT created dates,
+  no names), and revokes any PAT on an SSO-linked user that is not a known
+  agent or operator token. Additive migration
   `20261117180000_user_token_version_local_login`.
 - **`GET /users/:id` is bounded by the caller's workspace for admins too.**
   `users` has no RLS and the lookup skipped the membership check for every

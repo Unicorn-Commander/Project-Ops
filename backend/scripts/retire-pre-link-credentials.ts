@@ -1,93 +1,48 @@
 /**
- * ONE-TIME release step: retire every credential that predates the SSO link
- * on rows that were ALREADY linked before this release.
+ * ONE-TIME release step: bump the session generation (`tokenVersion`) of
+ * every row that was ALREADY SSO-linked before this release.
  *
- * Why: until this release the SSO link kept a row's local password and
- * retired nothing. A row pre-squatted by a workspace admin (created for a
- * not-yet-used email, given a password) and then claimed by the real person
- * through SSO still opened for the admin: by password, by any JWT they held
- * (no `ver` claim reads as generation 0) and by any personal access token
- * they minted (which may never expire). The new link path cleans all of
- * that at link time; rows linked before the deploy never pass through it.
+ * Why: until this release the SSO link retired nothing, so a locally signed
+ * JWT minted for a row before its link (no `ver` claim reads as generation 0)
+ * kept opening the account after it. The new link path bumps the generation
+ * at link time; rows linked before the deploy never pass through it. This
+ * step bumps them once: one forced re-login of pre-release local sessions.
+ * SSO users sign in again through SSO.
  *
- *  (a) keycloakId set AND password set AND NOT localLoginAllowed: clear the
- *      password and forcePasswordChange, bump tokenVersion, revoke every
- *      active PAT of the row.
- *  (b) every other row with keycloakId set: bump tokenVersion only (one
- *      forced re-login of local JWT sessions; SSO users sign in again
- *      through SSO; PATs untouched so agent and integration PATs keep working).
+ * It changes NOTHING else: no password, no personal access token. There is
+ * nothing to undo. After it runs, the operator reviews by hand which
+ * SSO-linked users hold PATs (read-only query in
+ * docs/ops/retire-pre-link-credentials.md) and revokes any that is not a
+ * known agent or operator token.
  *
  * NOT a migration. Never runs on its own. Kit runs it per ring at release,
- * right after the migration that adds tokenVersion and localLoginAllowed:
+ * right after the migration that adds tokenVersion:
  *
- *   # dry run (default): prints counts, writes the planned ids to a file
+ *   # dry run (default): prints the count of rows it would bump
  *   npx ts-node scripts/retire-pre-link-credentials.ts
  *
- *   # write: retire, and write the record file used to undo the PAT part
- *   npx ts-node scripts/retire-pre-link-credentials.ts --apply [--out <file>]
- *
- *   # undo: restore the PATs an applied record revoked (dry run unless --apply)
- *   npx ts-node scripts/retire-pre-link-credentials.ts --undo <file> --apply
+ *   # write: one UPDATE over every row with a keycloakId
+ *   npx ts-node scripts/retire-pre-link-credentials.ts --apply
  *
  * Reads DATABASE_URL (the BYPASSRLS admin URL; `users` has no RLS policy
- * anyway). stdout carries COUNTS ONLY: no id, email or name is ever printed.
- * The record file holds user and PAT ids only and is never an existing
- * file: an --out path that already exists is refused before the database is
- * read, and the file is then created exclusively (mode 0600, fsynced) with
- * the planned ids BEFORE the transaction, so a path that appears in between
- * fails the run with nothing changed. The ids actually changed are written
- * into that file inside the transaction, before commit: a record that cannot
- * be written rolls everything back.
- *
- * --undo restores ONLY the PATs this run revoked (matched by id and the
- * run's revocation stamp). A cleared password is gone and a generation bump
- * stays: reverting it would re-admit the sessions this step exists to retire.
+ * anyway). stdout carries COUNTS ONLY: no id, email, name or path is ever
+ * printed.
  */
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  ftruncateSync,
-  openSync,
-  readFileSync,
-  writeSync,
-} from 'fs';
-import { resolve } from 'path';
 import { PrismaClient } from '@prisma/client';
-import { RetirePrisma, runRetirement } from '../src/users/retire-pre-link-credentials';
+import { runRetirement } from '../src/users/retire-pre-link-credentials';
 
-const USAGE = `usage: retire-pre-link-credentials.ts [--apply] [--out <file>] [--undo <file>]
-  (no flags)      dry run: counts on stdout, planned ids written to --out
-  --apply         write to the database (retire, or restore PATs with --undo)
-  --out <file>    record file path (default ./retire-pre-link-credentials-<timestamp>.json)
-  --undo <file>   restore the PATs an applied record file revoked`;
+const USAGE = `usage: retire-pre-link-credentials.ts [--apply]
+  (no flags)      dry run: prints how many SSO-linked rows would be bumped
+  --apply         bump tokenVersion on every SSO-linked row (one UPDATE)`;
 
 function parseArgs(argv: string[]) {
   let apply = false;
-  let out: string | undefined;
-  let undo: string | undefined;
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
+  for (const a of argv) {
     if (a === '--apply') apply = true;
-    else if (a === '--out') out = argv[++i];
-    else if (a === '--undo') undo = argv[++i];
     else if (a === '--help' || a === '-h') return { help: true as const };
     else throw new Error(`unknown argument: ${a}\n${USAGE}`);
   }
-  if (undo !== undefined && !undo) throw new Error(`--undo needs a file\n${USAGE}`);
-  if (out !== undefined && !out) throw new Error(`--out needs a file\n${USAGE}`);
-  return { help: false as const, apply, out, undo };
-}
-
-/** Replace the open file's content with `content` and flush it to disk. */
-function writeRecordFile(fd: number, content: string): void {
-  try {
-    ftruncateSync(fd, 0);
-    writeSync(fd, content, 0);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
+  return { help: false as const, apply };
 }
 
 async function main() {
@@ -97,28 +52,9 @@ async function main() {
     return;
   }
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is not set');
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const outFile = resolve(args.out ?? `retire-pre-link-credentials-${stamp}.json`);
   const prisma = new PrismaClient();
-  // The step's narrow Prisma surface; the interactive-transaction overload is
-  // spelled out because PrismaClient.$transaction is overloaded.
-  const db: RetirePrisma = {
-    user: prisma.user,
-    personalAccessToken: prisma.personalAccessToken,
-    $transaction: (fn) => prisma.$transaction((tx) => fn(tx)),
-  };
   try {
-    await runRetirement(db, {
-      apply: args.apply,
-      undoFile: args.undo ? resolve(args.undo) : undefined,
-      outFile,
-      readFile: (p) => readFileSync(p, 'utf8'),
-      fileExists: (p) => existsSync(p),
-      createRecord: (p, c) => writeRecordFile(openSync(p, 'wx', 0o600), c),
-      // 'r+': never creates; only the file createRecord made is rewritten.
-      finalizeRecord: (p, c) => writeRecordFile(openSync(p, 'r+'), c),
-      log: (line) => console.log(line),
-    });
+    await runRetirement(prisma, { apply: args.apply, log: (line) => console.log(line) });
   } finally {
     await prisma.$disconnect();
   }
