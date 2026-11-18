@@ -43,6 +43,7 @@ type PRow = {
   revokedAt: Date | null;
   expiresAt: Date | null;
   workspaceId: string | null;
+  tokenVersion: number;
 };
 
 const isLinked = (u: URow, w: any): boolean =>
@@ -75,6 +76,14 @@ function memoryPrisma(users: URow[], pats: PRow[]): MemoryPrisma {
         return { count: rows.length };
       }),
     },
+    $executeRaw: jest.fn(async () => {
+      // The PAT re-stamp: copy each linked owner's generation onto its tokens.
+      for (const p of pats) {
+        const u = users.find((x) => x.id === p.userId);
+        if (u && u.keycloakId !== null) p.tokenVersion = u.tokenVersion;
+      }
+      return 0;
+    }),
     personalAccessToken: {
       // PatService.findByPlaintext: active, unexpired tokens with their user.
       findMany: jest.fn(async ({ where, include }: any) =>
@@ -120,6 +129,7 @@ const pat = (id: string, userId: string, extra: Partial<PRow> = {}): PRow => ({
   revokedAt: null,
   expiresAt: null,
   workspaceId: null,
+  tokenVersion: 0,
   ...extra,
 });
 
@@ -158,7 +168,7 @@ describe('countLinked / applyRetirement', () => {
     expect(await countLinked(memoryPrisma([row('u-local', { keycloakId: null })], []))).toBe(0);
   });
 
-  it('bumps tokenVersion on exactly the linked rows, in one UPDATE, and touches nothing else', async () => {
+  it('bumps tokenVersion on exactly the linked rows, in one user UPDATE, and touches nothing else', async () => {
     const prisma = fixture();
     const before = snapshot(prisma);
     expect(await applyRetirement(prisma)).toBe(4);
@@ -176,8 +186,12 @@ describe('countLinked / applyRetirement', () => {
     expect(by(prisma, 'u-squatted')).toMatchObject({ password: 'hash-planted', tokenVersion: 1 });
     expect(by(prisma, 'u-oplocal')).toMatchObject({ localLoginAllowed: true, tokenVersion: 4 });
     expect(by(prisma, 'u-local').tokenVersion).toBe(0);
-    // No PAT is read or written.
-    expect(prisma.pats).toEqual(before.pats);
+    // No PAT is revoked or read; each linked owner's PATs follow the new generation.
+    expect(prisma.pats.map((p) => ({ ...p, tokenVersion: 0 }))).toEqual(
+      before.pats.map((p) => ({ ...p, tokenVersion: 0 })),
+    );
+    for (const p of prisma.pats)
+      expect(p.tokenVersion).toBe(by(prisma, p.userId).keycloakId ? 1 : 0);
     expect(prisma.personalAccessToken.findMany).not.toHaveBeenCalled();
     expect(prisma.personalAccessToken.updateMany).not.toHaveBeenCalled();
   });

@@ -21,7 +21,8 @@ npx ts-node scripts/retire-pre-link-credentials.ts --apply
 It reads `DATABASE_URL` (the BYPASSRLS admin URL) and prints counts only:
 never an id, email, name or path. The only effect is one forced re-login of
 pre-release local sessions on linked rows; SSO users sign in again through
-SSO. It changes no password and revokes no personal access token, and there
+SSO. It changes no password and revokes no personal access token (it re-stamps linked users' PATs to the
+new `tokenVersion`, which PATs now honour), and there
 is nothing to undo.
 
 ## 2. Review the PATs of SSO-linked users by hand

@@ -10,8 +10,8 @@
  * pass through it. This step does the same bump for them: one forced
  * re-login of every pre-release local session on a linked row.
  *
- * Exactly one write, deliberately: `tokenVersion + 1` on every row whose
- * `keycloakId` is set. No password is touched, no personal access token is
+ * `tokenVersion + 1` on every row whose `keycloakId` is set (plus a re-stamp
+ * of those users' PATs to the new generation, so none is revoked). No password is touched, no personal access token is
  * revoked, and there is nothing to undo (a version bump only logs people out
  * once). The PATs of linked rows are reviewed by hand instead: see
  * docs/ops/retire-pre-link-credentials.md for the read-only query the
@@ -36,6 +36,8 @@ export interface RetirePrisma {
       data: { tokenVersion: { increment: 1 } };
     }): Promise<{ count: number }>;
   };
+  /** Tagged-template raw statement; used once, to re-stamp PATs after the bump. */
+  $executeRaw(query: TemplateStringsArray, ...values: unknown[]): Promise<number>;
 }
 
 const LINKED = { keycloakId: { not: null } } as const;
@@ -56,6 +58,12 @@ export async function applyRetirement(prisma: RetirePrisma): Promise<number> {
     where: LINKED,
     data: { tokenVersion: { increment: 1 } },
   });
+  // PATs carry the owner's tokenVersion from mint time (PO-3) and die when it
+  // moves. This step is meant to retire sessions only and leave PATs for the
+  // manual review below, so re-stamp the linked users' tokens to the new
+  // generation. Idempotent: it copies the user's current value, so a re-run
+  // after a failure here repairs it.
+  await prisma.$executeRaw`UPDATE "personal_access_tokens" t SET "tokenVersion" = u."tokenVersion" FROM "users" u WHERE u."id" = t."userId" AND u."keycloakId" IS NOT NULL AND t."tokenVersion" <> u."tokenVersion"`;
   return count;
 }
 

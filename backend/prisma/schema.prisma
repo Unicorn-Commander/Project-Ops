@@ -353,6 +353,8 @@ model PersonalAccessToken {
   expiresAt  DateTime? // null = no expiry (allowed; surface a warning)
   createdAt  DateTime  @default(now())
   revokedAt  DateTime?
+  // The owner's User.tokenVersion at mint time; a later bump kills the token.
+  tokenVersion Int      @default(0)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 

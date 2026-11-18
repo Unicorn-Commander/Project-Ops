@@ -48,6 +48,7 @@ class FakePrisma {
         expiresAt: data.expiresAt ?? null,
         createdAt: new Date(),
         revokedAt: null,
+        tokenVersion: data.tokenVersion ?? 0,
       };
       this.tokens.set(row.id, row);
       return row;
@@ -239,6 +240,20 @@ describe('PatService', () => {
       prisma.users.set(user.id, { ...user, isActive: false });
       const resolved = await service.findByPlaintext(created.plaintext);
       expect(resolved).toBeNull();
+    });
+
+    // PO-3: a tokenVersion bump (SSO link, operator reset) kills older PATs.
+    it('returns null for a token minted before the owner tokenVersion was bumped', async () => {
+      const created = await service.create(user, { name: 'X' });
+      prisma.users.set(user.id, { ...user, tokenVersion: 1 } as User);
+      expect(await service.findByPlaintext(created.plaintext)).toBeNull();
+    });
+
+    it('keeps a token minted after the bump working, and stamps the version at creation', async () => {
+      prisma.users.set(user.id, { ...user, tokenVersion: 2 } as User);
+      const created = await service.create({ ...user, tokenVersion: 2 } as User, { name: 'Y' });
+      expect(prisma.tokens.get(created.id)!.tokenVersion).toBe(2);
+      expect((await service.findByPlaintext(created.plaintext))?.token.name).toBe('Y');
     });
 
     it('bumps lastUsedAt on a successful resolution', async () => {
