@@ -159,6 +159,13 @@ export async function rekeyIdentity(
   ]);
   total.attributions += created.count + accepted.count;
 
+  // PO-4: lock the old-key membership rows for the rest of the transaction
+  // BEFORE reading them, so a concurrent write to one of them (role change,
+  // revoke, removal) waits for the link instead of racing the re-key. The
+  // reads below then see the committed state. A row INSERTED under the old
+  // key meanwhile cannot be locked; the sweep after the moves catches it.
+  await tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "userKey" = ${oldKey} FOR UPDATE`;
+
   const [oldRows, newRows] = await Promise.all([
     tx.membership.findMany({ where: { userKey: oldKey } }),
     tx.membership.findMany({ where: { userKey: newKey } }),
@@ -212,6 +219,13 @@ export async function rekeyIdentity(
     });
     statusByWorkspace.set(moved.workspaceId, survivor.status);
     c.membershipsMerged += 1;
+  }
+
+  // Sweep: nothing may be left under the old key. A membership created under
+  // it during the link would silently lose its access; fail instead, so the
+  // whole link rolls back and the next sign-in retries with that row visible.
+  if (await tx.membership.findFirst({ where: { userKey: oldKey } })) {
+    throw new Error('Membership appeared under the old key during the SSO link; retry');
   }
 
   // ---- RLS-fenced tables, one workspace GUC at a time ---------------------

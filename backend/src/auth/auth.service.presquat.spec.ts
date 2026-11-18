@@ -108,6 +108,9 @@ function fakePrisma(users: Row[], memberships: MRow[], pats: PatRow[]) {
             is(m.status, where.status),
         );
       }),
+      findFirst: jest.fn(
+        async ({ where }: any) => memberships.find((m) => m.userKey === where.userKey) ?? null,
+      ),
       upsert: jest.fn(async ({ create }: any) => {
         memberships.push(create);
         return create;
@@ -125,6 +128,8 @@ function fakePrisma(users: Row[], memberships: MRow[], pats: PatRow[]) {
     workspaceInvitation: {
       updateMany: jest.fn(async () => ({ count: 0 })),
     },
+    // The re-key locks the old-key membership rows (PO-4).
+    $queryRaw: jest.fn(async () => []),
     $transaction: jest.fn(async (fn: any) => fn(prisma)),
   };
   return prisma;
