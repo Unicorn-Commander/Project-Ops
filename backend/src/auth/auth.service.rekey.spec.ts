@@ -98,6 +98,7 @@ const matches = (row: any, where: any) =>
 function fakePrisma(s: Store) {
   let guc: string | null = null;
   const gucLog: string[] = [];
+  const rawLog: string[] = [];
   const fenced = (row: { workspaceId: string }) => row.workspaceId === guc;
   const byUser = (where: any) => s.users.find((u) => matches(u, where)) ?? null;
   const mKey = (where: any) => where.userKey_workspaceId ?? where;
@@ -208,6 +209,11 @@ function fakePrisma(s: Store) {
       }
       return 1;
     }),
+    // PO-4: the old-key membership lock. Recorded in order with the reads.
+    $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
+      rawLog.push(`${strings.join('?').replace(/\s+/g, ' ').trim()}|${values.join(',')}`);
+      return [];
+    }),
     $transaction: jest.fn(async (fn: any) => {
       const snapshot = JSON.parse(JSON.stringify(s));
       try {
@@ -222,7 +228,7 @@ function fakePrisma(s: Store) {
       }
     }),
   };
-  return Object.assign(prisma, { gucLog, currentGuc: () => guc });
+  return Object.assign(prisma, { gucLog, rawLog, currentGuc: () => guc });
 }
 
 /** JSON round-trip turns Dates into strings; bring the ones we assert on back. */
@@ -699,5 +705,30 @@ describe('SSO link re-keys the memberships of a local user', () => {
     expect(t.store.memberships).toHaveLength(0);
     expect(t.store.auditLogs).toHaveLength(0);
     expect(t.prisma.gucLog).toEqual([]);
+  });
+
+  it('PO-4: locks the old-key membership rows FOR UPDATE before reading them', async () => {
+    const t = build({ memberships: [m('local-pat', A)] });
+    await t.signIn();
+    const lock = t.prisma.rawLog[0] as string;
+    expect(lock).toBeDefined();
+    expect(lock).toMatch(/FROM memberships/);
+    expect(lock).toMatch(/FOR UPDATE/);
+    expect(lock.endsWith(`|${'local-pat'}`)).toBe(true);
+    const lockedAt = t.prisma.$queryRaw.mock.invocationCallOrder[0];
+    expect(lockedAt).toBeLessThan(t.prisma.membership.findMany.mock.invocationCallOrder[0]);
+  });
+
+  it('PO-4: a membership left under the old key after the re-key rolls the link back', async () => {
+    const t = build({ memberships: [m('local-pat', A)] });
+    // The sweep finds a row that appeared under the old key after the reads.
+    const real = t.prisma.membership.findFirst.getMockImplementation()!;
+    t.prisma.membership.findFirst.mockImplementation(async (args: any) =>
+      args.where.userKey === 'local-pat' && Object.keys(args.where).length === 1
+        ? m('local-pat', 'ws-stray')
+        : real(args),
+    );
+    await expect(t.signIn()).rejects.toThrow();
+    expect(t.store.users.find((u) => u.id === 'local-pat')!.keycloakId).toBeNull();
   });
 });

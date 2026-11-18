@@ -660,7 +660,15 @@ function InviteMemberModal({
     setSubmitting(true);
     try {
       const result = await invite(trimmed, role);
-      if (result.kind === "invite") {
+      if (result.kind === "pending") {
+        // Same answer whether or not the email has an account.
+        toast({
+          title: "Request accepted",
+          description: `If ${trimmed} can be added, they will appear in the members list. For a new person, create an invitation link in workspace settings.`,
+        });
+        await onInvited();
+        onClose();
+      } else if (result.kind === "invite") {
         // No account yet — surface the shareable link instead of closing.
         setInviteLink(result.inviteUrl);
         toast({

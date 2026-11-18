@@ -53,6 +53,7 @@ class FakePrisma {
         expiresAt: data.expiresAt ?? null,
         createdAt: new Date(),
         revokedAt: null,
+        tokenVersion: data.tokenVersion ?? 0,
       };
       this.tokens.set(row.id, row);
       return row;

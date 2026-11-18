@@ -1618,9 +1618,9 @@ export class McpService {
       {
         title: 'Invite a member to the workspace',
         description:
-          'Add or invite someone to your active workspace by email. If they already have an ' +
-          'account they are added immediately; otherwise an invite LINK is returned (no email is ' +
-          'sent — share the link). role is VIEWER/MEMBER/MANAGER/ADMIN (default MEMBER; OWNER ' +
+          'Invite someone to your active workspace by email. The answer is always ' +
+          "{status:'pending'}, whether or not they already have an account: nobody is added " +
+          'immediately and no invite link is returned; the invitee must accept first. role is VIEWER/MEMBER/MANAGER/ADMIN (default MEMBER; OWNER ' +
           'cannot be granted here). OWNER/ADMIN only.',
         inputSchema: {
           email: z.string().min(1),

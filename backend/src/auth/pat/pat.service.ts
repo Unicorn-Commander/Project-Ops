@@ -106,6 +106,7 @@ export class PatService {
         tokenHash,
         scopes,
         expiresAt,
+        tokenVersion: user.tokenVersion ?? 0,
       },
     });
 
@@ -157,6 +158,9 @@ export class PatService {
       const match = await verifyPat(plaintext, token.tokenHash);
       if (!match) continue;
       if (!token.user || !token.user.isActive) return null;
+      // A bump of the owner's session generation (SSO link, operator reset)
+      // also kills tokens minted before it; later tokens carry the new value.
+      if ((token.tokenVersion ?? 0) !== (token.user.tokenVersion ?? 0)) return null;
 
       // Fire-and-forget the lastUsedAt bump. If it fails we still let
       // the auth succeed — losing a timestamp update is not worth a 500.

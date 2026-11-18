@@ -92,6 +92,15 @@ export class WorkspaceMembershipGuard implements CanActivate {
     // membership check for it. Humans never set req.federationActor, so the
     // membership path below is unchanged for every real user.
     if (req.federationActor && req.workspaceId) {
+      // The lock applies to a federation actor too (handlers keep their own
+      // check as well): a suspended or archived workspace is closed to it.
+      const fedPolicy = this.reflector?.getAllAndOverride<WorkspaceWritePolicy>(
+        WORKSPACE_WRITE_POLICY,
+        [context.getHandler(), context.getClass()],
+      );
+      if (fedPolicy !== 'personal') {
+        await this.membership.assertWorkspaceOpen(req.workspaceId);
+      }
       return true;
     }
 

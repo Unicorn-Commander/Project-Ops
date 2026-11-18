@@ -1,4 +1,14 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  Patch,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { User } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -52,8 +62,12 @@ export class WorkspacesController {
   }
 
   @Post(':workspaceId/members')
+  @HttpCode(202)
   @ApiOperation({ summary: 'Add/share a workspace by email (OWNER or ADMIN)' })
-  @ApiResponse({ status: 201, description: 'Member added or invite created' })
+  @ApiResponse({
+    status: 202,
+    description: "Accepted: {status:'pending'}, identical whether or not the email has an account",
+  })
   @ApiResponse({ status: 403, description: 'Requires OWNER or ADMIN' })
   addMember(
     @CurrentUser() user: User,

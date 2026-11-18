@@ -1226,8 +1226,9 @@ suite('project members: one project for a guest, real HTTP/PostgreSQL', () => {
         data: { status: 'REVOKED', role: 'ADMIN' },
       });
       const res = await addMember(f.owner, { email: f.viewer.email, role: 'MEMBER' });
-      expect(res.status).toBe(201);
-      expect(res.body).toMatchObject({ kind: 'member', role: 'MEMBER', invited: false });
+      // PO-1: the answer is the uniform 202 pending; the DB proves the return.
+      expect(res.status).toBe(202);
+      expect(res.body).toEqual({ kind: 'pending', status: 'pending' });
       expect(await membershipOf(f.viewer)).toEqual({ role: 'MEMBER', status: 'ACTIVE' });
       // And a second add is now a conflict, not a role change.
       expect((await addMember(f.owner, { email: f.viewer.email, role: 'ADMIN' })).status).toBe(409);

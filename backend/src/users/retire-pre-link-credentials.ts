@@ -10,8 +10,9 @@
  * pass through it. This step does the same bump for them: one forced
  * re-login of every pre-release local session on a linked row.
  *
- * Exactly one write, deliberately: `tokenVersion + 1` on every row whose
- * `keycloakId` is set. No password is touched, no personal access token is
+ * `tokenVersion + 1` on every row whose `keycloakId` is set (plus a re-stamp
+ * of the PATs that bump orphaned, in the same transaction; tokens an earlier
+ * bump killed stay dead). No password is touched, no personal access token is
  * revoked, and there is nothing to undo (a version bump only logs people out
  * once). The PATs of linked rows are reviewed by hand instead: see
  * docs/ops/retire-pre-link-credentials.md for the read-only query the
@@ -29,13 +30,23 @@ type NotNull = { not: null };
 
 /** Only the Prisma calls this step makes, so an in-memory double can stand in. */
 export interface RetirePrisma {
-  user: {
+  user: RetireTx['user'] & {
     count(args: { where: { keycloakId: NotNull } }): Promise<number>;
+  };
+  /** The bump and the PAT re-stamp run in ONE transaction. */
+  $transaction<T>(fn: (tx: RetireTx) => Promise<T>): Promise<T>;
+}
+
+/** The calls made inside the transaction. */
+export interface RetireTx {
+  user: {
     updateMany(args: {
       where: { keycloakId: NotNull };
       data: { tokenVersion: { increment: 1 } };
     }): Promise<{ count: number }>;
   };
+  /** Tagged-template raw statement; used once, to re-stamp PATs after the bump. */
+  $executeRaw(query: TemplateStringsArray, ...values: unknown[]): Promise<number>;
 }
 
 const LINKED = { keycloakId: { not: null } } as const;
@@ -52,11 +63,19 @@ export function countLinked(prisma: RetirePrisma): Promise<number> {
  * Returns the number of rows bumped.
  */
 export async function applyRetirement(prisma: RetirePrisma): Promise<number> {
-  const { count } = await prisma.user.updateMany({
-    where: LINKED,
-    data: { tokenVersion: { increment: 1 } },
+  return prisma.$transaction(async (tx) => {
+    const { count } = await tx.user.updateMany({
+      where: LINKED,
+      data: { tokenVersion: { increment: 1 } },
+    });
+    // PATs carry the owner's tokenVersion from mint time (PO-3) and die when
+    // it moves. This step retires sessions only, so re-stamp ONLY the tokens
+    // this bump just orphaned (tokenVersion = owner's - 1). Tokens an earlier
+    // bump already killed sit lower and must stay dead. Same transaction as
+    // the bump, so a failure never leaves the tokens orphaned.
+    await tx.$executeRaw`UPDATE "personal_access_tokens" t SET "tokenVersion" = u."tokenVersion" FROM "users" u WHERE u."id" = t."userId" AND u."keycloakId" IS NOT NULL AND t."tokenVersion" = u."tokenVersion" - 1`;
+    return count;
   });
-  return count;
 }
 
 export interface RunOptions {
