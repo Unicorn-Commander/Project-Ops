@@ -4175,9 +4175,10 @@ export class ProjectOpsTools {
   }
 
   /**
-   * Invite / add a member to the caller's active workspace by email. Existing
-   * users are added ACTIVE immediately; unknown emails get an invite LINK
-   * returned (no email is sent — the caller delivers it). OWNER/ADMIN only and
+   * Invite a member to the caller's active workspace by email. The answer is
+   * always the same 202 {status:'pending'}, whether or not an account exists
+   * (nothing is revealed, no link is returned); the invitee still has to
+   * accept before they are a member. OWNER/ADMIN only and
    * OWNER cannot be granted here (both enforced by WorkspacesService.addMember).
    * role defaults to MEMBER.
    */
