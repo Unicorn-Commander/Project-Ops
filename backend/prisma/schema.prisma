@@ -354,7 +354,9 @@ model PersonalAccessToken {
   createdAt  DateTime  @default(now())
   revokedAt  DateTime?
   // The owner's User.tokenVersion at mint time; a later bump kills the token.
-  tokenVersion Int      @default(0)
+  // Nullable with no default: a DB trigger stamps NULL inserts (old app pods)
+  // with the owner's current version, so the column is never NULL at rest.
+  tokenVersion Int?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
