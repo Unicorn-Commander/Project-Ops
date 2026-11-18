@@ -39,12 +39,20 @@ import {
  * the transaction ends. The audit row is written per workspace for the same
  * reason: a workspace-less audit row fails WITH CHECK under the runtime role.
  *
- * Conflict rule when `(newKey, workspace)` already exists: one row survives.
- * The row with the higher status wins outright (ACTIVE > SUSPENDED > REVOKED,
- * so exactly one ACTIVE row is kept as it is and REVOKED loses to anything);
- * on equal status the stronger role is kept. Nothing here can mint a role
- * neither row already had, OWNER included. The surviving row keeps the earlier
- * `createdAt`. A project membership conflict keeps the stronger project role.
+ * Conflict rule when `(newKey, workspace)` already exists: one row survives,
+ * and the merge resolves in the RESTRICTIVE direction. The MOST RESTRICTIVE
+ * status wins (REVOKED beats SUSPENDED beats ACTIVE) and the survivor keeps
+ * that row's role as well, so a link never reinstates access an operator
+ * removed and never raises a role. Only when both rows are ACTIVE does the
+ * stronger of the two existing roles survive; on an equal non-ACTIVE status
+ * the row already under the new key stands. Nothing here can mint a role
+ * neither row already had, OWNER included. The surviving row keeps the
+ * earlier `createdAt`.
+ *
+ * A project membership collision follows the same direction: the stronger
+ * project role survives only when the merged workspace row is ACTIVE;
+ * under a REVOKED or SUSPENDED workspace row the project row already under
+ * the new key stands as it is.
  *
  * Runs on the caller's transaction and throws on any failure, so the link
  * rolls back with it and the user stays unlinked.
@@ -69,6 +77,7 @@ export interface RekeyCounts {
   agentEvents: number;
 }
 
+// Lower is more restrictive; the lower-ranked status wins a collision.
 const STATUS_RANK: Record<MembershipStatus, number> = {
   [MembershipStatus.ACTIVE]: 2,
   [MembershipStatus.SUSPENDED]: 1,
@@ -96,22 +105,24 @@ type MembershipFacts = Pick<Membership, 'role' | 'status' | 'createdAt'>;
 /**
  * The fields of the one row that survives a `(key, workspace)` collision
  * between the row already under the new key (`kept`) and the row being moved
- * (`moved`). See the conflict rule in the file comment.
+ * (`moved`). See the conflict rule in the file comment: the more restrictive
+ * status wins with its own role; two ACTIVE rows keep the stronger role.
  */
 export function resolveMembershipConflict(
   kept: MembershipFacts,
   moved: MembershipFacts,
 ): MembershipFacts {
-  const byStatus = STATUS_RANK[kept.status] - STATUS_RANK[moved.status];
-  const winner = byStatus > 0 ? kept : byStatus < 0 ? moved : null;
-  const role = winner
-    ? winner.role
-    : ROLE_RANK[kept.role] >= ROLE_RANK[moved.role]
-      ? kept.role
-      : moved.role;
-  const status = winner ? winner.status : kept.status;
   const createdAt = kept.createdAt <= moved.createdAt ? kept.createdAt : moved.createdAt;
-  return { role, status, createdAt };
+  const byStatus = STATUS_RANK[kept.status] - STATUS_RANK[moved.status];
+  if (byStatus !== 0) {
+    const winner = byStatus < 0 ? kept : moved;
+    return { role: winner.role, status: winner.status, createdAt };
+  }
+  if (kept.status !== MembershipStatus.ACTIVE) {
+    return { role: kept.role, status: kept.status, createdAt };
+  }
+  const role = ROLE_RANK[kept.role] >= ROLE_RANK[moved.role] ? kept.role : moved.role;
+  return { role, status: kept.status, createdAt };
 }
 
 const zero = (): RekeyCounts => ({
@@ -133,11 +144,29 @@ export async function rekeyIdentity(
   const total = zero();
   if (oldKey === newKey) return total;
 
+  // ---- workspace_invitations (control plane, no RLS) ----------------------
+  // Attribution only, so it does not depend on the user holding any
+  // membership: a person who invited others and then left still invited them.
+  const [created, accepted] = await Promise.all([
+    tx.workspaceInvitation.updateMany({
+      where: { createdByKey: oldKey },
+      data: { createdByKey: newKey },
+    }),
+    tx.workspaceInvitation.updateMany({
+      where: { acceptedByKey: oldKey },
+      data: { acceptedByKey: newKey },
+    }),
+  ]);
+  total.attributions += created.count + accepted.count;
+
   const [oldRows, newRows] = await Promise.all([
     tx.membership.findMany({ where: { userKey: oldKey } }),
     tx.membership.findMany({ where: { userKey: newKey } }),
   ]);
-  if (oldRows.length === 0 && newRows.length === 0) return total;
+  if (oldRows.length === 0 && newRows.length === 0) {
+    if (total.attributions > 0) logRekey(logger, userId, total);
+    return total;
+  }
 
   const perWorkspace = new Map<string, RekeyCounts>();
   const countsFor = (workspaceId: string): RekeyCounts => {
@@ -152,6 +181,9 @@ export async function rekeyIdentity(
 
   // ---- memberships (control plane, no RLS) --------------------------------
   const keptByWorkspace = new Map(newRows.map((r) => [r.workspaceId, r]));
+  // The status the user ends up with per workspace: a project collision may
+  // raise the project role only where this is ACTIVE.
+  const statusByWorkspace = new Map(newRows.map((r) => [r.workspaceId, r.status]));
   // A user who already has a default under the new key keeps it; otherwise the
   // moved default (if any) comes along.
   const newHasDefault = newRows.some((r) => r.isDefault);
@@ -163,6 +195,7 @@ export async function rekeyIdentity(
         where: { userKey_workspaceId: { userKey: oldKey, workspaceId: moved.workspaceId } },
         data: { userKey: newKey, isDefault: newHasDefault ? false : moved.isDefault },
       });
+      statusByWorkspace.set(moved.workspaceId, moved.status);
       c.memberships += 1;
       continue;
     }
@@ -177,21 +210,9 @@ export async function rekeyIdentity(
     await tx.membership.delete({
       where: { userKey_workspaceId: { userKey: oldKey, workspaceId: moved.workspaceId } },
     });
+    statusByWorkspace.set(moved.workspaceId, survivor.status);
     c.membershipsMerged += 1;
   }
-
-  // ---- workspace_invitations (control plane, no RLS) ----------------------
-  const [created, accepted] = await Promise.all([
-    tx.workspaceInvitation.updateMany({
-      where: { createdByKey: oldKey },
-      data: { createdByKey: newKey },
-    }),
-    tx.workspaceInvitation.updateMany({
-      where: { acceptedByKey: oldKey },
-      data: { acceptedByKey: newKey },
-    }),
-  ]);
-  total.attributions += created.count + accepted.count;
 
   // ---- RLS-fenced tables, one workspace GUC at a time ---------------------
   // A failure anywhere below propagates and the caller's transaction rolls
@@ -215,7 +236,11 @@ export async function rekeyIdentity(
         c.projectMembers += 1;
         continue;
       }
-      if (PROJECT_ROLE_RANK[moved.role] > PROJECT_ROLE_RANK[kept.role]) {
+      // Same direction as the workspace rule: a project role is raised only
+      // under an ACTIVE workspace row, never where an operator revoked or
+      // suspended the person.
+      const mayRaise = statusByWorkspace.get(workspaceId) === MembershipStatus.ACTIVE;
+      if (mayRaise && PROJECT_ROLE_RANK[moved.role] > PROJECT_ROLE_RANK[kept.role]) {
         await tx.projectMember.update({
           where: { projectId_userKey: { projectId: kept.projectId, userKey: newKey } },
           data: { role: moved.role },
@@ -269,11 +294,19 @@ export async function rekeyIdentity(
   await tx.$executeRaw`SELECT set_config('app.current_workspace', '', true)`;
   await tx.$executeRaw`SELECT set_config('app.uc_uid', '', true)`;
 
+  logRekey(logger, userId, total);
+  return total;
+}
+
+function logRekey(
+  logger: Pick<Logger, 'log' | 'warn'>,
+  userId: string,
+  total: RekeyCounts,
+): void {
   logger.log(
     `Re-keyed user ${userId} on SSO link: ${total.memberships} membership(s) moved, ` +
       `${total.membershipsMerged} merged, ${total.projectMembers} project membership(s) moved, ` +
       `${total.projectMembersMerged} merged, ${total.attributions} attribution(s), ` +
       `${total.agentEvents} agent event(s) across ${total.workspaces} workspace(s)`,
   );
-  return total;
 }
