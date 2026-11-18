@@ -23,8 +23,10 @@ import { MembershipService } from '../common/workspace/membership.service';
  * shared-identity check (`otherWorkspacesOf`) stopped seeing those rows.
  *
  * Pinned here: the link moves every row keyed by the old id to the new key
- * inside the SAME transaction; a conflicting sub-keyed row is merged by the
- * documented rule; a failure in the re-key leaves the user unlinked.
+ * inside the SAME transaction; a conflicting sub-keyed row is merged in the
+ * RESTRICTIVE direction (an operator's REVOKED / SUSPENDED row is never
+ * undone, a role is never raised); a failure in the re-key leaves the user
+ * unlinked.
  */
 
 const OP = 'ws-operator';
@@ -354,27 +356,59 @@ describe('SSO link re-keys the memberships of a local user', () => {
       MembershipStatus,
     ][] = [
       // label, local row (role, status), sub row (role, status), survivor (role, status)
+      //
+      // The MOST RESTRICTIVE status wins (REVOKED > SUSPENDED > ACTIVE) and the
+      // survivor keeps that row's role too: a link never reinstates access an
+      // operator removed, and never raises a role. Only two ACTIVE rows keep
+      // the stronger of their two existing roles.
       [
-        'the one ACTIVE row wins; REVOKED loses to anything',
-        WorkspaceRole.MEMBER,
-        MembershipStatus.ACTIVE,
+        '(a) sub-keyed REVOKED + local ACTIVE: REVOKED, with the revoked row\'s role',
         WorkspaceRole.ADMIN,
-        MembershipStatus.REVOKED,
-        WorkspaceRole.MEMBER,
         MembershipStatus.ACTIVE,
+        WorkspaceRole.VIEWER,
+        MembershipStatus.REVOKED,
+        WorkspaceRole.VIEWER,
+        MembershipStatus.REVOKED,
       ],
       [
-        'the one ACTIVE row wins even when the other is OWNER',
+        'local REVOKED + sub-keyed ACTIVE: REVOKED too, even when the ACTIVE row is OWNER',
+        WorkspaceRole.MEMBER,
+        MembershipStatus.REVOKED,
         WorkspaceRole.OWNER,
+        MembershipStatus.ACTIVE,
+        WorkspaceRole.MEMBER,
         MembershipStatus.REVOKED,
-        WorkspaceRole.MEMBER,
-        MembershipStatus.ACTIVE,
-        WorkspaceRole.MEMBER,
-        MembershipStatus.ACTIVE,
       ],
       [
-        'both ACTIVE: the stronger role is kept',
-        WorkspaceRole.MANAGER,
+        '(b) sub-keyed SUSPENDED + local ACTIVE: SUSPENDED, with the suspended row\'s role',
+        WorkspaceRole.ADMIN,
+        MembershipStatus.ACTIVE,
+        WorkspaceRole.MEMBER,
+        MembershipStatus.SUSPENDED,
+        WorkspaceRole.MEMBER,
+        MembershipStatus.SUSPENDED,
+      ],
+      [
+        'local SUSPENDED + sub-keyed ACTIVE: SUSPENDED',
+        WorkspaceRole.VIEWER,
+        MembershipStatus.SUSPENDED,
+        WorkspaceRole.ADMIN,
+        MembershipStatus.ACTIVE,
+        WorkspaceRole.VIEWER,
+        MembershipStatus.SUSPENDED,
+      ],
+      [
+        'REVOKED beats SUSPENDED',
+        WorkspaceRole.ADMIN,
+        MembershipStatus.SUSPENDED,
+        WorkspaceRole.VIEWER,
+        MembershipStatus.REVOKED,
+        WorkspaceRole.VIEWER,
+        MembershipStatus.REVOKED,
+      ],
+      [
+        '(c) both ACTIVE, MEMBER vs ADMIN: ADMIN (unchanged rule)',
+        WorkspaceRole.MEMBER,
         MembershipStatus.ACTIVE,
         WorkspaceRole.ADMIN,
         MembershipStatus.ACTIVE,
@@ -400,30 +434,21 @@ describe('SSO link re-keys the memberships of a local user', () => {
         MembershipStatus.ACTIVE,
       ],
       [
-        'SUSPENDED beats REVOKED',
-        WorkspaceRole.MEMBER,
-        MembershipStatus.REVOKED,
-        WorkspaceRole.VIEWER,
-        MembershipStatus.SUSPENDED,
-        WorkspaceRole.VIEWER,
-        MembershipStatus.SUSPENDED,
-      ],
-      [
-        'both SUSPENDED: the stronger role, still SUSPENDED',
+        'both SUSPENDED: the row already under the sub stands, no role raise',
         WorkspaceRole.ADMIN,
         MembershipStatus.SUSPENDED,
         WorkspaceRole.MEMBER,
         MembershipStatus.SUSPENDED,
-        WorkspaceRole.ADMIN,
+        WorkspaceRole.MEMBER,
         MembershipStatus.SUSPENDED,
       ],
       [
-        'both REVOKED: one REVOKED row remains',
+        'both REVOKED: one REVOKED row remains, no role raise',
         WorkspaceRole.OWNER,
         MembershipStatus.REVOKED,
         WorkspaceRole.MEMBER,
         MembershipStatus.REVOKED,
-        WorkspaceRole.OWNER,
+        WorkspaceRole.MEMBER,
         MembershipStatus.REVOKED,
       ],
     ];
@@ -554,6 +579,85 @@ describe('SSO link re-keys the memberships of a local user', () => {
       `ws=${B}`,
     ]);
     expect(t.prisma.currentGuc()).toBeNull();
+  });
+
+  it('a project collision never raises the role when the merged workspace row is not ACTIVE', async () => {
+    const C = 'ws-c';
+    const t = build({
+      memberships: [
+        // ws-B: both ACTIVE, so the stronger project role survives (unchanged).
+        m('local-pat', B),
+        m(SUB, B),
+        // ws-C: an operator REVOKED the sub-keyed row; the moved project row
+        // must not widen what that row denies.
+        m('local-pat', C, WorkspaceRole.ADMIN, MembershipStatus.ACTIVE),
+        m(SUB, C, WorkspaceRole.MEMBER, MembershipStatus.REVOKED),
+      ],
+      projectMembers: [
+        {
+          projectId: 'p-b1',
+          userKey: 'local-pat',
+          workspaceId: B,
+          role: ProjectRole.PROJECT_MANAGER,
+          addedByKey: 'kc-someone',
+        },
+        {
+          projectId: 'p-b1',
+          userKey: SUB,
+          workspaceId: B,
+          role: ProjectRole.PROJECT_VIEWER,
+          addedByKey: 'kc-someone',
+        },
+        {
+          projectId: 'p-c1',
+          userKey: 'local-pat',
+          workspaceId: C,
+          role: ProjectRole.PROJECT_MANAGER,
+          addedByKey: 'kc-someone',
+        },
+        {
+          projectId: 'p-c1',
+          userKey: SUB,
+          workspaceId: C,
+          role: ProjectRole.PROJECT_VIEWER,
+          addedByKey: 'kc-someone',
+        },
+      ],
+    });
+    await t.signIn();
+
+    expect(rowsFor(t.store, SUB, C)[0]).toMatchObject({
+      role: WorkspaceRole.MEMBER,
+      status: MembershipStatus.REVOKED,
+    });
+    expect(t.store.projectMembers.filter((r) => r.userKey === 'local-pat')).toHaveLength(0);
+    expect(
+      t.store.projectMembers.filter((r) => r.userKey === SUB).map((r) => [r.projectId, r.role]),
+    ).toEqual([
+      ['p-b1', ProjectRole.PROJECT_MANAGER],
+      ['p-c1', ProjectRole.PROJECT_VIEWER],
+    ]);
+  });
+
+  it('(d) a user with no memberships still has the invitations they created / accepted re-keyed', async () => {
+    const t = build({
+      invitations: [
+        { id: 'inv-1', workspaceId: A, createdByKey: 'local-pat', acceptedByKey: null },
+        { id: 'inv-2', workspaceId: B, createdByKey: 'kc-other', acceptedByKey: 'local-pat' },
+        { id: 'inv-3', workspaceId: B, createdByKey: 'kc-other', acceptedByKey: 'kc-third' },
+      ],
+    });
+    const linked = await t.signIn();
+    expect(linked.keycloakId).toBe(SUB);
+    expect(t.store.invitations.map((r) => [r.createdByKey, r.acceptedByKey])).toEqual([
+      [SUB, null],
+      ['kc-other', SUB],
+      ['kc-other', 'kc-third'],
+    ]);
+    // Attribution only, no RLS on that table: no workspace GUC, no audit row.
+    expect(t.store.memberships).toHaveLength(0);
+    expect(t.store.auditLogs).toHaveLength(0);
+    expect(t.prisma.gucLog).toEqual([]);
   });
 
   it('audit-logs the re-key per workspace with counts only, never the email', async () => {
