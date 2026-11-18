@@ -120,6 +120,11 @@ function fakePrisma(users: Row[], memberships: MRow[], pats: PatRow[]) {
         return { count: rows.length };
       }),
     },
+    // The link re-keys invitation attribution even for a user with no
+    // memberships (auth.service.rekey.spec.ts); nobody here invited anyone.
+    workspaceInvitation: {
+      updateMany: jest.fn(async () => ({ count: 0 })),
+    },
     $transaction: jest.fn(async (fn: any) => fn(prisma)),
   };
   return prisma;
