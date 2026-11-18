@@ -62,7 +62,7 @@ type MemoryPrisma = RetirePrisma & {
 };
 
 function memoryPrisma(users: URow[], pats: PRow[]): MemoryPrisma {
-  return {
+  const self: MemoryPrisma = {
     users,
     pats,
     user: {
@@ -77,13 +77,15 @@ function memoryPrisma(users: URow[], pats: PRow[]): MemoryPrisma {
       }),
     },
     $executeRaw: jest.fn(async () => {
-      // The PAT re-stamp: copy each linked owner's generation onto its tokens.
+      // The PAT re-stamp: only tokens exactly one generation behind their linked owner.
       for (const p of pats) {
         const u = users.find((x) => x.id === p.userId);
-        if (u && u.keycloakId !== null) p.tokenVersion = u.tokenVersion;
+        if (u && u.keycloakId !== null && p.tokenVersion === u.tokenVersion - 1)
+          p.tokenVersion = u.tokenVersion;
       }
       return 0;
     }),
+    $transaction: jest.fn(async (fn: any) => fn(self)),
     personalAccessToken: {
       // PatService.findByPlaintext: active, unexpired tokens with their user.
       findMany: jest.fn(async ({ where, include }: any) =>
@@ -102,7 +104,8 @@ function memoryPrisma(users: URow[], pats: PRow[]): MemoryPrisma {
       update: jest.fn(async () => ({})),
       updateMany: jest.fn(async () => ({ count: 0 })),
     },
-  };
+  } as MemoryPrisma;
+  return self;
 }
 
 function row(id: string, extra: Partial<URow> = {}): URow {
@@ -194,6 +197,25 @@ describe('countLinked / applyRetirement', () => {
       expect(p.tokenVersion).toBe(by(prisma, p.userId).keycloakId ? 1 : 0);
     expect(prisma.personalAccessToken.findMany).not.toHaveBeenCalled();
     expect(prisma.personalAccessToken.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('PAT re-stamp scope', () => {
+  it('re-stamps a token orphaned by the link bump but leaves one an earlier bump killed dead', async () => {
+    const prisma = memoryPrisma(
+      [row('u-a', { tokenVersion: 4 })],
+      [
+        // Minted at v3, killed by the earlier bump to v4: must stay dead.
+        pat('pat-dead', 'u-a', { tokenVersion: 3 }),
+        // Current at v4: orphaned by this run's bump to v5: re-stamped.
+        pat('pat-orphan', 'u-a', { tokenVersion: 4 }),
+      ],
+    );
+    await applyRetirement(prisma);
+    expect(prisma.users[0].tokenVersion).toBe(5);
+    expect(prisma.pats.find((p) => p.id === 'pat-dead')!.tokenVersion).toBe(3);
+    expect(prisma.pats.find((p) => p.id === 'pat-orphan')!.tokenVersion).toBe(5);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
   });
 });
 
