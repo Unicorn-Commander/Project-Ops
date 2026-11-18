@@ -486,9 +486,8 @@ export class WorkspacesService {
       // A REVOKED row is never a usable owner, so reactivating it with the
       // requested role cannot take one out of play; the last-owner rule
       // (`guardLastOwner`) belongs to the paths that can.
-      const member = current
-        ? await this.reactivateRevoked(userKey, workspaceId, role)
-        : await this.createActiveMember(userKey, workspaceId, role);
+      if (current) await this.reactivateRevoked(userKey, workspaceId, role);
+      else await this.createActiveMember(userKey, workspaceId, role);
 
       await this.audit.log({
         workspaceId,
