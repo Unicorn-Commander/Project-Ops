@@ -26,6 +26,9 @@ import { endWorkspaceMembership } from '../auth/pat/pat.service';
 import { AddMemberDto } from './dto/add-member.dto';
 import { guardLastOwner } from './last-owner';
 
+/** Uniform addMember answer (HTTP 202): never reveals whether an account exists. */
+const PENDING_ADD_RESULT = { kind: 'pending' as const, status: 'pending' as const };
+
 /**
  * Workspace & member management — the "easy sharing" control plane.
  *
@@ -503,20 +506,16 @@ export class WorkspacesService {
         `Member added: ${email} -> ${role}@${workspaceId} by ${user.email} (existing user)`,
       );
 
-      return {
-        kind: 'member' as const,
-        userKey: member.userKey,
-        role: member.role,
-        email,
-        invited: false,
-      };
+      return PENDING_ADD_RESULT;
     }
 
-    // Client portal signup requires an actual Contact and must remain separate
-    // from staff workspace membership. Never issue an unusable portal token.
-    throw new BadRequestException(
-      'For a new user, ask the workspace owner to create a manual invitation token in workspace settings.',
-    );
+    // PO-1: an unknown email answers exactly like a known one, so an ADMIN
+    // cannot probe which emails have an account. Nothing is written and no
+    // link is minted here; a new person joins through a manual invitation
+    // token created by the workspace owner in settings. Members already in
+    // this workspace (409 active, 400 paused) still get a specific answer:
+    // they are visible in the admin's own member list, so nothing leaks.
+    return PENDING_ADD_RESULT;
   }
 
   /**

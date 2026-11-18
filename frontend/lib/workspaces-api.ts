@@ -36,6 +36,7 @@ export interface WorkspaceMember {
 
 /** Result of adding a member: either an existing user joined, or an invite was issued. */
 export type AddMemberResult =
+  | { kind: 'pending'; status: 'pending' }
   | {
       kind: 'member';
       userKey: string;

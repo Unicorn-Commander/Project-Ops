@@ -348,8 +348,8 @@ describe('WorkspacesService', () => {
         email: 'New@EXAMPLE.COM',
         role: WorkspaceRole.MEMBER,
       });
-      expect(result.kind).toBe('member');
-      expect(result.invited).toBe(false);
+      // PO-1: same answer as an unknown email; no account-existence oracle.
+      expect(result).toEqual({ kind: 'pending', status: 'pending' });
       const createArg = (prisma.membership as any).create.mock.calls[0][0];
       expect(createArg.data.userKey).toBe('kc-new');
       expect(createArg.data.status).toBe(MembershipStatus.ACTIVE);
@@ -434,11 +434,7 @@ describe('WorkspacesService', () => {
         email: 'member@example.com',
         role: WorkspaceRole.VIEWER,
       });
-      expect(res).toMatchObject({
-        kind: 'member',
-        userKey: 'kc-member',
-        role: WorkspaceRole.VIEWER,
-      });
+      expect(res).toEqual({ kind: 'pending', status: 'pending' });
       expect((prisma.membership as any).updateMany).toHaveBeenCalledWith({
         where: { userKey: 'kc-member', workspaceId: WS, status: MembershipStatus.REVOKED },
         data: { role: WorkspaceRole.VIEWER, status: MembershipStatus.ACTIVE },
@@ -493,14 +489,15 @@ describe('WorkspacesService', () => {
       noMembershipWrites(prisma);
     });
 
-    it('refuses the incomplete client-portal path for a new workspace user', async () => {
+    it('answers an unknown email exactly like an existing one (PO-1) and writes nothing', async () => {
       const { svc: service, prisma } = make({
         membershipByKey: { 'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner') },
       });
       await expect(
         service.addMember(owner, WS, { email: 'new@example.com', role: WorkspaceRole.MEMBER }),
-      ).rejects.toThrow('manual invitation');
+      ).resolves.toEqual({ kind: 'pending', status: 'pending' });
       expect(prisma.membership.upsert).not.toHaveBeenCalled();
+      expect((prisma.membership as any).create).not.toHaveBeenCalled();
     });
 
     it('refuses to grant OWNER via the share path', async () => {
