@@ -298,11 +298,7 @@ export async function rekeyIdentity(
   return total;
 }
 
-function logRekey(
-  logger: Pick<Logger, 'log' | 'warn'>,
-  userId: string,
-  total: RekeyCounts,
-): void {
+function logRekey(logger: Pick<Logger, 'log' | 'warn'>, userId: string, total: RekeyCounts): void {
   logger.log(
     `Re-keyed user ${userId} on SSO link: ${total.memberships} membership(s) moved, ` +
       `${total.membershipsMerged} merged, ${total.projectMembers} project membership(s) moved, ` +

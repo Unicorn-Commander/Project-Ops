@@ -362,7 +362,7 @@ describe('SSO link re-keys the memberships of a local user', () => {
       // operator removed, and never raises a role. Only two ACTIVE rows keep
       // the stronger of their two existing roles.
       [
-        '(a) sub-keyed REVOKED + local ACTIVE: REVOKED, with the revoked row\'s role',
+        "(a) sub-keyed REVOKED + local ACTIVE: REVOKED, with the revoked row's role",
         WorkspaceRole.ADMIN,
         MembershipStatus.ACTIVE,
         WorkspaceRole.VIEWER,
@@ -380,7 +380,7 @@ describe('SSO link re-keys the memberships of a local user', () => {
         MembershipStatus.REVOKED,
       ],
       [
-        '(b) sub-keyed SUSPENDED + local ACTIVE: SUSPENDED, with the suspended row\'s role',
+        "(b) sub-keyed SUSPENDED + local ACTIVE: SUSPENDED, with the suspended row's role",
         WorkspaceRole.ADMIN,
         MembershipStatus.ACTIVE,
         WorkspaceRole.MEMBER,
