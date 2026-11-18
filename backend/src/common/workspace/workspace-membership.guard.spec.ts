@@ -49,6 +49,26 @@ describe('WorkspaceMembershipGuard', () => {
     } as unknown as MembershipService);
   });
 
+  describe('federation actor and the workspace lock (PO-2)', () => {
+    it('refuses a federation actor on a suspended workspace in the guard', async () => {
+      const assertWorkspaceOpen = jest.fn().mockRejectedValue(new ForbiddenException('suspended'));
+      const g = new WorkspaceMembershipGuard({
+        resolveAndAuthorize,
+        assertWorkspaceOpen,
+      } as unknown as MembershipService);
+      const req: any = { user: { id: 'u' }, federationActor: 'meeting-ops', workspaceId: 'WS-F' };
+      await expect(g.canActivate(ctxFor(req))).rejects.toThrow(ForbiddenException);
+      expect(assertWorkspaceOpen).toHaveBeenCalledWith('WS-F');
+      expect(resolveAndAuthorize).not.toHaveBeenCalled();
+    });
+
+    it('lets a federation actor through on an open workspace, without a membership check', async () => {
+      const req: any = { user: { id: 'u' }, federationActor: 'meeting-ops', workspaceId: 'WS-F' };
+      await expect(guard.canActivate(ctxFor(req))).resolves.toBe(true);
+      expect(resolveAndAuthorize).not.toHaveBeenCalled();
+    });
+  });
+
   it('throws (not 401-masking) when there is no authenticated user', async () => {
     await expect(guard.canActivate(ctxFor({}))).rejects.toThrow(ForbiddenException);
     expect(resolveAndAuthorize).not.toHaveBeenCalled();
