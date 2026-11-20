@@ -129,7 +129,10 @@ export class TasksController {
     return this.tasksService.getUserTasks(workspaceId, user, userId);
   }
 
-  @GuestAccess('project', { target: guestTarget.taskParam('id') })
+  // `taskParamWithPrefix`: the guard resolves an 8+ hex id prefix under the
+  // guest's own fence, so a guest reads by prefix what the service and the
+  // MCP get_task tool already resolve for members (task e2b85cd2).
+  @GuestAccess('project', { target: guestTarget.taskParamWithPrefix('id') })
   @Get(':id')
   @ApiOperation({ summary: 'Get task by ID' })
   @ApiResponse({ status: 200, description: 'Task retrieved successfully' })

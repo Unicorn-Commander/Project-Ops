@@ -84,6 +84,20 @@ function make(options: {
       findUnique: jest.fn(async ({ where }: any) =>
         options.tasks?.[where.id] ? { projectId: options.tasks[where.id] } : null,
       ),
+      // The resolver's visibility follow-up: keep only ids whose project the
+      // fence admits (`{ project: { members: { some: { userKey } } } }`).
+      findMany: jest.fn(async ({ where }: any) => {
+        const ids: string[] = where?.id?.in ?? [];
+        const fenceUserKey = where?.project?.members?.some?.userKey as string | undefined;
+        return ids
+          .filter((id) => {
+            const projectId = options.tasks?.[id];
+            if (projectId === undefined) return false;
+            if (fenceUserKey !== undefined && !options.rows?.[projectId]) return false;
+            return true;
+          })
+          .map((id) => ({ id }));
+      }),
     },
     taskComment: {
       findUnique: jest.fn(async ({ where }: any) => {

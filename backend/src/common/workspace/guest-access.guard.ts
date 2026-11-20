@@ -1,5 +1,6 @@
 import {
   CanActivate,
+  ConflictException,
   ExecutionContext,
   ForbiddenException,
   Injectable,
@@ -10,7 +11,17 @@ import { ProjectRole, User } from '@prisma/client';
 import { PrismaService, WorkspaceTxClient } from '../../prisma/prisma.service';
 import { GUEST_ACCESS_KEY, GuestAccessMeta, GuestTarget } from './guest-access.decorator';
 import { MembershipService } from './membership.service';
-import { isGuest, PROJECT_WRITE_ROLES, ProjectCaller, projectRoleOf } from './project-visibility';
+import {
+  guestProjectFence,
+  isGuest,
+  PROJECT_WRITE_ROLES,
+  ProjectCaller,
+  projectRoleOf,
+} from './project-visibility';
+import {
+  AmbiguousIdPrefixError,
+  resolveTaskIdByPrefix,
+} from './task-id-prefix';
 import { ucUidOf, WithWorkspaceClaim } from './workspace.util';
 
 const READ_METHODS = ['GET', 'HEAD', 'OPTIONS'];
@@ -81,7 +92,7 @@ export class GuestAccessGuard implements CanActivate {
     isWrite: boolean,
     req: any,
   ): Promise<void> {
-    const resolved = await this.resolveTarget(tx, target, req);
+    const resolved = await this.resolveTarget(tx, caller, target, isWrite, req);
     const role = resolved.projectId ? await projectRoleOf(tx, caller, resolved.projectId) : null;
     // Not on the project (or no such row): the thing does not exist for a guest.
     if (!role) throw new NotFoundException('Not found');
@@ -105,7 +116,9 @@ export class GuestAccessGuard implements CanActivate {
   /** The project a request targets, read inside the workspace transaction. */
   private async resolveTarget(
     tx: WorkspaceTxClient,
+    caller: ProjectCaller,
     target: GuestTarget,
+    isWrite: boolean,
     req: any,
   ): Promise<{ projectId: string | null; authorId?: string }> {
     const raw = target.from === 'param' ? req.params?.[target.key] : req.body?.[target.key];
@@ -115,7 +128,29 @@ export class GuestAccessGuard implements CanActivate {
       case 'project':
         return { projectId: id };
       case 'task': {
-        const task = await tx.task.findUnique({ where: { id }, select: { projectId: true } });
+        // Reads on a route marked `idPrefix` (only REST GET /tasks/:id today)
+        // resolve an 8+ hex prefix with the SHARED resolver (task-id-prefix.ts,
+        // same as the service and MCP get_task) under the guest's own fence,
+        // so a guest is never worse off than a member on a prefix. Never
+        // wider than the exact-id check: the fence is the guest's
+        // `project_members` clause, zero matches stay a 404, and an ambiguous
+        // prefix is a 409, never a silent pick. Writes stay exact-id.
+        let taskId = id;
+        if (target.idPrefix && !isWrite) {
+          try {
+            const resolvedId = await resolveTaskIdByPrefix(tx, id, {
+              project: guestProjectFence(caller) ?? {},
+            });
+            if (resolvedId === null) return { projectId: null };
+            taskId = resolvedId;
+          } catch (error) {
+            if (error instanceof AmbiguousIdPrefixError) {
+              throw new ConflictException(error.message);
+            }
+            throw error;
+          }
+        }
+        const task = await tx.task.findUnique({ where: { id: taskId }, select: { projectId: true } });
         return { projectId: task?.projectId ?? null };
       }
       case 'taskComment': {
