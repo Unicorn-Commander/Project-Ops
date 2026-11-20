@@ -18,10 +18,7 @@ import {
   ProjectCaller,
   projectRoleOf,
 } from './project-visibility';
-import {
-  AmbiguousIdPrefixError,
-  resolveTaskIdByPrefix,
-} from './task-id-prefix';
+import { AmbiguousIdPrefixError, resolveTaskIdByPrefix } from './task-id-prefix';
 import { ucUidOf, WithWorkspaceClaim } from './workspace.util';
 
 const READ_METHODS = ['GET', 'HEAD', 'OPTIONS'];
@@ -150,7 +147,10 @@ export class GuestAccessGuard implements CanActivate {
             throw error;
           }
         }
-        const task = await tx.task.findUnique({ where: { id: taskId }, select: { projectId: true } });
+        const task = await tx.task.findUnique({
+          where: { id: taskId },
+          select: { projectId: true },
+        });
         return { projectId: task?.projectId ?? null };
       }
       case 'taskComment': {
