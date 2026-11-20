@@ -48,10 +48,7 @@ import {
   GuestScope,
   resolveGuestScope,
 } from '../common/workspace/project-visibility';
-import {
-  AmbiguousIdPrefixError,
-  resolveTaskIdByPrefix,
-} from '../common/workspace/task-id-prefix';
+import { AmbiguousIdPrefixError, resolveTaskIdByPrefix } from '../common/workspace/task-id-prefix';
 
 /**
  * SUITE TENANCY (Phase 2, B2): Task + TaskComment are RLS-scoped tables, so

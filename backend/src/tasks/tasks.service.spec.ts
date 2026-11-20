@@ -55,10 +55,7 @@ function makeService(opts: {
   const tx: any = {
     // The MCP prefix resolver runs a parameterized LIKE through $queryRaw on
     // the workspace tx (RLS applies). Default: no prefix rows match.
-    $queryRaw: jest.fn(
-      opts.queryRaw ??
-        (async () => [] as Array<{ id: string }>),
-    ),
+    $queryRaw: jest.fn(opts.queryRaw ?? (async () => [] as Array<{ id: string }>)),
     project: {
       findUnique: jest.fn(opts.projectFindUnique ?? (async () => ({ id: 'p1' }))),
     },
@@ -1282,8 +1279,7 @@ describe('TasksService.findOne — 8-char id prefix (REST parity with MCP get_ta
     metadata: {},
   });
 
-  const findUniqueByFullId = async (args: any) =>
-    args.where.id === FULL ? row(FULL) : null;
+  const findUniqueByFullId = async (args: any) => (args.where.id === FULL ? row(FULL) : null);
 
   it('unique 8-char prefix returns the same body as the full id', async () => {
     const { svc, tx } = makeService({
