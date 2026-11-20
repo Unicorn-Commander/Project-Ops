@@ -48,6 +48,10 @@ import {
   GuestScope,
   resolveGuestScope,
 } from '../common/workspace/project-visibility';
+import {
+  AmbiguousIdPrefixError,
+  resolveTaskIdByPrefix,
+} from '../common/workspace/task-id-prefix';
 
 /**
  * SUITE TENANCY (Phase 2, B2): Task + TaskComment are RLS-scoped tables, so
@@ -611,9 +615,26 @@ export class TasksService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        await assertGuestTaskReadable(tx, guest, id);
+        // Same resolver as the MCP get_task tool (task-id-prefix.ts): a full
+        // UUID passes through unchanged; an 8+ hex prefix resolves ONLY to a
+        // task this caller can already see — the workspace RLS tx plus the
+        // guest fence, never wider than the exact-id path. Zero matches keep
+        // the existing 404; an ambiguous prefix is refused, never picked.
+        let resolvedId: string | null;
+        try {
+          resolvedId = await resolveTaskIdByPrefix(tx, id, guest ? { project: guest.fence } : {});
+        } catch (error) {
+          if (error instanceof AmbiguousIdPrefixError) {
+            throw new ConflictException(error.message);
+          }
+          throw error;
+        }
+        if (resolvedId === null) {
+          throw new NotFoundException(`Task with ID ${id} not found`);
+        }
+        await assertGuestTaskReadable(tx, guest, resolvedId);
         const task = await tx.task.findUnique({
-          where: { id },
+          where: { id: resolvedId },
           include: {
             project: {
               select: {

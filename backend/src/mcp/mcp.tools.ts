@@ -244,51 +244,22 @@ function normalizeTaskDependencyType(value?: string): TaskDependencyType {
   throw new Error(`Invalid task dependency type "${value}". Valid values: ${valid.join(', ')}.`);
 }
 
-/** Canonical dashed UUID (8-4-4-4-12). Full ids pass through unchanged. */
-const MCP_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** Prefix candidates: hex + optional dashes, validated before any SQL. */
-const MCP_PREFIX_CHAR_RE = /^[0-9a-f-]+$/;
-
-export const MCP_ID_PREFIX_HINT =
-  'Accepts the full UUID or an unambiguous prefix of 8+ characters.';
-
-export type McpIdClass =
-  | { kind: 'empty' }
-  | { kind: 'uuid'; value: string }
-  | { kind: 'prefix'; hex: string; display: string }
-  | { kind: 'other'; value: string };
-
-/**
- * Classify a task/project/document/comment id from an MCP tool argument.
- * Dashes are allowed and ignored when counting hex characters.
- */
-export function classifyMcpId(raw: unknown): McpIdClass {
-  const value = String(raw ?? '').trim();
-  if (!value) return { kind: 'empty' };
-  if (MCP_UUID_RE.test(value)) return { kind: 'uuid', value };
-  const lower = value.toLowerCase();
-  if (!MCP_PREFIX_CHAR_RE.test(lower)) return { kind: 'other', value };
-  const hex = lower.replace(/-/g, '');
-  if (hex.length >= 8 && hex.length <= 31) {
-    return { kind: 'prefix', hex, display: value };
-  }
-  return { kind: 'other', value };
-}
-
-export function ambiguousIdPrefixError(prefix: string, n: number): Error {
-  return new Error(`ambiguous id prefix "${prefix}": ${n} matches, give more characters`);
-}
-
-type PrefixTable =
-  | 'tasks'
-  | 'projects'
-  | 'documents'
-  | 'task_comments'
-  | 'task_dependencies'
-  | 'time_entries'
-  | 'organizations'
-  | 'triage_proposals'
-  | 'automation_rules';
+// Id-prefix resolution lives in one shared module so the REST
+// `GET /tasks/:id` route and the MCP tools can never drift. Re-exported here
+// for the existing MCP-side importers.
+export {
+  MCP_ID_PREFIX_HINT,
+  ambiguousIdPrefixError,
+  classifyMcpId,
+  type McpIdClass,
+} from '../common/workspace/task-id-prefix';
+import {
+  classifyMcpId,
+  lookupPrefixIds,
+  pickUniquePrefixMatch,
+  resolveClassifiedId,
+  resolveTaskIdByPrefix,
+} from '../common/workspace/task-id-prefix';
 
 export class ProjectOpsTools {
   constructor(
@@ -473,101 +444,12 @@ export class ProjectOpsTools {
     return caller ? fenceLegacyProjectWhere(caller, legacy) : legacy;
   }
 
-  /**
-   * Prefix lookup for UUID columns. Parameterized LIKE only — the hex prefix is
-   * validated to [0-9a-f] before interpolation as a bound value, never
-   * concatenated into the SQL string. Runs on the workspace tx so RLS applies.
-   * Visibility fencing happens in the Prisma follow-up (same filter as exact-id).
-   */
-  private async lookupPrefixIds(
-    tx: WorkspaceTxClient,
-    table: PrefixTable,
-    hex: string,
-  ): Promise<string[]> {
-    if (typeof tx.$queryRaw !== 'function') return [];
-    const like = `${hex}%`;
-    let rows: Array<{ id: string }> = [];
-    switch (table) {
-      case 'tasks':
-        rows = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT id FROM tasks WHERE REPLACE(id::text, '-', '') LIKE ${like} LIMIT 50`;
-        break;
-      case 'projects':
-        rows = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT id FROM projects WHERE REPLACE(id::text, '-', '') LIKE ${like} LIMIT 50`;
-        break;
-      case 'documents':
-        rows = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT id FROM documents WHERE REPLACE(id::text, '-', '') LIKE ${like} LIMIT 50`;
-        break;
-      case 'task_comments':
-        rows = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT id FROM task_comments WHERE REPLACE(id::text, '-', '') LIKE ${like} LIMIT 50`;
-        break;
-      case 'task_dependencies':
-        rows = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT id FROM task_dependencies WHERE REPLACE(id::text, '-', '') LIKE ${like} LIMIT 50`;
-        break;
-      case 'time_entries':
-        rows = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT id FROM time_entries WHERE REPLACE(id::text, '-', '') LIKE ${like} LIMIT 50`;
-        break;
-      case 'organizations':
-        rows = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT id FROM organizations WHERE REPLACE(id::text, '-', '') LIKE ${like} LIMIT 50`;
-        break;
-      case 'triage_proposals':
-        rows = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT id FROM triage_proposals WHERE REPLACE(id::text, '-', '') LIKE ${like} LIMIT 50`;
-        break;
-      case 'automation_rules':
-        rows = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT id FROM automation_rules WHERE REPLACE(id::text, '-', '') LIKE ${like} LIMIT 50`;
-        break;
-    }
-    return (rows ?? []).map((row) => row.id).filter((id): id is string => !!id);
-  }
-
-  private async pickUniquePrefixMatch(
-    display: string,
-    visible: Array<{ id: string }>,
-  ): Promise<string | null> {
-    if (visible.length === 0) return null;
-    if (visible.length > 1) throw ambiguousIdPrefixError(display, visible.length);
-    return visible[0].id;
-  }
-
-  /**
-   * Full UUID → returned unchanged (no prefix query). 8–31 hex (dashes ignored)
-   * → unique visible row. Anything else → original value so existing exact-id
-   * / projectNumber paths keep working. Zero prefix matches → null (caller's
-   * not-found). Multiple visible matches → ambiguous error.
-   */
-  private async resolveClassifiedId(
-    value: string,
-    lookupPrefix: (classified: Extract<McpIdClass, { kind: 'prefix' }>) => Promise<string | null>,
-  ): Promise<string | null> {
-    const classified = classifyMcpId(value);
-    if (classified.kind === 'empty') return null;
-    if (classified.kind === 'uuid') return classified.value;
-    if (classified.kind === 'other') return classified.value;
-    return lookupPrefix(classified);
-  }
-
   private async resolveTaskId(
     tx: WorkspaceTxClient,
     user: User,
     value: string,
   ): Promise<string | null> {
-    return this.resolveClassifiedId(value, async (classified) => {
-      const ids = await this.lookupPrefixIds(tx, 'tasks', classified.hex);
-      if (ids.length === 0) return null;
-      const visible = await tx.task.findMany({
-        where: { id: { in: ids }, project: this.projectWhere(user) },
-        select: { id: true },
-      });
-      return this.pickUniquePrefixMatch(classified.display, visible);
-    });
+    return resolveTaskIdByPrefix(tx, value, { project: this.projectWhere(user) });
   }
 
   private async resolveProjectId(
@@ -575,14 +457,14 @@ export class ProjectOpsTools {
     user: User,
     value: string,
   ): Promise<string | null> {
-    return this.resolveClassifiedId(value, async (classified) => {
-      const ids = await this.lookupPrefixIds(tx, 'projects', classified.hex);
+    return resolveClassifiedId(value, async (classified) => {
+      const ids = await lookupPrefixIds(tx, 'projects', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.project.findMany({
         where: { id: { in: ids }, ...this.projectWhere(user) },
         select: { id: true },
       });
-      return this.pickUniquePrefixMatch(classified.display, visible);
+      return pickUniquePrefixMatch(classified.display, visible);
     });
   }
 
@@ -602,14 +484,14 @@ export class ProjectOpsTools {
     user: User,
     value: string,
   ): Promise<string | null> {
-    return this.resolveClassifiedId(value, async (classified) => {
-      const ids = await this.lookupPrefixIds(tx, 'documents', classified.hex);
+    return resolveClassifiedId(value, async (classified) => {
+      const ids = await lookupPrefixIds(tx, 'documents', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.document.findMany({
         where: { id: { in: ids }, ...this.documentVisibilityWhere(user) },
         select: { id: true },
       });
-      return this.pickUniquePrefixMatch(classified.display, visible);
+      return pickUniquePrefixMatch(classified.display, visible);
     });
   }
 
@@ -618,14 +500,14 @@ export class ProjectOpsTools {
     user: User,
     value: string,
   ): Promise<string | null> {
-    return this.resolveClassifiedId(value, async (classified) => {
-      const ids = await this.lookupPrefixIds(tx, 'task_comments', classified.hex);
+    return resolveClassifiedId(value, async (classified) => {
+      const ids = await lookupPrefixIds(tx, 'task_comments', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.taskComment.findMany({
         where: { id: { in: ids }, task: { project: this.projectWhere(user) } },
         select: { id: true },
       });
-      return this.pickUniquePrefixMatch(classified.display, visible);
+      return pickUniquePrefixMatch(classified.display, visible);
     });
   }
 
@@ -634,8 +516,8 @@ export class ProjectOpsTools {
     user: User,
     value: string,
   ): Promise<string | null> {
-    return this.resolveClassifiedId(value, async (classified) => {
-      const ids = await this.lookupPrefixIds(tx, 'task_dependencies', classified.hex);
+    return resolveClassifiedId(value, async (classified) => {
+      const ids = await lookupPrefixIds(tx, 'task_dependencies', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.taskDependency.findMany({
         where: {
@@ -645,7 +527,7 @@ export class ProjectOpsTools {
         },
         select: { id: true },
       });
-      return this.pickUniquePrefixMatch(classified.display, visible);
+      return pickUniquePrefixMatch(classified.display, visible);
     });
   }
 
@@ -654,14 +536,14 @@ export class ProjectOpsTools {
     _user: User,
     value: string,
   ): Promise<string | null> {
-    return this.resolveClassifiedId(value, async (classified) => {
-      const ids = await this.lookupPrefixIds(tx, 'time_entries', classified.hex);
+    return resolveClassifiedId(value, async (classified) => {
+      const ids = await lookupPrefixIds(tx, 'time_entries', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.timeEntry.findMany({
         where: { id: { in: ids } },
         select: { id: true },
       });
-      return this.pickUniquePrefixMatch(classified.display, visible);
+      return pickUniquePrefixMatch(classified.display, visible);
     });
   }
 
@@ -670,8 +552,8 @@ export class ProjectOpsTools {
     user: User,
     value: string,
   ): Promise<string | null> {
-    return this.resolveClassifiedId(value, async (classified) => {
-      const ids = await this.lookupPrefixIds(tx, 'organizations', classified.hex);
+    return resolveClassifiedId(value, async (classified) => {
+      const ids = await lookupPrefixIds(tx, 'organizations', classified.hex);
       if (ids.length === 0) return null;
       if (user.role === UserRole.CLIENT) {
         const contact = await tx.contact.findFirst({
@@ -679,13 +561,13 @@ export class ProjectOpsTools {
           select: { organizationId: true },
         });
         const visible = ids.filter((id) => id === contact?.organizationId).map((id) => ({ id }));
-        return this.pickUniquePrefixMatch(classified.display, visible);
+        return pickUniquePrefixMatch(classified.display, visible);
       }
       const visible = await tx.organization.findMany({
         where: { id: { in: ids } },
         select: { id: true },
       });
-      return this.pickUniquePrefixMatch(classified.display, visible);
+      return pickUniquePrefixMatch(classified.display, visible);
     });
   }
 
@@ -694,14 +576,14 @@ export class ProjectOpsTools {
     _user: User,
     value: string,
   ): Promise<string | null> {
-    return this.resolveClassifiedId(value, async (classified) => {
-      const ids = await this.lookupPrefixIds(tx, 'triage_proposals', classified.hex);
+    return resolveClassifiedId(value, async (classified) => {
+      const ids = await lookupPrefixIds(tx, 'triage_proposals', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.triageProposal.findMany({
         where: { id: { in: ids } },
         select: { id: true },
       });
-      return this.pickUniquePrefixMatch(classified.display, visible);
+      return pickUniquePrefixMatch(classified.display, visible);
     });
   }
 
@@ -710,14 +592,14 @@ export class ProjectOpsTools {
     _user: User,
     value: string,
   ): Promise<string | null> {
-    return this.resolveClassifiedId(value, async (classified) => {
-      const ids = await this.lookupPrefixIds(tx, 'automation_rules', classified.hex);
+    return resolveClassifiedId(value, async (classified) => {
+      const ids = await lookupPrefixIds(tx, 'automation_rules', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.automationRule.findMany({
         where: { id: { in: ids } },
         select: { id: true },
       });
-      return this.pickUniquePrefixMatch(classified.display, visible);
+      return pickUniquePrefixMatch(classified.display, visible);
     });
   }
 
