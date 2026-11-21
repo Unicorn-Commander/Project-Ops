@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { TasksService } from './tasks.service';
-import { TaskDependencyType, TaskStatus, UserRole } from '@prisma/client';
+import { TaskDependencyType, TaskStatus, UserRole, WorkspaceRole } from '@prisma/client';
 import { DependencyDirection } from './dto/create-task-dependency.dto';
 import { TaskSortBy, TaskSortDir } from './dto/query-tasks.dto';
 import { resolveField } from '../automations/automation-conditions';
@@ -47,9 +47,15 @@ function makeService(opts: {
   depDelete?: (args: any) => Promise<any>;
   validateValues?: (tx: any, ws: string, entity: string, incoming: any) => Promise<any>;
   hasManagementRole?: (user: any, workspaceId: string) => Promise<boolean>;
+  projectCaller?: (user: any, workspaceId: string) => Promise<any>;
+  queryRaw?: (like: string) => Promise<Array<{ id: string }>>;
+  taskFindFirst?: (args: any) => Promise<any>;
   auditLog?: (args: any) => Promise<any>;
 }) {
-  const tx = {
+  const tx: any = {
+    // The MCP prefix resolver runs a parameterized LIKE through $queryRaw on
+    // the workspace tx (RLS applies). Default: no prefix rows match.
+    $queryRaw: jest.fn(opts.queryRaw ?? (async () => [] as Array<{ id: string }>)),
     project: {
       findUnique: jest.fn(opts.projectFindUnique ?? (async () => ({ id: 'p1' }))),
     },
@@ -59,6 +65,7 @@ function makeService(opts: {
     task: {
       findUnique: jest.fn(opts.taskFindUnique ?? (async () => ({ id: 't' }))),
       findMany: jest.fn(opts.taskFindMany ?? (async () => [])),
+      findFirst: jest.fn(opts.taskFindFirst ?? (async () => ({ projectId: 'p1' }))),
       count: jest.fn(opts.taskCount ?? (async () => 0)),
       create: jest.fn(opts.taskCreate ?? (async (a: any) => ({ id: 'new', ...a.data }))),
       update: jest.fn(opts.taskUpdate ?? (async (a: any) => ({ id: a.where.id, ...a.data }))),
@@ -89,6 +96,9 @@ function makeService(opts: {
   };
   if (opts.hasManagementRole) {
     workspaceContext.hasManagementRole = jest.fn(opts.hasManagementRole);
+  }
+  if (opts.projectCaller) {
+    workspaceContext.projectCaller = jest.fn(opts.projectCaller);
   }
   const emit = jest.fn();
   const audit = { log: jest.fn(opts.auditLog ?? (async () => null)) };
@@ -1275,5 +1285,112 @@ describe('TasksService write events — automation-rule fields resolve', () => {
     expect(evt).toBeDefined();
     expect(resolveField(evt, 'task.project.status')).toBe('ACTIVE');
     expect(resolveField(evt, 'task.createdBy.role')).toBe('STAFF');
+  });
+});
+
+describe('TasksService.findOne — 8-char id prefix (REST parity with MCP get_task)', () => {
+  // Fictional UUIDs only.
+  const FULL = '10d4736f-aaaa-4aaa-8aaa-111111111111';
+  const OTHER_FULL = '10d4736f-bbbb-4bbb-8bbb-222222222222';
+  const PREFIX = '10d4736f';
+
+  const row = (id: string) => ({
+    id,
+    title: 'Fictional Task',
+    status: TaskStatus.PENDING,
+    metadata: {},
+  });
+
+  const findUniqueByFullId = async (args: any) => (args.where.id === FULL ? row(FULL) : null);
+
+  it('unique 8-char prefix returns the same body as the full id', async () => {
+    const { svc, tx } = makeService({
+      queryRaw: async () => [{ id: FULL }],
+      taskFindMany: async () => [{ id: FULL }],
+      taskFindUnique: findUniqueByFullId,
+    });
+
+    const byPrefix: any = await svc.findOne('ws1', user, PREFIX);
+    const byFull: any = await svc.findOne('ws1', user, FULL);
+    expect(byPrefix).toEqual(byFull);
+    expect(byPrefix.id).toBe(FULL);
+    // The prefix query is parameterized and runs on the workspace tx.
+    const queryRaw = tx.$queryRaw as jest.Mock;
+    expect(queryRaw).toHaveBeenCalled();
+    expect(queryRaw.mock.calls[0][1]).toBe(`${PREFIX}%`);
+    // The row lookup uses the RESOLVED full id, never the raw prefix.
+    const findUnique = tx.task.findUnique as jest.Mock;
+    const prefixCall = findUnique.mock.calls.find((c) => c[0].where.id === PREFIX);
+    expect(prefixCall).toBeUndefined();
+    expect(findUnique.mock.calls.some((c) => c[0].where.id === FULL)).toBe(true);
+  });
+
+  it('prefix of a task in ANOTHER workspace is 404 with no existence leak', async () => {
+    // RLS on the workspace tx hides the other workspace's row from the prefix
+    // query, so the caller gets the same 404 as for a nonexistent id and no
+    // row lookup ever happens.
+    const { svc, tx } = makeService({
+      queryRaw: async () => [],
+      taskFindMany: async () => [],
+      taskFindUnique: async () => null,
+    });
+
+    await expect(svc.findOne('ws1', user, PREFIX)).rejects.toThrow(NotFoundException);
+    expect(tx.task.findUnique as jest.Mock).not.toHaveBeenCalled();
+  });
+
+  it('ambiguous prefix is refused with the MCP ambiguity message', async () => {
+    const { svc, tx } = makeService({
+      queryRaw: async () => [{ id: FULL }, { id: OTHER_FULL }],
+      taskFindMany: async () => [{ id: FULL }, { id: OTHER_FULL }],
+      taskFindUnique: findUniqueByFullId,
+    });
+
+    await expect(svc.findOne('ws1', user, PREFIX)).rejects.toThrow(ConflictException);
+    await expect(svc.findOne('ws1', user, PREFIX)).rejects.toThrow(
+      /ambiguous id prefix "10d4736f": 2 matches, give more characters/,
+    );
+    expect(tx.task.findUnique as jest.Mock).not.toHaveBeenCalled();
+  });
+
+  it('7-char hex is not a prefix: unchanged exact-id 404, no prefix query', async () => {
+    const { svc, tx } = makeService({ taskFindUnique: async () => null });
+    await expect(svc.findOne('ws1', user, 'abcdef0')).rejects.toThrow(
+      `Task with ID abcdef0 not found`,
+    );
+    expect(tx.$queryRaw as jest.Mock).not.toHaveBeenCalled();
+    expect((tx.task.findUnique as jest.Mock).mock.calls[0][0].where.id).toBe('abcdef0');
+  });
+
+  it('full UUID behaves exactly as today: no prefix query', async () => {
+    const { svc, tx } = makeService({ taskFindUnique: findUniqueByFullId });
+    const out: any = await svc.findOne('ws1', user, FULL);
+    expect(out.id).toBe(FULL);
+    expect(tx.$queryRaw as jest.Mock).not.toHaveBeenCalled();
+    expect((tx.task.findUnique as jest.Mock).mock.calls[0][0].where.id).toBe(FULL);
+  });
+
+  it('prefix matches only tasks the caller can see (guest fence applied)', async () => {
+    const guest = { id: 'g1', email: 'g@example.com', role: UserRole.STAFF } as any;
+    const { svc, tx } = makeService({
+      projectCaller: async () => ({
+        id: 'g1',
+        role: UserRole.STAFF,
+        userKey: 'g1',
+        workspaceRole: WorkspaceRole.GUEST,
+        workspaceActive: true,
+      }),
+      queryRaw: async () => [{ id: FULL }, { id: OTHER_FULL }],
+      // The fence drops the task that is not on one of the guest's projects.
+      taskFindMany: async () => [{ id: FULL }],
+      taskFindUnique: findUniqueByFullId,
+    });
+
+    const out: any = await svc.findOne('ws1', guest, PREFIX);
+    expect(out.id).toBe(FULL);
+    const findMany = tx.task.findMany as jest.Mock;
+    const where = findMany.mock.calls[0][0].where;
+    expect(where.id).toEqual({ in: [FULL, OTHER_FULL] });
+    expect(where.project).toEqual({ members: { some: { userKey: 'g1' } } });
   });
 });
