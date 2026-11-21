@@ -991,6 +991,7 @@ export class McpService {
           `by projectId or projectNumber. Allowed type values: ${TASK_TYPE_VALUES.join(' / ')}. ` +
           `Allowed priority values: ${TASK_PRIORITY_VALUES.join(' / ')}. ` +
           `Optional status (${TASK_STATUS_VALUES.join(' / ')}). Omit status to leave the task PENDING. ` +
+          'Setting COMPLETED also stamps completedAt. ' +
           'Defaults: type OTHER, priority MEDIUM, ' +
           'assignee = caller. CLIENT-role users cannot call this. Optional ' +
           'parentTaskId creates a subtask under an existing task in the same ' +

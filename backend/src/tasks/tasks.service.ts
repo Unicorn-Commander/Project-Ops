@@ -371,6 +371,10 @@ export class TasksService {
         workspaceId,
         createdById: user.id,
         dueDate: createTaskDto.dueDate ? coerceDateOnly(createTaskDto.dueDate) : null,
+        // Same rule as the status-change paths (update / updateStatus): a task
+        // that arrives COMPLETED is completed now, so stamp completedAt;
+        // anything else starts open with completedAt null.
+        completedAt: createTaskDto.status === TaskStatus.COMPLETED ? new Date() : null,
       },
       include: {
         project: {

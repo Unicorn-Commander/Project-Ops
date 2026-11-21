@@ -1730,6 +1730,23 @@ describe('ProjectOpsTools.createTask — parentTaskId subtask validation', () =>
     expect(pending.taskCreate.mock.calls[0][0].data.status).toBeUndefined();
   });
 
+  it('stamps completedAt when created COMPLETED, leaves it unset otherwise', async () => {
+    const done = makeTools();
+    await done.tools.createTask(baseUser({ role: UserRole.STAFF }), {
+      projectId: 'p1',
+      title: 'Done on arrival',
+      status: 'completed',
+    });
+    expect(done.taskCreate.mock.calls[0][0].data.completedAt).toBeInstanceOf(Date);
+
+    const open = makeTools();
+    await open.tools.createTask(baseUser({ role: UserRole.STAFF }), {
+      projectId: 'p1',
+      title: 'Open',
+    });
+    expect(open.taskCreate.mock.calls[0][0].data.completedAt).toBeUndefined();
+  });
+
   it('rejects an unknown create status before insert', async () => {
     const { tools, taskCreate } = makeTools();
     await expect(

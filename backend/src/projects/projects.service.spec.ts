@@ -525,6 +525,7 @@ describe('ProjectsService.clone', () => {
             description: 'Child task',
             type: 'TASK',
             status: 'COMPLETED',
+            completedAt: new Date('2026-01-07T00:00:00.000Z'),
             priority: 'MEDIUM',
             dueDate: new Date('2026-01-08T00:00:00.000Z'),
             createdAt: new Date('2026-01-02T00:00:00.000Z'),
@@ -544,6 +545,7 @@ describe('ProjectsService.clone', () => {
             description: 'Root task',
             type: 'MILESTONE',
             status: 'IN_PROGRESS',
+            completedAt: null,
             priority: 'HIGH',
             dueDate: new Date('2026-01-01T00:00:00.000Z'),
             createdAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -682,6 +684,23 @@ describe('ProjectsService.clone', () => {
     await h.svc.clone(cloneUser, 'roadmap-template', { dueDateMode: 'clear' }, 'workspace-a');
 
     expect(h.targetTaskCreates.every((task) => task.dueDate === null)).toBe(true);
+  });
+
+  it('keeps completedAt on a COMPLETED task when resetStatus is false, and nulls it on default clone', async () => {
+    const kept = makeCloneHarness();
+    await kept.svc.clone(cloneUser, 'roadmap-template', { resetStatus: false }, 'workspace-a');
+    const keptChild = kept.targetTaskCreates.find((task) => task.title === 'Phase child');
+    const keptRoot = kept.targetTaskCreates.find((task) => task.title === 'Phase root');
+    expect(keptChild).toMatchObject({
+      status: 'COMPLETED',
+      completedAt: new Date('2026-01-07T00:00:00.000Z'),
+    });
+    expect(keptRoot).toMatchObject({ status: 'IN_PROGRESS', completedAt: null });
+
+    const defaulted = makeCloneHarness();
+    await defaulted.svc.clone(cloneUser, 'roadmap-template', {}, 'workspace-a');
+    const defaultedChild = defaulted.targetTaskCreates.find((task) => task.title === 'Phase child');
+    expect(defaultedChild).toMatchObject({ status: 'PENDING', completedAt: null });
   });
 
   it('returns not found when the source is outside the caller visibility filter', async () => {
