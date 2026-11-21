@@ -719,7 +719,10 @@ export class ProjectsService {
               status: options.resetStatus === false ? task.status : TaskStatus.PENDING,
               priority: task.priority,
               dueDate: dateForClone(task.dueDate, dueDateMode, shiftMs),
-              completedAt: null,
+              completedAt:
+                options.resetStatus === false && task.status === TaskStatus.COMPLETED
+                  ? (task.completedAt ?? new Date())
+                  : null,
               createdById: user.id,
               assignedToId:
                 task.assignedToId && allowedAssigneeIds.has(task.assignedToId)
