@@ -2672,6 +2672,9 @@ export class ProjectOpsTools {
           type,
           priority,
           ...(status !== undefined ? { status } : {}),
+          // Same rule as patch_task / update_task_status: arriving COMPLETED
+          // means completed now, so stamp completedAt at create time.
+          ...(status === 'COMPLETED' ? { completedAt: new Date() } : {}),
           dueDate: args.dueDate ? coerceDateOnly(args.dueDate) : null,
           ...(resolvedParentTaskId ? { parentTaskId: resolvedParentTaskId } : {}),
           ...(args.recurrenceRule !== undefined ? { recurrenceRule: args.recurrenceRule } : {}),
@@ -2687,6 +2690,7 @@ export class ProjectOpsTools {
           status: true,
           priority: true,
           dueDate: true,
+          completedAt: true,
           parentTaskId: true,
           recurrenceRule: true,
           estimatedHours: true,
