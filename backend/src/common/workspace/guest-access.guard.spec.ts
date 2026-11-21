@@ -1,5 +1,10 @@
 import 'reflect-metadata';
-import { ExecutionContext, ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  ExecutionContext,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { ProjectRole, UserRole, WorkspaceRole } from '@prisma/client';
 import { GuestAccess, guestTarget } from './guest-access.decorator';
@@ -31,6 +36,10 @@ class Routes {
   editTaskComment() {}
   @GuestAccess('project', { target: guestTarget.documentParam('id') })
   readDocument() {}
+  // GET /tasks/:id: the guard may resolve an 8+ hex id prefix under the
+  // guest's own fence before its checks (task e2b85cd2, follow-up of #135).
+  @GuestAccess('project', { target: guestTarget.taskParamWithPrefix('id') })
+  readTaskByPrefix() {}
   @GuestAccess('project-manager', { target: guestTarget.projectParam('id'), write: true })
   manageMembers() {}
   // A target without `write: true` never makes a route guest-writable.
@@ -55,7 +64,16 @@ function make(options: {
   taskComments?: Record<string, { projectId: string; authorId: string }>;
   documents?: Record<string, string | null>;
 }) {
+  const hexOf = (id: string) => id.replace(/-/g, '').toLowerCase();
   const tx = {
+    // The shared prefix resolver runs a parameterized LIKE through $queryRaw
+    // on the workspace tx; simulate it against the fixture task ids.
+    $queryRaw: jest.fn(async (_strings: unknown, like?: unknown) => {
+      const prefix = String(like ?? '').replace(/%$/, '');
+      return Object.keys(options.tasks ?? {})
+        .filter((id) => hexOf(id).startsWith(prefix))
+        .map((id) => ({ id }));
+    }),
     projectMember: {
       findUnique: jest.fn(async ({ where }: any) => {
         const role = options.rows?.[where.projectId_userKey.projectId];
@@ -66,6 +84,20 @@ function make(options: {
       findUnique: jest.fn(async ({ where }: any) =>
         options.tasks?.[where.id] ? { projectId: options.tasks[where.id] } : null,
       ),
+      // The resolver's visibility follow-up: keep only ids whose project the
+      // fence admits (`{ project: { members: { some: { userKey } } } }`).
+      findMany: jest.fn(async ({ where }: any) => {
+        const ids: string[] = where?.id?.in ?? [];
+        const fenceUserKey = where?.project?.members?.some?.userKey as string | undefined;
+        return ids
+          .filter((id) => {
+            const projectId = options.tasks?.[id];
+            if (projectId === undefined) return false;
+            if (fenceUserKey !== undefined && !options.rows?.[projectId]) return false;
+            return true;
+          })
+          .map((id) => ({ id }));
+      }),
     },
     taskComment: {
       findUnique: jest.fn(async ({ where }: any) => {
@@ -211,6 +243,89 @@ describe('GuestAccessGuard', () => {
           guard.canActivate(ctx('readDocument', { params: { id } })),
         ).rejects.toBeInstanceOf(NotFoundException);
       }
+    });
+
+    describe('GET /tasks/:id resolves an 8+ hex id prefix under the guest fence', () => {
+      // Fictional UUIDs only.
+      const ON_P1 = '10d4736f-aaaa-4aaa-8aaa-111111111111';
+      const ON_P1_B = '10d4736f-abab-4bab-8bab-333333333333';
+      const ON_P2 = '10d4736f-bbbb-4bbb-8bbb-222222222222';
+      const PREFIX = '10d4736f';
+
+      it('a prefix of a task inside the fence passes like the full id would', async () => {
+        const { guard, tx } = make({
+          caller: guest,
+          rows: { p1: ProjectRole.PROJECT_VIEWER },
+          tasks: { [ON_P1]: 'p1' },
+        });
+        await expect(
+          guard.canActivate(ctx('readTaskByPrefix', { params: { id: PREFIX } })),
+        ).resolves.toBe(true);
+        // The existing checks run on the RESOLVED id, never the raw prefix.
+        const findUnique = tx.task.findUnique as jest.Mock;
+        expect(findUnique.mock.calls.some((c) => c[0].where.id === ON_P1)).toBe(true);
+        expect(findUnique.mock.calls.some((c) => c[0].where.id === PREFIX)).toBe(false);
+      });
+
+      it('a prefix of a task outside the fence is 404 with no existence leak', async () => {
+        const { guard, tx } = make({
+          caller: guest,
+          rows: { p1: ProjectRole.PROJECT_VIEWER },
+          tasks: { [ON_P2]: 'p2' },
+        });
+        await expect(
+          guard.canActivate(ctx('readTaskByPrefix', { params: { id: PREFIX } })),
+        ).rejects.toBeInstanceOf(NotFoundException);
+        // The out-of-fence row is never fetched by its resolved id either.
+        const findUnique = tx.task.findUnique as jest.Mock;
+        expect(findUnique.mock.calls.some((c) => c[0].where.id === ON_P2)).toBe(false);
+      });
+
+      it('an ambiguous prefix inside the fence is 409, never a silent pick', async () => {
+        const { guard } = make({
+          caller: guest,
+          rows: { p1: ProjectRole.PROJECT_VIEWER },
+          tasks: { [ON_P1]: 'p1', [ON_P1_B]: 'p1' },
+        });
+        await expect(
+          guard.canActivate(ctx('readTaskByPrefix', { params: { id: PREFIX } })),
+        ).rejects.toBeInstanceOf(ConflictException);
+      });
+
+      it('ambiguity counts only tasks inside the fence: one visible match resolves', async () => {
+        const { guard } = make({
+          caller: guest,
+          rows: { p1: ProjectRole.PROJECT_VIEWER },
+          tasks: { [ON_P1]: 'p1', [ON_P2]: 'p2' },
+        });
+        await expect(
+          guard.canActivate(ctx('readTaskByPrefix', { params: { id: PREFIX } })),
+        ).resolves.toBe(true);
+      });
+
+      it('a full UUID still passes through with no prefix query', async () => {
+        const { guard, tx } = make({
+          caller: guest,
+          rows: { p1: ProjectRole.PROJECT_VIEWER },
+          tasks: { [ON_P1]: 'p1' },
+        });
+        await expect(
+          guard.canActivate(ctx('readTaskByPrefix', { params: { id: ON_P1 } })),
+        ).resolves.toBe(true);
+        expect(tx.$queryRaw as jest.Mock).not.toHaveBeenCalled();
+      });
+
+      it('PATCH with a prefix stays exact-id: 404', async () => {
+        const { guard, tx } = make({
+          caller: guest,
+          rows: { p1: ProjectRole.PROJECT_MANAGER },
+          tasks: { [ON_P1]: 'p1' },
+        });
+        await expect(
+          guard.canActivate(ctx('writeTask', { method: 'PATCH', params: { id: PREFIX } })),
+        ).rejects.toBeInstanceOf(NotFoundException);
+        expect(tx.$queryRaw as jest.Mock).not.toHaveBeenCalled();
+      });
     });
 
     it('writes need contributor or manager on the target project', async () => {

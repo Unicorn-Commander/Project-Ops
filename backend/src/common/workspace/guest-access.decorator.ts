@@ -16,6 +16,15 @@ export interface GuestTarget {
   from: 'param' | 'body';
   /** The param or body key. */
   key: string;
+  /**
+   * Reads of this target may name it by an 8+ hex id prefix: the guard
+   * resolves it with the shared task-id prefix resolver UNDER THE GUEST'S OWN
+   * FENCE (never wider than the exact-id check) before its role checks.
+   * Writes always stay exact-id. Only the REST `GET /tasks/:id` route sets
+   * this today, to match the service and the MCP `get_task` tool (task
+   * e2b85cd2, follow-up of PR #135).
+   */
+  idPrefix?: boolean;
 }
 
 /**
@@ -53,6 +62,12 @@ export const guestTarget = {
   projectParam: (key = 'id'): GuestTarget => ({ kind: 'project', from: 'param', key }),
   projectBody: (key = 'projectId'): GuestTarget => ({ kind: 'project', from: 'body', key }),
   taskParam: (key = 'id'): GuestTarget => ({ kind: 'task', from: 'param', key }),
+  taskParamWithPrefix: (key = 'id'): GuestTarget => ({
+    kind: 'task',
+    from: 'param',
+    key,
+    idPrefix: true,
+  }),
   taskCommentParam: (key = 'commentId'): GuestTarget => ({
     kind: 'taskComment',
     from: 'param',
