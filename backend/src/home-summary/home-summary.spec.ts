@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { generateKeyPairSync, createHash, randomUUID } from 'crypto';
+import { generateKeyPairSync, createHash } from 'crypto';
 import { INestApplication, Logger, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
@@ -28,7 +28,11 @@ const keyPair = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const evilKeyPair = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const REALM_ISSUER = 'https://auth.example.com/realms/uchub';
 const REALM_JWKS_URI = `${REALM_ISSUER}/protocol/openid-connect/certs`;
-setJwksKeyForUri(REALM_JWKS_URI, 'test-key', keyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString());
+setJwksKeyForUri(
+  REALM_JWKS_URI,
+  'test-key',
+  keyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+);
 
 const WS = '22222222-2222-4222-8222-222222222222';
 const ORG = '319f5821-c1c4-4047-ae91-901c7fadebd6';
@@ -90,11 +94,19 @@ function dateMatches(value: Date | null, clause: { gte?: Date; lt?: Date }): boo
   return true;
 }
 
-function projectMatches(where: Record<string, any>, project: ProjectRow | undefined, tasks: TaskRow[]): boolean {
+function projectMatches(
+  where: Record<string, any>,
+  project: ProjectRow | undefined,
+  tasks: TaskRow[],
+): boolean {
   if (!project) return false;
   if (Object.keys(where).length === 0) return true;
-  if (where.OR) return (where.OR as Record<string, any>[]).some((clause) => projectMatches(clause, project, tasks));
-  if (where.members?.some) return project.members.some((m) => m.userKey === where.members.some.userKey);
+  if (where.OR)
+    return (where.OR as Record<string, any>[]).some((clause) =>
+      projectMatches(clause, project, tasks),
+    );
+  if (where.members?.some)
+    return project.members.some((m) => m.userKey === where.members.some.userKey);
   if (where.createdById !== undefined) return project.createdById === where.createdById;
   if (where.contact?.userId !== undefined) return project.contactUserId === where.contact.userId;
   if (where.assignedToId !== undefined) {
@@ -103,7 +115,12 @@ function projectMatches(where: Record<string, any>, project: ProjectRow | undefi
   throw new Error(`fake prisma: unsupported project where clause ${JSON.stringify(where)}`);
 }
 
-function taskMatches(task: TaskRow, where: Record<string, any>, projects: Map<string, ProjectRow>, tasks: TaskRow[]): boolean {
+function taskMatches(
+  task: TaskRow,
+  where: Record<string, any>,
+  projects: Map<string, ProjectRow>,
+  tasks: TaskRow[],
+): boolean {
   for (const key of Object.keys(where)) {
     const clause = where[key];
     if (key === 'workspaceId' && task.workspaceId !== clause) return false;
@@ -115,7 +132,8 @@ function taskMatches(task: TaskRow, where: Record<string, any>, projects: Map<st
     }
     if (key === 'dueDate' && !dateMatches(task.dueDate, clause)) return false;
     if (key === 'completedAt' && !dateMatches(task.completedAt, clause)) return false;
-    if (key === 'project' && !projectMatches(clause, projects.get(task.projectId), tasks)) return false;
+    if (key === 'project' && !projectMatches(clause, projects.get(task.projectId), tasks))
+      return false;
   }
   return true;
 }
@@ -132,7 +150,8 @@ function memoryPrisma() {
   const txClient = {
     task: {
       count: async ({ where }: { where: Record<string, any> }) =>
-        tasks.filter((t) => taskMatches(t, where, new Map(projects.map((p) => [p.id, p])), tasks)).length,
+        tasks.filter((t) => taskMatches(t, where, new Map(projects.map((p) => [p.id, p])), tasks))
+          .length,
       findMany: async ({
         where,
         orderBy,
@@ -142,7 +161,9 @@ function memoryPrisma() {
         orderBy?: { dueDate?: { sort?: string; nulls?: string } };
         take?: number;
       }) => {
-        let hits = tasks.filter((t) => taskMatches(t, where, new Map(projects.map((p) => [p.id, p])), tasks));
+        let hits = tasks.filter((t) =>
+          taskMatches(t, where, new Map(projects.map((p) => [p.id, p])), tasks),
+        );
         if (orderBy?.dueDate) {
           const nullsLast = orderBy.dueDate.nulls === 'last';
           hits = [...hits].sort((a, b) => {
@@ -153,7 +174,10 @@ function memoryPrisma() {
           });
         }
         if (take !== undefined) hits = hits.slice(0, take);
-        return hits.map((t) => ({ ...t, project: { title: projects.find((p) => p.id === t.projectId)?.title ?? null } }));
+        return hits.map((t) => ({
+          ...t,
+          project: { title: projects.find((p) => p.id === t.projectId)?.title ?? null },
+        }));
       },
       create: async () => {
         writes.push('task.create');
@@ -179,7 +203,9 @@ function memoryPrisma() {
     writes,
     workspace: {
       findMany: async ({ where }: { where: { OR: { id?: string; orgId?: string }[] } }) =>
-        workspaces.filter((w) => where.OR.some((c) => (c.id ? w.id === c.id : w.orgId === c.orgId))),
+        workspaces.filter((w) =>
+          where.OR.some((c) => (c.id ? w.id === c.id : w.orgId === c.orgId)),
+        ),
     },
     user: {
       findMany: async ({ where }: { where: { email: { equals: string; mode?: string } } }) =>
@@ -190,12 +216,22 @@ function memoryPrisma() {
         ),
     },
     membership: {
-      findUnique: async ({ where }: { where: { userKey_workspaceId: { userKey: string; workspaceId: string } } }) =>
+      findUnique: async ({
+        where,
+      }: {
+        where: { userKey_workspaceId: { userKey: string; workspaceId: string } };
+      }) =>
         memberships.find(
-          (m) => m.userKey === where.userKey_workspaceId.userKey && m.workspaceId === where.userKey_workspaceId.workspaceId,
+          (m) =>
+            m.userKey === where.userKey_workspaceId.userKey &&
+            m.workspaceId === where.userKey_workspaceId.workspaceId,
         ) ?? null,
     },
-    withWorkspace: async (_ws: string, _uid: string | null, fn: (tx: unknown) => Promise<unknown>) => fn(txClient),
+    withWorkspace: async (
+      _ws: string,
+      _uid: string | null,
+      fn: (tx: unknown) => Promise<unknown>,
+    ) => fn(txClient),
     $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(txClient),
   };
   return db;
@@ -223,41 +259,177 @@ function seed(db: Db): void {
     user('user-case2', 'case@example.com', UserRole.STAFF, 'kc-case2'),
   );
   db.memberships.push(
-    { userKey: 'kc-owner', workspaceId: WS, role: WorkspaceRole.OWNER, status: MembershipStatus.ACTIVE },
-    { userKey: 'kc-admin', workspaceId: WS, role: WorkspaceRole.ADMIN, status: MembershipStatus.ACTIVE },
-    { userKey: 'kc-member', workspaceId: WS, role: WorkspaceRole.MEMBER, status: MembershipStatus.ACTIVE },
-    { userKey: 'kc-viewer', workspaceId: WS, role: WorkspaceRole.VIEWER, status: MembershipStatus.ACTIVE },
-    { userKey: 'kc-viewer-none', workspaceId: WS, role: WorkspaceRole.VIEWER, status: MembershipStatus.ACTIVE },
-    { userKey: 'kc-carl', workspaceId: WS, role: WorkspaceRole.MEMBER, status: MembershipStatus.ACTIVE },
-    { userKey: 'kc-suspended', workspaceId: WS, role: WorkspaceRole.MEMBER, status: MembershipStatus.SUSPENDED },
+    {
+      userKey: 'kc-owner',
+      workspaceId: WS,
+      role: WorkspaceRole.OWNER,
+      status: MembershipStatus.ACTIVE,
+    },
+    {
+      userKey: 'kc-admin',
+      workspaceId: WS,
+      role: WorkspaceRole.ADMIN,
+      status: MembershipStatus.ACTIVE,
+    },
+    {
+      userKey: 'kc-member',
+      workspaceId: WS,
+      role: WorkspaceRole.MEMBER,
+      status: MembershipStatus.ACTIVE,
+    },
+    {
+      userKey: 'kc-viewer',
+      workspaceId: WS,
+      role: WorkspaceRole.VIEWER,
+      status: MembershipStatus.ACTIVE,
+    },
+    {
+      userKey: 'kc-viewer-none',
+      workspaceId: WS,
+      role: WorkspaceRole.VIEWER,
+      status: MembershipStatus.ACTIVE,
+    },
+    {
+      userKey: 'kc-carl',
+      workspaceId: WS,
+      role: WorkspaceRole.MEMBER,
+      status: MembershipStatus.ACTIVE,
+    },
+    {
+      userKey: 'kc-suspended',
+      workspaceId: WS,
+      role: WorkspaceRole.MEMBER,
+      status: MembershipStatus.SUSPENDED,
+    },
   );
   db.projects.push(
-    { id: 'p1', workspaceId: WS, title: 'Apollo', createdById: 'user-carl', contactUserId: null, members: [] },
-    { id: 'p2', workspaceId: WS, title: 'Hermes', createdById: 'user-carl', contactUserId: null, members: [{ userKey: 'kc-viewer' }] },
+    {
+      id: 'p1',
+      workspaceId: WS,
+      title: 'Apollo',
+      createdById: 'user-carl',
+      contactUserId: null,
+      members: [],
+    },
+    {
+      id: 'p2',
+      workspaceId: WS,
+      title: 'Hermes',
+      createdById: 'user-carl',
+      contactUserId: null,
+      members: [{ userKey: 'kc-viewer' }],
+    },
   );
   // Member's own open work: 1 due tomorrow, 1 overdue, 1 no due date, 5 more open (cap test),
   // 1 completed today, 1 cancelled.
   db.tasks.push(
-    task('t-m-due', WS, 'p1', 'Member due tomorrow', 'PENDING', new Date(now() + DAY), null, 'user-member'),
-    task('t-m-over', WS, 'p1', 'Member overdue', 'IN_PROGRESS', new Date(now() - DAY), null, 'user-member'),
+    task(
+      't-m-due',
+      WS,
+      'p1',
+      'Member due tomorrow',
+      'PENDING',
+      new Date(now() + DAY),
+      null,
+      'user-member',
+    ),
+    task(
+      't-m-over',
+      WS,
+      'p1',
+      'Member overdue',
+      'IN_PROGRESS',
+      new Date(now() - DAY),
+      null,
+      'user-member',
+    ),
     task('t-m-nulldue', WS, 'p1', 'Member no due date', 'PENDING', null, null, 'user-member'),
-    task('t-m-done', WS, 'p1', 'Member done today', 'COMPLETED', null, new Date(now()), 'user-member'),
-    task('t-m-cancel', WS, 'p1', 'Member cancelled', 'CANCELLED', new Date(now() + DAY), null, 'user-member'),
+    task(
+      't-m-done',
+      WS,
+      'p1',
+      'Member done today',
+      'COMPLETED',
+      null,
+      new Date(now()),
+      'user-member',
+    ),
+    task(
+      't-m-cancel',
+      WS,
+      'p1',
+      'Member cancelled',
+      'CANCELLED',
+      new Date(now() + DAY),
+      null,
+      'user-member',
+    ),
     ...[1, 2, 3, 4, 5].map((i) =>
-      task(`t-m-x${i}`, WS, 'p1', `Member extra ${i}`, 'PENDING', new Date(now() + (10 + i) * DAY), null, 'user-member'),
+      task(
+        `t-m-x${i}`,
+        WS,
+        'p1',
+        `Member extra ${i}`,
+        'PENDING',
+        new Date(now() + (10 + i) * DAY),
+        null,
+        'user-member',
+      ),
     ),
     // Carl's open work (workspace totals only).
-    task('t-c-open', WS, 'p1', 'Carl open', 'PENDING', new Date(now() + 2 * DAY), null, 'user-carl'),
+    task(
+      't-c-open',
+      WS,
+      'p1',
+      'Carl open',
+      'PENDING',
+      new Date(now() + 2 * DAY),
+      null,
+      'user-carl',
+    ),
     task('t-c-done', WS, 'p1', 'Carl done today', 'COMPLETED', null, new Date(now()), 'user-carl'),
     // Other workspace (must never leak).
-    task('t-w2', WS_OTHER, 'p1', 'Other workspace task', 'PENDING', new Date(now() + DAY), null, 'user-member'),
+    task(
+      't-w2',
+      WS_OTHER,
+      'p1',
+      'Other workspace task',
+      'PENDING',
+      new Date(now() + DAY),
+      null,
+      'user-member',
+    ),
     // Viewer-visible project p2.
-    task('t-v-p2', WS, 'p2', 'Viewer project task', 'PENDING', new Date(now() + DAY), null, 'user-carl'),
+    task(
+      't-v-p2',
+      WS,
+      'p2',
+      'Viewer project task',
+      'PENDING',
+      new Date(now() + DAY),
+      null,
+      'user-carl',
+    ),
   );
 }
 
-function user(id: string, email: string, role: UserRole, keycloakId: string | null, isActive = true): UserRow {
-  return { id, email, username: id, firstName: id, lastName: 'Example', role, keycloakId, isActive };
+function user(
+  id: string,
+  email: string,
+  role: UserRole,
+  keycloakId: string | null,
+  isActive = true,
+): UserRow {
+  return {
+    id,
+    email,
+    username: id,
+    firstName: id,
+    lastName: 'Example',
+    role,
+    keycloakId,
+    isActive,
+  };
 }
 
 function task(
@@ -404,7 +576,13 @@ describe('GET /api/v1/home-summary (HOME SUMMARY CONTRACT v1)', () => {
 
     it('401 for a valid service token from another client (azp mismatch)', async () => {
       const res = await url().set(
-        auth(serviceToken({ azp: 'other-client', client_id: 'other-client', preferred_username: 'service-account-other-client' })),
+        auth(
+          serviceToken({
+            azp: 'other-client',
+            client_id: 'other-client',
+            preferred_username: 'service-account-other-client',
+          }),
+        ),
       );
       expect(res.status).toBe(401);
       expect(res.body.error).toBe('caller_not_allowed');
@@ -424,7 +602,15 @@ describe('GET /api/v1/home-summary (HOME SUMMARY CONTRACT v1)', () => {
     });
 
     it('401 for a human session token minted for the home client (has sid, no client_credentials shape)', async () => {
-      const res = await url().set(auth(serviceToken({ sid: 'session-xyz', session_state: 'state-xyz', preferred_username: 'member' })));
+      const res = await url().set(
+        auth(
+          serviceToken({
+            sid: 'session-xyz',
+            session_state: 'state-xyz',
+            preferred_username: 'member',
+          }),
+        ),
+      );
       expect(res.status).toBe(401);
       expect(res.body.error).toBe('caller_not_allowed');
     });
@@ -441,7 +627,9 @@ describe('GET /api/v1/home-summary (HOME SUMMARY CONTRACT v1)', () => {
     });
 
     it('401 for a token from an untrusted issuer', async () => {
-      const res = await url().set(auth(serviceToken({ iss: 'https://evil.example.com/realms/uchub' })));
+      const res = await url().set(
+        auth(serviceToken({ iss: 'https://evil.example.com/realms/uchub' })),
+      );
       expect(res.status).toBe(401);
       expect(res.body.error).toBe('caller_not_allowed');
     });
@@ -451,7 +639,13 @@ describe('GET /api/v1/home-summary (HOME SUMMARY CONTRACT v1)', () => {
       const wrong = await url().set(auth(serviceToken()));
       expect(wrong.status).toBe(401);
       const right = await url().set(
-        auth(serviceToken({ azp: 'custom-home-client', client_id: 'custom-home-client', preferred_username: 'service-account-custom-home-client' })),
+        auth(
+          serviceToken({
+            azp: 'custom-home-client',
+            client_id: 'custom-home-client',
+            preferred_username: 'service-account-custom-home-client',
+          }),
+        ),
       );
       expect(right.status).toBe(200);
     });
@@ -471,12 +665,19 @@ describe('GET /api/v1/home-summary (HOME SUMMARY CONTRACT v1)', () => {
     });
 
     it('400 for an unknown query parameter (fail closed)', async () => {
-      const res = await url({ workspace: WS, email: 'member@example.com', role: 'OWNER' }).set(auth(serviceToken()));
+      const res = await url({ workspace: WS, email: 'member@example.com', role: 'OWNER' }).set(
+        auth(serviceToken()),
+      );
       expect(res.status).toBe(400);
     });
 
     it('accepts the informational org and sub params', async () => {
-      const res = await url({ workspace: WS, email: 'member@example.com', org: ORG, sub: 'kc-member' }).set(auth(serviceToken()));
+      const res = await url({
+        workspace: WS,
+        email: 'member@example.com',
+        org: ORG,
+        sub: 'kc-member',
+      }).set(auth(serviceToken()));
       expect(res.status).toBe(200);
     });
   });
@@ -524,14 +725,18 @@ describe('GET /api/v1/home-summary (HOME SUMMARY CONTRACT v1)', () => {
     });
 
     it('resolves workspace by the Ops-Center org id too (workspace= is the org UUID)', async () => {
-      const res = await url({ workspace: ORG, email: 'member@example.com' }).set(auth(serviceToken()));
+      const res = await url({ workspace: ORG, email: 'member@example.com' }).set(
+        auth(serviceToken()),
+      );
       expect(res.status).toBe(200);
       expect(res.body.state).toBe('ok');
       expect(res.body.metrics[0].value).toBe(8);
     });
 
     it('email is trimmed and case-insensitive', async () => {
-      const res = await url({ workspace: WS, email: '  MEMBER@Example.com ' }).set(auth(serviceToken()));
+      const res = await url({ workspace: WS, email: '  MEMBER@Example.com ' }).set(
+        auth(serviceToken()),
+      );
       expect(res.status).toBe(200);
       expect(res.body.state).toBe('ok');
     });
@@ -546,25 +751,42 @@ describe('GET /api/v1/home-summary (HOME SUMMARY CONTRACT v1)', () => {
     });
 
     it('not_member for an unknown workspace, with nothing leaked', async () => {
-      const res = await url({ workspace: '00000000-0000-4000-8000-000000000000', email: 'member@example.com' }).set(auth(serviceToken()));
+      const res = await url({
+        workspace: '00000000-0000-4000-8000-000000000000',
+        email: 'member@example.com',
+      }).set(auth(serviceToken()));
       expect(res.status).toBe(200);
-      expect(res.body).toEqual({ state: 'not_member', updatedAt: res.body.updatedAt, metrics: [], items: [] });
+      expect(res.body).toEqual({
+        state: 'not_member',
+        updatedAt: res.body.updatedAt,
+        metrics: [],
+        items: [],
+      });
     });
 
     it('not_member when the value matches BOTH a workspace id and another workspace orgId', async () => {
-      db.workspaces.push({ id: 'dual', orgId: null, status: 'active' }, { id: 'other', orgId: 'dual', status: 'active' });
-      const res = await url({ workspace: 'dual', email: 'member@example.com' }).set(auth(serviceToken()));
+      db.workspaces.push(
+        { id: 'dual', orgId: null, status: 'active' },
+        { id: 'other', orgId: 'dual', status: 'active' },
+      );
+      const res = await url({ workspace: 'dual', email: 'member@example.com' }).set(
+        auth(serviceToken()),
+      );
       expect(res.body.state).toBe('not_member');
       expect(res.body.metrics).toEqual([]);
     });
 
     it('not_member for a suspended workspace', async () => {
-      const res = await url({ workspace: WS_LOCKED, email: 'member@example.com' }).set(auth(serviceToken()));
+      const res = await url({ workspace: WS_LOCKED, email: 'member@example.com' }).set(
+        auth(serviceToken()),
+      );
       expect(res.body.state).toBe('not_member');
     });
 
     it('not_member for an unknown email', async () => {
-      const res = await url({ workspace: WS, email: 'ghost@example.com' }).set(auth(serviceToken()));
+      const res = await url({ workspace: WS, email: 'ghost@example.com' }).set(
+        auth(serviceToken()),
+      );
       expect(res.body.state).toBe('not_member');
       expect(res.body.items).toEqual([]);
     });
@@ -581,18 +803,30 @@ describe('GET /api/v1/home-summary (HOME SUMMARY CONTRACT v1)', () => {
     });
 
     it('not_member when the user is not a member of the workspace', async () => {
-      const res = await url({ workspace: WS, email: 'nomember@example.com' }).set(auth(serviceToken()));
+      const res = await url({ workspace: WS, email: 'nomember@example.com' }).set(
+        auth(serviceToken()),
+      );
       expect(res.body.state).toBe('not_member');
     });
 
     it('not_member for a SUSPENDED membership', async () => {
-      const res = await url({ workspace: WS, email: 'suspended@example.com' }).set(auth(serviceToken()));
+      const res = await url({ workspace: WS, email: 'suspended@example.com' }).set(
+        auth(serviceToken()),
+      );
       expect(res.body.state).toBe('not_member');
     });
 
     it('not_member for a member of a DIFFERENT workspace only (cross-workspace)', async () => {
-      db.memberships.push({ userKey: 'kc-member', workspaceId: WS_OTHER, role: WorkspaceRole.MEMBER, status: MembershipStatus.ACTIVE });
-      const res = await url({ workspace: '00000000-0000-4000-8000-000000000001', email: 'member@example.com' }).set(auth(serviceToken()));
+      db.memberships.push({
+        userKey: 'kc-member',
+        workspaceId: WS_OTHER,
+        role: WorkspaceRole.MEMBER,
+        status: MembershipStatus.ACTIVE,
+      });
+      const res = await url({
+        workspace: '00000000-0000-4000-8000-000000000001',
+        email: 'member@example.com',
+      }).set(auth(serviceToken()));
       expect(res.body.state).toBe('not_member');
     });
   });
@@ -606,7 +840,11 @@ describe('GET /api/v1/home-summary (HOME SUMMARY CONTRACT v1)', () => {
       const res = await as('owner@example.com');
       expect(res.body.state).toBe('ok');
       // All open tasks in WS: member 8 + carl 1 + viewer-project 1 = 10.
-      expect(res.body.metrics[0]).toEqual({ label: 'Open tasks assigned to you', value: 10, href: `${UI}/dashboard/tasks` });
+      expect(res.body.metrics[0]).toEqual({
+        label: 'Open tasks assigned to you',
+        value: 10,
+        href: `${UI}/dashboard/tasks`,
+      });
       expect(res.body.metrics[3].value).toBe(2); // completed today: member + carl
     });
 
@@ -636,7 +874,9 @@ describe('GET /api/v1/home-summary (HOME SUMMARY CONTRACT v1)', () => {
       // p2 has one open task (t-v-p2). The zero-state test above asserts the
       // general case; here the fence must let exactly p2 through.
       expect(res.body.metrics[0].value).toBe(1);
-      expect(res.body.items.map((i: { title: string }) => i.title)).toEqual(['Viewer project task']);
+      expect(res.body.items.map((i: { title: string }) => i.title)).toEqual([
+        'Viewer project task',
+      ]);
     });
   });
 
@@ -670,11 +910,15 @@ describe('GET /api/v1/home-summary (HOME SUMMARY CONTRACT v1)', () => {
       try {
         const res = await url({ workspace: WS, email: 'member@example.com' }).set(auth(token));
         expect(res.status).toBe(200);
-        const line = spy.mock.calls.map((c) => c.map(String).join(' ')).find((l) => l.includes('home-summary'));
+        const line = spy.mock.calls
+          .map((c) => c.map(String).join(' '))
+          .find((l) => l.includes('home-summary'));
         expect(line).toBeDefined();
         expect(line).toContain('ops-center-home');
         expect(line).toContain(WS);
-        expect(line).toContain(createHash('sha256').update('member@example.com').digest('hex').slice(0, 12));
+        expect(line).toContain(
+          createHash('sha256').update('member@example.com').digest('hex').slice(0, 12),
+        );
         expect(line).toContain('state=ok');
         expect(line).toMatch(/ms=\d+/);
         expect(line).not.toContain('member@example.com');

@@ -150,8 +150,7 @@ export class HomeSummaryService {
       { label: 'Completed today', value: completedToday, href: listHref },
     ];
 
-    const nothing =
-      items.length === 0 && metrics.every((metric) => metric.value === 0);
+    const nothing = items.length === 0 && metrics.every((metric) => metric.value === 0);
     return {
       state: nothing ? 'empty' : 'ok',
       updatedAt: computedAt.toISOString(),

@@ -50,9 +50,9 @@ export class HomeSummaryCallerGuard implements CanActivate {
     const decoded = jsonwebtoken.decode(token, { complete: true });
     const alg = decoded?.header?.alg;
     const kid = decoded?.header?.kid;
-    const claims = (typeof decoded?.payload === 'object' && decoded.payload !== null
-      ? decoded.payload
-      : {}) as JwtPayload;
+    const claims = (
+      typeof decoded?.payload === 'object' && decoded.payload !== null ? decoded.payload : {}
+    ) as JwtPayload;
     const issuer = typeof claims.iss === 'string' ? claims.iss : undefined;
 
     // Realm RS256 only. An HS256 token claiming the realm issuer is the
@@ -71,7 +71,10 @@ export class HomeSummaryCallerGuard implements CanActivate {
           token,
           key,
           { algorithms: ['RS256'], issuer: realmIssuer },
-          (error, verified) => (error || !verified ? reject(error ?? new Error('verify failed')) : resolve(verified as JwtPayload)),
+          (error, verified) =>
+            error || !verified
+              ? reject(error ?? new Error('verify failed'))
+              : resolve(verified as JwtPayload),
         );
       });
     } catch (error) {
