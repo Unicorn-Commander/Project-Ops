@@ -671,6 +671,28 @@ describe('TasksService.create — task.created / task.assigned events', () => {
   });
 });
 
+describe('TasksService.createInTx — completedAt stamping on create', () => {
+  it('stamps completedAt when a task is created with status COMPLETED', async () => {
+    const { svc, tx } = makeService({});
+    await svc.createInTx(tx as any, 'ws1', user, {
+      projectId: 'p1',
+      title: 'Done on arrival',
+      status: TaskStatus.COMPLETED,
+    } as any);
+    expect((tx.task.create as jest.Mock).mock.calls[0][0].data.completedAt).toBeInstanceOf(Date);
+  });
+
+  it('leaves completedAt null when a task is created PENDING', async () => {
+    const { svc, tx } = makeService({});
+    await svc.createInTx(tx as any, 'ws1', user, {
+      projectId: 'p1',
+      title: 'Fresh',
+      status: TaskStatus.PENDING,
+    } as any);
+    expect((tx.task.create as jest.Mock).mock.calls[0][0].data.completedAt).toBeNull();
+  });
+});
+
 describe('TasksService.updateStatus — status_changed / completed events', () => {
   it('emits status_changed (and completed) when transitioning to COMPLETED', async () => {
     const { svc, emit } = makeService({
