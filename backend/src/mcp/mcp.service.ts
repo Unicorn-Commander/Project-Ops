@@ -509,7 +509,7 @@ export class McpService {
         title: 'List tasks assigned to me',
         description:
           'Return tasks assigned to the calling user, sorted by due date. Window (explicit): ' +
-          'offset/limit pagination — limit defaults to 25 (max 100), offset defaults to 0. ' +
+          'offset/limit pagination - limit defaults to 25 (max 100), offset defaults to 0. ' +
           "Optional 'status' filters by TaskStatus " +
           `(TaskStatus: ${TASK_STATUS_VALUES.join(' / ')}). Each task includes ` +
           '`isBlocked`, computed with one batched dependency query for the page. Response: ' +
@@ -585,7 +585,7 @@ export class McpService {
         description:
           'Return tasks on one project the caller can see. Identify the project ' +
           'by projectId or projectNumber (either field may hold a UUID or a ' +
-          'human project number). Window (explicit): offset/limit pagination — ' +
+          'human project number). Window (explicit): offset/limit pagination - ' +
           'limit defaults to 25 (max 100), offset defaults to 0; ordered by ' +
           'priority desc, dueDate asc, createdAt desc. Optional filters: status ' +
           `(TaskStatus: ${TASK_STATUS_VALUES.join(' / ')}) and priority ` +
@@ -671,7 +671,7 @@ export class McpService {
         title: 'Get recent activity',
         description:
           'Return recent comments and task updates across the projects the ' +
-          'user can see — useful for "what changed today?" questions.',
+          'user can see - useful for "what changed today?" questions.',
         inputSchema: {
           limit: z.number().int().min(1).max(50).optional(),
         },
@@ -684,7 +684,7 @@ export class McpService {
       {
         title: 'Add a comment to a task',
         description:
-          "Post a comment (maximum 5,000 characters) to a task on the user's behalf. Use sparingly — " +
+          "Post a comment (maximum 5,000 characters) to a task on the user's behalf. Use sparingly - " +
           'only when the user has explicitly asked the assistant to log ' +
           'something, not for ambient narration. ' +
           MCP_ID_PREFIX_HINT,
@@ -740,7 +740,7 @@ export class McpService {
         title: 'Delete a task comment',
         description:
           'Delete a task comment by id. Only the author, ADMIN, or MANAGER may ' +
-          'delete — same ownership rule as the REST TasksService / project-comment UI. ' +
+          'delete - same ownership rule as the REST TasksService / project-comment UI. ' +
           MCP_ID_PREFIX_HINT,
         inputSchema: {
           commentId: z.string().min(1),
@@ -852,7 +852,7 @@ export class McpService {
           'Create a new project. Auto-assigns the next P-XXXXX number. ' +
           'Defaults: status NEW, priority MEDIUM, assignee = caller. ' +
           'CLIENT-role users cannot call this. Optional customFields (object ' +
-          'keyed by the workspace PROJECT custom-field key — validated + stored ' +
+          'keyed by the workspace PROJECT custom-field key - validated + stored ' +
           'under metadata.customFields) and recurrenceRule (RRULE subset). ' +
           'customerOpsCustomerId and contactOpsContactId must be UUIDs when supplied.',
         inputSchema: {
@@ -918,7 +918,7 @@ export class McpService {
           'you pass are updated. organizationId reassigns the project to a ' +
           'different organization (pass null to detach). CLIENT-role users ' +
           'cannot call this. Optional customFields (object keyed by the workspace ' +
-          'PROJECT custom-field key — validated + merged into metadata.customFields, ' +
+          'PROJECT custom-field key - validated + merged into metadata.customFields, ' +
           'preserving other metadata) and recurrenceRule (RRULE subset; null clears it). ' +
           'customerOpsCustomerId and contactOpsContactId must be UUIDs; null clears them. ' +
           MCP_ID_PREFIX_HINT,
@@ -953,7 +953,7 @@ export class McpService {
           `Allowed priority values: ${TASK_PRIORITY_VALUES.join(' / ')}. ` +
           `Allowed status values: ${TASK_STATUS_VALUES.join(' / ')}. ` +
           'Optional customFields (object keyed by the workspace TASK custom-field ' +
-          'key — validated + merged into metadata.customFields, preserving other ' +
+          'key - validated + merged into metadata.customFields, preserving other ' +
           'metadata), recurrenceRule (RRULE subset; null clears it), and ' +
           'estimatedHours (null clears it), and fixedAmount (a flat fee, ' +
           'quantity 1; null clears it until the fee has been invoiced). ' +
@@ -997,7 +997,7 @@ export class McpService {
           'parentTaskId creates a subtask under an existing task in the same ' +
           'project (parent must be visible in the workspace; cross-project ' +
           'parents are rejected). Optional customFields (object keyed by the ' +
-          'workspace TASK custom-field key — validated + stored under ' +
+          'workspace TASK custom-field key - validated + stored under ' +
           'metadata.customFields), recurrenceRule (an RRULE subset, e.g. ' +
           '"FREQ=WEEKLY;INTERVAL=1", makes this a recurrence template), and ' +
           'estimatedHours (effort estimate used by capacity planning), and ' +
@@ -1048,7 +1048,7 @@ export class McpService {
         description:
           'Submit candidate action items (from Meeting-Ops or any source) to the ' +
           'PO triage agent. Propose-only: each item is routed to a best-fit project ' +
-          'and written as a TriageProposal for human review — no tasks/projects are ' +
+          'and written as a TriageProposal for human review - no tasks/projects are ' +
           'created until a human approves. Idempotent on (sourceType, ' +
           'sourceActionItemId). CLIENT-role users cannot call this.',
         inputSchema: {
@@ -1140,7 +1140,7 @@ export class McpService {
       {
         title: 'Delete a task (ADMIN only)',
         description:
-          'Permanently delete a task by taskId. ADMIN only — same RBAC as REST ' +
+          'Permanently delete a task by taskId. ADMIN only - same RBAC as REST ' +
           'DELETE /tasks/:id. Not available to MANAGER/STAFF/CLIENT. This is a ' +
           'hard delete (unlike archive_project, which is the safe reversible ' +
           'alternative for projects; project hard-delete is intentionally not ' +
@@ -1202,7 +1202,7 @@ export class McpService {
           'projectId or projectNumber, the fileName, mimeType, and content ' +
           '(plain text for text/* and application/json, base64-encoded bytes ' +
           'otherwise). Cap: 25MB after decoding. CLIENT-role users cannot call ' +
-          'this. Bypasses the staged presigned-URL flow — use when the agent ' +
+          'this. Bypasses the staged presigned-URL flow - use when the agent ' +
           'already has the bytes in memory. ' +
           MCP_ID_PREFIX_HINT,
         inputSchema: {
@@ -1232,7 +1232,7 @@ export class McpService {
           'Patch metadata on a document the caller can see. Required: documentId. ' +
           'Optional fields (only passed fields are updated): description (null or ' +
           'empty clears it), tags (string array, replaces the whole set), fileName ' +
-          '(display name rename — does not move storage). Does not allow rewriting ' +
+          '(display name rename - does not move storage). Does not allow rewriting ' +
           'storage fields (s3Key / fileSize / mimeType / projectId / status). ' +
           'CLIENT-role users cannot call this. Mirrors REST PATCH /documents/:id ' +
           'for the safe metadata surface. ' +
@@ -1259,7 +1259,7 @@ export class McpService {
         description:
           'Permanently delete a document the caller can see (DB row + MinIO object ' +
           'when uploaded). Required: documentId. CLIENT-role users cannot call this. ' +
-          'Mirrors REST DELETE /documents/:id. Irreversible — prefer careful use. ' +
+          'Mirrors REST DELETE /documents/:id. Irreversible - prefer careful use. ' +
           MCP_ID_PREFIX_HINT,
         inputSchema: {
           documentId: z.string().min(1),
@@ -1273,7 +1273,7 @@ export class McpService {
       {
         title: 'Update billing/invoicing fields on a project',
         description:
-          "Patch a project's billing data — invoiceNumber, billingAmount, " +
+          "Patch a project's billing data - invoiceNumber, billingAmount, " +
           'amountPaid, paymentStatus (UNPAID / PARTIALLY_PAID / PAID / OVERDUE / ' +
           'CANCELLED), billingDate, paymentDueDate, paymentReceivedDate, ' +
           'billingNotes, flatFeeAmount (the project flat fee; not billingAmount), ' +
@@ -1358,7 +1358,7 @@ export class McpService {
           'Per-user committed hours (sum of estimatedHours on in-window, not-done ' +
           'assigned tasks) vs pro-rated weekly capacity across a date window ' +
           '(defaults to the current week), with over-allocation flags + workspace ' +
-          'totals. A planning surface — MANAGER/ADMIN only. Read-only.',
+          'totals. A planning surface - MANAGER/ADMIN only. Read-only.',
         inputSchema: {
           from: z.string().optional(),
           to: z.string().optional(),
@@ -1407,7 +1407,7 @@ export class McpService {
         description:
           'Create a rule { name, trigger, conditions[], actions[] }. trigger is ' +
           'one of the AutomationTrigger values. conditions is an optional array of ' +
-          '{ field, op (eq|neq|contains|gt|lt), value } — ALL must match (AND). ' +
+          '{ field, op (eq|neq|contains|gt|lt), value } - ALL must match (AND). ' +
           'actions is a required non-empty array of { type, params }; type is one ' +
           'of assign_task / set_status / add_comment / create_task / notify. ' +
           'enabled defaults to true. MANAGER/ADMIN only.',
@@ -1523,7 +1523,7 @@ export class McpService {
       {
         title: 'List approvals on a project (staff)',
         description:
-          "List ALL client approvals on a project — the requesting staff's view of " +
+          "List ALL client approvals on a project - the requesting staff's view of " +
           'live client decisions (pending first). Requires projectId. Staff only ' +
           '(CLIENT-role users cannot call this). ' +
           MCP_ID_PREFIX_HINT,
@@ -1587,7 +1587,7 @@ export class McpService {
       {
         title: 'Archive (retire) a project',
         description:
-          'Archive a project — sets status to ARCHIVED, the safe + reversible alternative to ' +
+          'Archive a project - sets status to ARCHIVED, the safe + reversible alternative to ' +
           'deletion. Project-Ops does NOT expose permanent project deletion to agents; archived ' +
           'projects are hidden from active views but preserved. Identify by id or projectNumber. ' +
           'Un-archive with update_project_status. CLIENT users cannot. ' +
@@ -1927,7 +1927,7 @@ function scopeDenied(toolName: string, required: string | undefined, granted: st
   const detail = {
     error: 'scope_denied',
     tool: toolName,
-    required_scope: required ?? '(no mapping — refusing fail-open)',
+    required_scope: required ?? '(no mapping - refusing fail-open)',
     granted_scopes: granted,
     hint: 'Mint a new Personal Access Token at /dashboard/settings with the required scope.',
   };
