@@ -31,7 +31,7 @@ export class DecideApprovalDto {
 
   @ApiProperty({
     required: false,
-    example: 'Looks great — approved.',
+    example: 'Looks great - approved.',
     description: 'Optional note recorded as the decisionNote.',
   })
   @IsString()
