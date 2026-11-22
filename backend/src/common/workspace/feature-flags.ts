@@ -59,6 +59,16 @@ export function provisioningEnabled(getEnv: EnvGetter = defaultGetter): boolean 
 }
 
 /**
+ * Ops-Center Home summary API (GET /api/v1/home-summary, HOME SUMMARY
+ * CONTRACT v1). Default OFF: the route answers 404 as if it did not exist,
+ * before any authentication. This adds no trust root: the caller token is
+ * verified against the app's EXISTING Keycloak realm JWKS + issuer.
+ */
+export function homeSummaryEnabled(getEnv: EnvGetter = defaultGetter): boolean {
+  return truthy(getEnv('HOME_SUMMARY_ENABLED'), false);
+}
+
+/**
  * Customer-ring self sign-up kill switch. Default OFF: invitation signup and
  * the open register route keep today's behavior. When ON, those POST routes
  * answer 404.

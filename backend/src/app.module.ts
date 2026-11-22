@@ -51,6 +51,7 @@ import { AgentsModule } from './agents/agents.module';
 // federation ingress + the Quote panel (read-through, degrade-clean).
 import { QuotesModule } from './quotes/quotes.module';
 import { ProvisioningModule } from './provisioning/provisioning.module';
+import { HomeSummaryModule } from './home-summary/home-summary.module';
 import { SelfSignupDisabledMiddleware } from './auth/self-signup.middleware';
 
 @Module({
@@ -111,6 +112,7 @@ import { SelfSignupDisabledMiddleware } from './auth/self-signup.middleware';
     AgentsModule,
     QuotesModule,
     ProvisioningModule,
+    HomeSummaryModule,
   ],
   providers: [
     // MembershipService is needed to construct the GLOBAL WorkspaceMembershipGuard
