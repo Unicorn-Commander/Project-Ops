@@ -12,6 +12,7 @@ import {
   DefaultValuePipe,
   BadRequestException,
   InternalServerErrorException,
+  HttpException,
   UseInterceptors,
   UploadedFile,
   Res,
@@ -88,6 +89,7 @@ export class DocumentsController {
   @ApiOperation({ summary: 'Confirm document upload completion' })
   @ApiResponse({ status: 200, description: 'Document upload confirmed' })
   @ApiResponse({ status: 400, description: 'Invalid upload data or file size exceeds limit' })
+  @ApiResponse({ status: 403, description: 'Upload key was not issued for this workspace' })
   @ApiResponse({ status: 500, description: 'Failed to confirm upload' })
   async confirmUpload(
     @CurrentWorkspace() workspaceId: string,
@@ -105,8 +107,8 @@ export class DocumentsController {
         confirmUploadDto.storagePath,
       );
     } catch (error) {
-      // Re-throw if already an HTTP exception
-      if (error instanceof BadRequestException || error instanceof InternalServerErrorException) {
+      // Re-throw if already an HTTP exception (403 for a key not issued here)
+      if (error instanceof HttpException) {
         throw error;
       }
       // Otherwise wrap in InternalServerErrorException

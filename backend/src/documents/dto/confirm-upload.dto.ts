@@ -23,7 +23,10 @@ export class ConfirmUploadDto {
   @IsNotEmpty()
   mimeType: string;
 
-  @ApiProperty({ example: 'projects/xxx/file.pdf' })
+  @ApiProperty({
+    example: 'documents/<workspace-id>/<uuid>.pdf',
+    description: 'The s3Key returned by generate-upload-url for this workspace',
+  })
   @IsString()
   @IsNotEmpty()
   storagePath: string;

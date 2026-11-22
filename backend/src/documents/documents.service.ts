@@ -13,8 +13,7 @@ import { Document, Prisma, User, UserRole } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { GuestScope, resolveGuestScope } from '../common/workspace/project-visibility';
-import { v4 as uuidv4 } from 'uuid';
-import { safeExtension } from './document-keys';
+import { isIssuedKeyFor, newDocumentKey, safeExtension, storageKeyOwned } from './document-keys';
 
 /**
  * SUITE TENANCY (Phase 2, B4): every Document metadata read/write runs inside
@@ -68,11 +67,9 @@ export class DocumentsService {
       );
     }
 
-    // Generate unique S3 key
+    // Server-chosen key under this workspace's prefix (request context, never the body).
     const fileExtension = safeExtension(fileName);
-    const s3Key = projectId
-      ? `projects/${projectId}/${uuidv4()}.${fileExtension}`
-      : `unassigned/${uuidv4()}.${fileExtension}`;
+    const s3Key = newDocumentKey(workspaceId, fileName);
 
     // MinIO presign runs OUTSIDE the workspace tx (no row-level tenancy).
     const uploadUrl = await this.minioService.getPresignedUploadUrl(s3Key, 3600);
@@ -146,20 +143,51 @@ export class DocumentsService {
       );
     }
 
-    // Create document record after successful upload (metadata write + audit inside the tx).
+    // The server owns the key: accept only a key this server issued for THIS
+    // workspace (shape check, then the PENDING row generatePresignedUploadUrl
+    // wrote for it), and only once the object exists.
+    if (!isIssuedKeyFor(storagePath, workspaceId)) {
+      this.logger.warn(
+        `confirmUpload refused: key outside workspace ${workspaceId} prefix (user ${user.id})`,
+      );
+      throw new ForbiddenException('Upload key was not issued for this workspace');
+    }
+
+    const pending = await this.workspaceContext.runForUser(
+      user,
+      (tx) =>
+        tx.document.findFirst({
+          where: { s3Key: storagePath, workspaceId, status: 'PENDING' },
+          select: { id: true },
+        }),
+      workspaceId,
+    );
+    if (!pending) {
+      this.logger.warn(`confirmUpload refused: no pending upload for key (user ${user.id})`);
+      throw new ForbiddenException('Upload key was not issued for this workspace');
+    }
+
+    let storedSize: number;
+    try {
+      storedSize = (await this.minioService.getObjectStat(storagePath)).size;
+    } catch {
+      throw new BadRequestException('Uploaded file not found in storage');
+    }
+    if (!storedSize || storedSize > MAX_FILE_SIZE) {
+      throw new BadRequestException('Uploaded file is empty or exceeds 100MB');
+    }
+
+    // Promote the issued PENDING row (metadata write + audit inside the tx).
     const document = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const doc = await tx.document.create({
+        const doc = await tx.document.update({
+          where: { id: pending.id, workspaceId },
           data: {
-            workspaceId,
             projectId: projectId || null,
-            uploadedById: user.id,
             fileName,
-            fileSize,
+            fileSize: storedSize,
             mimeType,
-            s3Key: storagePath,
-            s3Bucket: this.minioService.getBucketName(),
             status: 'UPLOADED',
           },
         });
@@ -171,7 +199,7 @@ export class DocumentsService {
           action: 'UPDATE',
           resource: 'Document',
           resourceId: doc.id,
-          details: { fileName, fileSize },
+          details: { fileName, fileSize: storedSize },
         });
 
         return doc;
@@ -191,6 +219,7 @@ export class DocumentsService {
     // Fetch metadata inside the workspace tx (RLS-scoped); a doc in another
     // workspace resolves to NotFound under RLS.
     const document = await this.readOne(workspaceId, user, documentId);
+    await this.assertStorageKeyOwned(user, document, workspaceId, 'presign');
 
     // MinIO presign runs OUTSIDE the tx.
     const downloadUrl = await this.minioService.getPresignedDownloadUrl(document.s3Key, 3600);
@@ -222,6 +251,7 @@ export class DocumentsService {
   ): Promise<{ stream: NodeJS.ReadableStream; fileName: string; mimeType: string; size: number }> {
     // Fetch metadata inside the workspace tx (RLS-scoped).
     const document = await this.readOne(workspaceId, user, documentId);
+    await this.assertStorageKeyOwned(user, document, workspaceId, 'download');
 
     // Get file stream from MinIO — OUTSIDE the tx.
     const stream = await this.minioService.getObjectStream(document.s3Key);
@@ -277,11 +307,8 @@ export class DocumentsService {
       );
     }
 
-    // Generate unique S3 key
-    const fileExtension = safeExtension(file.originalname);
-    const s3Key = projectId
-      ? `projects/${projectId}/${uuidv4()}.${fileExtension}`
-      : `unassigned/${uuidv4()}.${fileExtension}`;
+    // Server-chosen key under this workspace's prefix (request context, never the body).
+    const s3Key = newDocumentKey(workspaceId, file.originalname);
 
     // Upload file to MinIO — OUTSIDE the tx.
     await this.minioService.uploadObject(s3Key, file.buffer, file.size, {
@@ -336,7 +363,13 @@ export class DocumentsService {
       (tx) =>
         tx.document.create({
           data: {
-            ...createDocumentDto,
+            ...DocumentsService.metadataOnly(createDocumentDto),
+            fileName: createDocumentDto.fileName,
+            fileSize: createDocumentDto.fileSize,
+            mimeType: createDocumentDto.mimeType,
+            // The server owns the key; a metadata-only record points at a fresh
+            // key under this workspace's prefix with no object behind it.
+            s3Key: newDocumentKey(workspaceId, createDocumentDto.fileName),
             workspaceId,
             uploadedById: user.id,
             s3Bucket: this.minioService.getBucketName(),
@@ -501,7 +534,7 @@ export class DocumentsService {
       async (tx) => {
         const document = await tx.document.update({
           where: { id },
-          data: updateDocumentDto,
+          data: DocumentsService.metadataOnly(updateDocumentDto),
           include: {
             project: true,
             uploadedBy: true,
@@ -532,7 +565,12 @@ export class DocumentsService {
 
     // Delete from MinIO only if file was actually uploaded — OUTSIDE the tx.
     // For PENDING uploads with fileSize 0, the file doesn't exist in MinIO.
-    if (document.status === 'UPLOADED' && document.fileSize > 0) {
+    const keyOwned = await this.storageKeyOwned(user, document, workspaceId);
+    if (!keyOwned) {
+      this.logger.warn(
+        `Refusing MinIO delete: document ${document.id} key is outside workspace ${workspaceId}`,
+      );
+    } else if (document.status === 'UPLOADED' && document.fileSize > 0) {
       try {
         await this.minioService.deleteObject(document.s3Key);
         this.logger.log(`Deleted file from MinIO: ${document.s3Key}`);
@@ -574,6 +612,47 @@ export class DocumentsService {
 
     this.logger.log(`Document deleted from database: ${document.fileName}`);
     return deletedDocument;
+  }
+
+  /**
+   * Strip storage fields from a client DTO. The ValidationPipe already rejects
+   * them (whitelist + forbidNonWhitelisted, and the DTOs no longer declare
+   * them); this keeps the service safe for any other caller too.
+   */
+  private static metadataOnly<T extends object>(dto: T): Partial<T> {
+    const out: Record<string, unknown> = { ...(dto as Record<string, unknown>) };
+    for (const field of ['s3Key', 's3Bucket', 'storagePath', 'workspaceId', 'uploadedById']) {
+      delete out[field];
+    }
+    return out as Partial<T>;
+  }
+
+  /**
+   * Refuse (and log) storage I/O on a row whose key is outside the request's
+   * workspace. All tenants share one bucket, so this is the last line before
+   * a cross-workspace object read.
+   */
+  private async assertStorageKeyOwned(
+    user: User,
+    document: Document,
+    workspaceId: string,
+    op: string,
+  ): Promise<void> {
+    if (!(await this.storageKeyOwned(user, document, workspaceId))) {
+      this.logger.warn(
+        `Refusing MinIO ${op}: document ${document.id} key is outside workspace ${workspaceId}`,
+      );
+      throw new ForbiddenException('Document storage key is not in this workspace');
+    }
+  }
+
+  /** storageKeyOwned (document-keys.ts) inside the request's workspace tx. */
+  private storageKeyOwned(user: User, document: Document, workspaceId: string): Promise<boolean> {
+    return this.workspaceContext.runForUser(
+      user,
+      (tx) => storageKeyOwned(tx, document, workspaceId),
+      workspaceId,
+    );
   }
 
   /**
