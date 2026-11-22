@@ -44,7 +44,7 @@ export class AgentsController {
   constructor(private readonly agents: AgentEventsService) {}
 
   @Get()
-  @ApiOperation({ summary: 'Agent roster — one row per agent + workspace totals' })
+  @ApiOperation({ summary: 'Agent roster - one row per agent + workspace totals' })
   roster(@CurrentWorkspace() workspaceId: string, @CurrentUser() user: User) {
     return this.agents.getRoster(workspaceId, user);
   }
@@ -79,7 +79,7 @@ export class AgentsController {
   }
 
   @Get('usage')
-  @ApiOperation({ summary: 'Agent usage & cost over a window — by-agent + series + totals' })
+  @ApiOperation({ summary: 'Agent usage & cost over a window - by-agent + series + totals' })
   @ApiQuery({ name: 'from', required: false, type: String })
   @ApiQuery({ name: 'to', required: false, type: String })
   usage(

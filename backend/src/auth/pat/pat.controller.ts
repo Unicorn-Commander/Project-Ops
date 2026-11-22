@@ -44,7 +44,7 @@ export class PatController {
   @ApiOperation({
     summary: 'Mint a new Personal Access Token for the current user',
     description:
-      'The plaintext token is returned ONCE in the response — never again. The caller MUST show it to the user and tell them to copy it now.',
+      'The plaintext token is returned ONCE in the response - never again. The caller MUST show it to the user and tell them to copy it now.',
   })
   @ApiResponse({ status: 201, description: 'Token created. Plaintext returned exactly once.' })
   @ApiResponse({ status: 400, description: 'Invalid name, scopes, or expiresAt' })
@@ -83,7 +83,7 @@ export class PatController {
   @ApiBearerAuth('JWT-auth')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Revoke a Personal Access Token' })
-  @ApiResponse({ status: 204, description: 'Revoked (or already revoked — idempotent)' })
+  @ApiResponse({ status: 204, description: 'Revoked (or already revoked - idempotent)' })
   @ApiResponse({ status: 404, description: 'Token not found or not owned by caller' })
   async revoke(@CurrentUser() user: User, @Param('id') id: string) {
     await this.pats.revoke(user.id, id);

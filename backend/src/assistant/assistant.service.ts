@@ -97,7 +97,7 @@ export class AssistantService {
         throw new Error('Assistant authentication failed.');
       }
       if (res.status === 429) {
-        throw new Error('Too many assistant requests — slow down for a sec.');
+        throw new Error('Too many assistant requests - slow down for a sec.');
       }
       throw new Error('Assistant returned an error.');
     }

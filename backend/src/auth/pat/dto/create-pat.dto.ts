@@ -24,7 +24,7 @@ export class CreatePatDto {
     description:
       'Workspace this token is scoped to. Must be a workspace the caller is an ' +
       'ACTIVE member of. Omit to bind the token to your default workspace. The ' +
-      'minted PAT can ONLY act inside this single workspace — cross-workspace ' +
+      'minted PAT can ONLY act inside this single workspace - cross-workspace ' +
       'calls are rejected at the auth chokepoint.',
   })
   @IsOptional()
