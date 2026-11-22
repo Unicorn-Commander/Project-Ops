@@ -106,7 +106,7 @@ export function getNotificationEmailText(
     '',
     `${content.cta}: ${content.url}`,
     '',
-    '—',
+    '-',
     firmName,
     "You're receiving this because of your notification settings.",
     'This is an automated notification. Please do not reply to this email.',

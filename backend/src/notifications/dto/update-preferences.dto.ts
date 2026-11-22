@@ -60,7 +60,7 @@ export class UpdatePreferencesDto {
 
   @ApiPropertyOptional({
     type: UpdateDigestDto,
-    description: 'RESERVED — digest/batching is not implemented yet (immediate per-event email).',
+    description: 'RESERVED - digest/batching is not implemented yet (immediate per-event email).',
   })
   @IsOptional()
   @IsObject()
