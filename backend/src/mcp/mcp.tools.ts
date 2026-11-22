@@ -1804,7 +1804,7 @@ export class ProjectOpsTools {
   // Exposed for testing — same behaviour as before.
   assertCanWrite(user: User) {
     if (user.role === UserRole.CLIENT) {
-      throw new Error('Read-only role — clients cannot create or update.');
+      throw new Error('Read-only role - clients cannot create or update.');
     }
   }
 
@@ -3116,7 +3116,7 @@ export class ProjectOpsTools {
         fileSize: document.fileSize,
         supported: false,
         downloadUrl,
-        note: 'Mime type is not text-friendly — hand the user the downloadUrl.',
+        note: 'Mime type is not text-friendly - hand the user the downloadUrl.',
       };
     }
 
@@ -3134,7 +3134,7 @@ export class ProjectOpsTools {
         mimeType: document.mimeType,
         supported: false,
         downloadUrl,
-        note: 'Failed to read object from storage — use downloadUrl.',
+        note: 'Failed to read object from storage - use downloadUrl.',
       };
     }
 
@@ -3160,7 +3160,7 @@ export class ProjectOpsTools {
           fileSize: document.fileSize,
           supported: false,
           downloadUrl,
-          note: 'PDF text extraction unavailable — raw bytes available, use downloadUrl.',
+          note: 'PDF text extraction unavailable - raw bytes available, use downloadUrl.',
         };
       }
     } else if (mime.startsWith('text/') || mime === 'application/json') {
