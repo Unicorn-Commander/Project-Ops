@@ -91,6 +91,9 @@ export class HomeSummaryCallerGuard implements CanActivate {
     // token minted for the same client must still be refused.
     if (payload.client_id !== callerClientId) throw callerNotAllowed();
     if (payload.sid || payload.session_state) throw callerNotAllowed();
+    // A token acting on behalf of a user (Keycloak token-exchange `act`) is
+    // not a plain client_credentials service token. Reject it.
+    if (payload.act) throw callerNotAllowed();
     if (
       typeof payload.preferred_username === 'string' &&
       !payload.preferred_username.startsWith('service-account-')

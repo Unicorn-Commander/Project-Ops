@@ -615,6 +615,14 @@ describe('GET /api/v1/home-summary (HOME SUMMARY CONTRACT v1)', () => {
       expect(res.body.error).toBe('caller_not_allowed');
     });
 
+    it('401 for a service token carrying an act (on-behalf-of) claim, while the plain service token stays 200', async () => {
+      const res = await url().set(auth(serviceToken({ act: { sub: 'user-1' } })));
+      expect(res.status).toBe(401);
+      expect(res.body.error).toBe('caller_not_allowed');
+      const plain = await url().set(auth(serviceToken()));
+      expect(plain.status).toBe(200);
+    });
+
     it('401 for an HS256 token claiming the realm issuer (algorithm confusion)', async () => {
       const token = jsonwebtoken.sign(
         { iss: REALM_ISSUER, azp: 'ops-center-home', client_id: 'ops-center-home' },
