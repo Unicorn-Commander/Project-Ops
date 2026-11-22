@@ -111,6 +111,40 @@ describe('AuthService bearer entitlement path', () => {
     );
   });
 
+  // AUD-PO-5 fix: a token `slug` claim is not a display name. With no org name
+  // anywhere, the hint is null (placeholder + rename prompt), never the slug.
+  it('does not pass a token slug claim as the workspace display-name hint', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      entitlementResponse({
+        org_id: ORG_ID,
+        tier: 'byok',
+        role: 'owner',
+        entitlements: ['project_ops_access'],
+      }),
+    );
+    const { auth, createdUser, membership } = makeService();
+
+    await auth.validateJwtPayload(
+      {
+        iss: REALM_ISSUER,
+        sub: 'fictional-keycloak-sub',
+        email: 'owner@fictional.example',
+        email_verified: true,
+        preferred_username: 'fictional-owner',
+        slug: 'org-1a2b3c4d',
+      },
+      FIXTURE_BEARER,
+    );
+
+    expect(membership.ensureEntitledWorkspace).toHaveBeenCalledWith(
+      createdUser,
+      ORG_ID,
+      WorkspaceRole.OWNER,
+      null,
+      { freshRole: expect.any(Function) },
+    );
+  });
+
   // Every Ops-Center org OWNER used to be minted a GLOBAL UserRole.ADMIN here,
   // which made every paying customer an admin of the shared `users` table and
   // of every ADMIN-only route. An owner is now STAFF globally and OWNER of
