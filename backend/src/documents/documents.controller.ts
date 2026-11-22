@@ -34,7 +34,12 @@ import { CreateDocumentDto } from './dto/create-document.dto';
 import { UpdateDocumentDto } from './dto/update-document.dto';
 import { GenerateUploadUrlDto } from './dto/generate-upload-url.dto';
 import { ConfirmUploadDto } from './dto/confirm-upload.dto';
-import { dispositionFileName, inlineContentType, magicMatches } from './document-keys';
+import {
+  MAX_FILE_SIZE,
+  dispositionFileName,
+  inlineContentType,
+  magicMatches,
+} from './document-keys';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -120,7 +125,9 @@ export class DocumentsController {
 
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Post('upload')
-  @UseInterceptors(FileInterceptor('file'))
+  // Multer keeps the file in memory: cap it while streaming (413 above the
+  // limit) rather than after the whole body is buffered.
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_FILE_SIZE } }))
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Upload document directly through backend proxy' })
   @ApiBody({
@@ -140,6 +147,7 @@ export class DocumentsController {
   })
   @ApiResponse({ status: 201, description: 'Document uploaded successfully' })
   @ApiResponse({ status: 400, description: 'Invalid file or size exceeds limit' })
+  @ApiResponse({ status: 413, description: 'File exceeds 100MB' })
   async uploadFile(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: User,

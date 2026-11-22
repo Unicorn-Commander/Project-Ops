@@ -13,7 +13,13 @@ import { Document, Prisma, User, UserRole } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { GuestScope, resolveGuestScope } from '../common/workspace/project-visibility';
-import { isIssuedKeyFor, newDocumentKey, safeExtension, storageKeyOwned } from './document-keys';
+import {
+  MAX_FILE_SIZE,
+  isIssuedKeyFor,
+  newDocumentKey,
+  safeExtension,
+  storageKeyOwned,
+} from './document-keys';
 
 /**
  * SUITE TENANCY (Phase 2, B4): every Document metadata read/write runs inside
@@ -51,7 +57,6 @@ export class DocumentsService {
   ): Promise<{ uploadUrl: string; documentId: string; s3Key: string }> {
     await this.refuseGuest(user, workspaceId);
     // Runtime validation: File size limit (100MB)
-    const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB in bytes
 
     if (!fileSize || fileSize <= 0) {
       this.logger.warn(`Invalid file size: ${fileSize} bytes for file ${fileName}`);
@@ -127,7 +132,6 @@ export class DocumentsService {
   ): Promise<Document> {
     await this.refuseGuest(user, workspaceId);
     // Runtime validation: File size limit (100MB)
-    const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB in bytes
 
     if (!fileSize || fileSize <= 0) {
       this.logger.warn(`Invalid file size: ${fileSize} bytes for file ${fileName}`);
@@ -291,7 +295,6 @@ export class DocumentsService {
   ): Promise<Document> {
     await this.refuseGuest(user, workspaceId);
     // Runtime validation: File size limit (100MB)
-    const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB in bytes
 
     if (!file.size || file.size <= 0) {
       this.logger.warn(`Invalid file size: ${file.size} bytes for file ${file.originalname}`);
