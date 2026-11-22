@@ -18,6 +18,7 @@ import {
   Res,
 } from '@nestjs/common';
 import { Response } from 'express';
+import { Readable } from 'stream';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiTags,
@@ -33,6 +34,7 @@ import { CreateDocumentDto } from './dto/create-document.dto';
 import { UpdateDocumentDto } from './dto/update-document.dto';
 import { GenerateUploadUrlDto } from './dto/generate-upload-url.dto';
 import { ConfirmUploadDto } from './dto/confirm-upload.dto';
+import { dispositionFileName, inlineContentType, magicMatches } from './document-keys';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -182,8 +184,9 @@ export class DocumentsController {
 
     res.set({
       'Content-Type': mimeType,
-      'Content-Disposition': `attachment; filename="${fileName}"`,
+      'Content-Disposition': `attachment; filename="${dispositionFileName(fileName)}"`,
       'Content-Length': size,
+      'X-Content-Type-Options': 'nosniff',
     });
 
     stream.pipe(res);
@@ -199,19 +202,26 @@ export class DocumentsController {
     @Param('id') id: string,
     @Res() res: Response,
   ) {
-    const { stream, fileName, mimeType, size } = await this.documentsService.downloadFileProxy(
+    const { stream, fileName, size } = await this.documentsService.downloadFileProxy(
       workspaceId,
       user,
       id,
     );
 
+    // The stored mime type is client-chosen, so it never decides inline
+    // rendering on the app origin: only an allowlisted extension, served with
+    // the server's own type, is inline; everything else is an attachment.
+    const { head, stream: body } = await peekHead(stream);
+    const inlineType = magicMatches(fileName, head) ? inlineContentType(fileName) : null;
+    const safeName = dispositionFileName(fileName);
     res.set({
-      'Content-Type': mimeType,
-      'Content-Disposition': `inline; filename="${fileName}"`,
+      'Content-Type': inlineType ?? 'application/octet-stream',
+      'Content-Disposition': `${inlineType ? 'inline' : 'attachment'}; filename="${safeName}"`,
       'Content-Length': size,
+      'X-Content-Type-Options': 'nosniff',
     });
 
-    stream.pipe(res);
+    body.pipe(res);
   }
 
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
@@ -315,4 +325,18 @@ export class DocumentsController {
   ) {
     return this.documentsService.remove(workspaceId, user, id);
   }
+}
+
+/** Read the first chunk of a stream for a magic-byte check, then replay it. */
+async function peekHead(
+  source: NodeJS.ReadableStream,
+): Promise<{ head: Buffer; stream: Readable }> {
+  const it = (source as Readable)[Symbol.asyncIterator]();
+  const first = await it.next();
+  const head = first.done ? Buffer.alloc(0) : Buffer.from(first.value);
+  async function* replay() {
+    if (!first.done) yield head;
+    for (let r = await it.next(); !r.done; r = await it.next()) yield r.value;
+  }
+  return { head, stream: Readable.from(replay()) };
 }

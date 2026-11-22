@@ -106,3 +106,48 @@ export async function storageKeyOwned(
   });
   return !!project;
 }
+
+/**
+ * Content types the app origin may render inline, chosen by the server from
+ * the file's extension (never the client-supplied mime type). Anything else
+ * is served as an attachment.
+ */
+const INLINE_TYPES: Record<string, string> = {
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  txt: 'text/plain; charset=utf-8',
+};
+
+/** Inline content type for a file name, or null when it must be an attachment. */
+export function inlineContentType(fileName: string): string | null {
+  return INLINE_TYPES[safeExtension(fileName)] ?? null;
+}
+
+/** A file name safe inside a quoted Content-Disposition filename parameter. */
+export function dispositionFileName(fileName: string): string {
+  return String(fileName ?? '').replace(/[^\x20-\x7e]|["\\]/g, '_') || 'download';
+}
+
+/** Leading bytes each inline type must start with (txt is served as text/plain + nosniff). */
+const MAGIC: Record<string, (b: Buffer) => boolean> = {
+  pdf: (b) => b.subarray(0, 5).toString('latin1') === '%PDF-',
+  png: (b) =>
+    b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+  jpg: (b) => b.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])),
+  jpeg: (b) => b.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])),
+  gif: (b) => /^GIF8[79]a$/.test(b.subarray(0, 6).toString('latin1')),
+  webp: (b) =>
+    b.subarray(0, 4).toString('latin1') === 'RIFF' &&
+    b.subarray(8, 12).toString('latin1') === 'WEBP',
+  txt: () => true,
+};
+
+/** Whether the file's first bytes match what its (allowlisted) extension claims. */
+export function magicMatches(fileName: string, head: Buffer): boolean {
+  const check = MAGIC[safeExtension(fileName)];
+  return !!check && check(head);
+}
