@@ -1459,6 +1459,23 @@ describe('TasksService assignee membership (AUD-PO-3)', () => {
     expect(tx.task.update).not.toHaveBeenCalled();
   });
 
+  it('update: re-sending the unchanged assignee saves after their membership row is gone (F1)', async () => {
+    const { svc, tx } = makeService({
+      taskFindUnique: async () => ({ id: 't1', projectId: 'p1', assignedToId: 'u-out' }),
+      userFindUnique: async () => outsider,
+      membershipFindUnique: async () => null,
+    });
+    await svc.update(
+      'ws1',
+      user,
+      't1',
+      { assignedToId: 'u-out', title: 'Renamed' } as any,
+      'ADMIN' as any,
+    );
+    expect(tx.membership.findUnique).not.toHaveBeenCalled();
+    expect(tx.task.update).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses a member whose membership is not ACTIVE', async () => {
     const { svc } = fixture();
     await expect(svc.assignTask('ws1', user, 't1', 'u-gone')).rejects.toBeInstanceOf(

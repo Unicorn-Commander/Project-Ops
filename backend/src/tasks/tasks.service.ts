@@ -790,8 +790,10 @@ export class TasksService {
             }
           }
 
-          // Verify the assignee is a member of this workspace if being updated
-          if (updateTaskDto.assignedToId) {
+          // Verify the assignee is a member of this workspace when it changes.
+          // The edit dialog re-sends the current assignee, so an unchanged one
+          // (who may since have left or been paused) must not block the save.
+          if (updateTaskDto.assignedToId && updateTaskDto.assignedToId !== task.assignedToId) {
             await this.assertAssigneeInWorkspace(tx, workspaceId, updateTaskDto.assignedToId);
           }
 
