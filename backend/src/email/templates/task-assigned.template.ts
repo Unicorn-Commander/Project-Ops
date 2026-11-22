@@ -59,7 +59,7 @@ export function getTaskAssignedEmailTemplate(
       <p class="greeting">Hello ${userName},</p>
 
       <p class="message">
-        ${assignedBy} just assigned you a new task on project <strong>${projectNumber} — ${projectTitle}</strong>. Take a look when you get a chance.
+        ${assignedBy} just assigned you a new task on project <strong>${projectNumber} - ${projectTitle}</strong>. Take a look when you get a chance.
       </p>
 
       <div class="task-details">
@@ -70,7 +70,7 @@ export function getTaskAssignedEmailTemplate(
         </div>
         <div class="detail-row">
           <span class="detail-label">Project:</span>
-          <span class="detail-value">${projectNumber} — ${projectTitle}</span>
+          <span class="detail-value">${projectNumber} - ${projectTitle}</span>
         </div>
         ${
           dueDate
