@@ -8,7 +8,7 @@ import { ApiProperty } from '@nestjs/swagger';
  * internal (staff-only) comment, nor read one.
  */
 export class CreatePortalCommentDto {
-  @ApiProperty({ example: 'Thanks — this looks good to me.' })
+  @ApiProperty({ example: 'Thanks - this looks good to me.' })
   @IsString()
   @IsNotEmpty()
   @MaxLength(10000)
