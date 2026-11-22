@@ -37,6 +37,7 @@ function makeService(opts: {
   userFindUnique?: (args: any) => Promise<any>;
   membershipFindUnique?: (args: any) => Promise<any>;
   membershipFindFirst?: (args: any) => Promise<any>;
+  env?: Record<string, string>;
   taskCommentCreate?: (args: any) => Promise<any>;
   taskCommentFindUnique?: (args: any) => Promise<any>;
   taskCommentFindMany?: (args: any) => Promise<any[]>;
@@ -117,7 +118,7 @@ function makeService(opts: {
     {} as any, // prisma
     workspaceContext as any,
     {} as any, // emailService
-    { get: (_k: string, d: any) => d } as any, // configService
+    { get: (k: string, d: any) => opts.env?.[k] ?? d } as any, // configService
     { emit } as any, // eventEmitter
     customFields as any, // CustomFieldsValidator (optional)
     audit as any, // AuditService (optional)
@@ -1420,8 +1421,10 @@ describe('TasksService assignee membership (AUD-PO-3)', () => {
     'u-out': outsider,
     'u-gone': { id: 'u-gone', keycloakId: 'kc-gone' },
   };
+  const tenancyOn = { PROJECT_OPS_TENANCY_ENABLED: 'true' };
   const fixture = () =>
     makeService({
+      env: tenancyOn,
       taskFindUnique: async () => ({ id: 't1', projectId: 'p1', assignedToId: null }),
       userFindUnique: async ({ where }: any) => users[where.id] ?? null,
       membershipFindUnique: async ({ where }: any) => {
@@ -1461,6 +1464,7 @@ describe('TasksService assignee membership (AUD-PO-3)', () => {
 
   it('update: re-sending the unchanged assignee saves after their membership row is gone (F1)', async () => {
     const { svc, tx } = makeService({
+      env: tenancyOn,
       taskFindUnique: async () => ({ id: 't1', projectId: 'p1', assignedToId: 'u-out' }),
       userFindUnique: async () => outsider,
       membershipFindUnique: async () => null,
@@ -1492,17 +1496,17 @@ describe('TasksService assignee membership (AUD-PO-3)', () => {
     expect(tx.task.update).toHaveBeenCalledTimes(2);
   });
 
-  it('legacy install (tenancy off, no membership rows in the workspace) keeps the user row as authority', async () => {
+  it('tenancy off: a STAFF user with no membership row can be assigned, no membership query (F2)', async () => {
     const { svc, tx } = makeService({
       taskFindUnique: async () => ({ id: 't1', projectId: 'p1', assignedToId: null }),
-      userFindUnique: async () => outsider,
+      userFindUnique: async () => ({ id: 'u-staff', keycloakId: 'kc-staff', role: 'STAFF' }),
       membershipFindUnique: async () => null,
-      membershipFindFirst: async () => null,
+      // Self-host bootstrap always creates an OWNER row in the workspace.
+      membershipFindFirst: async () => ({ userKey: 'kc-owner' }),
     });
-    await svc.assignTask('ws1', user, 't1', 'u-out');
-    expect(tx.membership.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { workspaceId: 'ws1', status: 'ACTIVE' } }),
-    );
+    await svc.assignTask('ws1', user, 't1', 'u-staff');
+    expect(tx.membership.findUnique).not.toHaveBeenCalled();
+    expect(tx.membership.findFirst).not.toHaveBeenCalled();
     expect(tx.task.update).toHaveBeenCalledTimes(1);
   });
 });

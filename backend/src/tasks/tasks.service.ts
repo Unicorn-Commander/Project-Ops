@@ -193,9 +193,9 @@ export class TasksService {
    * table is global (no RLS), so a user lookup alone lets a hand-made call
    * assign a task, and its notification email, to someone in another
    * workspace. `memberships` has no RLS either, so the query names the stored
-   * workspace id explicitly. With tenancy off and no membership rows at all in
-   * the workspace (legacy single-workspace install), the user row stays the
-   * authority, the same rule as the project clone assignee filter.
+   * workspace id explicitly. With tenancy off the check is skipped entirely:
+   * the workspace guard does no membership check in that mode either
+   * (membership.service.ts), so the user row stays the authority.
    */
   private async assertAssigneeInWorkspace(
     tx: WorkspaceTxClient,
@@ -203,11 +203,13 @@ export class TasksService {
     assignedToId: string,
   ): Promise<void> {
     const notFound = () => new NotFoundException(`User with ID ${assignedToId} not found`);
+    const enforce = tenancyEnabled((k) => this.configService.get<string>(k));
     const assignee = await tx.user.findUnique({
       where: { id: assignedToId },
       select: { id: true, keycloakId: true },
     });
     if (!assignee) throw notFound();
+    if (!enforce) return;
 
     const membership = await tx.membership.findUnique({
       where: {
@@ -216,14 +218,6 @@ export class TasksService {
       select: { status: true },
     });
     if (membership?.status === MembershipStatus.ACTIVE) return;
-
-    if (!tenancyEnabled((k) => this.configService.get<string>(k))) {
-      const anyMember = await tx.membership.findFirst({
-        where: { workspaceId, status: MembershipStatus.ACTIVE },
-        select: { userKey: true },
-      });
-      if (!anyMember) return;
-    }
     throw notFound();
   }
 
