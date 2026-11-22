@@ -56,16 +56,16 @@ const gallery = [
   {
     src: "/product-shots/reports-dark.webp",
     title: "Portfolio health, live.",
-    body: "Active work, budget, billing, and completion across every project — not a spreadsheet in sight.",
+    body: "Active work, budget, billing, and completion across every project. Not a spreadsheet in sight.",
   },
   {
     src: "/product-shots/projects-dark.webp",
     title: "Every project keeps its context.",
-    body: "Status, priority, owner, client, and the source that created it — attached, not lost in a thread.",
+    body: "Status, priority, owner, client, and the source that created it: attached, not lost in a thread.",
   },
   {
     src: "/product-shots/agent-activity.webp",
-    title: "Know what every agent did — and what it cost.",
+    title: "Know what every agent did, and what it cost.",
     body: "Activity, tools, entities, duration, tokens, and billable cost stay visible and auditable.",
   },
   {
@@ -76,7 +76,7 @@ const gallery = [
   {
     src: "/product-shots/billing.webp",
     title: "Delivery straight through to billing.",
-    body: "Project progress and financial status live in the same operating context — one tool, one truth.",
+    body: "Project progress and financial status live in the same operating context: one tool, one truth.",
   },
 ];
 
@@ -206,7 +206,7 @@ export default function Home() {
                 <h2 className="mt-3 text-3xl font-semibold tracking-tight sm:text-4xl md:text-5xl">See it actually working.</h2>
               </div>
               <p className="text-base leading-relaxed text-foreground/70 lg:col-span-5">
-                Live Project-Ops interfaces — not concept art. Click any screen to open it full-size.
+                Live Project-Ops interfaces, not concept art. Click any screen to open it full-size.
               </p>
             </div>
 
@@ -215,7 +215,7 @@ export default function Home() {
               <ZoomableShot
                 src="/product-shots/kanban-dark.webp"
                 alt="Project-Ops kanban board with Pending, In Progress, Waiting for Client, and Completed columns full of status-coloured task cards"
-                caption="The board — every task, every status, drag-and-drop."
+                caption="The board: every task, every status, drag-and-drop."
                 width={1920}
                 height={1080}
                 sizes="(max-width: 1200px) 100vw, 1152px"
@@ -224,7 +224,7 @@ export default function Home() {
               />
               <figcaption className="mt-4 flex flex-col justify-between gap-2 sm:flex-row">
                 <span className="font-semibold">The work in flight is the work you can see.</span>
-                <span className="text-sm text-foreground/60">Filter by org, project, assignee, or priority — then drag to update status.</span>
+                <span className="text-sm text-foreground/60">Filter by org, project, assignee, or priority, then drag to update status.</span>
               </figcaption>
             </figure>
 
@@ -260,7 +260,7 @@ export default function Home() {
                     <ZoomableShot
                       src={src}
                       alt={`Project-Ops dashboard in the ${label.toLowerCase()} theme`}
-                      caption={`Dashboard — ${label} theme`}
+                      caption={`Dashboard: ${label} theme`}
                       width={1200}
                       height={675}
                       sizes="(max-width: 640px) 100vw, 370px"
@@ -306,14 +306,14 @@ export default function Home() {
               <ZoomableShot
                 src="/product-shots/capacity-dark.webp"
                 alt="Project-Ops capacity planning showing committed hours versus capacity across people and AI agents on the same team"
-                caption="Capacity planning — people and agents on one team."
+                caption="Capacity planning: people and agents on one team."
                 width={1920}
                 height={1080}
                 sizes="(max-width: 1200px) 100vw, 1152px"
                 className="rounded-2xl border border-border bg-card shadow-xl shadow-foreground/5"
               />
               <figcaption className="mt-4 flex flex-col justify-between gap-2 sm:flex-row">
-                <span className="font-semibold">Plan the whole team — human and agent alike.</span>
+                <span className="font-semibold">Plan the whole team, human and agent alike.</span>
                 <span className="text-sm text-foreground/60">Committed hours against real capacity, so nothing gets silently over-allocated.</span>
               </figcaption>
             </figure>
@@ -335,13 +335,13 @@ export default function Home() {
               <div className="lg:col-span-5">
                 <Eyebrow>Federated identity, real roles</Eyebrow>
                 <h3 className="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">Sign in once. See exactly what you should.</h3>
-                <p className="mt-4 text-base leading-relaxed text-foreground/70">Team members appear automatically the first time they sign in through Unicorn Commander SSO. Admin, staff, and client roles are enforced everywhere — including every agent tool call.</p>
+                <p className="mt-4 text-base leading-relaxed text-foreground/70">Team members appear automatically the first time they sign in through Unicorn Commander SSO. Admin, staff, and client roles are enforced everywhere, including every agent tool call.</p>
               </div>
               <div className="lg:col-span-7">
                 <ZoomableShot
                   src="/product-shots/users-light.webp"
                   alt="Project-Ops user management with SSO federation, roles, and status across the team"
-                  caption="User management — federated SSO with Admin, Staff, and Client roles."
+                  caption="User management: federated SSO with Admin, Staff, and Client roles."
                   width={1920}
                   height={1080}
                   sizes="(max-width: 1024px) 100vw, 660px"
