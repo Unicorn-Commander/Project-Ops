@@ -173,7 +173,8 @@ export class HomeSummaryService {
   ): { where: Record<string, unknown>; listHref: string } {
     const ui = this.uiUrl();
     if (membership.role === WorkspaceRole.OWNER || membership.role === WorkspaceRole.ADMIN) {
-      return { where: { workspaceId: workspace.id }, listHref: `${ui}/dashboard/tasks` };
+      // The workspace task board (no /dashboard/tasks list page exists).
+      return { where: { workspaceId: workspace.id }, listHref: `${ui}/dashboard/kanban` };
     }
     if (membership.role === WorkspaceRole.VIEWER) {
       const caller: ProjectCaller = projectCallerFrom(

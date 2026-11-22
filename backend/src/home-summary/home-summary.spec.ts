@@ -725,7 +725,16 @@ describe('GET /api/v1/home-summary (HOME SUMMARY CONTRACT v1)', () => {
       const before = await url().set(auth(serviceToken()));
       expect(before.body.metrics.map((m: { value: number }) => m.value)).toEqual([8, 1, 1, 1]);
       db.tasks.push(
-        task('t-m-backlog', WS, 'p1', 'Member backlog', 'BACKLOG', new Date(now() - DAY), null, 'user-member'),
+        task(
+          't-m-backlog',
+          WS,
+          'p1',
+          'Member backlog',
+          'BACKLOG',
+          new Date(now() - DAY),
+          null,
+          'user-member',
+        ),
       );
       const after = await url().set(auth(serviceToken()));
       expect(after.body.metrics.map((m: { value: number }) => m.value)).toEqual([8, 1, 1, 1]);
@@ -863,7 +872,7 @@ describe('GET /api/v1/home-summary (HOME SUMMARY CONTRACT v1)', () => {
       expect(res.body.metrics[0]).toEqual({
         label: 'Open tasks assigned to you',
         value: 10,
-        href: `${UI}/dashboard/tasks`,
+        href: `${UI}/dashboard/kanban`,
       });
       expect(res.body.metrics[3].value).toBe(2); // completed today: member + carl
     });
