@@ -277,7 +277,10 @@ export default function UsersPage() {
             pre-creation step.
           </p>
           <p className="text-muted-foreground text-xs">
-            New SSO users land as <span className="font-semibold">CLIENT</span> by default; promote them here.
+            New SSO users join as <span className="font-semibold">STAFF</span>. Your organization&apos;s owner becomes the workspace{" "}
+            <span className="font-semibold">Owner</span> and everyone else joins as a{" "}
+            <span className="font-semibold">Member</span>; adjust their access here. The owner of the organization that runs this instance signs in as{" "}
+            <span className="font-semibold">ADMIN</span>.
             The <span className="font-semibold">Add User</span> button is for non-SSO accounts (client-portal users invited via the Contacts page) and for seeding accounts with a specific role before first login.
           </p>
         </div>

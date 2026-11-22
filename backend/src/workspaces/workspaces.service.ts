@@ -18,7 +18,7 @@ import {
 import { randomBytes } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { PrismaService } from '../prisma/prisma.service';
-import { MembershipService } from '../common/workspace/membership.service';
+import { MembershipService, workspaceNeedsName } from '../common/workspace/membership.service';
 import { tenancyEnabled } from '../common/workspace/feature-flags';
 import { UcRegistryService } from '../common/registry/uc-registry.service';
 import { AuditService } from '../audit/audit.service';
@@ -223,8 +223,48 @@ export class WorkspacesService {
       displayName: workspace.displayName,
       role: WorkspaceRole.OWNER,
       isDefault: false,
+      // The creator typed this name, so there is nothing to prompt for.
+      needsName: false,
       // A freshly created tenant workspace is never the operator workspace.
       isOperator: false,
+    };
+  }
+
+  /**
+   * Rename a workspace (OWNER or ADMIN). This is how an owner replaces the
+   * placeholder name a workspace gets when no org name was known at creation.
+   * Only the display name changes; the slug and id stay as they are.
+   */
+  async rename(user: User, workspaceId: string, displayName: string) {
+    const name = displayName.trim();
+    if (!name) {
+      throw new BadRequestException('Workspace name is required');
+    }
+    const { workspace, membership } = await this.requireRole(
+      user,
+      workspaceId,
+      WorkspaceRole.ADMIN,
+    );
+    const updated = await this.prisma.workspace.update({
+      where: { id: workspaceId },
+      data: { displayName: name },
+    });
+    await this.audit.log({
+      workspaceId,
+      userId: user.id,
+      action: 'UPDATE',
+      resource: 'Workspace',
+      resourceId: workspaceId,
+      details: { displayName: { from: workspace.displayName, to: updated.displayName } },
+    });
+    return {
+      workspaceId: updated.id,
+      slug: updated.slug,
+      displayName: updated.displayName,
+      role: membership.role,
+      isDefault: membership.isDefault,
+      needsName: workspaceNeedsName(updated),
+      isOperator: updated.id === this.membership.bootstrapWorkspaceId,
     };
   }
 

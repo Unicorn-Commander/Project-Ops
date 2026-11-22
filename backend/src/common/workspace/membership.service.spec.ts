@@ -2,7 +2,11 @@ import { ForbiddenException } from '@nestjs/common';
 import { ProblemDocumentException } from '../http/problem-document';
 import { ConfigService } from '@nestjs/config';
 import { Membership, MembershipStatus, User, WorkspaceRole } from '@prisma/client';
-import { MembershipService } from './membership.service';
+import {
+  MembershipService,
+  UNNAMED_WORKSPACE_DISPLAY_NAME,
+  workspaceNeedsName,
+} from './membership.service';
 import { OwnershipReconcileException } from './ownership-reconcile.exception';
 import { PrismaService } from '../../prisma/prisma.service';
 import { __resetAccessListCacheForTests } from '../../auth/access-list';
@@ -209,6 +213,7 @@ describe('MembershipService', () => {
           displayName: 'Magic Unicorn',
           role: WorkspaceRole.OWNER,
           isDefault: true,
+          needsName: false,
           isOperator: true,
         },
         {
@@ -217,6 +222,7 @@ describe('MembershipService', () => {
           displayName: 'Brightwater Labs',
           role: WorkspaceRole.MANAGER,
           isDefault: false,
+          needsName: false,
           isOperator: false,
         },
       ]);
@@ -303,6 +309,7 @@ describe('MembershipService', () => {
           displayName: 'Present WS',
           role: WorkspaceRole.MEMBER,
           isDefault: false,
+          needsName: false,
           isOperator: false,
         },
       ]);
@@ -657,6 +664,116 @@ describe('MembershipService', () => {
         ),
       ).rejects.toBe(refusal);
       expect(denied.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  // AUD-PO-5: a new entitled workspace is named from Ops-Center when the
+  // entitlement answer or the token carries an org name; otherwise it gets a
+  // neutral placeholder and the switcher entry asks the owner to rename it.
+  // Never the ID-like "Organization 1a2b3c4d".
+  describe('ensureEntitledWorkspace workspace name (AUD-PO-5)', () => {
+    const ON = { PROJECT_OPS_TENANCY_ENABLED: 'true' };
+    const ORG = '1a2b3c4d-0000-4000-8000-000000000abc';
+
+    function prismaWith(existing: any = null) {
+      const create = jest.fn(async ({ data }: any) => data);
+      const updateMany = jest.fn(async () => ({ count: 1 }));
+      return {
+        prisma: {
+          workspace: { findUnique: jest.fn(async () => existing), create, updateMany },
+          membership: {
+            findFirst: jest.fn(async () => null),
+            upsert: jest.fn(async ({ create: c }: any) => c),
+            updateMany: jest.fn(),
+          },
+        },
+        create,
+        updateMany,
+      };
+    }
+
+    it('names a new workspace with the Ops-Center org name', async () => {
+      const { prisma, create } = prismaWith();
+      await make(ON, prisma).ensureEntitledWorkspace(
+        owner,
+        ORG,
+        WorkspaceRole.OWNER,
+        '  Fictional Acme Studio  ',
+      );
+      expect(create.mock.calls[0][0].data.displayName).toBe('Fictional Acme Studio');
+    });
+
+    it('with no org name uses a placeholder, never "Organization <id>"', async () => {
+      const { prisma, create } = prismaWith();
+      await make(ON, prisma).ensureEntitledWorkspace(owner, ORG, WorkspaceRole.OWNER, null);
+      const name = create.mock.calls[0][0].data.displayName;
+      expect(name).toBe(UNNAMED_WORKSPACE_DISPLAY_NAME);
+      expect(name).not.toMatch(/^Organization /);
+      expect(name).not.toContain(ORG.slice(0, 8));
+    });
+
+    it('a placeholder-named workspace adopts the org name on a later sign-in that carries it', async () => {
+      const legacy = { id: ORG, slug: 'org-1a2b3c4d', displayName: 'Organization 1a2b3c4d' };
+      const { prisma, updateMany } = prismaWith(legacy);
+      await make(ON, prisma).ensureEntitledWorkspace(
+        owner,
+        ORG,
+        WorkspaceRole.MEMBER,
+        'Fictional Acme Studio',
+      );
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { id: ORG, displayName: 'Organization 1a2b3c4d' },
+        data: { displayName: 'Fictional Acme Studio' },
+      });
+    });
+
+    it('never overwrites a name the customer chose', async () => {
+      const named = { id: ORG, slug: 'org-1a2b3c4d', displayName: 'Our Studio' };
+      const { prisma, updateMany } = prismaWith(named);
+      await make(ON, prisma).ensureEntitledWorkspace(
+        owner,
+        ORG,
+        WorkspaceRole.MEMBER,
+        'Fictional Acme Studio',
+      );
+      expect(updateMany).not.toHaveBeenCalled();
+    });
+
+    it('workspaceNeedsName flags the placeholder and the legacy ID-like name only', () => {
+      expect(workspaceNeedsName({ id: ORG, displayName: UNNAMED_WORKSPACE_DISPLAY_NAME })).toBe(
+        true,
+      );
+      expect(workspaceNeedsName({ id: ORG, displayName: 'Organization 1a2b3c4d' })).toBe(true);
+      expect(
+        workspaceNeedsName({ id: 'local-id', orgId: ORG, displayName: 'Organization 1a2b3c4d' }),
+      ).toBe(true);
+      expect(workspaceNeedsName({ id: ORG, displayName: 'Organization Seven' })).toBe(false);
+      expect(workspaceNeedsName({ id: ORG, displayName: 'Fictional Acme Studio' })).toBe(false);
+    });
+
+    it('the switcher entry carries needsName for a placeholder-named workspace', async () => {
+      const prisma = {
+        membership: {
+          findMany: jest.fn(async () => [
+            {
+              userKey: 'kc-owner-sub',
+              workspaceId: ORG,
+              role: WorkspaceRole.OWNER,
+              status: MembershipStatus.ACTIVE,
+              isDefault: true,
+            },
+          ]),
+        },
+        workspace: {
+          findMany: jest.fn(async () => [
+            { id: ORG, slug: 'org-1a2b3c4d', displayName: UNNAMED_WORKSPACE_DISPLAY_NAME },
+          ]),
+        },
+      };
+      const [entry] = await make({ DEFAULT_WORKSPACE_ID: BOOTSTRAP }, prisma).listActiveWorkspaces(
+        owner,
+      );
+      expect(entry.needsName).toBe(true);
     });
   });
 });

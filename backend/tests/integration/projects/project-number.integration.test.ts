@@ -1,0 +1,205 @@
+import { randomUUID } from 'crypto';
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { Test } from '@nestjs/testing';
+import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
+import { PassportModule } from '@nestjs/passport';
+import { PrismaClient, User, UserRole, WorkspaceRole } from '@prisma/client';
+import request from 'supertest';
+import { PrismaService } from '../../../src/prisma/prisma.service';
+import { UsersService } from '../../../src/users/users.service';
+import { AuthService } from '../../../src/auth/auth.service';
+import { AuditService } from '../../../src/audit/audit.service';
+import { JwtStrategy } from '../../../src/auth/strategies/jwt.strategy';
+import { JwtAuthGuard } from '../../../src/auth/guards/jwt-auth.guard';
+import { MembershipService } from '../../../src/common/workspace/membership.service';
+import { WorkspaceMembershipGuard } from '../../../src/common/workspace/workspace-membership.guard';
+import { WorkspaceMutationGuard } from '../../../src/common/workspace/workspace-mutation.guard';
+import { FederationActorGuard } from '../../../src/common/workspace/federation-actor.guard';
+import { WorkspaceContextService } from '../../../src/common/workspace/workspace-context.service';
+import { RolesGuard } from '../../../src/common/guards/roles.guard';
+import { ProjectsController } from '../../../src/projects/projects.controller';
+import { ProjectsService } from '../../../src/projects/projects.service';
+
+const adminUrl = process.env.INVITATION_ADMIN_DATABASE_URL;
+const appUrl = process.env.INVITATION_APP_DATABASE_URL;
+const suite = adminUrl && appUrl ? describe : describe.skip;
+
+/**
+ * AUD-PO-1: project numbers stay unique per workspace, proven over real HTTP
+ * against PostgreSQL as the non-bypass application role. Concurrent creates
+ * run on separate pooled connections, so the advisory lock (not the test
+ * harness) is what keeps them from reading the same max.
+ */
+suite('project number: real HTTP/PostgreSQL', () => {
+  let app: INestApplication;
+  let admin: PrismaClient;
+  let prisma: PrismaService;
+  let jwt: JwtService;
+  const createdWorkspaceIds: string[] = [];
+  const originalDatabaseUrl = process.env.DATABASE_URL;
+  const domain = '@project-number.example.com';
+  const email = (name: string) => `${name}-${randomUUID()}${domain}`;
+  const year = new Date().getFullYear();
+
+  beforeAll(async () => {
+    admin = new PrismaClient({ datasources: { db: { url: adminUrl! } } });
+    await admin.$connect();
+
+    process.env.DATABASE_URL = appUrl!;
+    prisma = new PrismaService();
+    await prisma.$connect();
+
+    const config = new ConfigService({
+      JWT_SECRET: 'project-number-test-secret',
+      PROJECT_OPS_TENANCY_ENABLED: 'true',
+      PROJECT_OPS_ENTITLEMENTS_ENABLED: 'false',
+    });
+    const membership = new MembershipService(prisma, config);
+    const users = new UsersService(prisma);
+    jwt = new JwtService({ secret: 'project-number-test-secret' });
+    const auth = new AuthService(
+      users,
+      jwt,
+      config,
+      prisma,
+      { sendEmail: jest.fn() } as any,
+      membership,
+    );
+    const workspace = new WorkspaceContextService(config, prisma, membership);
+    const projects = new ProjectsService(
+      prisma,
+      new AuditService(prisma, workspace),
+      workspace,
+      { emit: jest.fn() } as any,
+      undefined,
+      membership,
+    );
+
+    const module = await Test.createTestingModule({
+      imports: [PassportModule.register({ defaultStrategy: 'jwt' })],
+      controllers: [ProjectsController],
+      providers: [
+        JwtStrategy,
+        JwtAuthGuard,
+        RolesGuard,
+        WorkspaceMembershipGuard,
+        WorkspaceMutationGuard,
+        FederationActorGuard,
+        { provide: ProjectsService, useValue: projects },
+        { provide: AuthService, useValue: auth },
+        { provide: ConfigService, useValue: config },
+        { provide: MembershipService, useValue: membership },
+        { provide: WorkspaceContextService, useValue: workspace },
+        { provide: APP_GUARD, useClass: JwtAuthGuard },
+        { provide: APP_GUARD, useClass: WorkspaceMembershipGuard },
+      ],
+    }).compile();
+
+    app = module.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+    await app.init();
+
+    const roles = await prisma.$queryRaw<
+      Array<{ rolbypassrls: boolean; rolsuper: boolean }>
+    >`SELECT rolbypassrls, rolsuper FROM pg_roles WHERE rolname = current_user`;
+    expect(roles[0]).toEqual({ rolbypassrls: false, rolsuper: false });
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    if (createdWorkspaceIds.length > 0) {
+      const where = { workspaceId: { in: createdWorkspaceIds } };
+      await admin.auditLog.deleteMany({ where });
+      await admin.project.deleteMany({ where });
+      await admin.membership.deleteMany({ where });
+      await admin.workspace.deleteMany({ where: { id: { in: createdWorkspaceIds } } });
+    }
+    await admin?.user.deleteMany({
+      where: { email: { endsWith: domain, mode: 'insensitive' } },
+    });
+    await prisma?.$disconnect();
+    await admin?.$disconnect();
+    if (originalDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = originalDatabaseUrl;
+  });
+
+  async function fixture() {
+    const workspace = await admin.workspace.create({
+      data: { id: randomUUID(), slug: randomUUID(), displayName: 'Project number fixture' },
+    });
+    createdWorkspaceIds.push(workspace.id);
+    const address = email('owner');
+    const owner = await admin.user.create({
+      data: {
+        email: address,
+        username: address,
+        firstName: 'Synthetic',
+        lastName: 'Owner',
+        keycloakId: randomUUID(),
+        role: UserRole.ADMIN,
+      },
+    });
+    await admin.membership.create({
+      data: {
+        userKey: owner.keycloakId!,
+        workspaceId: workspace.id,
+        role: WorkspaceRole.OWNER,
+        status: 'ACTIVE',
+      },
+    });
+    return { workspace, owner };
+  }
+
+  const token = (user: User) => jwt.sign({ sub: user.id, email: user.email }, { expiresIn: '1h' });
+  const create = (user: User, workspaceId: string, title: string) =>
+    request(app.getHttpServer())
+      .post('/projects')
+      .set('Authorization', `Bearer ${token(user)}`)
+      .set('X-Workspace-Id', workspaceId)
+      .send({ title, clientName: 'Synthetic client' });
+  it('create x3, delete the first, create again: 201 with a new unique number', async () => {
+    const { workspace, owner } = await fixture();
+    const made: Array<{ id: string; projectNumber: string }> = [];
+    for (const title of ['one', 'two', 'three']) {
+      const res = await create(owner, workspace.id, title);
+      expect(res.status).toBe(201);
+      made.push(res.body);
+    }
+    expect(made.map((p) => p.projectNumber)).toEqual([
+      `PROJ-${year}-000001`,
+      `PROJ-${year}-000002`,
+      `PROJ-${year}-000003`,
+    ]);
+
+    // Deleted directly, not via DELETE /projects/:id: on this base that route
+    // writes its audit row on a second connection whose FK check waits on the
+    // delete's own row lock until the 5 s tx timeout (500). That is a separate
+    // defect outside AUD-PO-1; this test is about the number that follows.
+    await admin.project.delete({ where: { id: made[0].id } });
+
+    const again = await create(owner, workspace.id, 'four');
+    expect(again.status).toBe(201);
+    expect(again.body.projectNumber).toBe(`PROJ-${year}-000004`);
+  });
+
+  it('concurrent creates on separate connections never collide', async () => {
+    const { workspace, owner } = await fixture();
+    const n = 8;
+    const results = await Promise.all(
+      Array.from({ length: n }, (_, i) => create(owner, workspace.id, `parallel ${i}`)),
+    );
+    expect(results.map((r) => r.status)).toEqual(Array(n).fill(201));
+    const numbers = results.map((r) => r.body.projectNumber).sort();
+    expect(numbers).toEqual(
+      Array.from({ length: n }, (_, i) => `PROJ-${year}-${String(i + 1).padStart(6, '0')}`),
+    );
+
+    // The parallel requests really did run on more than one connection.
+    const backends = await admin.$queryRaw<Array<{ n: bigint }>>`
+      SELECT count(*)::bigint AS n FROM pg_stat_activity
+      WHERE usename = 'project_ops_app' AND datname = current_database()`;
+    expect(Number(backends[0].n)).toBeGreaterThan(1);
+  });
+});

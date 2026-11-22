@@ -16,6 +16,28 @@ const LOCKED_WORKSPACE_STATUSES: readonly string[] = ['suspended', 'archived', '
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
+ * Name given to an entitled workspace when neither Ops-Center nor the sign-in
+ * token carries an org name. The owner is prompted to rename it (needsName).
+ */
+export const UNNAMED_WORKSPACE_DISPLAY_NAME = 'New workspace';
+
+/**
+ * True when the workspace still has a placeholder name the owner should
+ * replace: the current fallback, or the ID-like `Organization <first 8 of the
+ * org id>` that sign-in used to write.
+ */
+export function workspaceNeedsName(ws: {
+  id: string;
+  orgId?: string | null;
+  displayName: string;
+}): boolean {
+  const name = ws.displayName.trim();
+  if (!name || name === UNNAMED_WORKSPACE_DISPLAY_NAME) return true;
+  const legacy = [ws.id, ws.orgId].filter((v): v is string => !!v);
+  return legacy.some((id) => name === `Organization ${id.slice(0, 8)}`);
+}
+
+/**
  * A single switcher-ready entry describing one workspace the caller actively
  * belongs to. This is the canonical shape the frontend workspace switcher
  * (Phase C3, mirroring Meeting-Ops' OrgContext) consumes: it joins the
@@ -39,6 +61,11 @@ export interface ActiveWorkspaceMembership {
   displayName: string;
   role: WorkspaceRole;
   isDefault: boolean;
+  /**
+   * True when the workspace still carries a placeholder name (no org name was
+   * known when it was created). The dashboard prompts an owner to rename it.
+   */
+  needsName: boolean;
   /**
    * True when this is the INSTANCE-OPERATOR workspace (DEFAULT_WORKSPACE_ID),
    * the only workspace from which the `/operator/*` routes behind
@@ -127,7 +154,7 @@ export class MembershipService {
 
     const workspaces = await this.prisma.workspace.findMany({
       where: { id: { in: memberships.map((m) => m.workspaceId) } },
-      select: { id: true, slug: true, displayName: true, status: true },
+      select: { id: true, orgId: true, slug: true, displayName: true, status: true },
     });
     const byId = new Map(workspaces.map((w) => [w.id, w]));
 
@@ -151,6 +178,7 @@ export class MembershipService {
         displayName: ws.displayName,
         role: m.role,
         isDefault: m.isDefault,
+        needsName: workspaceNeedsName(ws),
         isOperator,
       });
     }
@@ -461,7 +489,11 @@ export class MembershipService {
             .replace(/^-+|-+$/g, '')
             .slice(0, 40) || 'tenant'
         }`;
-    const displayName = displayNameHint?.trim() || `Organization ${org.slice(0, 8)}`;
+    // The Ops-Center org name (entitlement answer or token claim). Without one
+    // the workspace gets a neutral placeholder and the owner is prompted to
+    // rename it; never an ID-like name.
+    const orgName = displayNameHint?.trim().slice(0, 120) || null;
+    const displayName = orgName ?? UNNAMED_WORKSPACE_DISPLAY_NAME;
 
     // Find an existing workspace for this org: by id when the org id IS the
     // workspace id, else by the deterministic slug.
@@ -489,6 +521,17 @@ export class MembershipService {
           return null;
         }
       }
+    }
+
+    // A workspace created before the org name was known adopts it on the
+    // first sign-in that carries one. A name anyone has chosen is kept.
+    // Conditional on the placeholder still being there, so a rename that
+    // lands between the read and this write is never overwritten.
+    if (orgName && workspaceNeedsName(workspace)) {
+      await this.prisma.workspace.updateMany({
+        where: { id: workspace.id, displayName: workspace.displayName },
+        data: { displayName: orgName },
+      });
     }
 
     // The user's FIRST workspace becomes their default; a user who already

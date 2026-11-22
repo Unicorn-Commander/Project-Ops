@@ -320,17 +320,15 @@ export async function resolveEntitlement(
       : typeof body?.data?.tier === 'string'
         ? body.data.tier
         : null;
+  // A slug is never a display name: with no real org name the workspace gets
+  // the placeholder and the owner is prompted to rename it (AUD-PO-5).
   const displayNameHint = firstNonBlankString(
     body?.org_name,
     body?.display_name,
     body?.displayName,
-    body?.org_slug,
-    body?.slug,
     body?.data?.org_name,
     body?.data?.display_name,
     body?.data?.displayName,
-    body?.data?.org_slug,
-    body?.data?.slug,
   );
 
   if (!entitlements.includes(featureKey)) {

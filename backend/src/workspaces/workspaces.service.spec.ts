@@ -221,6 +221,56 @@ describe('WorkspacesService', () => {
     });
   });
 
+  // AUD-PO-5: the owner replaces a placeholder workspace name from the dashboard.
+  describe('rename', () => {
+    it('lets an OWNER rename, audits it, and clears needsName', async () => {
+      const { svc, prisma, audit } = make({
+        membershipByKey: { 'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner') },
+        workspace: { id: WS, slug: 'org-1a2b3c4d', displayName: 'New workspace' },
+        prismaOverrides: {},
+      });
+      (prisma.workspace as any).update = jest.fn(async ({ data }: any) => ({
+        id: WS,
+        slug: 'org-1a2b3c4d',
+        ...data,
+      }));
+      const result = await svc.rename(owner, WS, '  Fictional Acme Studio ');
+      expect((prisma.workspace as any).update).toHaveBeenCalledWith({
+        where: { id: WS },
+        data: { displayName: 'Fictional Acme Studio' },
+      });
+      expect(result).toMatchObject({
+        workspaceId: WS,
+        displayName: 'Fictional Acme Studio',
+        needsName: false,
+        role: WorkspaceRole.OWNER,
+      });
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'UPDATE', resource: 'Workspace', resourceId: WS }),
+      );
+    });
+
+    it('refuses a MEMBER (403) and a blank name (400)', async () => {
+      const { svc, prisma } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+        },
+      });
+      (prisma.workspace as any).update = jest.fn();
+      await expect(svc.rename(member, WS, 'Mine now')).rejects.toThrow(ForbiddenException);
+      await expect(svc.rename(owner, WS, '   ')).rejects.toThrow(BadRequestException);
+      expect((prisma.workspace as any).update).not.toHaveBeenCalled();
+    });
+
+    it('refuses a non-member (403)', async () => {
+      const { svc, prisma } = make({});
+      (prisma.workspace as any).update = jest.fn();
+      await expect(svc.rename(stranger, WS, 'Hijack')).rejects.toThrow(ForbiddenException);
+      expect((prisma.workspace as any).update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('listMembers (view authz)', () => {
     it('403s a non-member', async () => {
       const { svc } = make({

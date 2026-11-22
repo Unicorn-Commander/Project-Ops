@@ -51,7 +51,8 @@ describe('ProjectsService.create — custom fields + project.created event', () 
     const created = { id: 'p1', projectNumber: 'PROJ-1', metadata: {} };
     const projectCreate = jest.fn(async () => created);
     const tx = {
-      project: { count: jest.fn(async () => 0), create: projectCreate },
+      $executeRaw: jest.fn(async () => 1),
+      project: { findFirst: jest.fn(async () => null), create: projectCreate },
     };
     const { svc, emit, customFields } = makeService({
       tx,
@@ -84,7 +85,8 @@ describe('ProjectsService.create — custom fields + project.created event', () 
 
   it('throws BadRequest when customFields supplied but no service is wired', async () => {
     const tx = {
-      project: { count: jest.fn(async () => 0), create: jest.fn() },
+      $executeRaw: jest.fn(async () => 1),
+      project: { findFirst: jest.fn(async () => null), create: jest.fn() },
     };
     const { svc } = makeService({ tx }); // no validateValues
 
@@ -100,7 +102,8 @@ describe('ProjectsService.create — custom fields + project.created event', () 
   it('still emits project.created with no customFields', async () => {
     const created = { id: 'p2', projectNumber: 'PROJ-2' };
     const tx = {
-      project: { count: jest.fn(async () => 0), create: jest.fn(async () => created) },
+      $executeRaw: jest.fn(async () => 1),
+      project: { findFirst: jest.fn(async () => null), create: jest.fn(async () => created) },
     };
     const { svc, emit } = makeService({ tx });
 
@@ -118,7 +121,8 @@ describe('ProjectsService.create — custom fields + project.created event', () 
   it('writes the CREATE audit on the same transaction as the project insert', async () => {
     const created = { id: 'p-new', projectNumber: 'PROJ-2026-000001' };
     const tx = {
-      project: { count: jest.fn(async () => 0), create: jest.fn(async () => created) },
+      $executeRaw: jest.fn(async () => 1),
+      project: { findFirst: jest.fn(async () => null), create: jest.fn(async () => created) },
     };
     const { svc, auditService } = makeService({ tx });
 
@@ -440,7 +444,10 @@ describe('ProjectsService — safe User selects (never the full User row)', () =
   it('create selects safe User fields for createdBy/assignedTo', async () => {
     const created = { id: 'p1', projectNumber: 'PROJ-1', metadata: {} };
     const create = jest.fn(async () => created);
-    const tx = { project: { count: jest.fn(async () => 0), create } };
+    const tx = {
+      $executeRaw: jest.fn(async () => 1),
+      project: { findFirst: jest.fn(async () => null), create },
+    };
     const { svc } = makeService({ tx });
     await svc.create('ws1', user, { title: 'T', clientName: 'C' } as any);
     const args = (create as jest.Mock).mock.calls[0][0];
@@ -578,8 +585,9 @@ describe('ProjectsService.clone', () => {
     };
     const targetTaskCreates: any[] = [];
     const targetTx = {
+      $executeRaw: jest.fn(async () => 1),
       project: {
-        count: jest.fn(async () => 0),
+        findFirst: jest.fn(async () => null),
         create: jest.fn(async ({ data }: any) => ({
           ...sourceProject,
           ...data,
@@ -724,5 +732,118 @@ describe('ProjectsService.clone', () => {
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(h.targetTx.project.create).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * AUD-PO-1: project numbers are unique per workspace. The old generator used
+ * "count of this year's projects + 1", so after a delete it re-issued a number
+ * that still existed and every later create failed on the unique constraint.
+ * These tests drive the real create/remove bodies against an in-memory project
+ * table that enforces (workspaceId, projectNumber) uniqueness like Postgres.
+ */
+describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
+  const year = new Date().getFullYear();
+
+  function makeTable() {
+    const rows: any[] = [];
+    let lockHeld: Promise<void> | null = null;
+    const order: string[] = [];
+    const makeTx = (release: { fn?: () => void }) => ({
+      // pg_advisory_xact_lock: block until the previous holder's tx ends.
+      $executeRaw: jest.fn(async () => {
+        while (lockHeld) await lockHeld;
+        lockHeld = new Promise<void>((resolve) => {
+          release.fn = () => {
+            lockHeld = null;
+            resolve();
+          };
+        });
+        order.push('lock');
+        return 1;
+      }),
+      project: {
+        findFirst: jest.fn(async ({ where, orderBy }: any) => {
+          order.push('read');
+          const prefix = where.projectNumber.startsWith;
+          const hits = rows
+            .filter((r) => r.projectNumber.startsWith(prefix))
+            .sort((a, b) => (a.projectNumber < b.projectNumber ? 1 : -1));
+          expect(orderBy).toEqual({ projectNumber: 'desc' });
+          return hits[0] ? { projectNumber: hits[0].projectNumber } : null;
+        }),
+        create: jest.fn(async ({ data }: any) => {
+          // Yield so a concurrent create could interleave if unlocked.
+          await new Promise((r) => setImmediate(r));
+          if (
+            rows.some(
+              (r) => r.workspaceId === data.workspaceId && r.projectNumber === data.projectNumber,
+            )
+          ) {
+            throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
+          }
+          const row = { id: `p${rows.length + 1}-${data.projectNumber}`, ...data };
+          rows.push(row);
+          return row;
+        }),
+        delete: jest.fn(async ({ where }: any) => {
+          const i = rows.findIndex((r) => r.id === where.id);
+          return rows.splice(i, 1)[0];
+        }),
+      },
+    });
+    const workspaceContext = {
+      runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => {
+        const release: { fn?: () => void } = {};
+        try {
+          return await fn(makeTx(release));
+        } finally {
+          release.fn?.(); // tx end releases the xact lock
+        }
+      }),
+    };
+    const svc = new ProjectsService(
+      {} as any,
+      { log: jest.fn(async () => undefined) } as any,
+      workspaceContext as any,
+      { emit: jest.fn() } as any,
+      undefined as any,
+    );
+    return { svc, rows, order };
+  }
+
+  const num = (n: number) => `PROJ-${year}-${String(n).padStart(6, '0')}`;
+
+  it('create x3, delete the first, create again gets a new unique number', async () => {
+    const { svc, rows } = makeTable();
+    const dto = { title: 'T', clientName: 'Acme' } as any;
+    const a = await svc.create('ws1', user, dto);
+    await svc.create('ws1', user, dto);
+    await svc.create('ws1', user, dto);
+    expect(rows.map((r) => r.projectNumber)).toEqual([num(1), num(2), num(3)]);
+
+    await svc.remove('ws1', user, a.id);
+    const d = await svc.create('ws1', user, dto);
+
+    expect(d.projectNumber).toBe(num(4));
+    expect(new Set(rows.map((r) => r.projectNumber)).size).toBe(rows.length);
+  });
+
+  it('deleting a middle project does not reissue an existing number', async () => {
+    const { svc } = makeTable();
+    const dto = { title: 'T', clientName: 'Acme' } as any;
+    await svc.create('ws1', user, dto);
+    const b = await svc.create('ws1', user, dto);
+    await svc.create('ws1', user, dto);
+    await svc.remove('ws1', user, b.id);
+    await expect(svc.create('ws1', user, dto)).resolves.toMatchObject({ projectNumber: num(4) });
+  });
+
+  it('takes the workspace advisory lock before reading the max (concurrent creates do not collide)', async () => {
+    const { svc, rows, order } = makeTable();
+    const dto = { title: 'T', clientName: 'Acme' } as any;
+    await Promise.all(Array.from({ length: 5 }, () => svc.create('ws1', user, dto)));
+    expect(rows.map((r) => r.projectNumber).sort()).toEqual([1, 2, 3, 4, 5].map(num));
+    expect(order.slice(0, 2)).toEqual(['lock', 'read']);
   });
 });

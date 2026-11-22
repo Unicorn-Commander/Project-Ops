@@ -14,3 +14,12 @@ export class CreateWorkspaceDto {
   @MaxLength(120)
   displayName: string;
 }
+
+/** Rename a workspace. Same limits as the create name. */
+export class RenameWorkspaceDto {
+  @ApiProperty({ example: 'Acme Consulting' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  displayName: string;
+}

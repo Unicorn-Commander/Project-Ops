@@ -35,6 +35,9 @@ function makeService(opts: {
   taskCreate?: (args: any) => Promise<any>;
   taskUpdate?: (args: any) => Promise<any>;
   userFindUnique?: (args: any) => Promise<any>;
+  membershipFindUnique?: (args: any) => Promise<any>;
+  membershipFindFirst?: (args: any) => Promise<any>;
+  env?: Record<string, string>;
   taskCommentCreate?: (args: any) => Promise<any>;
   taskCommentFindUnique?: (args: any) => Promise<any>;
   taskCommentFindMany?: (args: any) => Promise<any[]>;
@@ -61,6 +64,11 @@ function makeService(opts: {
     },
     user: {
       findUnique: jest.fn(opts.userFindUnique ?? (async () => ({ id: 'u-assignee' }))),
+    },
+    // Assignee membership of the request workspace. Default: an ACTIVE member.
+    membership: {
+      findUnique: jest.fn(opts.membershipFindUnique ?? (async () => ({ status: 'ACTIVE' }))),
+      findFirst: jest.fn(opts.membershipFindFirst ?? (async () => ({ userKey: 'someone' }))),
     },
     task: {
       findUnique: jest.fn(opts.taskFindUnique ?? (async () => ({ id: 't' }))),
@@ -110,7 +118,7 @@ function makeService(opts: {
     {} as any, // prisma
     workspaceContext as any,
     {} as any, // emailService
-    { get: (_k: string, d: any) => d } as any, // configService
+    { get: (k: string, d: any) => opts.env?.[k] ?? d } as any, // configService
     { emit } as any, // eventEmitter
     customFields as any, // CustomFieldsValidator (optional)
     audit as any, // AuditService (optional)
@@ -1392,5 +1400,113 @@ describe('TasksService.findOne — 8-char id prefix (REST parity with MCP get_ta
     const where = findMany.mock.calls[0][0].where;
     expect(where.id).toEqual({ in: [FULL, OTHER_FULL] });
     expect(where.project).toEqual({ members: { some: { userKey: 'g1' } } });
+  });
+});
+
+/**
+ * AUD-PO-3: the assignee must be an ACTIVE member of the request workspace,
+ * checked against the stored membership row (memberships has no RLS, so the
+ * query names the workspace), not the global users table alone.
+ */
+describe('TasksService assignee membership (AUD-PO-3)', () => {
+  // A user who exists, but whose only membership is in workspace ws-other.
+  const outsider = { id: 'u-out', keycloakId: 'kc-out' };
+  const memberships: Record<string, { status: string }> = {
+    'kc-in|ws1': { status: 'ACTIVE' },
+    'kc-out|ws-other': { status: 'ACTIVE' },
+    'kc-gone|ws1': { status: 'SUSPENDED' },
+  };
+  const users: Record<string, any> = {
+    'u-in': { id: 'u-in', keycloakId: 'kc-in' },
+    'u-out': outsider,
+    'u-gone': { id: 'u-gone', keycloakId: 'kc-gone' },
+  };
+  const tenancyOn = { PROJECT_OPS_TENANCY_ENABLED: 'true' };
+  const fixture = () =>
+    makeService({
+      env: tenancyOn,
+      taskFindUnique: async () => ({ id: 't1', projectId: 'p1', assignedToId: null }),
+      userFindUnique: async ({ where }: any) => users[where.id] ?? null,
+      membershipFindUnique: async ({ where }: any) => {
+        const { userKey, workspaceId } = where.userKey_workspaceId;
+        return memberships[`${userKey}|${workspaceId}`] ?? null;
+      },
+    });
+
+  it('create: a user from another workspace is refused with 404 and nothing is written', async () => {
+    const { svc, tx } = fixture();
+    await expect(
+      svc.create('ws1', user, { projectId: 'p1', title: 'T', assignedToId: 'u-out' } as any),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(tx.membership.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userKey_workspaceId: { userKey: 'kc-out', workspaceId: 'ws1' } },
+      }),
+    );
+    expect(tx.task.create).not.toHaveBeenCalled();
+  });
+
+  it('assign: a user from another workspace is refused with 404 and nothing is written', async () => {
+    const { svc, tx } = fixture();
+    await expect(svc.assignTask('ws1', user, 't1', 'u-out')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(tx.task.update).not.toHaveBeenCalled();
+  });
+
+  it('update: a user from another workspace is refused with 404 and nothing is written', async () => {
+    const { svc, tx } = fixture();
+    await expect(
+      svc.update('ws1', user, 't1', { assignedToId: 'u-out' } as any, 'ADMIN' as any),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(tx.task.update).not.toHaveBeenCalled();
+  });
+
+  it('update: re-sending the unchanged assignee saves after their membership row is gone (F1)', async () => {
+    const { svc, tx } = makeService({
+      env: tenancyOn,
+      taskFindUnique: async () => ({ id: 't1', projectId: 'p1', assignedToId: 'u-out' }),
+      userFindUnique: async () => outsider,
+      membershipFindUnique: async () => null,
+    });
+    await svc.update(
+      'ws1',
+      user,
+      't1',
+      { assignedToId: 'u-out', title: 'Renamed' } as any,
+      'ADMIN' as any,
+    );
+    expect(tx.membership.findUnique).not.toHaveBeenCalled();
+    expect(tx.task.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a member whose membership is not ACTIVE', async () => {
+    const { svc } = fixture();
+    await expect(svc.assignTask('ws1', user, 't1', 'u-gone')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it('accepts an ACTIVE member of the request workspace on all three routes', async () => {
+    const { svc, tx } = fixture();
+    await svc.create('ws1', user, { projectId: 'p1', title: 'T', assignedToId: 'u-in' } as any);
+    await svc.assignTask('ws1', user, 't1', 'u-in');
+    await svc.update('ws1', user, 't1', { assignedToId: 'u-in' } as any, 'ADMIN' as any);
+    expect(tx.task.create).toHaveBeenCalledTimes(1);
+    expect(tx.task.update).toHaveBeenCalledTimes(2);
+  });
+
+  it('tenancy off: a STAFF user with no membership row can be assigned, no membership query (F2)', async () => {
+    const { svc, tx } = makeService({
+      taskFindUnique: async () => ({ id: 't1', projectId: 'p1', assignedToId: null }),
+      userFindUnique: async () => ({ id: 'u-staff', keycloakId: 'kc-staff', role: 'STAFF' }),
+      membershipFindUnique: async () => null,
+      // Self-host bootstrap always creates an OWNER row in the workspace.
+      membershipFindFirst: async () => ({ userKey: 'kc-owner' }),
+    });
+    await svc.assignTask('ws1', user, 't1', 'u-staff');
+    expect(tx.membership.findUnique).not.toHaveBeenCalled();
+    expect(tx.membership.findFirst).not.toHaveBeenCalled();
+    expect(tx.task.update).toHaveBeenCalledTimes(1);
   });
 });
