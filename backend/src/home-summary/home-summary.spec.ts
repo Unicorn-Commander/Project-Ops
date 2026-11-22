@@ -721,6 +721,18 @@ describe('GET /api/v1/home-summary (HOME SUMMARY CONTRACT v1)', () => {
       expect(body.items.length).toBe(5);
     });
 
+    it('BACKLOG is not open work: a backlog task changes no count and takes no item slot', async () => {
+      const before = await url().set(auth(serviceToken()));
+      expect(before.body.metrics.map((m: { value: number }) => m.value)).toEqual([8, 1, 1, 1]);
+      db.tasks.push(
+        task('t-m-backlog', WS, 'p1', 'Member backlog', 'BACKLOG', new Date(now() - DAY), null, 'user-member'),
+      );
+      const after = await url().set(auth(serviceToken()));
+      expect(after.body.metrics.map((m: { value: number }) => m.value)).toEqual([8, 1, 1, 1]);
+      const titles = after.body.items.map((i: { title: string }) => i.title);
+      expect(titles).not.toContain('Member backlog');
+    });
+
     it('items put null dueDate last', async () => {
       // Remove the 5 extras so the null-due task is inside the top 5.
       for (let i = db.tasks.length - 1; i >= 0; i -= 1) {

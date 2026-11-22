@@ -14,6 +14,7 @@ import {
   projectCallerFrom,
   projectReadWhere,
 } from '../common/workspace/project-visibility';
+import { EXCLUDED_FROM_OPEN_WORK } from '../tasks/open-work-statuses';
 
 export interface HomeSummaryMetric {
   label: string;
@@ -37,7 +38,6 @@ export interface HomeSummaryResponse {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const OPEN_STATUSES: readonly TaskStatus[] = [TaskStatus.COMPLETED, TaskStatus.CANCELLED];
 const DEFAULT_UI_URL = 'https://projectops.unicorncommander.ai';
 
 /**
@@ -99,7 +99,9 @@ export class HomeSummaryService {
     const { where: scopeWhere, listHref } = this.scopeFor(person, workspace, membership);
     const ui = this.uiUrl();
 
-    const openWhere = { ...scopeWhere, status: { notIn: [...OPEN_STATUSES] } };
+    // BACKLOG is filed work, not open work (open-work-statuses.ts); the same
+    // exclusion the app's own open-work and overdue reads use.
+    const openWhere = { ...scopeWhere, status: { notIn: [...EXCLUDED_FROM_OPEN_WORK] } };
     const weekEnd = new Date(computedAt.getTime() + 7 * DAY_MS);
     const dayStart = Date.UTC(
       computedAt.getUTCFullYear(),
