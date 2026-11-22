@@ -216,3 +216,16 @@ jobs:
         # generates — running tsc first on a clean checkout would error on the
         # missing Next type augmentations.
         run: npx tsc --noEmit
+
+      # The lib tests are plain node:test files run with type stripping, which
+      # needs Node 22.6+. Last in the job so lint, build and typecheck keep
+      # NODE_VERSION. Only these two files: the rest of lib/*.test.ts is not
+      # wired into CI yet.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Unit tests (AUD-PO-4 and AUD-PO-5 copy and rename prompt)
+        run: >-
+          node --experimental-strip-types --test
+          lib/users-page-sso-copy.test.ts lib/workspace-name-prompt.test.ts
