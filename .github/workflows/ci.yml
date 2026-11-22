@@ -216,3 +216,17 @@ jobs:
         # generates — running tsc first on a clean checkout would error on the
         # missing Next type augmentations.
         run: npx tsc --noEmit
+
+      - name: Unit tests (node --test)
+        # The repo's `npm test` runs `node --experimental-strip-types --test`,
+        # which needs Node >= 22.6 (built-in type stripping). This job pins Node
+        # 20 for the Next build, so pin Node 22 for the test step only; the
+        # build/lint/typecheck steps above keep running on Node 20 unchanged.
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Test (npm test)
+        run: npm test
