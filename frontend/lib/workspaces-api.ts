@@ -61,6 +61,17 @@ export const createWorkspace = async (
   return response.data;
 };
 
+/** Rename a workspace. OWNER or ADMIN only. Returns the switcher entry. */
+export const renameWorkspace = async (
+  workspaceId: string,
+  displayName: string,
+): Promise<WorkspaceMembership> => {
+  const response = await api.patch(`/workspaces/${encodeURIComponent(workspaceId)}`, {
+    displayName,
+  });
+  return response.data;
+};
+
 /** List members (and pending invites) of a workspace. Caller must be a member. */
 export const getWorkspaceMembers = async (
   workspaceId: string,

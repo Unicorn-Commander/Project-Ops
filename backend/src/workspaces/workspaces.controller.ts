@@ -16,7 +16,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
 import { SkipWorkspaceMembership } from '../common/workspace/skip-workspace-membership.decorator';
 import { WorkspacesService } from './workspaces.service';
-import { CreateWorkspaceDto } from './dto/create-workspace.dto';
+import { CreateWorkspaceDto, RenameWorkspaceDto } from './dto/create-workspace.dto';
 import { AddMemberDto } from './dto/add-member.dto';
 import { UpdateMemberRoleDto } from './dto/update-member-role.dto';
 
@@ -51,6 +51,18 @@ export class WorkspacesController {
   @ApiResponse({ status: 201, description: 'Workspace created' })
   create(@CurrentUser() user: User, @Body() dto: CreateWorkspaceDto) {
     return this.workspaces.create(user, dto.displayName);
+  }
+
+  @Patch(':workspaceId')
+  @ApiOperation({ summary: 'Rename a workspace (OWNER or ADMIN)' })
+  @ApiResponse({ status: 200, description: 'Workspace renamed' })
+  @ApiResponse({ status: 403, description: 'Requires OWNER or ADMIN' })
+  rename(
+    @CurrentUser() user: User,
+    @Param('workspaceId') workspaceId: string,
+    @Body() dto: RenameWorkspaceDto,
+  ) {
+    return this.workspaces.rename(user, workspaceId, dto.displayName);
   }
 
   @Get(':workspaceId/members')

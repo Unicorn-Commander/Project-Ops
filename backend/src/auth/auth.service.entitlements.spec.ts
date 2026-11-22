@@ -292,7 +292,11 @@ describe('AuthService bearer entitlement path', () => {
       const prisma = {
         user: { findMany: jest.fn().mockResolvedValue([]) },
         workspace: {
-          findUnique: jest.fn(async ({ where }: any) => ({ id: where.id, slug: 'org' })),
+          findUnique: jest.fn(async ({ where }: any) => ({
+            id: where.id,
+            slug: 'org',
+            displayName: 'Fictional Acme Studio',
+          })),
         },
         membership: {
           findFirst: jest.fn(

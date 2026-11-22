@@ -20,6 +20,7 @@ import { loginRedirectHref } from "@/lib/login-redirect";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { WorkspaceSwitcher } from "@/components/workspace-switcher";
 import { WorkspaceLockNotice } from "@/components/workspace-lock-notice";
+import { WorkspaceNamePrompt } from "@/components/workspace-name-prompt";
 import { useWorkspace } from "@/components/workspace-provider";
 import { AssistantPanel } from "@/components/assistant-panel";
 import { CommandPalette } from "@/components/command-palette";
@@ -459,7 +460,14 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
 
         {/* Page content */}
         <main id="main-content" tabIndex={-1} className="p-4 lg:p-6 focus:outline-none">
-          {workspaceLock ? <WorkspaceLockNotice lock={workspaceLock} /> : children}
+          {workspaceLock ? (
+            <WorkspaceLockNotice lock={workspaceLock} />
+          ) : (
+            <>
+              <WorkspaceNamePrompt />
+              {children}
+            </>
+          )}
         </main>
       </div>
 
