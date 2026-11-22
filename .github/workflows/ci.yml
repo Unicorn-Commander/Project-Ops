@@ -217,15 +217,20 @@ jobs:
         # missing Next type augmentations.
         run: npx tsc --noEmit
 
-      # The lib tests are plain node:test files run with type stripping, which
-      # needs Node 22.6+. Last in the job so lint, build and typecheck keep
-      # NODE_VERSION. Only these two files: the rest of lib/*.test.ts is not
-      # wired into CI yet.
-      - uses: actions/setup-node@v4
+      - name: Unit tests (node --test)
+        # The repo's `npm test` runs `node --experimental-strip-types --test`,
+        # which needs Node >= 22.6 (built-in type stripping). This job pins Node
+        # 20 for the Next build, so pin Node 22 for the test step only; the
+        # build/lint/typecheck steps above keep running on Node 20 unchanged.
+        # `npm test` globs lib/*.test.ts, so it covers the whole frontend suite,
+        # including users-page-sso-copy.test.ts and workspace-name-prompt.test.ts
+        # from PR #140; that PR's narrower two-file step is dropped in favor of
+        # this one.
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
 
-      - name: Unit tests (AUD-PO-4 and AUD-PO-5 copy and rename prompt)
-        run: >-
-          node --experimental-strip-types --test
-          lib/users-page-sso-copy.test.ts lib/workspace-name-prompt.test.ts
+      - name: Test (npm test)
+        run: npm test
