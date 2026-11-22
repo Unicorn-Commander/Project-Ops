@@ -1560,22 +1560,31 @@ export class ProjectsService {
 
   /**
    * Generate the next project number. Runs on the passed workspace `tx` so the
-   * count is computed against the workspace-scoped row set (under live RLS) and
-   * is consistent with the create it precedes — callers MUST invoke this inside
+   * lookup is computed against the workspace-scoped row set (under live RLS) and
+   * is consistent with the create it precedes. Callers MUST invoke this inside
    * the same runForUser tx as the insert (see {@link createInTx}).
+   *
+   * The number is the highest existing `PROJ-<year>-NNNNNN` in the workspace
+   * plus one, NOT a row count: a count reissues an existing number as soon as a
+   * project is deleted, which then fails the per-workspace unique constraint
+   * forever. A transaction-scoped advisory lock keyed on the tx's workspace GUC
+   * serialises concurrent creates in one workspace until commit, so two
+   * parallel creates cannot read the same max.
    */
   private async generateProjectNumber(tx: WorkspaceTxClient): Promise<string> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('project_number:' || COALESCE(current_setting('app.current_workspace', true), '')))`;
+
     const year = new Date().getFullYear();
-    const count = await tx.project.count({
-      where: {
-        createdAt: {
-          gte: new Date(`${year}-01-01`),
-        },
-      },
+    const prefix = `PROJ-${year}-`;
+    const latest = await tx.project.findFirst({
+      where: { projectNumber: { startsWith: prefix } },
+      orderBy: { projectNumber: 'desc' },
+      select: { projectNumber: true },
     });
 
-    const sequence = (count + 1).toString().padStart(6, '0');
-    return `PROJ-${year}-${sequence}`;
+    const last = latest ? parseInt(latest.projectNumber.slice(prefix.length), 10) : 0;
+    const sequence = ((Number.isFinite(last) ? last : 0) + 1).toString().padStart(6, '0');
+    return `${prefix}${sequence}`;
   }
 
   async getStatsByStatus(workspaceId: string, user: User): Promise<any> {

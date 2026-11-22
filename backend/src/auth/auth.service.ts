@@ -361,7 +361,6 @@ export class AuthService {
             profile.org_name ??
             profile.display_name ??
             profile.displayName ??
-            profile.slug ??
             null,
           // Consulted only when an existing OWNER membership is about to be
           // demoted: the cached decision above may be 900 s old.

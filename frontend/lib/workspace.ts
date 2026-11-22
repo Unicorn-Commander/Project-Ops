@@ -20,6 +20,12 @@ export interface WorkspaceMembership {
   role: string;
   isDefault: boolean;
   /**
+   * True when the workspace still has a placeholder name (no organization name
+   * was known when it was created). Optional: a list cached by an older build
+   * lacks it, and missing means "named".
+   */
+  needsName?: boolean;
+  /**
    * True for the INSTANCE-OPERATOR workspace only (backend DEFAULT_WORKSPACE_ID).
    * Optional because a switcher list cached by an older build lacks it; a
    * missing flag means "not the operator" (see lib/user-admin-requests.ts).

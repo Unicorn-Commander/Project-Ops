@@ -164,6 +164,24 @@ describe('resolveEntitlement', () => {
     expect(init.headers.Authorization).toBe('Bearer uchub-bearer');
   });
 
+  // AUD-PO-5 fix: a slug is not a display name. With no org name the hint is
+  // null, so the workspace gets the placeholder and the owner is prompted.
+  it('never uses an org slug as the display-name hint', async () => {
+    const fetchImpl = jest.fn().mockResolvedValue(
+      resp(200, {
+        org_id: 'o',
+        org_slug: 'fictional-acme-1a2b3c4d',
+        slug: 'fictional-acme',
+        data: { org_slug: 'fictional-acme-data', slug: 'fictional-acme-data' },
+        role: 'owner',
+        entitlements: ['project_ops_access'],
+      }),
+    );
+    const r = await resolveEntitlement('t', { getEnv: armed, logger: silent, fetchImpl });
+    expect(r.outcome).toBe('allowed');
+    expect(r.displayNameHint).toBeNull();
+  });
+
   it('maps a non-owner entitled org role to STAFF', async () => {
     const fetchImpl = jest.fn().mockResolvedValue(
       resp(200, {

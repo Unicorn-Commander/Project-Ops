@@ -172,7 +172,7 @@ jobs:
         env:
           INVITATION_ADMIN_DATABASE_URL: postgresql://postgres:REMOVED@postgres:5432/project_ops?schema=public
           INVITATION_APP_DATABASE_URL: postgresql://project_ops_app:REMOVED@postgres:5432/project_ops?schema=public
-        run: node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config tests/jest-integration.json --runInBand --runTestsByPath tests/integration/invitations/workspace-invitations.integration.test.ts tests/integration/users/public-user.integration.test.ts tests/integration/tasks/task-comments-rbac.integration.test.ts tests/integration/access/project-and-triage-read.integration.test.ts tests/integration/access/project-members.integration.test.ts
+        run: node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config tests/jest-integration.json --runInBand --runTestsByPath tests/integration/invitations/workspace-invitations.integration.test.ts tests/integration/users/public-user.integration.test.ts tests/integration/tasks/task-comments-rbac.integration.test.ts tests/integration/access/project-and-triage-read.integration.test.ts tests/integration/access/project-members.integration.test.ts tests/integration/projects/project-number.integration.test.ts
 
   # ---------------------------------------------------------------------------
   # FRONTEND — install, lint, typecheck, production build.
@@ -222,6 +222,10 @@ jobs:
         # which needs Node >= 22.6 (built-in type stripping). This job pins Node
         # 20 for the Next build, so pin Node 22 for the test step only; the
         # build/lint/typecheck steps above keep running on Node 20 unchanged.
+        # `npm test` globs lib/*.test.ts, so it covers the whole frontend suite,
+        # including users-page-sso-copy.test.ts and workspace-name-prompt.test.ts
+        # from PR #140; that PR's narrower two-file step is dropped in favor of
+        # this one.
         uses: actions/setup-node@v4
         with:
           node-version: '22'
