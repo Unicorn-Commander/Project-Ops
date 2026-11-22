@@ -172,7 +172,7 @@ function TaskCard({ task, isDragging, onClick }: TaskCardProps) {
         <div
           {...attributes}
           {...listeners}
-          aria-label={`${task.title} — drag to change status`}
+          aria-label={`${task.title}, drag to change status`}
           className="cursor-grab rounded-sm select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background active:cursor-grabbing"
         >
           <div className="flex items-start justify-between gap-2 mb-2">
@@ -579,7 +579,7 @@ export default function KanbanPage() {
           Drag and drop tasks to update their status.
           <HelpHint learnMore={{ category: "projects-tasks", article: "kanban" }}>
             Each column is a task status. Drag a card to another column to change
-            its status — no form needed.
+            its status, no form needed.
           </HelpHint>
         </p>
         <Button

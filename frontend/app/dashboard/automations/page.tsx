@@ -202,12 +202,12 @@ export default function AutomationsPage() {
                   >
                     No-code <span className="font-semibold">When → If → Then</span> rules.
                     When a matching event fires, Project-Ops checks your conditions and runs
-                    your actions — assigning, commenting, setting statuses, or notifying — with
+                    your actions (assigning, commenting, setting statuses, or notifying) with
                     no one lifting a finger.
                   </HelpHint>
                 </h1>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Rules that run themselves — when something happens, do this.
+                  Rules that run themselves: when something happens, do this.
                 </p>
               </div>
             </div>
@@ -321,7 +321,7 @@ export default function AutomationsPage() {
               icon={Zap}
               iconTone="primary"
               title="No automations yet"
-              body="Automations run on their own: when something happens in a project or task, they take care of the busywork — assigning, commenting, setting statuses, or pinging the right person."
+              body="Automations run on their own: when something happens in a project or task, they take care of the busywork: assigning, commenting, setting statuses, or pinging the right person."
               action={
                 <Button onClick={openCreate}>
                   <Plus className="mr-2 h-4 w-4" />
