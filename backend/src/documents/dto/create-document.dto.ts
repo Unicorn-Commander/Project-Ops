@@ -2,6 +2,12 @@ import { IsString, IsNotEmpty, IsInt, IsEnum, IsOptional, IsArray } from 'class-
 import { ApiProperty } from '@nestjs/swagger';
 import { DocumentStatus } from '@prisma/client';
 
+/**
+ * Metadata-only document record. Storage fields (s3Key, s3Bucket) are owned by
+ * the server and are deliberately NOT declared here, so the global
+ * ValidationPipe (whitelist + forbidNonWhitelisted) rejects them with 400 on
+ * POST and, via PartialType, on PATCH.
+ */
 export class CreateDocumentDto {
   @ApiProperty({ example: 'project-uuid' })
   @IsString()
@@ -22,11 +28,6 @@ export class CreateDocumentDto {
   @IsString()
   @IsNotEmpty()
   mimeType: string;
-
-  @ApiProperty({ example: 'projects/project-id/file-uuid.pdf' })
-  @IsString()
-  @IsNotEmpty()
-  s3Key: string;
 
   @ApiProperty({ enum: DocumentStatus, required: false })
   @IsEnum(DocumentStatus)

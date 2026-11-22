@@ -2144,6 +2144,7 @@ describe('ProjectOpsTools — document update/delete MCP parity', () => {
     update?: (args: any) => Promise<any>;
     delete?: (args: any) => Promise<any>;
     deleteObject?: (key: string) => Promise<void>;
+    projectFindFirst?: (args: any) => Promise<any>;
   }) {
     const tx = {
       document: {
@@ -2152,10 +2153,11 @@ describe('ProjectOpsTools — document update/delete MCP parity', () => {
             (async () => ({
               id: 'doc-1',
               fileName: 'brief.pdf',
-              s3Key: 'projects/p1/brief.pdf',
+              s3Key: 'documents/ws-docs/0b9c3f1e-2a4d-4c8e-9f10-1234567890ab.pdf',
               status: 'UPLOADED',
               fileSize: 1024,
               projectId: 'p1',
+              workspaceId: WS_ID,
             })),
         ),
         update: jest.fn(
@@ -2174,6 +2176,9 @@ describe('ProjectOpsTools — document update/delete MCP parity', () => {
             })),
         ),
         delete: jest.fn(txOverrides?.delete ?? (async () => ({ id: 'doc-1' }))),
+      },
+      project: {
+        findFirst: jest.fn(txOverrides?.projectFindFirst ?? (async () => null)),
       },
     };
     const workspace = {
@@ -2300,7 +2305,9 @@ describe('ProjectOpsTools — document update/delete MCP parity', () => {
       fileName: 'brief.pdf',
       projectId: 'p1',
     });
-    expect(minio.deleteObject).toHaveBeenCalledWith('projects/p1/brief.pdf');
+    expect(minio.deleteObject).toHaveBeenCalledWith(
+      'documents/ws-docs/0b9c3f1e-2a4d-4c8e-9f10-1234567890ab.pdf',
+    );
     expect(tx.document.delete).toHaveBeenCalledWith({ where: { id: 'doc-1' } });
   });
 
@@ -2318,6 +2325,49 @@ describe('ProjectOpsTools — document update/delete MCP parity', () => {
     await tools.deleteDocument(admin, { documentId: 'doc-pending' });
     expect(minio.deleteObject).not.toHaveBeenCalled();
     expect(tx.document.delete).toHaveBeenCalledWith({ where: { id: 'doc-pending' } });
+  });
+
+  it('delete_document never deletes a storage key outside the workspace', async () => {
+    const { tools, tx, minio } = makeDocTools({
+      findFirst: async () => ({
+        id: 'doc-x',
+        fileName: 'theirs.pdf',
+        s3Key: 'documents/ws-other/0b9c3f1e-2a4d-4c8e-9f10-1234567890ab.pdf',
+        status: 'UPLOADED',
+        fileSize: 1024,
+        projectId: 'p1',
+        workspaceId: WS_ID,
+      }),
+    });
+    await tools.deleteDocument(staff, { documentId: 'doc-x' });
+    expect(minio.deleteObject).not.toHaveBeenCalled();
+    expect(tx.document.delete).toHaveBeenCalledWith({ where: { id: 'doc-x' } });
+  });
+
+  it('delete_document deletes a legacy projects/<id>/ key only when the project is in the workspace', async () => {
+    const legacy = {
+      id: 'doc-l',
+      fileName: 'old.pdf',
+      s3Key: 'projects/p1/0b9c3f1e-2a4d-4c8e-9f10-1234567890ab.pdf',
+      status: 'UPLOADED',
+      fileSize: 1024,
+      projectId: 'p1',
+      workspaceId: WS_ID,
+    };
+    const foreign = makeDocTools({ findFirst: async () => legacy });
+    await foreign.tools.deleteDocument(staff, { documentId: 'doc-l' });
+    expect(foreign.minio.deleteObject).not.toHaveBeenCalled();
+    expect(foreign.tx.project.findFirst).toHaveBeenCalledWith({
+      where: { id: 'p1', workspaceId: WS_ID },
+      select: { id: true },
+    });
+
+    const own = makeDocTools({
+      findFirst: async () => legacy,
+      projectFindFirst: async () => ({ id: 'p1' }),
+    });
+    await own.tools.deleteDocument(staff, { documentId: 'doc-l' });
+    expect(own.minio.deleteObject).toHaveBeenCalledWith(legacy.s3Key);
   });
 
   it('delete_document continues DB delete when MinIO fails', async () => {

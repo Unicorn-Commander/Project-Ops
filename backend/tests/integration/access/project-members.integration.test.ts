@@ -3,6 +3,7 @@ import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaClient, ProjectRole, User, UserRole, WorkspaceRole } from '@prisma/client';
 import request from 'supertest';
+import { newDocumentKey } from '../../../src/documents/document-keys';
 import { PrismaService } from '../../../src/prisma/prisma.service';
 import { buildProjectMembersApp, ProjectMembersHarness } from './project-members.harness';
 
@@ -220,7 +221,8 @@ suite('project members: one project for a guest, real HTTP/PostgreSQL', () => {
           fileName,
           fileSize: 10,
           mimeType: 'text/plain',
-          s3Key: `fixture/${randomUUID()}/${fileName}`,
+          // The shape the server issues; storageKeyOwned refuses any other.
+          s3Key: newDocumentKey(ws, fileName),
           s3Bucket: 'fixture',
           status: 'UPLOADED',
         },

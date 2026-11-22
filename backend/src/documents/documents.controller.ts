@@ -12,11 +12,13 @@ import {
   DefaultValuePipe,
   BadRequestException,
   InternalServerErrorException,
+  HttpException,
   UseInterceptors,
   UploadedFile,
   Res,
 } from '@nestjs/common';
 import { Response } from 'express';
+import { Readable } from 'stream';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiTags,
@@ -32,6 +34,12 @@ import { CreateDocumentDto } from './dto/create-document.dto';
 import { UpdateDocumentDto } from './dto/update-document.dto';
 import { GenerateUploadUrlDto } from './dto/generate-upload-url.dto';
 import { ConfirmUploadDto } from './dto/confirm-upload.dto';
+import {
+  MAX_FILE_SIZE,
+  dispositionFileName,
+  inlineContentType,
+  magicMatches,
+} from './document-keys';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -88,6 +96,7 @@ export class DocumentsController {
   @ApiOperation({ summary: 'Confirm document upload completion' })
   @ApiResponse({ status: 200, description: 'Document upload confirmed' })
   @ApiResponse({ status: 400, description: 'Invalid upload data or file size exceeds limit' })
+  @ApiResponse({ status: 403, description: 'Upload key was not issued for this workspace' })
   @ApiResponse({ status: 500, description: 'Failed to confirm upload' })
   async confirmUpload(
     @CurrentWorkspace() workspaceId: string,
@@ -105,8 +114,8 @@ export class DocumentsController {
         confirmUploadDto.storagePath,
       );
     } catch (error) {
-      // Re-throw if already an HTTP exception
-      if (error instanceof BadRequestException || error instanceof InternalServerErrorException) {
+      // Re-throw if already an HTTP exception (403 for a key not issued here)
+      if (error instanceof HttpException) {
         throw error;
       }
       // Otherwise wrap in InternalServerErrorException
@@ -116,7 +125,9 @@ export class DocumentsController {
 
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Post('upload')
-  @UseInterceptors(FileInterceptor('file'))
+  // Multer keeps the file in memory: cap it while streaming (413 above the
+  // limit) rather than after the whole body is buffered.
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_FILE_SIZE } }))
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Upload document directly through backend proxy' })
   @ApiBody({
@@ -136,6 +147,7 @@ export class DocumentsController {
   })
   @ApiResponse({ status: 201, description: 'Document uploaded successfully' })
   @ApiResponse({ status: 400, description: 'Invalid file or size exceeds limit' })
+  @ApiResponse({ status: 413, description: 'File exceeds 100MB' })
   async uploadFile(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: User,
@@ -180,8 +192,9 @@ export class DocumentsController {
 
     res.set({
       'Content-Type': mimeType,
-      'Content-Disposition': `attachment; filename="${fileName}"`,
+      'Content-Disposition': `attachment; filename="${dispositionFileName(fileName)}"`,
       'Content-Length': size,
+      'X-Content-Type-Options': 'nosniff',
     });
 
     stream.pipe(res);
@@ -197,19 +210,26 @@ export class DocumentsController {
     @Param('id') id: string,
     @Res() res: Response,
   ) {
-    const { stream, fileName, mimeType, size } = await this.documentsService.downloadFileProxy(
+    const { stream, fileName, size } = await this.documentsService.downloadFileProxy(
       workspaceId,
       user,
       id,
     );
 
+    // The stored mime type is client-chosen, so it never decides inline
+    // rendering on the app origin: only an allowlisted extension, served with
+    // the server's own type, is inline; everything else is an attachment.
+    const { head, stream: body } = await peekHead(stream);
+    const inlineType = magicMatches(fileName, head) ? inlineContentType(fileName) : null;
+    const safeName = dispositionFileName(fileName);
     res.set({
-      'Content-Type': mimeType,
-      'Content-Disposition': `inline; filename="${fileName}"`,
+      'Content-Type': inlineType ?? 'application/octet-stream',
+      'Content-Disposition': `${inlineType ? 'inline' : 'attachment'}; filename="${safeName}"`,
       'Content-Length': size,
+      'X-Content-Type-Options': 'nosniff',
     });
 
-    stream.pipe(res);
+    body.pipe(res);
   }
 
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
@@ -313,4 +333,18 @@ export class DocumentsController {
   ) {
     return this.documentsService.remove(workspaceId, user, id);
   }
+}
+
+/** Read the first chunk of a stream for a magic-byte check, then replay it. */
+async function peekHead(
+  source: NodeJS.ReadableStream,
+): Promise<{ head: Buffer; stream: Readable }> {
+  const it = (source as Readable)[Symbol.asyncIterator]();
+  const first = await it.next();
+  const head = first.done ? Buffer.alloc(0) : Buffer.from(first.value);
+  async function* replay() {
+    if (!first.done) yield head;
+    for (let r = await it.next(); !r.done; r = await it.next()) yield r.value;
+  }
+  return { head, stream: Readable.from(replay()) };
 }

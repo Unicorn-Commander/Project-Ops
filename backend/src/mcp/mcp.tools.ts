@@ -34,7 +34,6 @@ import {
 import { effectiveRoleOf, effectiveUserRole } from '../common/workspace/effective-role';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { MinioService } from '../documents/minio.service';
-import { v4 as uuidv4 } from 'uuid';
 import { Decimal } from '@prisma/client/runtime/library';
 
 // Type-only imports: erased at compile time, so they're safe even when the
@@ -72,6 +71,7 @@ import {
 import { EXCLUDED_FROM_OPEN_WORK } from '../tasks/open-work-statuses';
 import { withProjectQuote, withTaskMetadataForRole } from '../common/serializers/client-metadata';
 import { coerceDateOnly, serializeDateOnlyFields } from '../common/time/business-time';
+import { newDocumentKey, storageKeyOwned } from '../documents/document-keys';
 
 export {
   CLIENT_MASKED_PROJECT_FIELDS,
@@ -3077,32 +3077,44 @@ export class ProjectOpsTools {
     // storage round-trips).
     // Keep the relation branch non-empty: Prisma prunes project:{} inside
     // OR for ADMIN/MANAGER, otherwise leaving only the orphan-document branch.
-    const document = await this.runScoped(user, async (tx) => {
-      if (args.documentId) {
-        const documentId = await this.resolveDocumentId(tx, user, args.documentId);
-        if (!documentId) return null;
+    const found = await this.runScoped(user, async (tx, workspaceId) => {
+      const doc = await (async () => {
+        if (args.documentId) {
+          const documentId = await this.resolveDocumentId(tx, user, args.documentId);
+          if (!documentId) return null;
+          return tx.document.findFirst({
+            where: {
+              id: documentId,
+              ...this.documentVisibilityWhere(user),
+            },
+          });
+        }
         return tx.document.findFirst({
           where: {
-            id: documentId,
-            ...this.documentVisibilityWhere(user),
+            fileName: args.fileName!,
+            project: {
+              ...this.projectWhere(user),
+              projectNumber: args.projectNumber!,
+            },
           },
+          orderBy: { uploadedAt: 'desc' },
         });
-      }
-      return tx.document.findFirst({
-        where: {
-          fileName: args.fileName!,
-          project: {
-            ...this.projectWhere(user),
-            projectNumber: args.projectNumber!,
-          },
-        },
-        orderBy: { uploadedAt: 'desc' },
-      });
+      })();
+      if (!doc) return null;
+      return { doc, keyOwned: await storageKeyOwned(tx, doc, workspaceId) };
     });
 
-    if (!document) {
+    if (!found) {
       throw new Error("Document not found or you don't have access");
     }
+    // All workspaces share one bucket: never read a key outside this workspace.
+    if (!found.keyOwned) {
+      this.logger.warn(
+        `MCP get_document_content: refused ${found.doc.id}, storage key outside workspace`,
+      );
+      throw new Error('Document storage key is not in this workspace');
+    }
+    const document = found.doc;
 
     const downloadUrl = await this.minio.getPresignedDownloadUrl(document.s3Key, 3600);
 
@@ -3231,13 +3243,14 @@ export class ProjectOpsTools {
     }
 
     // Access check (read) inside the workspace tx, before we touch bytes.
-    const project = await this.runScoped(user, async (tx) => {
+    const project = await this.runScoped(user, async (tx, workspaceId) => {
       const projectWhere = await this.exclusiveProjectWhere(tx, user, args);
       if (!projectWhere) return null;
-      return tx.project.findFirst({
+      const p = await tx.project.findFirst({
         where: projectWhere,
         select: { id: true, projectNumber: true },
       });
+      return p ? { ...p, workspaceId } : null;
     });
     if (!project) {
       throw new Error('Project not found or no access');
@@ -3261,10 +3274,8 @@ export class ProjectOpsTools {
       throw new Error(`Content exceeds 25MB cap (got ${buffer.length} bytes).`);
     }
 
-    const fileExtension = args.fileName.includes('.')
-      ? args.fileName.split('.').pop() || 'bin'
-      : 'bin';
-    const s3Key = `projects/${project.id}/${uuidv4()}.${fileExtension}`;
+    // Server-chosen key under the resolved workspace's prefix.
+    const s3Key = newDocumentKey(project.workspaceId, args.fileName);
 
     // MinIO byte upload runs OUTSIDE the workspace tx (B4 — no DB transaction
     // held open across object-storage I/O); the metadata write below runs back
@@ -3419,10 +3430,10 @@ export class ProjectOpsTools {
     const documentId = String(args.documentId).trim();
 
     // Fetch metadata inside the workspace tx (RLS + project visibility).
-    const document = await this.runScoped(user, async (tx) => {
+    const found = await this.runScoped(user, async (tx, workspaceId) => {
       const resolvedId = await this.resolveDocumentId(tx, user, documentId);
       if (!resolvedId) return null;
-      return tx.document.findFirst({
+      const doc = await tx.document.findFirst({
         where: {
           id: resolvedId,
           ...this.documentVisibilityWhere(user),
@@ -3434,16 +3445,24 @@ export class ProjectOpsTools {
           status: true,
           fileSize: true,
           projectId: true,
+          workspaceId: true,
         },
       });
+      if (!doc) return null;
+      return { doc, keyOwned: await storageKeyOwned(tx, doc, workspaceId) };
     });
 
-    if (!document) {
+    if (!found) {
       throw new Error("Document not found or you don't have access");
     }
+    const document = found.doc;
 
-    // MinIO delete OUTSIDE the tx — only when the object was actually uploaded.
-    if (document.status === 'UPLOADED' && document.fileSize > 0 && document.s3Key) {
+    // All workspaces share one bucket: never delete a key outside this workspace.
+    if (!found.keyOwned) {
+      this.logger.warn(
+        `MCP delete_document: skipped MinIO delete for ${document.id}, storage key outside workspace`,
+      );
+    } else if (document.status === 'UPLOADED' && document.fileSize > 0 && document.s3Key) {
       try {
         await this.minio.deleteObject(document.s3Key);
       } catch (err) {
