@@ -327,4 +327,51 @@ suite('task comments RBAC: real HTTP/PostgreSQL', () => {
     expect(response.status).toBe(403);
     expect(await admin.taskComment.count({ where: { workspaceId: f.workspace.id } })).toBe(before);
   });
+
+  // AUD-PO-3: the users table is global, so a user id alone must not let a
+  // member assign work (and its notification email) to another workspace.
+  it('refuses an assignee from another workspace on create, assign and update (404)', async () => {
+    const f = await fixture();
+    const other = await admin.workspace.create({
+      data: { id: randomUUID(), slug: randomUUID(), displayName: 'Other customer fixture' },
+    });
+    createdWorkspaceIds.push(other.id);
+    await admin.membership.create({
+      data: {
+        userKey: f.outsider.keycloakId!,
+        workspaceId: other.id,
+        role: WorkspaceRole.MEMBER,
+        status: 'ACTIVE',
+      },
+    });
+    const project = await admin.task.findUniqueOrThrow({
+      where: { id: f.task.id },
+      select: { projectId: true },
+    });
+    const before = await admin.task.count({ where: { workspaceId: f.workspace.id } });
+
+    const created = await http(f.adminUser, f.workspace.id)
+      .post('/tasks')
+      .send({ projectId: project.projectId, title: 'Cross tenant', assignedToId: f.outsider.id });
+    expect(created.status).toBe(404);
+    const assigned = await http(f.adminUser, f.workspace.id)
+      .patch(`/tasks/${f.task.id}/assign`)
+      .send({ assignedToId: f.outsider.id });
+    expect(assigned.status).toBe(404);
+    const updated = await http(f.adminUser, f.workspace.id)
+      .patch(`/tasks/${f.task.id}`)
+      .send({ assignedToId: f.outsider.id });
+    expect(updated.status).toBe(404);
+
+    expect(await admin.task.count({ where: { workspaceId: f.workspace.id } })).toBe(before);
+    await expect(admin.task.findUniqueOrThrow({ where: { id: f.task.id } })).resolves.toMatchObject(
+      { assignedToId: null },
+    );
+
+    // A member of the request workspace is still accepted.
+    const ok = await http(f.adminUser, f.workspace.id)
+      .patch(`/tasks/${f.task.id}/assign`)
+      .send({ assignedToId: f.member.id });
+    expect(ok.status).toBe(200);
+  });
 });

@@ -29,6 +29,7 @@ import {
   UserRole,
   User,
   Prisma,
+  MembershipStatus,
 } from '@prisma/client';
 import { isEffectiveAdmin, isEffectiveManagerOrAdmin } from '../common/workspace/effective-role';
 import { withTaskMetadataForRole } from '../common/serializers/client-metadata';
@@ -48,6 +49,7 @@ import {
   GuestScope,
   resolveGuestScope,
 } from '../common/workspace/project-visibility';
+import { tenancyEnabled } from '../common/workspace/feature-flags';
 import { AmbiguousIdPrefixError, resolveTaskIdByPrefix } from '../common/workspace/task-id-prefix';
 
 /**
@@ -184,6 +186,45 @@ export class TasksService {
   /** Operations a project guest never performs, whatever their project role. */
   private refuseGuest(guest: GuestScope | null, what: string): void {
     if (guest) throw new ForbiddenException(`A project guest cannot ${what}.`);
+  }
+
+  /**
+   * An assignee must hold an ACTIVE membership of THIS workspace. The `users`
+   * table is global (no RLS), so a user lookup alone lets a hand-made call
+   * assign a task, and its notification email, to someone in another
+   * workspace. `memberships` has no RLS either, so the query names the stored
+   * workspace id explicitly. With tenancy off and no membership rows at all in
+   * the workspace (legacy single-workspace install), the user row stays the
+   * authority, the same rule as the project clone assignee filter.
+   */
+  private async assertAssigneeInWorkspace(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    assignedToId: string,
+  ): Promise<void> {
+    const notFound = () => new NotFoundException(`User with ID ${assignedToId} not found`);
+    const assignee = await tx.user.findUnique({
+      where: { id: assignedToId },
+      select: { id: true, keycloakId: true },
+    });
+    if (!assignee) throw notFound();
+
+    const membership = await tx.membership.findUnique({
+      where: {
+        userKey_workspaceId: { userKey: assignee.keycloakId ?? assignee.id, workspaceId },
+      },
+      select: { status: true },
+    });
+    if (membership?.status === MembershipStatus.ACTIVE) return;
+
+    if (!tenancyEnabled((k) => this.configService.get<string>(k))) {
+      const anyMember = await tx.membership.findFirst({
+        where: { workspaceId, status: MembershipStatus.ACTIVE },
+        select: { userKey: true },
+      });
+      if (!anyMember) return;
+    }
+    throw notFound();
   }
 
   /**
@@ -324,15 +365,9 @@ export class TasksService {
       throw new NotFoundException(`Project with ID ${createTaskDto.projectId} not found`);
     }
 
-    // Verify assignee exists if provided
+    // Verify the assignee is a member of this workspace if provided
     if (createTaskDto.assignedToId) {
-      const assigneeExists = await tx.user.findUnique({
-        where: { id: createTaskDto.assignedToId },
-      });
-
-      if (!assigneeExists) {
-        throw new NotFoundException(`User with ID ${createTaskDto.assignedToId} not found`);
-      }
+      await this.assertAssigneeInWorkspace(tx, workspaceId, createTaskDto.assignedToId);
     }
 
     // Verify parent task if creating a subtask. The read runs inside the
@@ -755,15 +790,9 @@ export class TasksService {
             }
           }
 
-          // Verify assignee exists if being updated
+          // Verify the assignee is a member of this workspace if being updated
           if (updateTaskDto.assignedToId) {
-            const assigneeExists = await tx.user.findUnique({
-              where: { id: updateTaskDto.assignedToId },
-            });
-
-            if (!assigneeExists) {
-              throw new NotFoundException(`User with ID ${updateTaskDto.assignedToId} not found`);
-            }
+            await this.assertAssigneeInWorkspace(tx, workspaceId, updateTaskDto.assignedToId);
           }
 
           const suppliedMetadata = await this.resolveMetadataWithCustomFields(
@@ -1072,14 +1101,8 @@ export class TasksService {
           throw new NotFoundException(`Task with ID ${id} not found`);
         }
 
-        // Verify assignee exists
-        const assignee = await tx.user.findUnique({
-          where: { id: assignedToId },
-        });
-
-        if (!assignee) {
-          throw new NotFoundException(`User with ID ${assignedToId} not found`);
-        }
+        // Verify the assignee is a member of this workspace
+        await this.assertAssigneeInWorkspace(tx, workspaceId, assignedToId);
 
         const result = await tx.task.update({
           where: { id },
