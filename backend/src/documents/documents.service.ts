@@ -14,6 +14,7 @@ import { AuditService } from '../audit/audit.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { GuestScope, resolveGuestScope } from '../common/workspace/project-visibility';
 import { v4 as uuidv4 } from 'uuid';
+import { safeExtension } from './document-keys';
 
 /**
  * SUITE TENANCY (Phase 2, B4): every Document metadata read/write runs inside
@@ -68,7 +69,7 @@ export class DocumentsService {
     }
 
     // Generate unique S3 key
-    const fileExtension = fileName.split('.').pop() || 'bin';
+    const fileExtension = safeExtension(fileName);
     const s3Key = projectId
       ? `projects/${projectId}/${uuidv4()}.${fileExtension}`
       : `unassigned/${uuidv4()}.${fileExtension}`;
@@ -277,7 +278,7 @@ export class DocumentsService {
     }
 
     // Generate unique S3 key
-    const fileExtension = file.originalname.split('.').pop() || 'bin';
+    const fileExtension = safeExtension(file.originalname);
     const s3Key = projectId
       ? `projects/${projectId}/${uuidv4()}.${fileExtension}`
       : `unassigned/${uuidv4()}.${fileExtension}`;

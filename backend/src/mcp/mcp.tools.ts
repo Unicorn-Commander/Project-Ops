@@ -72,6 +72,7 @@ import {
 import { EXCLUDED_FROM_OPEN_WORK } from '../tasks/open-work-statuses';
 import { withProjectQuote, withTaskMetadataForRole } from '../common/serializers/client-metadata';
 import { coerceDateOnly, serializeDateOnlyFields } from '../common/time/business-time';
+import { safeExtension } from '../documents/document-keys';
 
 export {
   CLIENT_MASKED_PROJECT_FIELDS,
@@ -3261,9 +3262,7 @@ export class ProjectOpsTools {
       throw new Error(`Content exceeds 25MB cap (got ${buffer.length} bytes).`);
     }
 
-    const fileExtension = args.fileName.includes('.')
-      ? args.fileName.split('.').pop() || 'bin'
-      : 'bin';
+    const fileExtension = safeExtension(args.fileName);
     const s3Key = `projects/${project.id}/${uuidv4()}.${fileExtension}`;
 
     // MinIO byte upload runs OUTSIDE the workspace tx (B4 — no DB transaction
