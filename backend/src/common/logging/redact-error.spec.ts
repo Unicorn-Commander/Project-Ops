@@ -62,6 +62,12 @@ describe('redactText: URL userinfo', () => {
     expect(parsed.owner).toBe('a@b.com');
     expect(parsed.n).toBe(1);
   });
+
+  // PO146-R4-3: raw whitespace or quotes inside a URL userinfo password are
+  // out of scope (R3-1 trade-off). The userinfo region is bounded to the URL
+  // authority ([^\s"'<>,}]*), so a password containing a raw space or quote is
+  // not recognized as userinfo and is left as-is; percent-encoded passwords
+  // (the form Prisma and libpq emit) are covered by the specs above.
 });
 
 describe('redactText: secret query params', () => {
@@ -152,8 +158,7 @@ describe('redactText: libpq keyword form', () => {
 describe('redactText: quoted keyword values (PO146-R3-3)', () => {
   it('redacts password="..." with spaces in the value', () => {
     const out = redactText('retry password="my secret value" host=db now');
-    expect(out).not.toContain('my secret value');
-    expect(out).toContain('host=db');
+    expect(out).toBe('retry password="[REDACTED]" host=db now');
   });
 
   it('redacts password: "..." with a space after the colon', () => {
