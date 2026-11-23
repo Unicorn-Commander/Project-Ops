@@ -240,6 +240,22 @@ describe('redactText: quoted keyword values (PO146-R3-3)', () => {
     }
   });
 
+  // PO146-R5-2: depth-2 escaping (two levels of JSON.stringify) is OUT OF
+  // SCOPE — the value grammar guarantees only ONE level of JSON-in-JSON.
+  // This spec pins today's behaviour; do not extend the regex for depth 2.
+  it('pins out-of-scope depth-2 escaped values (PO146-R5-2)', () => {
+    const nested = JSON.stringify({
+      m: JSON.stringify({ m2: JSON.stringify({ password: 'a b' }) }),
+    });
+    // Today the escaped-key pass happens to redact this shape cleanly.
+    expect(redactText(nested)).toBe(
+      JSON.stringify({ m: JSON.stringify({ m2: JSON.stringify({ password: '[REDACTED]' }) }) }),
+    );
+    // Today the `=` form is dropped whole by the keyword pass (no leak, no
+    // marker); neither outcome is guaranteed for other depth-2 shapes.
+    expect(redactText('password=\\\\"a b\\\\"')).toBe('');
+  });
+
   it('keeps an escaped quote inside the value from breaking JSON (PO146-R4-1)', () => {
     const input = '{"password":"pa\\"ss word","n":1}';
     const out = redactText(input);

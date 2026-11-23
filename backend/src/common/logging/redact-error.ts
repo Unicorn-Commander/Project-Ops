@@ -60,6 +60,10 @@ const SECRET_PARAM = new RegExp(
 // value does not end it early; the escaped branches consume `\\` pairs and stop
 // at the closing `\"` / `\'`. The value (spaces included) is replaced by the
 // `[REDACTED]` marker, keeping the surrounding JSON parseable.
+// DEPTH LIMIT (PO146-R5-2, out of scope): the value grammar understands ONE
+// level of JSON-in-JSON escaping. Deeper nesting (e.g. `password=\\\"a b\\\"`
+// from two levels of JSON.stringify) is NOT guaranteed to be handled cleanly
+// and must not be chased; the spec named for PO146-R5-2 pins today's behaviour.
 const SECRET_QUOTED = new RegExp(
   `(\\\\*)(["']?)(\\w*(?:${SECRET_NAME_CORE})\\w*)(\\\\*)\\2(\\s*[:=]\\s*)` +
     `(?:` +
