@@ -94,11 +94,7 @@ describe('DocumentsController: upload errors never leak the raw error (H2)', () 
     );
 
     const res = await controller
-      .generateUploadUrl(
-        'ws',
-        {} as any,
-        { projectId: 'p', fileName: 'a.pdf', fileSize: 1 } as any,
-      )
+      .generateUploadUrl('ws', {} as any, { projectId: 'p', fileName: 'a.pdf', fileSize: 1 } as any)
       .then(
         () => null,
         (e: any) => e,

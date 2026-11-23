@@ -23,9 +23,7 @@ describe('PrismaHealthIndicator: public 503 body never carries the raw error', (
   it('connection failure: body has only the fixed reason, no host:port, no message text', async () => {
     const { indicator, prisma, errSpy } = makeIndicator();
     prisma.$queryRaw.mockRejectedValue(
-      new Error(
-        "Can't reach database server at `127.0.0.1:1` (postgresql://app:REMOVED@db:5432/x)",
-      ),
+      new Error("Can't reach database server at `127.0.0.1:1` (postgresql://app:REMOVED@db:5432/x)"),
     );
 
     const result = await indicator.isHealthy('database');

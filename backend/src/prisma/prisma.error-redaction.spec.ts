@@ -14,7 +14,7 @@ describe('PrismaService.ensureTimeTrackingConstraints: log is redacted (PO146-R2
     service.$executeRawUnsafe = jest
       .fn()
       .mockRejectedValue(
-        new Error("connect failed postgresql://app:REMOVED@db:5432/x password=s3cret"),
+        new Error('connect failed postgresql://app:REMOVED@db:5432/x password=s3cret'),
       );
 
     const ensure = (PrismaService.prototype as any)['ensureTimeTrackingConstraints'] as (
