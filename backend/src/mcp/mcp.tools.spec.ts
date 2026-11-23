@@ -15,7 +15,7 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { Readable } from 'stream';
 import { TaskStatus, User, UserRole } from '@prisma/client';
-import { MAX_FILE_SIZE } from '../documents/document-keys';
+import { MCP_CONTENT_EXTRACT_LIMIT } from '../documents/document-keys';
 import { MCP_TOOL_SCOPE_MAP } from '../auth/pat/pat.constants';
 import {
   ProjectOpsTools,
@@ -2413,7 +2413,10 @@ describe('ProjectOpsTools.getDocumentContent — PENDING / oversize refusal', ()
       runForUser: async (_user: User, fn: (t: any) => Promise<any>) => fn(tx),
     } as any;
     const minio = {
-      getPresignedDownloadUrl: jest.fn(async () => 'https://storage.example.com/get'),
+      getPresignedDownloadUrl: jest.fn(
+        async (_key: string, _exp?: number, _name?: string) =>
+          'https://storage.example.com/get?attachment=1',
+      ),
       getObjectStream: jest.fn(async () =>
         Readable.from([Buffer.alloc(Math.max(bytes, 1), 0x41)] as unknown as Buffer[]),
       ),
@@ -2453,17 +2456,20 @@ describe('ProjectOpsTools.getDocumentContent — PENDING / oversize refusal', ()
   });
 
   it('refuses an oversize row before buffering it', async () => {
-    const { tools, minio } = makeGdcTools(row({ fileSize: MAX_FILE_SIZE + 1 }), MAX_FILE_SIZE + 1);
+    const { tools, minio } = makeGdcTools(row({ fileSize: MCP_CONTENT_EXTRACT_LIMIT + 1 }), 1024);
     await expect(tools.getDocumentContent(staff, { documentId: 'doc-gdc' })).rejects.toThrow(
       /exceeds/,
     );
     expect(minio.getObjectStream).not.toHaveBeenCalled();
   });
 
-  it('refuses a stream that overflows the cap while buffering (no unbounded read)', async () => {
+  it('refuses a stream that overflows the extraction cap while buffering (no unbounded read)', async () => {
     // Row claims a size under the cap, but the stored object is bigger: the
     // buffer loop must stop at the cap instead of pulling it all in.
-    const { tools, minio } = makeGdcTools(row({ fileSize: 1024 }), MAX_FILE_SIZE + 64 * 1024);
+    const { tools, minio } = makeGdcTools(
+      row({ fileSize: 1024 }),
+      MCP_CONTENT_EXTRACT_LIMIT + 64 * 1024,
+    );
     const out: any = await tools.getDocumentContent(staff, { documentId: 'doc-gdc' });
     expect(out.supported).toBe(false);
     expect(out.content).toBeUndefined();
@@ -2476,6 +2482,81 @@ describe('ProjectOpsTools.getDocumentContent — PENDING / oversize refusal', ()
     const out: any = await tools.getDocumentContent(staff, { documentId: 'doc-gdc' });
     expect(out.supported).toBe(true);
     expect(out.content).toBe('A'.repeat(10));
+  });
+
+  it('returns a presigned GET that forces attachment + safe type (not the stored Content-Type)', async () => {
+    const { tools, minio } = makeGdcTools(row({}), 10);
+    const out: any = await tools.getDocumentContent(staff, { documentId: 'doc-gdc' });
+    expect(minio.getPresignedDownloadUrl).toHaveBeenCalledWith(KEY, 3600, 'notes.txt');
+    // The URL the tool hands the LLM/user is the attachment-forced one:
+    // same-site storage must never serve the stored (client-chosen) type inline.
+    expect(out.downloadUrl).toContain('attachment');
+  });
+});
+
+describe('ProjectOpsTools.uploadDocument: dangerous type refusal (send-back P2-1)', () => {
+  // The MCP upload path writes straight to the shared bucket with the
+  // client-chosen mime: it must apply the same denylist as the REST paths,
+  // or an agent (or a compromised one) can store an HTML/SVG object that
+  // same-site storage would render with the app's cookies.
+  const WS_ID = 'ws-upd';
+
+  function makeUploadTools() {
+    const tx = {
+      document: { create: jest.fn(async ({ data }: any) => ({ id: 'doc-new', ...data })) },
+      project: { findFirst: jest.fn(async () => ({ id: 'p1', projectNumber: 'P-1' })) },
+    };
+    const workspace = {
+      resolveAuthorized: async () => WS_ID,
+      runForUser: async (_user: User, fn: (t: any) => Promise<any>) => fn(tx),
+    } as any;
+    const minio = {
+      uploadObject: jest.fn(async () => undefined),
+      getBucketName: () => 'shared-bucket',
+    };
+    const tools = new ProjectOpsTools(
+      {} as any,
+      minio as any,
+      { log: () => {}, warn: () => {} },
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+    return { tools, tx, minio };
+  }
+
+  const staff = baseUser({ id: 'staff-upd', role: UserRole.STAFF });
+
+  it.each([
+    ['text/html', 'page.html'],
+    ['image/svg+xml', 'logo.svg'],
+    ['application/octet-stream', 'feed.xml'], // harmless claim, dangerous name
+    ['application/octet-stream', 'app.js'],
+  ])('refuses mime=%s name=%s before any storage write', async (mime, name) => {
+    const { tools, minio } = makeUploadTools();
+    await expect(
+      tools.uploadDocument(staff, {
+        projectNumber: 'P-1',
+        fileName: name,
+        content: Buffer.from('<html><script>steal()</script></html>').toString('base64'),
+        mimeType: mime,
+      }),
+    ).rejects.toThrow(/File type is not allowed/);
+    expect(minio.uploadObject).not.toHaveBeenCalled();
+  });
+
+  it('still accepts a safe mime + name', async () => {
+    const { tools, minio } = makeUploadTools();
+    await expect(
+      tools.uploadDocument(staff, {
+        projectNumber: 'P-1',
+        fileName: 'notes.txt',
+        content: Buffer.from('hello').toString('base64'),
+        mimeType: 'text/plain',
+      }),
+    ).resolves.toMatchObject({ document: { id: 'doc-new', fileName: 'notes.txt' } });
+    expect(minio.uploadObject).toHaveBeenCalledTimes(1);
   });
 });
 
