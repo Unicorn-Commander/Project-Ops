@@ -1,0 +1,97 @@
+import { redactError, redactText } from './redact-error';
+
+describe('redactText: URL userinfo', () => {
+  it('strips user:password@ from a DSN', () => {
+    expect(redactText('postgresql://u:REMOVED@db:5432/x refused')).toBe(
+      'postgresql://db:5432/x refused',
+    );
+  });
+
+  it('strips user-only userinfo too', () => {
+    expect(redactText('connect postgres://admin@db:5432/app failed')).toBe(
+      'connect postgres://db:5432/app failed',
+    );
+  });
+
+  it('leaves a URL with no userinfo untouched', () => {
+    expect(redactText('getaddrinfo ENOTFOUND uchub-keycloak:8080')).toBe(
+      'getaddrinfo ENOTFOUND uchub-keycloak:8080',
+    );
+  });
+
+  it('does not mangle a bare email (no scheme://)', () => {
+    expect(redactText('owner alice@example.com unreachable')).toBe(
+      'owner alice@example.com unreachable',
+    );
+  });
+
+  it('strips userinfo from every URL in the string', () => {
+    const out = redactText('a postgres://a:REMOVED@h1/d b mysql://b:p2@h2/d');
+    expect(out).not.toContain('p1');
+    expect(out).not.toContain('p2');
+  });
+});
+
+describe('redactText: secret query params', () => {
+  it('drops accessKey / secretKey / signature params', () => {
+    const out = redactText('https://h/b/k?accessKey=AKIA123&secretKey=zzz&signature=abc&keep=1');
+    expect(out).not.toContain('AKIA123');
+    expect(out).not.toContain('zzz');
+    expect(out).not.toContain('abc');
+    expect(out).toContain('keep=1');
+  });
+
+  it('drops SigV4 carriers (X-Amz-Credential / Signature / Security-Token)', () => {
+    const out = redactText(
+      'https://h/b/k?X-Amz-Algorithm=AWS4&X-Amz-Credential=AKIA%2F2026&X-Amz-Signature=deadbeef&X-Amz-Security-Token=tok',
+    );
+    expect(out).not.toContain('AKIA');
+    expect(out).not.toContain('deadbeef');
+    expect(out).not.toContain('tok');
+    expect(out).toContain('X-Amz-Algorithm=AWS4');
+  });
+
+  it('keeps a valid query when the first param is secret', () => {
+    expect(redactText('https://h/b?signature=x&keep=1')).toBe('https://h/b?keep=1');
+  });
+
+  it('removes the "?" when the only param is secret', () => {
+    expect(redactText('https://h/b?signature=x')).toBe('https://h/b');
+  });
+
+  it('removes a trailing secret param without leaving a dangling "&"', () => {
+    expect(redactText('https://h/b?keep=1&signature=x')).toBe('https://h/b?keep=1');
+  });
+
+  it('collapses consecutive secret params', () => {
+    expect(redactText('https://h/b?a=1&signature=x&secretKey=y&b=2')).toBe('https://h/b?a=1&b=2');
+  });
+});
+
+describe('redactError: thrown values', () => {
+  it('renders an Error message redacted', () => {
+    const err = new Error('connect postgresql://u:REMOVED@db:5432/x refused');
+    const out = redactError(err);
+    expect(out).not.toContain('s3cret');
+    expect(out).toContain('refused');
+  });
+
+  it('keeps non-secret diagnostic fields from a MinIO-style error', () => {
+    const err = Object.assign(new Error('Access Denied'), {
+      code: 'AccessDenied',
+      statusCode: 403,
+    });
+    const out = redactError(err);
+    expect(out).toContain('AccessDenied');
+    expect(out).toContain('statusCode=403');
+  });
+
+  it('never throws on exotic input', () => {
+    const circular: any = {};
+    circular.self = circular;
+    expect(() => redactError(circular)).not.toThrow();
+    expect(redactError(null)).toBe('null');
+    expect(redactError(undefined)).toBe('undefined');
+    expect(redactError('plain string')).toBe('plain string');
+  });
+});
