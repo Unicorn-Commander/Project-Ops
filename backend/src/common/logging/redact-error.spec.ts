@@ -30,6 +30,26 @@ describe('redactText: URL userinfo', () => {
     expect(out).not.toContain('p1');
     expect(out).not.toContain('p2');
   });
+
+  // PO146-R2-1 (grok P1): userinfo runs through the LAST '@' of the authority,
+  // so passwords containing the reserved characters are still stripped.
+  it('strips userinfo when the password contains "@"', () => {
+    expect(redactText('postgresql://user:REMOVED@ssword@db:5432/x refused')).toBe(
+      'postgresql://db:5432/x refused',
+    );
+  });
+
+  it('strips userinfo when the password contains "/"', () => {
+    expect(redactText('postgresql://user:p/ssword@db:5432/x refused')).toBe(
+      'postgresql://db:5432/x refused',
+    );
+  });
+
+  it('strips userinfo when the password contains "#"', () => {
+    expect(redactText('postgresql://user:REMOVED@db:5432/x refused')).toBe(
+      'postgresql://db:5432/x refused',
+    );
+  });
 });
 
 describe('redactText: secret query params', () => {
@@ -66,6 +86,44 @@ describe('redactText: secret query params', () => {
   it('collapses consecutive secret params', () => {
     expect(redactText('https://h/b?a=1&signature=x&secretKey=y&b=2')).toBe('https://h/b?a=1&b=2');
   });
+
+  // PO146-R2-1 (grok P1): password= in URL query form was not stripped.
+  it('drops a password= query param and keeps the rest of the query', () => {
+    const out = redactText('postgresql://db:5432/x?user=app&password=s3cret&sslmode=require');
+    expect(out).not.toContain('s3cret');
+    expect(out).toContain('sslmode=require');
+  });
+
+  it('drops every param whose name contains a secret keyword', () => {
+    const out = redactText(
+      'https://h/b?passwd=zz1&pwd=zz2&token=zz3&apikey=zz4&credential=zz5&signature=zz6&keep=1',
+    );
+    for (const secret of ['zz1', 'zz2', 'zz3', 'zz4', 'zz5', 'zz6']) {
+      expect(out).not.toContain(secret);
+    }
+    expect(out).toContain('keep=1');
+  });
+});
+
+describe('redactText: libpq keyword form', () => {
+  // PO146-R2-1 (grok P1): a conninfo string (`name=value` pairs separated by
+  // spaces) with password=... was passed through untouched.
+  it('drops password= from a space-separated conninfo string', () => {
+    const out = redactText('host=db port=5432 user=app password=s3cret dbname=projectops');
+    expect(out).not.toContain('s3cret');
+    expect(out).toContain('host=db');
+    expect(out).toContain('dbname=projectops');
+  });
+
+  it('is case-insensitive and covers passwd/pwd/token/key variants', () => {
+    const out = redactText(
+      'user=app PASSWORD=S3cret passwd=zz1 pwd=zz2 token=zz3 apikey=zz4 credential=zz5 signature=zz6 keep=1',
+    );
+    for (const secret of ['S3cret', 'zz1', 'zz2', 'zz3', 'zz4', 'zz5', 'zz6']) {
+      expect(out).not.toContain(secret);
+    }
+    expect(out).toContain('keep=1');
+  });
 });
 
 describe('redactError: thrown values', () => {
@@ -74,6 +132,24 @@ describe('redactError: thrown values', () => {
     const out = redactError(err);
     expect(out).not.toContain('s3cret');
     expect(out).toContain('refused');
+  });
+
+  it('redacts a Prisma-shaped Error whose message carries password= (PO146-R2-1)', () => {
+    const err = Object.assign(
+      new Error("Can't reach database server host=db port=5432 user=app password=s3cret"),
+      { code: 'P1001' },
+    );
+    const out = redactError(err);
+    expect(out).not.toContain('s3cret');
+    expect(out).toContain('code=P1001');
+  });
+
+  it('redacts a DSN with reserved characters in the password (PO146-R2-1)', () => {
+    const err = new Error("Can't reach database server at `postgresql://app:REMOVED@ss/w#rd@db:5432`");
+    const out = redactError(err);
+    expect(out).not.toContain('p@ss');
+    expect(out).not.toContain('w#rd');
+    expect(out).toContain('postgresql://db:5432');
   });
 
   it('keeps non-secret diagnostic fields from a MinIO-style error', () => {

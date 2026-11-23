@@ -9,28 +9,41 @@
  *    `X-Amz-Credential` (the access key id) and `X-Amz-Signature`.
  *
  * `redactError` turns any thrown value into a log-safe string that:
- *  1. strips the userinfo (`user[:password]@`) from any URL, and
- *  2. drops secret query params (accessKey / secretKey / signature, plus the
- *     SigV4 carriers credential / security-token that hold the same secrets).
+ *  1. strips the userinfo (`user[:password]@`) from any URL — running through
+ *    the LAST `@` of the authority so passwords containing `@`, `/`, `#` are
+ *    still covered, and
+ *  2. drops secret params by NAME (anything containing password / passwd /
+ *     pwd / secret / token / key / credential / signature, case-insensitive),
+ *    in URL query form (`?password=..&`) and libpq keyword form
+ *    (`password=..` separated by spaces, as in a conninfo string).
  *
  * It is intentionally conservative: it never invents content, and on anything
  * it cannot describe it returns a fixed, non-throwing fallback.
  */
 
-// A URL scheme followed by `://`, then an optional `user[:password]@` userinfo.
-// The userinfo char class excludes `/ ? # @` so it can never run past the
-// authority into the path/query, and never matches a bare `name@host` email
-// (there is no `scheme://` before it).
-const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]*(?::[^\s/?#@]*)?@/gi;
+// A URL scheme followed by `://`, then everything up to the LAST `@` of the
+// token (whitespace-bounded). Real passwords legitimately contain `@`, `/` and
+// `#`, so the userinfo region may contain them; the match ends at the last `@`
+// and the URL remainder (host, path, query) is kept. A bare `name@host` email
+// never matches because there is no `scheme://` before it.
+const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s]*@/gi;
 
-// Query-param names that carry credentials. Matched case-insensitively and
-// tolerant of `-`/`_` so the SigV4 forms (X-Amz-Signature, X-Amz-Credential,
-// X-Amz-Security-Token) are caught alongside the plain accessKey/secretKey.
-const SECRET_PARAM_NAME =
-  '[^&#=\\s]*(?:access[-_]?key|secret[-_]?key|signature|credential|security[-_]?token)[^&#=\\s]*';
-// A whole query param: its leading `?`/`&`, its (secret) name, its `=value`,
-// and an optional trailing `&` so consecutive secrets collapse cleanly.
-const SECRET_PARAM = new RegExp(`([?&])(${SECRET_PARAM_NAME})(=[^&#\\s]*)?(&)?`, 'gi');
+// Name fragments that mark a param as carrying a credential. Matched as
+// substrings, case-insensitively, so accessKey / secretKey / X-Amz-Signature /
+// X-Amz-Credential / X-Amz-Security-Token / password / passwd / pwd are all
+// caught.
+const SECRET_NAME_CORE = 'password|passwd|pwd|secret|token|key|credential|signature';
+// A whole URL query param: its leading `?`/`&`, its (secret) name, its
+// `=value`, and an optional trailing `&` so consecutive secrets collapse.
+const SECRET_PARAM = new RegExp(
+  `([?&])([^&#=\\s]*(?:${SECRET_NAME_CORE})[^&#=\\s]*)(=[^&#\\s]*)?(&)?`,
+  'gi',
+);
+// The libpq / conninfo keyword form: `name=value` pairs separated by spaces
+// (e.g. `host=db user=app password=s3cret dbname=x`). Requires a word boundary
+// at the start of the token so URL params (`?password=`) are left to
+// SECRET_PARAM and never double-processed.
+const SECRET_KEYWORD = new RegExp(`(?:^|\\s)(\\w*(?:${SECRET_NAME_CORE})\\w*)=\\S+`, 'gi');
 
 /** Strip URL userinfo and secret query params from a plain string. */
 export function redactText(input: string): string {
@@ -50,6 +63,9 @@ export function redactText(input: string): string {
       },
     );
   } while (out !== prev);
+
+  // libpq keyword form (space-separated `password=...` pairs).
+  out = out.replace(SECRET_KEYWORD, '');
 
   return out;
 }
