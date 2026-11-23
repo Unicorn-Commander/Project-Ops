@@ -115,6 +115,17 @@ describe('redactText: secret query params', () => {
     }
     expect(out).toContain('keep=1');
   });
+
+  // PO146-R3-2: the value class must stop at the closing quote so a secret
+  // param inside JSON text does not swallow the rest of the object.
+  it('stops a secret param value at the closing quote in JSON text (PO146-R3-2)', () => {
+    const input = '{"url":"https://h/x?token=abc","n":2}';
+    const out = redactText(input);
+    expect(out).toBe('{"url":"https://h/x","n":2}');
+    const parsed = JSON.parse(out) as { url: string; n: number };
+    expect(parsed.url).toBe('https://h/x');
+    expect(parsed.n).toBe(2);
+  });
 });
 
 describe('redactText: libpq keyword form', () => {

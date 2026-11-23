@@ -41,8 +41,11 @@ const URL_USERINFO_MARKER = '$1[REDACTED]@';
 const SECRET_NAME_CORE = 'password|passwd|pwd|secret|token|key|credential|signature';
 // A whole URL query param: its leading `?`/`&`, its (secret) name, its
 // `=value`, and an optional trailing `&` so consecutive secrets collapse.
+// The value class excludes quote/bracket/brace characters (`"'<>`, comma,
+// `;`, `)`, `}`) so a value inside JSON text stops at the closing quote and
+// the rest of the object survives.
 const SECRET_PARAM = new RegExp(
-  `([?&])([^&#=\\s]*(?:${SECRET_NAME_CORE})[^&#=\\s]*)(=[^&#\\s]*)?(&)?`,
+  `([?&])([^&#=\\s]*(?:${SECRET_NAME_CORE})[^&#=\\s]*)(=[^&#\\s"'<>,;)}]*)?(&)?`,
   'gi',
 );
 // The libpq / conninfo keyword form: `name=value` pairs separated by spaces
