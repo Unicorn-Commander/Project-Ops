@@ -10,6 +10,14 @@ import { v4 as uuidv4 } from 'uuid';
 
 export const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB in bytes
 
+/**
+ * Hard byte cap for MCP get_document_content text extraction: the tool pulls
+ * the object whole into memory to extract text, so it must never buffer more
+ * than a small document. Larger objects are refused (the download URL is the
+ * way to get them).
+ */
+export const MCP_CONTENT_EXTRACT_LIMIT = 10 * 1024 * 1024; // 10MB in bytes
+
 const SAFE_EXTENSION = /^[a-z0-9]{1,10}$/;
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 
@@ -164,6 +172,32 @@ function mimeBase(mime: string | null | undefined): string {
 /** True when the mime type must never be served renderable from same-site storage. */
 export function isDangerousMime(mime: string | null | undefined): boolean {
   return DANGEROUS_MIME.has(mimeBase(mime));
+}
+
+/**
+ * Extensions that, like the dangerous mime types above, allow a browser to
+ * execute script or forge a same-site request when it renders the file. The
+ * claimed mime type is optional and never stored, so the file NAME is checked
+ * against this denylist at presign, confirm and proxy upload: a caller who
+ * names an upload x.html with a harmless claimed type is still refused.
+ */
+const DANGEROUS_EXTENSIONS = new Set([
+  'html',
+  'htm',
+  'svg',
+  'xml',
+  'xhtml',
+  'js',
+  'mjs',
+  'jsx',
+  'ts',
+  'vue',
+  'shtml',
+]);
+
+/** True when the file name's extension must never reach the shared bucket. */
+export function isDangerousExtension(ext: string): boolean {
+  return DANGEROUS_EXTENSIONS.has(ext.toLowerCase());
 }
 
 /**

@@ -65,11 +65,7 @@ function makeWorld() {
   const objects = new Map<string, number>();
   const minio = {
     getBucketName: () => 'shared-bucket',
-    getPresignedUploadUrl: jest.fn(async (key: string, _exp?: number, maxBytes?: number) =>
-      maxBytes
-        ? `https://minio.example.com/${key}?put&maxBytes=${maxBytes}`
-        : `https://minio.example.com/${key}?put`,
-    ),
+    getPresignedUploadUrl: jest.fn(async (key: string) => `https://minio.example.com/${key}?put`),
     getPresignedDownloadUrl: jest.fn(
       async (key: string, _exp?: number, fileName?: string, contentType?: string) =>
         `https://minio.example.com/${key}?get&rd=${encodeURIComponent(
@@ -143,11 +139,13 @@ describe('DocumentsService: presigned URLs are safe on same-site storage', () =>
     }
   });
 
-  it('presign URL is hard-capped at the declared size (maxBytes)', async () => {
+  it('presign issues a plain presigned PUT (no fake URL-level size cap)', async () => {
     const w = makeWorld();
     const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.pdf', 4096);
-    expect(issued.uploadUrl).toContain('maxBytes=4096');
-    expect(w.minio.getPresignedUploadUrl).toHaveBeenCalledWith(expect.any(String), 3600, 4096);
+    // A SigV4-signed PUT cannot enforce a size (unknown query params are
+    // ignored); the real cap is the confirm-time HEAD check.
+    expect(issued.uploadUrl).not.toContain('maxBytes');
+    expect(w.minio.getPresignedUploadUrl).toHaveBeenCalledWith(expect.any(String), 3600);
   });
 
   it('presigned GET forces attachment disposition and a safe server type', async () => {
@@ -216,6 +214,55 @@ describe('DocumentsService: presigned URLs are safe on same-site storage', () =>
     expect(w.docs).toHaveLength(1);
     expect(w.docs[0].status).toBe('PENDING');
     expect(w.objects.has(issued.s3Key)).toBe(true);
+  });
+
+  it('presign and confirm refuse dangerous EXTENSIONS even with a harmless claimed mime', async () => {
+    for (const name of ['page.html', 'x.HTM', 'logo.svg', 'feed.xml', 'app.js', 'w.mjs']) {
+      const w = makeWorld();
+      await expect(
+        w.service.generatePresignedUploadUrl(
+          WS_A,
+          staff,
+          'pa',
+          name,
+          100,
+          'application/octet-stream',
+        ),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(w.minio.getPresignedUploadUrl).not.toHaveBeenCalled();
+      expect(w.docs).toHaveLength(0);
+
+      const w2 = makeWorld();
+      // A presign issued for a SAFE name cannot be confirmed as a dangerous name.
+      const issued = await w2.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.pdf', 100);
+      w2.objects.set(issued.s3Key, 100);
+      await expect(
+        w2.service.confirmUpload(
+          WS_A,
+          staff,
+          'pa',
+          name,
+          100,
+          'application/octet-stream',
+          issued.s3Key,
+        ),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(w2.docs[0].status).toBe('PENDING');
+    }
+  });
+
+  it('proxy upload refuses a dangerous extension even with a harmless mimetype', async () => {
+    const w = makeWorld();
+    const file = {
+      originalname: 'icon.svg',
+      mimetype: 'image/png',
+      size: 100,
+      buffer: Buffer.alloc(100),
+    } as unknown as Express.Multer.File;
+    await expect(w.service.uploadFileProxy(WS_A, staff, file, 'pa')).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(w.minio.uploadObject).not.toHaveBeenCalled();
   });
 
   it('confirm stores the server-derived mime type, not the client claim', async () => {

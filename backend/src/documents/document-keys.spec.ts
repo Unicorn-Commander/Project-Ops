@@ -1,4 +1,9 @@
-import { isDangerousMime, safeDownloadType, safeExtension } from './document-keys';
+import {
+  isDangerousExtension,
+  isDangerousMime,
+  safeDownloadType,
+  safeExtension,
+} from './document-keys';
 
 describe('safeExtension (object-key extension allowlist)', () => {
   it.each([
@@ -51,6 +56,28 @@ describe('isDangerousMime (executable-content refusal)', () => {
     expect(isDangerousMime(null)).toBe(false);
     expect(isDangerousMime(undefined)).toBe(false);
     expect(isDangerousMime('')).toBe(false);
+  });
+});
+
+describe('isDangerousExtension (executable-content refusal by file name)', () => {
+  it.each(['html', 'htm', 'svg', 'xml', 'xhtml', 'js', 'mjs', 'jsx', 'ts', 'vue', 'shtml'])(
+    '%s is dangerous',
+    (ext) => {
+      expect(isDangerousExtension(ext)).toBe(true);
+    },
+  );
+
+  it.each(['pdf', 'png', 'jpg', 'txt', 'csv', 'xlsx', 'docx', 'bin', 'gz'])(
+    '%s is not dangerous',
+    (ext) => {
+      expect(isDangerousExtension(ext)).toBe(false);
+    },
+  );
+
+  it('is case-insensitive and exact', () => {
+    expect(isDangerousExtension('HTML')).toBe(true);
+    expect(isDangerousExtension('SV')).toBe(false);
+    expect(isDangerousExtension('xmls')).toBe(false);
   });
 });
 
