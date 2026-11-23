@@ -52,18 +52,21 @@ const SECRET_PARAM = new RegExp(
 );
 // Quoted-value keyword forms: password="a b", password: "a b", "password":"a b",
 // the single-quoted forms password='a b', and the backslash-escaped forms that
-// appear inside a JSON string value (JSON-in-JSON: password=\"a b\"). The
-// unescaped branches consume escape pairs (`(\\.|[^"\\])*`) so an escaped quote
-// inside the value does not end it early; the escaped branches consume `\\`
-// pairs and stop at the closing `\"` / `\'`. The value (spaces included) is
-// replaced by the `[REDACTED]` marker, keeping the surrounding JSON parseable.
+// appear inside a JSON string value (JSON-in-JSON: password=\"a b\"). Any run
+// of backslashes may precede each quote — of the KEY as well as of the VALUE
+// (PO146-R5-1: an escaped key like \"password\" leaked completely); the run is
+// captured and re-emitted so the enclosing JSON stays parseable. The unescaped
+// branches consume escape pairs (`(\\.|[^"\\])*`) so an escaped quote inside the
+// value does not end it early; the escaped branches consume `\\` pairs and stop
+// at the closing `\"` / `\'`. The value (spaces included) is replaced by the
+// `[REDACTED]` marker, keeping the surrounding JSON parseable.
 const SECRET_QUOTED = new RegExp(
-  `(["']?)(\\w*(?:${SECRET_NAME_CORE})\\w*)\\1(\\s*[:=]\\s*)` +
+  `(\\\\*)(["']?)(\\w*(?:${SECRET_NAME_CORE})\\w*)(\\\\*)\\2(\\s*[:=]\\s*)` +
     `(?:` +
     `"((?:\\\\.|[^"\\\\])*)"|` +
-    `\\\\"((?:\\\\\\\\|[^"\\\\])*)\\\\"|` +
+    `(\\\\*)"((?:\\\\\\\\|[^"\\\\])*)\\7"|` +
     `'((?:\\\\.|[^'\\\\])*)'|` +
-    `\\\\'((?:\\\\\\\\|[^'\\\\])*)\\\\'` +
+    `(\\\\*)'((?:\\\\\\\\|[^'\\\\])*)\\10'` +
     `)`,
   'gi',
 );
@@ -88,19 +91,23 @@ export function redactText(input: string): string {
     SECRET_QUOTED,
     (
       _m,
+      keyLead: string,
       quote: string,
       name: string,
+      keyTrail: string,
       sep: string,
       dq: string,
+      dqLead: string,
       dqe: string,
       sq: string,
+      sqLead: string,
       _sqe: string,
     ) => {
-      const head = `${quote}${name}${quote}${sep}`;
+      const head = `${keyLead}${quote}${name}${keyTrail}${quote}${sep}`;
       if (dq !== undefined) return `${head}"[REDACTED]"`;
-      if (dqe !== undefined) return `${head}\\"[REDACTED]\\"`;
+      if (dqe !== undefined) return `${head}${dqLead}"[REDACTED]${dqLead}"`;
       if (sq !== undefined) return `${head}'[REDACTED]'`;
-      return `${head}\\'[REDACTED]\\'`;
+      return `${head}${sqLead}'[REDACTED]${sqLead}'`;
     },
   );
 

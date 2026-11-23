@@ -210,6 +210,36 @@ describe('redactText: quoted keyword values (PO146-R3-3)', () => {
     expect(redactText("{'password':'my secret','n':3}")).toBe("{'password':'[REDACTED]','n':3}");
   });
 
+  // PO146-R5-1: an escaped KEY (JSON-in-JSON-in-string) leaked completely.
+  it('redacts an escaped key in JSON-in-JSON (PO146-R5-1)', () => {
+    const input = JSON.stringify({ m: JSON.stringify({ password: 'hunter2' }) });
+    const out = redactText(input);
+    expect(out).toBe(JSON.stringify({ m: JSON.stringify({ password: '[REDACTED]' }) }));
+    expect(out).not.toContain('hunter2');
+    const outer = JSON.parse(out) as { m: string };
+    expect(JSON.parse(outer.m)).toEqual({ password: '[REDACTED]' });
+  });
+
+  it('redacts an escaped key with spaces in the value (PO146-R5-1)', () => {
+    const input = JSON.stringify({ m: JSON.stringify({ password: 'my secret value' }) });
+    const out = redactText(input);
+    expect(out).toBe(JSON.stringify({ m: JSON.stringify({ password: '[REDACTED]' }) }));
+    expect(out).not.toContain('my secret value');
+    const outer = JSON.parse(out) as { m: string };
+    expect(JSON.parse(outer.m)).toEqual({ password: '[REDACTED]' });
+  });
+
+  it('redacts token/secret/api_key escaped keys in the same shape (PO146-R5-1)', () => {
+    for (const key of ['token', 'secret', 'api_key']) {
+      const input = JSON.stringify({ m: JSON.stringify({ [key]: 'hunter2' }) });
+      const out = redactText(input);
+      expect(out).toBe(JSON.stringify({ m: JSON.stringify({ [key]: '[REDACTED]' }) }));
+      expect(out).not.toContain('hunter2');
+      const outer = JSON.parse(out) as { m: string };
+      expect(JSON.parse(outer.m)).toEqual({ [key]: '[REDACTED]' });
+    }
+  });
+
   it('keeps an escaped quote inside the value from breaking JSON (PO146-R4-1)', () => {
     const input = '{"password":"pa\\"ss word","n":1}';
     const out = redactText(input);
