@@ -61,7 +61,12 @@ export class KeycloakStrategy extends PassportStrategy(Strategy, 'keycloak') {
         );
       }
     } catch (error) {
-      this.logger.error('Error fetching Keycloak userinfo', error);
+      // Log only a status + error code: the raw fetch error can carry the request
+      // URL / cause chain, which must not reach the logs verbatim.
+      const err = error as any;
+      const status = err?.status ?? err?.statusCode ?? err?.response?.status ?? 'n/a';
+      const code = err?.cause?.code ?? err?.code ?? err?.name ?? 'unknown';
+      this.logger.error(`Error fetching Keycloak userinfo (status=${status} code=${code})`);
     }
 
     const keycloakId = userProfile.sub || userProfile.id;

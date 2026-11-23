@@ -1,0 +1,345 @@
+import { redactError, redactText } from './redact-error';
+
+describe('redactText: URL userinfo', () => {
+  it('strips user:password@ from a DSN', () => {
+    expect(redactText('postgresql://u:REMOVED@db:5432/x refused')).toBe(
+      'postgresql://[REDACTED]@db:5432/x refused',
+    );
+  });
+
+  it('strips user-only userinfo too', () => {
+    expect(redactText('connect postgres://admin@db:5432/app failed')).toBe(
+      'connect postgres://[REDACTED]@db:5432/app failed',
+    );
+  });
+
+  it('leaves a URL with no userinfo untouched', () => {
+    expect(redactText('getaddrinfo ENOTFOUND uchub-keycloak:8080')).toBe(
+      'getaddrinfo ENOTFOUND uchub-keycloak:8080',
+    );
+  });
+
+  it('does not mangle a bare email (no scheme://)', () => {
+    expect(redactText('owner alice@example.com unreachable')).toBe(
+      'owner alice@example.com unreachable',
+    );
+  });
+
+  it('strips userinfo from every URL in the string', () => {
+    const out = redactText('a postgres://a:REMOVED@h1/d b mysql://b:p2@h2/d');
+    expect(out).not.toContain('p1');
+    expect(out).not.toContain('p2');
+  });
+
+  // PO146-R2-1 (grok P1): userinfo runs through the LAST '@' of the authority,
+  // so passwords containing the reserved characters are still stripped.
+  it('strips userinfo when the password contains "@"', () => {
+    expect(redactText('postgresql://user:REMOVED@ssword@db:5432/x refused')).toBe(
+      'postgresql://[REDACTED]@db:5432/x refused',
+    );
+  });
+
+  it('strips userinfo when the password contains "/"', () => {
+    expect(redactText('postgresql://user:p/ssword@db:5432/x refused')).toBe(
+      'postgresql://[REDACTED]@db:5432/x refused',
+    );
+  });
+
+  it('strips userinfo when the password contains "#"', () => {
+    expect(redactText('postgresql://user:REMOVED@db:5432/x refused')).toBe(
+      'postgresql://[REDACTED]@db:5432/x refused',
+    );
+  });
+
+  // PO146-R3-1: the userinfo region is bounded to the URL authority, so a
+  // JSON-shaped log line keeps its other fields.
+  it('bounds userinfo to the authority in JSON text (PO146-R3-1)', () => {
+    const input = '{"url":"postgres://u:REMOVED@h/db","owner":"a@b.com","n":1}';
+    const out = redactText(input);
+    expect(out).toBe('{"url":"postgres://[REDACTED]@h/db","owner":"a@b.com","n":1}');
+    const parsed = JSON.parse(out) as { url: string; owner: string; n: number };
+    expect(parsed.url).toBe('postgres://[REDACTED]@h/db');
+    expect(parsed.owner).toBe('a@b.com');
+    expect(parsed.n).toBe(1);
+  });
+
+  // PO146-R4-3: raw whitespace or quotes inside a URL userinfo password are
+  // out of scope (R3-1 trade-off). The userinfo region is bounded to the URL
+  // authority ([^\s"'<>,}]*), so a password containing a raw space or quote is
+  // not recognized as userinfo and is left as-is; percent-encoded passwords
+  // (the form Prisma and libpq emit) are covered by the specs above.
+});
+
+describe('redactText: secret query params', () => {
+  it('drops accessKey / secretKey / signature params', () => {
+    const out = redactText('https://h/b/k?accessKey=AKIA123&secretKey=zzz&signature=abc&keep=1');
+    expect(out).not.toContain('AKIA123');
+    expect(out).not.toContain('zzz');
+    expect(out).not.toContain('abc');
+    expect(out).toContain('keep=1');
+  });
+
+  it('drops SigV4 carriers (X-Amz-Credential / Signature / Security-Token)', () => {
+    const out = redactText(
+      'https://h/b/k?X-Amz-Algorithm=AWS4&X-Amz-Credential=AKIA%2F2026&X-Amz-Signature=deadbeef&X-Amz-Security-Token=tok',
+    );
+    expect(out).not.toContain('AKIA');
+    expect(out).not.toContain('deadbeef');
+    expect(out).not.toContain('tok');
+    expect(out).toContain('X-Amz-Algorithm=AWS4');
+  });
+
+  it('keeps a valid query when the first param is secret', () => {
+    expect(redactText('https://h/b?signature=x&keep=1')).toBe('https://h/b?keep=1');
+  });
+
+  it('removes the "?" when the only param is secret', () => {
+    expect(redactText('https://h/b?signature=x')).toBe('https://h/b');
+  });
+
+  it('removes a trailing secret param without leaving a dangling "&"', () => {
+    expect(redactText('https://h/b?keep=1&signature=x')).toBe('https://h/b?keep=1');
+  });
+
+  it('collapses consecutive secret params', () => {
+    expect(redactText('https://h/b?a=1&signature=x&secretKey=y&b=2')).toBe('https://h/b?a=1&b=2');
+  });
+
+  // PO146-R2-1 (grok P1): password= in URL query form was not stripped.
+  it('drops a password= query param and keeps the rest of the query', () => {
+    const out = redactText('postgresql://db:5432/x?user=app&password=s3cret&sslmode=require');
+    expect(out).not.toContain('s3cret');
+    expect(out).toContain('sslmode=require');
+  });
+
+  it('drops every param whose name contains a secret keyword', () => {
+    const out = redactText(
+      'https://h/b?passwd=zz1&pwd=zz2&token=zz3&apikey=zz4&credential=zz5&signature=zz6&keep=1',
+    );
+    for (const secret of ['zz1', 'zz2', 'zz3', 'zz4', 'zz5', 'zz6']) {
+      expect(out).not.toContain(secret);
+    }
+    expect(out).toContain('keep=1');
+  });
+
+  // PO146-R3-2: the value class must stop at the closing quote so a secret
+  // param inside JSON text does not swallow the rest of the object.
+  it('stops a secret param value at the closing quote in JSON text (PO146-R3-2)', () => {
+    const input = '{"url":"https://h/x?token=abc","n":2}';
+    const out = redactText(input);
+    expect(out).toBe('{"url":"https://h/x","n":2}');
+    const parsed = JSON.parse(out) as { url: string; n: number };
+    expect(parsed.url).toBe('https://h/x');
+    expect(parsed.n).toBe(2);
+  });
+});
+
+describe('redactText: libpq keyword form', () => {
+  // PO146-R2-1 (grok P1): a conninfo string (`name=value` pairs separated by
+  // spaces) with password=... was passed through untouched.
+  it('drops password= from a space-separated conninfo string', () => {
+    const out = redactText('host=db port=5432 user=app password=s3cret dbname=projectops');
+    expect(out).not.toContain('s3cret');
+    expect(out).toContain('host=db');
+    expect(out).toContain('dbname=projectops');
+  });
+
+  it('is case-insensitive and covers passwd/pwd/token/key variants', () => {
+    const out = redactText(
+      'user=app PASSWORD=S3cret passwd=zz1 pwd=zz2 token=zz3 apikey=zz4 credential=zz5 signature=zz6 keep=1',
+    );
+    for (const secret of ['S3cret', 'zz1', 'zz2', 'zz3', 'zz4', 'zz5', 'zz6']) {
+      expect(out).not.toContain(secret);
+    }
+    expect(out).toContain('keep=1');
+  });
+});
+
+describe('redactText: quoted keyword values (PO146-R3-3)', () => {
+  it('redacts password="..." with spaces in the value', () => {
+    const out = redactText('retry password="my secret value" host=db now');
+    expect(out).toBe('retry password="[REDACTED]" host=db now');
+  });
+
+  it('redacts password: "..." with a space after the colon', () => {
+    const out = redactText('config says password: "my secret value"');
+    expect(out).not.toContain('my secret value');
+  });
+
+  it('redacts "password":"..." in JSON and keeps the object parseable', () => {
+    const out = redactText('{"password":"my secret","n":3}');
+    expect(out).not.toContain('my secret');
+    const parsed = JSON.parse(out) as { password: string; n: number };
+    expect(parsed.password).toBe('[REDACTED]');
+    expect(parsed.n).toBe(3);
+  });
+
+  // PO146-R4-1: escaped (JSON-in-JSON) quoted values must not leak.
+  it('redacts password=\\"...\\" inside a JSON string value (PO146-R4-1)', () => {
+    const input = JSON.stringify({ msg: 'conn password="my secret" host=db' });
+    const out = redactText(input);
+    expect(out).toBe('{"msg":"conn password=\\"[REDACTED]\\" host=db"}');
+    expect(out).not.toContain('my secret');
+    expect(out).not.toContain('secret');
+    const parsed = JSON.parse(out) as { msg: string };
+    expect(parsed.msg).toBe('conn password="[REDACTED]" host=db');
+  });
+
+  it('redacts password: \\"...\\" with a space after the colon (PO146-R4-1)', () => {
+    const input = JSON.stringify({ msg: 'x password: "my secret" y' });
+    const out = redactText(input);
+    expect(out).toBe('{"msg":"x password: \\"[REDACTED]\\" y"}');
+    expect(out).not.toContain('my secret');
+    expect(out).not.toContain('secret');
+    const parsed = JSON.parse(out) as { msg: string };
+    expect(parsed.msg).toBe('x password: "[REDACTED]" y');
+  });
+
+  // PO146-R4-2: single-quoted values with spaces leaked their tail.
+  it("redacts password='...' with spaces in the value (PO146-R4-2)", () => {
+    const out = redactText("retry password='my secret value' host=db now");
+    expect(out).toBe("retry password='[REDACTED]' host=db now");
+    expect(out).not.toContain('my secret value');
+    expect(out).not.toContain('secret');
+  });
+
+  it("redacts password: '...' and 'password':'...' forms (PO146-R4-2)", () => {
+    expect(redactText("config says password: 'my secret value'")).toBe(
+      "config says password: '[REDACTED]'",
+    );
+    expect(redactText("{'password':'my secret','n':3}")).toBe("{'password':'[REDACTED]','n':3}");
+  });
+
+  // PO146-R5-1: an escaped KEY (JSON-in-JSON-in-string) leaked completely.
+  it('redacts an escaped key in JSON-in-JSON (PO146-R5-1)', () => {
+    const input = JSON.stringify({ m: JSON.stringify({ password: 'hunter2' }) });
+    const out = redactText(input);
+    expect(out).toBe(JSON.stringify({ m: JSON.stringify({ password: '[REDACTED]' }) }));
+    expect(out).not.toContain('hunter2');
+    const outer = JSON.parse(out) as { m: string };
+    expect(JSON.parse(outer.m)).toEqual({ password: '[REDACTED]' });
+  });
+
+  it('redacts an escaped key with spaces in the value (PO146-R5-1)', () => {
+    const input = JSON.stringify({ m: JSON.stringify({ password: 'my secret value' }) });
+    const out = redactText(input);
+    expect(out).toBe(JSON.stringify({ m: JSON.stringify({ password: '[REDACTED]' }) }));
+    expect(out).not.toContain('my secret value');
+    const outer = JSON.parse(out) as { m: string };
+    expect(JSON.parse(outer.m)).toEqual({ password: '[REDACTED]' });
+  });
+
+  it('redacts token/secret/api_key escaped keys in the same shape (PO146-R5-1)', () => {
+    for (const key of ['token', 'secret', 'api_key']) {
+      const input = JSON.stringify({ m: JSON.stringify({ [key]: 'hunter2' }) });
+      const out = redactText(input);
+      expect(out).toBe(JSON.stringify({ m: JSON.stringify({ [key]: '[REDACTED]' }) }));
+      expect(out).not.toContain('hunter2');
+      const outer = JSON.parse(out) as { m: string };
+      expect(JSON.parse(outer.m)).toEqual({ [key]: '[REDACTED]' });
+    }
+  });
+
+  // PO146-R5-2: depth-2 escaping (two levels of JSON.stringify) is OUT OF
+  // SCOPE — the value grammar guarantees only ONE level of JSON-in-JSON.
+  // This spec pins today's behaviour; do not extend the regex for depth 2.
+  it('pins out-of-scope depth-2 escaped values (PO146-R5-2)', () => {
+    const nested = JSON.stringify({
+      m: JSON.stringify({ m2: JSON.stringify({ password: 'a b' }) }),
+    });
+    // Today the escaped-key pass happens to redact this shape cleanly.
+    expect(redactText(nested)).toBe(
+      JSON.stringify({ m: JSON.stringify({ m2: JSON.stringify({ password: '[REDACTED]' }) }) }),
+    );
+    // Today the `=` form is dropped whole by the keyword pass (no leak, no
+    // marker); neither outcome is guaranteed for other depth-2 shapes.
+    expect(redactText('password=\\\\"a b\\\\"')).toBe('');
+  });
+
+  // PO146-R6-1 (ReDoS): every backslash run in SECRET_QUOTED is bounded to
+  // {0,3}. An unbounded `\\*` backtracked quadratically on long backslash runs
+  // (17 s on a 100 KB run; error text can carry user input), so both shapes
+  // below must complete well under 50 ms.
+  it('is fast on long backslash runs (PO146-R6-1)', () => {
+    for (const input of ['\\'.repeat(100_000), '\\"'.repeat(50_000)]) {
+      const start = performance.now();
+      redactText(input);
+      expect(performance.now() - start).toBeLessThan(50);
+    }
+  });
+
+  // PO146-R7-1 (ReDoS): the SECRET_QUOTED name group is anchored with
+  // (?<!\w) and its lead/trail word runs are bounded to {0,64}. The old
+  // unanchored `\w*…\w*` backtracked super-linearly on long word runs
+  // (100 KB of "a" took 8.7–11.2 s; "password" x1250 took ~84 s), so every
+  // shape below must complete well under 100 ms.
+  it('is fast on long word runs (PO146-R7-1)', () => {
+    const inputs = [
+      'a'.repeat(100_000),
+      'deadbeef'.repeat(25_000),
+      'password'.repeat(5_000),
+      'password="' + 'a'.repeat(100_000),
+    ];
+    for (const input of inputs) {
+      const start = performance.now();
+      redactText(input);
+      expect(performance.now() - start).toBeLessThan(100);
+    }
+  });
+
+  it('keeps an escaped quote inside the value from breaking JSON (PO146-R4-1)', () => {
+    const input = '{"password":"pa\\"ss word","n":1}';
+    const out = redactText(input);
+    expect(out).toBe('{"password":"[REDACTED]","n":1}');
+    expect(out).not.toContain('ss word');
+    const parsed = JSON.parse(out) as { password: string; n: number };
+    expect(parsed.password).toBe('[REDACTED]');
+    expect(parsed.n).toBe(1);
+  });
+});
+
+describe('redactError: thrown values', () => {
+  it('renders an Error message redacted', () => {
+    const err = new Error('connect postgresql://u:REMOVED@db:5432/x refused');
+    const out = redactError(err);
+    expect(out).not.toContain('s3cret');
+    expect(out).toContain('refused');
+  });
+
+  it('redacts a Prisma-shaped Error whose message carries password= (PO146-R2-1)', () => {
+    const err = Object.assign(
+      new Error("Can't reach database server host=db port=5432 user=app password=s3cret"),
+      { code: 'P1001' },
+    );
+    const out = redactError(err);
+    expect(out).not.toContain('s3cret');
+    expect(out).toContain('code=P1001');
+  });
+
+  it('redacts a DSN with reserved characters in the password (PO146-R2-1)', () => {
+    const err = new Error("Can't reach database server at `postgresql://app:REMOVED@ss/w#rd@db:5432`");
+    const out = redactError(err);
+    expect(out).not.toContain('p@ss');
+    expect(out).not.toContain('w#rd');
+    expect(out).toContain('postgresql://[REDACTED]@db:5432');
+  });
+
+  it('keeps non-secret diagnostic fields from a MinIO-style error', () => {
+    const err = Object.assign(new Error('Access Denied'), {
+      code: 'AccessDenied',
+      statusCode: 403,
+    });
+    const out = redactError(err);
+    expect(out).toContain('AccessDenied');
+    expect(out).toContain('statusCode=403');
+  });
+
+  it('never throws on exotic input', () => {
+    const circular: any = {};
+    circular.self = circular;
+    expect(() => redactError(circular)).not.toThrow();
+    expect(redactError(null)).toBe('null');
+    expect(redactError(undefined)).toBe('undefined');
+    expect(redactError('plain string')).toBe('plain string');
+  });
+});

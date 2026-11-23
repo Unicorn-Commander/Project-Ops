@@ -13,6 +13,7 @@ import {
   BadRequestException,
   InternalServerErrorException,
   HttpException,
+  Logger,
   UseInterceptors,
   UploadedFile,
   Res,
@@ -47,6 +48,7 @@ import { CurrentWorkspace } from '../common/workspace/current-workspace.decorato
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
 import { GuestAccess, guestTarget } from '../common/workspace/guest-access.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
+import { redactError } from '../common/logging/redact-error';
 import { UserRole, User, DocumentStatus } from '@prisma/client';
 
 /**
@@ -60,6 +62,8 @@ import { UserRole, User, DocumentStatus } from '@prisma/client';
 @UseGuards(JwtAuthGuard, RolesGuard, WorkspaceMembershipGuard)
 @ApiBearerAuth('JWT-auth')
 export class DocumentsController {
+  private readonly logger = new Logger(DocumentsController.name);
+
   constructor(private readonly documentsService: DocumentsService) {}
 
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
@@ -83,12 +87,17 @@ export class DocumentsController {
         generateUploadUrlDto.mimeType,
       );
     } catch (error) {
-      // Re-throw if already an HTTP exception
-      if (error instanceof BadRequestException || error instanceof InternalServerErrorException) {
+      // Re-throw every HTTP exception (e.g. the 403 a guest gets from
+      // refuseGuest) so it keeps its own status; only non-HTTP failures are
+      // wrapped below.
+      if (error instanceof HttpException) {
         throw error;
       }
-      // Otherwise wrap in InternalServerErrorException
-      throw new InternalServerErrorException(`Failed to generate upload URL: ${error.message}`);
+      // Never echo the raw error to the caller: a MinIO presign failure can carry
+      // a presigned URL with a live signature. Fixed message out, redacted detail
+      // to the log only.
+      this.logger.error(`generateUploadUrl failed: ${redactError(error)}`);
+      throw new InternalServerErrorException('upload could not be prepared');
     }
   }
 
@@ -119,8 +128,10 @@ export class DocumentsController {
       if (error instanceof HttpException) {
         throw error;
       }
-      // Otherwise wrap in InternalServerErrorException
-      throw new InternalServerErrorException(`Failed to confirm upload: ${error.message}`);
+      // Fixed message out; the raw error (which can carry a presigned URL with a
+      // signature) goes to the log through the redact helper only.
+      this.logger.error(`confirmUpload failed: ${redactError(error)}`);
+      throw new InternalServerErrorException('upload could not be confirmed');
     }
   }
 

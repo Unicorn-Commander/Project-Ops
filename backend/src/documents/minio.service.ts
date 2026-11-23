@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as Minio from 'minio';
+import { redactError } from '../common/logging/redact-error';
 
 @Injectable()
 export class MinioService implements OnModuleInit {
@@ -70,7 +71,7 @@ export class MinioService implements OnModuleInit {
       }
       this.logger.log('MinIO connection established');
     } catch (error) {
-      this.logger.error('Failed to initialize MinIO', error);
+      this.logger.error('Failed to initialize MinIO', redactError(error));
     }
   }
 
@@ -91,7 +92,9 @@ export class MinioService implements OnModuleInit {
       this.logger.log(`Generated presigned upload URL for: ${objectName}`);
       return url;
     } catch (error) {
-      this.logger.error('Failed to generate presigned upload URL', error);
+      // The MinIO error can quote the presigned URL (with its signature); log a
+      // redacted rendering only.
+      this.logger.error(`Failed to generate presigned upload URL: ${redactError(error)}`);
       throw error;
     }
   }
@@ -130,7 +133,9 @@ export class MinioService implements OnModuleInit {
       this.logger.log(`Generated presigned download URL for: ${objectName}`);
       return url;
     } catch (error) {
-      this.logger.error('Failed to generate presigned download URL', error);
+      // The MinIO error can quote the presigned URL (with its signature); log a
+      // redacted rendering only.
+      this.logger.error(`Failed to generate presigned download URL: ${redactError(error)}`);
       throw error;
     }
   }
@@ -140,7 +145,7 @@ export class MinioService implements OnModuleInit {
       await this.minioClient.removeObject(this.bucketName, objectName);
       this.logger.log(`Object ${objectName} deleted`);
     } catch (error) {
-      this.logger.error('Failed to delete object', error);
+      this.logger.error('Failed to delete object', redactError(error));
       throw error;
     }
   }
@@ -165,7 +170,7 @@ export class MinioService implements OnModuleInit {
       this.logger.log(`Object ${objectName} uploaded`);
       return result;
     } catch (error) {
-      this.logger.error('Failed to upload object', error);
+      this.logger.error('Failed to upload object', redactError(error));
       throw error;
     }
   }
@@ -184,7 +189,7 @@ export class MinioService implements OnModuleInit {
       this.logger.log(`Object stream retrieved: ${objectName}`);
       return stream;
     } catch (error) {
-      this.logger.error('Failed to get object stream', error);
+      this.logger.error('Failed to get object stream', redactError(error));
       throw error;
     }
   }
@@ -193,7 +198,7 @@ export class MinioService implements OnModuleInit {
     try {
       return await this.minioClient.statObject(this.bucketName, objectName);
     } catch (error) {
-      this.logger.error('Failed to get object stat', error);
+      this.logger.error('Failed to get object stat', redactError(error));
       throw error;
     }
   }

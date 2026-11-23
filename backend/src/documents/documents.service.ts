@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { MinioService } from './minio.service';
+import { redactError } from '../common/logging/redact-error';
 import { CreateDocumentDto } from './dto/create-document.dto';
 import { UpdateDocumentDto } from './dto/update-document.dto';
 import { Document, Prisma, User, UserRole } from '@prisma/client';
@@ -651,7 +652,7 @@ export class DocumentsService {
       } catch (error) {
         this.logger.warn(
           `Failed to delete file from MinIO (may not exist): ${document.s3Key}`,
-          error.message,
+          redactError(error),
         );
         // Continue with database deletion even if MinIO delete fails
       }

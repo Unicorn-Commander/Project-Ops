@@ -2,8 +2,17 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as Minio from 'minio';
 import { PrismaService } from '../prisma/prisma.service';
+import { redactError } from '../common/logging/redact-error';
 
 export type IntegrationStatus = 'ok' | 'down' | 'not_configured';
+
+/**
+ * Fixed, secret-free reason words surfaced on the PUBLIC /health/integrations
+ * body for a `down` integration. The raw error (which can embed a DSN with a
+ * password, or a presigned URL with a signature) goes only to the log, through
+ * the single `redactError` helper.
+ */
+export type IntegrationReason = 'connect_failed' | 'timeout' | 'auth_failed';
 
 export interface IntegrationResult {
   name: string;
@@ -73,6 +82,32 @@ export class IntegrationsHealthService {
     }
   }
 
+  /**
+   * Map a thrown value to a fixed, secret-free reason word. Classification is
+   * best-effort; anything unrecognized is the generic `connect_failed`.
+   */
+  private reason(e: unknown): IntegrationReason {
+    const msg = e instanceof Error ? e.message : String(e ?? '');
+    if (/timeout|timed out|ETIMEDOUT|AbortError|aborted/i.test(msg)) return 'timeout';
+    if (
+      /auth|password|denied|unauthor|forbidden|EACCES|AccessDenied|InvalidAccessKeyId|SignatureDoesNotMatch|\b40[13]\b/i.test(
+        msg,
+      )
+    )
+      return 'auth_failed';
+    return 'connect_failed';
+  }
+
+  /**
+   * Record a `down` integration: the fixed reason word goes to the public body,
+   * the full (redacted) message goes to the log only.
+   */
+  private logDown(name: string, e: unknown): IntegrationReason {
+    const reason = this.reason(e);
+    this.logger.warn(`integration ${name} down (${reason}): ${redactError(e)}`);
+    return reason;
+  }
+
   private async checkDatabase(): Promise<IntegrationResult> {
     const start = Date.now();
     try {
@@ -83,7 +118,7 @@ export class IntegrationsHealthService {
         name: 'database',
         configured: true,
         status: 'down',
-        detail: e instanceof Error ? e.message : String(e),
+        detail: this.logDown('database', e),
         latencyMs: Date.now() - start,
       };
     }
@@ -102,7 +137,7 @@ export class IntegrationsHealthService {
       name: 'keycloak',
       configured: true,
       status: reachable ? 'ok' : 'down',
-      detail: reachable ? `realm endpoint HTTP ${r.code}` : r.error,
+      detail: reachable ? `realm endpoint HTTP ${r.code}` : this.logDown('keycloak', r.error),
       latencyMs: r.ms,
     };
   }
@@ -134,7 +169,7 @@ export class IntegrationsHealthService {
       name: 'brigade',
       configured: true,
       status: reachable ? 'ok' : 'down',
-      detail: reachable ? `HTTP ${r.code}` : r.error,
+      detail: reachable ? `HTTP ${r.code}` : this.logDown('brigade', r.error),
       latencyMs: r.ms,
     };
   }
@@ -158,7 +193,7 @@ export class IntegrationsHealthService {
       name: 'registry',
       configured: true,
       status: reachable ? 'ok' : 'down',
-      detail: reachable ? `HTTP ${r.code}` : r.error,
+      detail: reachable ? `HTTP ${r.code}` : this.logDown('registry', r.error),
       latencyMs: r.ms,
     };
   }
@@ -203,7 +238,7 @@ export class IntegrationsHealthService {
         name: 'storage',
         configured: true,
         status: 'down',
-        detail: e instanceof Error ? e.message : String(e),
+        detail: this.logDown('storage', e),
         latencyMs: Date.now() - start,
       };
     }

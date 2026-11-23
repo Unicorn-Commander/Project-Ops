@@ -27,6 +27,7 @@ import * as Sentry from '@sentry/node';
 import { BaseExceptionFilter, HttpAdapterHost } from '@nestjs/core';
 import { Request, Response } from 'express';
 import { ProblemDocumentException } from '../http/problem-document';
+import { redactText } from '../logging/redact-error';
 
 @Catch()
 export class SentryFilter extends BaseExceptionFilter implements ExceptionFilter {
@@ -61,10 +62,14 @@ export class SentryFilter extends BaseExceptionFilter implements ExceptionFilter
     if (status >= 500) {
       const requestId =
         (req as any)?.id ?? (req as any)?.requestId ?? (req as any)?.headers?.['x-request-id'];
-      const message = exception instanceof Error ? exception.message : 'Unknown exception';
+      // A 5xx message can embed a DSN / presigned URL; log it redacted.
+      const message =
+        exception instanceof Error ? redactText(exception.message) : 'Unknown exception';
       this.logger.error(
         `${req?.method ?? 'UNKNOWN'} ${req?.originalUrl ?? req?.url ?? 'UNKNOWN'} ${status} - ${message}${requestId ? ` requestId=${requestId}` : ''}`,
-        exception instanceof Error ? exception.stack : undefined,
+        // The stack's first line repeats the message, so it needs the same
+        // redaction before it reaches the log.
+        exception instanceof Error ? redactText(exception.stack ?? '') || undefined : undefined,
       );
       Sentry.withScope((scope) => {
         scope.setTag('http.method', req?.method);
