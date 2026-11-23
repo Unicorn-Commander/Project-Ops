@@ -132,6 +132,50 @@ export function dispositionFileName(fileName: string): string {
   return String(fileName ?? '').replace(/[^\x20-\x7e]|["\\]/g, '_') || 'download';
 }
 
+/**
+ * Mime types that may execute script or forge a same-site request when a
+ * browser renders them. Storage is a different origin but the SAME SITE as
+ * the app, so an uploaded HTML/SVG page can still read the site's cookies and
+ * call the app's APIs — these types never reach a stored object or a presigned
+ * URL, at upload (presign + confirm) and at download.
+ */
+const DANGEROUS_MIME = new Set([
+  'text/html',
+  'application/xhtml+xml',
+  'image/svg+xml',
+  'text/xml',
+  'application/xml',
+  'application/x-javascript',
+  'text/javascript',
+  'application/javascript',
+  'application/ecmascript',
+  'application/x-ecmascript',
+  'text/ecmascript',
+]);
+
+/** Lower-cased, no-parameter mime type. */
+function mimeBase(mime: string | null | undefined): string {
+  return String(mime ?? '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+}
+
+/** True when the mime type must never be served renderable from same-site storage. */
+export function isDangerousMime(mime: string | null | undefined): boolean {
+  return DANGEROUS_MIME.has(mimeBase(mime));
+}
+
+/**
+ * A Content-Type the server stamps on every presigned download, derived from
+ * the file's extension — never the client-chosen stored mime type (the same
+ * rule /view uses; everything else falls back to application/octet-stream so
+ * the browser can only save the file, never render it).
+ */
+export function safeDownloadType(fileName: string): string {
+  return inlineContentType(fileName) ?? 'application/octet-stream';
+}
+
 /** Leading bytes each inline type must start with (txt is served as text/plain + nosniff). */
 const MAGIC: Record<string, (b: Buffer) => boolean> = {
   pdf: (b) => b.subarray(0, 5).toString('latin1') === '%PDF-',

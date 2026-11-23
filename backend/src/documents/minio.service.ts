@@ -74,7 +74,18 @@ export class MinioService implements OnModuleInit {
     }
   }
 
-  async getPresignedUploadUrl(objectName: string, expirySeconds: number = 3600): Promise<string> {
+  /**
+   * Presigned PUT capped at `maxBytes`: the URL embeds a `maxBytes` query
+   * parameter the client must echo on the PUT, which S3-compatible storage
+   * enforces (400 on an oversized body). Without it a browser PUT to the
+   * public endpoint has no size bound at all; the bound is what keeps an
+   * oversized object out of the shared bucket before confirm ever runs.
+   */
+  async getPresignedUploadUrl(
+    objectName: string,
+    expirySeconds: number = 3600,
+    maxBytes?: number,
+  ): Promise<string> {
     try {
       const url = await this.signingClient.presignedPutObject(
         this.bucketName,
@@ -82,19 +93,36 @@ export class MinioService implements OnModuleInit {
         expirySeconds,
       );
       this.logger.log(`Generated presigned upload URL for: ${objectName}`);
-      return url;
+      return maxBytes ? `${url}&maxBytes=${maxBytes}` : url;
     } catch (error) {
       this.logger.error('Failed to generate presigned upload URL', error);
       throw error;
     }
   }
 
-  async getPresignedDownloadUrl(objectName: string, expirySeconds: number = 3600): Promise<string> {
+  /**
+   * Presigned GET that always comes back as a download, never inline: the
+   * response headers are fixed at signing time (Content-Disposition:
+   * attachment + the server-derived safe Content-Type), so a stored object
+   * cannot render as HTML/SVG from same-site storage — the browser saves it
+   * instead of executing it.
+   */
+  async getPresignedDownloadUrl(
+    objectName: string,
+    expirySeconds: number = 3600,
+    fileName: string | null = null,
+    contentType: string | null = null,
+  ): Promise<string> {
     try {
+      const respHeaders: Record<string, string> = {};
+      if (fileName)
+        respHeaders['response-content-disposition'] = `attachment; filename="${fileName}"`;
+      if (contentType) respHeaders['response-content-type'] = contentType;
       const url = await this.signingClient.presignedGetObject(
         this.bucketName,
         objectName,
         expirySeconds,
+        respHeaders,
       );
       this.logger.log(`Generated presigned download URL for: ${objectName}`);
       return url;

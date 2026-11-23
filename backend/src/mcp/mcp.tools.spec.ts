@@ -13,7 +13,9 @@
  */
 
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import { Readable } from 'stream';
 import { TaskStatus, User, UserRole } from '@prisma/client';
+import { MAX_FILE_SIZE } from '../documents/document-keys';
 import { MCP_TOOL_SCOPE_MAP } from '../auth/pat/pat.constants';
 import {
   ProjectOpsTools,
@@ -2388,6 +2390,92 @@ describe('ProjectOpsTools — document update/delete MCP parity', () => {
       /Document not found/,
     );
     expect(minio.deleteObject).not.toHaveBeenCalled();
+  });
+});
+
+describe('ProjectOpsTools.getDocumentContent — PENDING / oversize refusal', () => {
+  // Storage is a different origin but the SAME SITE as the app: a PENDING row
+  // (no confirmed object, or a partial one a failed PUT left behind) and an
+  // oversized object must be refused before their bytes are buffered whole
+  // into the agent's context.
+  const WS_ID = 'ws-gdc';
+  const KEY = `documents/${WS_ID}/0b9c3f1e-2a4d-4c8e-9f10-1234567890ab.txt`;
+
+  function makeGdcTools(row: Record<string, any>, bytes: number) {
+    const tx = {
+      document: {
+        findFirst: jest.fn(async () => row),
+      },
+      project: { findFirst: jest.fn(async () => ({ id: row.projectId })) },
+    };
+    const workspace = {
+      resolveAuthorized: async () => WS_ID,
+      runForUser: async (_user: User, fn: (t: any) => Promise<any>) => fn(tx),
+    } as any;
+    const minio = {
+      getPresignedDownloadUrl: jest.fn(async () => 'https://storage.example.com/get'),
+      getObjectStream: jest.fn(async () =>
+        Readable.from([Buffer.alloc(Math.max(bytes, 1), 0x41)] as unknown as Buffer[]),
+      ),
+    };
+    const tools = new ProjectOpsTools(
+      {} as any,
+      minio as any,
+      { log: () => {}, warn: () => {} },
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+    return { tools, minio };
+  }
+
+  const staff = baseUser({ id: 'staff-gdc', role: UserRole.STAFF });
+  const row = (over: Record<string, any>) => ({
+    id: 'doc-gdc',
+    fileName: 'notes.txt',
+    s3Key: KEY,
+    projectId: 'p1',
+    workspaceId: WS_ID,
+    status: 'UPLOADED',
+    fileSize: 1024,
+    mimeType: 'text/plain',
+    ...over,
+  });
+
+  it('refuses a PENDING row without reading the object', async () => {
+    const { tools, minio } = makeGdcTools(row({ status: 'PENDING', fileSize: 0 }), 1024);
+    await expect(tools.getDocumentContent(staff, { documentId: 'doc-gdc' })).rejects.toThrow(
+      /PENDING/,
+    );
+    expect(minio.getObjectStream).not.toHaveBeenCalled();
+    expect(minio.getPresignedDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  it('refuses an oversize row before buffering it', async () => {
+    const { tools, minio } = makeGdcTools(row({ fileSize: MAX_FILE_SIZE + 1 }), MAX_FILE_SIZE + 1);
+    await expect(tools.getDocumentContent(staff, { documentId: 'doc-gdc' })).rejects.toThrow(
+      /exceeds/,
+    );
+    expect(minio.getObjectStream).not.toHaveBeenCalled();
+  });
+
+  it('refuses a stream that overflows the cap while buffering (no unbounded read)', async () => {
+    // Row claims a size under the cap, but the stored object is bigger: the
+    // buffer loop must stop at the cap instead of pulling it all in.
+    const { tools, minio } = makeGdcTools(row({ fileSize: 1024 }), MAX_FILE_SIZE + 64 * 1024);
+    const out: any = await tools.getDocumentContent(staff, { documentId: 'doc-gdc' });
+    expect(out.supported).toBe(false);
+    expect(out.content).toBeUndefined();
+    expect(out.note).toMatch(/Failed to read object/i);
+    expect(minio.getObjectStream).toHaveBeenCalled();
+  });
+
+  it('still returns the content of a normal, in-cap document', async () => {
+    const { tools } = makeGdcTools(row({}), 10);
+    const out: any = await tools.getDocumentContent(staff, { documentId: 'doc-gdc' });
+    expect(out.supported).toBe(true);
+    expect(out.content).toBe('A'.repeat(10));
   });
 });
 

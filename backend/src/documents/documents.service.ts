@@ -15,8 +15,11 @@ import { WorkspaceContextService } from '../common/workspace/workspace-context.s
 import { GuestScope, resolveGuestScope } from '../common/workspace/project-visibility';
 import {
   MAX_FILE_SIZE,
+  dispositionFileName,
+  isDangerousMime,
   isIssuedKeyFor,
   newDocumentKey,
+  safeDownloadType,
   safeExtension,
   storageKeyOwned,
 } from './document-keys';
@@ -54,6 +57,7 @@ export class DocumentsService {
     projectId: string | undefined,
     fileName: string,
     fileSize: number,
+    mimeType?: string,
   ): Promise<{ uploadUrl: string; documentId: string; s3Key: string }> {
     await this.refuseGuest(user, workspaceId);
     // Runtime validation: File size limit (100MB)
@@ -72,12 +76,26 @@ export class DocumentsService {
       );
     }
 
+    // A same-site storage origin can render an uploaded HTML/SVG with the
+    // site's cookies: refuse the dangerous types before a presigned URL
+    // exists, so they can never enter the shared bucket.
+    if (isDangerousMime(mimeType)) {
+      this.logger.warn(
+        `Presigned upload refused: dangerous mime type ${mimeType} for ${fileName} (user ${user.id})`,
+      );
+      throw new BadRequestException(
+        'File type is not allowed (executable content such as HTML, SVG or XML is refused)',
+      );
+    }
+
     // Server-chosen key under this workspace's prefix (request context, never the body).
     const fileExtension = safeExtension(fileName);
     const s3Key = newDocumentKey(workspaceId, fileName);
 
     // MinIO presign runs OUTSIDE the workspace tx (no row-level tenancy).
-    const uploadUrl = await this.minioService.getPresignedUploadUrl(s3Key, 3600);
+    // The URL is hard-capped at the declared size (maxBytes), so a browser PUT
+    // straight to storage cannot overflow the limit before confirm runs.
+    const uploadUrl = await this.minioService.getPresignedUploadUrl(s3Key, 3600, fileSize);
 
     // Create document record with PENDING status (metadata write + audit inside the tx).
     const document = await this.workspaceContext.runForUser(
@@ -147,6 +165,17 @@ export class DocumentsService {
       );
     }
 
+    // Re-check at confirm too: the row is promoted with the SERVER-derived
+    // type, but a caller could still claim a dangerous type for the bytes.
+    if (isDangerousMime(mimeType)) {
+      this.logger.warn(
+        `confirmUpload refused: dangerous mime type ${mimeType} for ${fileName} (user ${user.id})`,
+      );
+      throw new BadRequestException(
+        'File type is not allowed (executable content such as HTML, SVG or XML is refused)',
+      );
+    }
+
     // The server owns the key: accept only a key this server issued for THIS
     // workspace (shape check, then the PENDING row generatePresignedUploadUrl
     // wrote for it), and only once the object exists.
@@ -177,11 +206,26 @@ export class DocumentsService {
     } catch {
       throw new BadRequestException('Uploaded file not found in storage');
     }
+    // Cap at confirm: an oversized object (or an empty one) is never promoted
+    // to a Document row — and it is deleted from the shared bucket so it can
+    // never be fetched through a presigned URL or the proxy.
     if (!storedSize || storedSize > MAX_FILE_SIZE) {
+      this.logger.warn(
+        `confirmUpload refused: object ${storagePath} is ${storedSize} bytes (max ${MAX_FILE_SIZE}); deleting`,
+      );
+      try {
+        await this.minioService.deleteObject(storagePath);
+      } catch (error) {
+        this.logger.warn(
+          `confirmUpload: failed to delete oversized object ${storagePath}: ${(error as Error).message}`,
+        );
+      }
       throw new BadRequestException('Uploaded file is empty or exceeds 100MB');
     }
 
     // Promote the issued PENDING row (metadata write + audit inside the tx).
+    // The mime type is SERVER-derived from the extension — the client's claim
+    // is never stored, so it cannot decide how the object is served later.
     const document = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
@@ -191,7 +235,7 @@ export class DocumentsService {
             projectId: projectId || null,
             fileName,
             fileSize: storedSize,
-            mimeType,
+            mimeType: this.getMimeType(safeExtension(fileName)),
             status: 'UPLOADED',
           },
         });
@@ -225,8 +269,17 @@ export class DocumentsService {
     const document = await this.readOne(workspaceId, user, documentId);
     await this.assertStorageKeyOwned(user, document, workspaceId, 'presign');
 
-    // MinIO presign runs OUTSIDE the tx.
-    const downloadUrl = await this.minioService.getPresignedDownloadUrl(document.s3Key, 3600);
+    // MinIO presign runs OUTSIDE the tx. Every presigned GET is forced to an
+    // attachment with the server-derived safe type: storage is a different
+    // origin but the SAME SITE as the app, so the stored (client-chosen)
+    // Content-Type must never decide how a browser renders the object.
+    const safeName = dispositionFileName(document.fileName);
+    const downloadUrl = await this.minioService.getPresignedDownloadUrl(
+      document.s3Key,
+      3600,
+      safeName,
+      safeDownloadType(document.fileName),
+    );
 
     // Audit the read inside a (second) workspace tx.
     await this.workspaceContext.runForUser(
@@ -307,6 +360,17 @@ export class DocumentsService {
       );
       throw new BadRequestException(
         `File size exceeds maximum allowed size of 100MB (${MAX_FILE_SIZE} bytes)`,
+      );
+    }
+
+    // Same-site storage renders uploaded HTML/SVG with the site's cookies:
+    // refuse the dangerous types before any bytes reach the bucket.
+    if (isDangerousMime(file.mimetype)) {
+      this.logger.warn(
+        `Proxy upload refused: dangerous mime type ${file.mimetype} for ${file.originalname} (user ${user.id})`,
+      );
+      throw new BadRequestException(
+        'File type is not allowed (executable content such as HTML, SVG or XML is refused)',
       );
     }
 

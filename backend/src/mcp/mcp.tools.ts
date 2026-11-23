@@ -71,7 +71,7 @@ import {
 import { EXCLUDED_FROM_OPEN_WORK } from '../tasks/open-work-statuses';
 import { withProjectQuote, withTaskMetadataForRole } from '../common/serializers/client-metadata';
 import { coerceDateOnly, serializeDateOnlyFields } from '../common/time/business-time';
-import { newDocumentKey, storageKeyOwned } from '../documents/document-keys';
+import { MAX_FILE_SIZE, newDocumentKey, storageKeyOwned } from '../documents/document-keys';
 
 export {
   CLIENT_MASKED_PROJECT_FIELDS,
@@ -138,10 +138,24 @@ function isTextFriendlyMime(mime: string): boolean {
   return false;
 }
 
-async function streamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer> {
+/**
+ * Buffer a stream with a hard byte cap: an object larger than `maxBytes` is
+ * refused (the stream is destroyed, nothing is kept) instead of buffered
+ * whole into memory.
+ */
+async function streamToBuffer(stream: NodeJS.ReadableStream, maxBytes?: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of stream) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as any));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as any);
+    if (maxBytes !== undefined) {
+      total += buf.length;
+      if (total > maxBytes) {
+        (stream as any).destroy?.();
+        throw new Error(`Stream exceeds ${maxBytes} bytes`);
+      }
+    }
+    chunks.push(buf);
   }
   return Buffer.concat(chunks);
 }
@@ -3116,6 +3130,27 @@ export class ProjectOpsTools {
     }
     const document = found.doc;
 
+    // A PENDING row has no confirmed object yet (or a partial one a failed
+    // PUT left behind): reading it whole would buffer unconfirmed bytes into
+    // the agent's context. Refuse it.
+    if (document.status === 'PENDING') {
+      this.logger.warn(
+        `MCP get_document_content: refused PENDING document ${document.id} (no confirmed object)`,
+      );
+      throw new Error(
+        'Document upload is not confirmed yet (PENDING) - retry after upload completes',
+      );
+    }
+    // Never buffer more than the document max: an oversized object (a legacy
+    // row, or bytes that predate the cap) is refused instead of pulled whole
+    // into memory.
+    if ((document.fileSize ?? 0) > MAX_FILE_SIZE) {
+      this.logger.warn(
+        `MCP get_document_content: refused oversized document ${document.id} (${document.fileSize} > ${MAX_FILE_SIZE})`,
+      );
+      throw new Error(`Document exceeds the ${MAX_FILE_SIZE}-byte limit and cannot be read`);
+    }
+
     const downloadUrl = await this.minio.getPresignedDownloadUrl(document.s3Key, 3600);
 
     const mime = (document.mimeType || '').toLowerCase();
@@ -3135,7 +3170,7 @@ export class ProjectOpsTools {
     let buffer: Buffer;
     try {
       const stream = await this.minio.getObjectStream(document.s3Key);
-      buffer = await streamToBuffer(stream);
+      buffer = await streamToBuffer(stream, MAX_FILE_SIZE);
     } catch (err) {
       this.logger.warn(
         `MCP get_document_content: stream failed for ${document.id}: ${(err as Error).message}`,
