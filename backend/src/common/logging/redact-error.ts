@@ -9,9 +9,10 @@
  *    `X-Amz-Credential` (the access key id) and `X-Amz-Signature`.
  *
  * `redactError` turns any thrown value into a log-safe string that:
- *  1. strips the userinfo (`user[:password]@`) from any URL — running through
- *    the LAST `@` of the authority so passwords containing `@`, `/`, `#` are
- *    still covered, and
+ *  1. replaces the userinfo (`user[:password]@`) of any URL with the marker
+ *    `[REDACTED]@` — the userinfo region is bounded to the URL authority (it
+ *    stops at whitespace, quotes, commas and braces) and runs through the LAST
+ *    `@` inside it so passwords containing `@`, `/`, `#` are still covered, and
  *  2. drops secret params by NAME (anything containing password / passwd /
  *     pwd / secret / token / key / credential / signature, case-insensitive),
  *    in URL query form (`?password=..&`) and libpq keyword form
@@ -21,12 +22,17 @@
  * it cannot describe it returns a fixed, non-throwing fallback.
  */
 
-// A URL scheme followed by `://`, then everything up to the LAST `@` of the
-// token (whitespace-bounded). Real passwords legitimately contain `@`, `/` and
-// `#`, so the userinfo region may contain them; the match ends at the last `@`
-// and the URL remainder (host, path, query) is kept. A bare `name@host` email
-// never matches because there is no `scheme://` before it.
-const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s]*@/gi;
+// A URL scheme followed by `://`, then the userinfo region up to the LAST `@`
+// of the URL authority. The region is bounded to the authority: it stops at
+// whitespace, quotes, angle brackets, commas and `}` so a JSON log line such as
+// {"url":"postgres://u:REMOVED@h/db","owner":"a@b.com"} cannot run past the closing
+// quote into a later `@`. Real passwords legitimately contain `@`, `/` and
+// `#`, so the region may contain them; the match ends at the last `@` inside
+// the authority and the URL remainder (host, path, query) is kept. A bare
+// `name@host` email never matches because there is no `scheme://` before it.
+// The redaction marker `[REDACTED]@` replaces the credential part.
+const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s"'<>,}]*@/gi;
+const URL_USERINFO_MARKER = '$1[REDACTED]@';
 
 // Name fragments that mark a param as carrying a credential. Matched as
 // substrings, case-insensitively, so accessKey / secretKey / X-Amz-Signature /
@@ -47,7 +53,7 @@ const SECRET_KEYWORD = new RegExp(`(?:^|\\s)(\\w*(?:${SECRET_NAME_CORE})\\w*)=\\
 
 /** Strip URL userinfo and secret query params from a plain string. */
 export function redactText(input: string): string {
-  let out = input.replace(URL_USERINFO, '$1');
+  let out = input.replace(URL_USERINFO, URL_USERINFO_MARKER);
 
   // Loop: removing one secret param can leave the next one without its leading
   // delimiter (the previous match consumed it), so re-scan until stable.

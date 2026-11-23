@@ -3,13 +3,13 @@ import { redactError, redactText } from './redact-error';
 describe('redactText: URL userinfo', () => {
   it('strips user:password@ from a DSN', () => {
     expect(redactText('postgresql://u:REMOVED@db:5432/x refused')).toBe(
-      'postgresql://db:5432/x refused',
+      'postgresql://[REDACTED]@db:5432/x refused',
     );
   });
 
   it('strips user-only userinfo too', () => {
     expect(redactText('connect postgres://admin@db:5432/app failed')).toBe(
-      'connect postgres://db:5432/app failed',
+      'connect postgres://[REDACTED]@db:5432/app failed',
     );
   });
 
@@ -35,20 +35,32 @@ describe('redactText: URL userinfo', () => {
   // so passwords containing the reserved characters are still stripped.
   it('strips userinfo when the password contains "@"', () => {
     expect(redactText('postgresql://user:REMOVED@ssword@db:5432/x refused')).toBe(
-      'postgresql://db:5432/x refused',
+      'postgresql://[REDACTED]@db:5432/x refused',
     );
   });
 
   it('strips userinfo when the password contains "/"', () => {
     expect(redactText('postgresql://user:p/ssword@db:5432/x refused')).toBe(
-      'postgresql://db:5432/x refused',
+      'postgresql://[REDACTED]@db:5432/x refused',
     );
   });
 
   it('strips userinfo when the password contains "#"', () => {
     expect(redactText('postgresql://user:REMOVED@db:5432/x refused')).toBe(
-      'postgresql://db:5432/x refused',
+      'postgresql://[REDACTED]@db:5432/x refused',
     );
+  });
+
+  // PO146-R3-1: the userinfo region is bounded to the URL authority, so a
+  // JSON-shaped log line keeps its other fields.
+  it('bounds userinfo to the authority in JSON text (PO146-R3-1)', () => {
+    const input = '{"url":"postgres://u:REMOVED@h/db","owner":"a@b.com","n":1}';
+    const out = redactText(input);
+    expect(out).toBe('{"url":"postgres://[REDACTED]@h/db","owner":"a@b.com","n":1}');
+    const parsed = JSON.parse(out) as { url: string; owner: string; n: number };
+    expect(parsed.url).toBe('postgres://[REDACTED]@h/db');
+    expect(parsed.owner).toBe('a@b.com');
+    expect(parsed.n).toBe(1);
   });
 });
 
@@ -149,7 +161,7 @@ describe('redactError: thrown values', () => {
     const out = redactError(err);
     expect(out).not.toContain('p@ss');
     expect(out).not.toContain('w#rd');
-    expect(out).toContain('postgresql://db:5432');
+    expect(out).toContain('postgresql://[REDACTED]@db:5432');
   });
 
   it('keeps non-secret diagnostic fields from a MinIO-style error', () => {
