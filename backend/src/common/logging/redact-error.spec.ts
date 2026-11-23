@@ -190,6 +190,21 @@ describe('redactText: quoted keyword values (PO146-R3-3)', () => {
     expect(parsed.msg).toBe('x password: "[REDACTED]" y');
   });
 
+  // PO146-R4-2: single-quoted values with spaces leaked their tail.
+  it("redacts password='...' with spaces in the value (PO146-R4-2)", () => {
+    const out = redactText("retry password='my secret value' host=db now");
+    expect(out).toBe("retry password='[REDACTED]' host=db now");
+    expect(out).not.toContain('my secret value');
+    expect(out).not.toContain('secret');
+  });
+
+  it("redacts password: '...' and 'password':'...' forms (PO146-R4-2)", () => {
+    expect(redactText("config says password: 'my secret value'")).toBe(
+      "config says password: '[REDACTED]'",
+    );
+    expect(redactText("{'password':'my secret','n':3}")).toBe("{'password':'[REDACTED]','n':3}");
+  });
+
   it('keeps an escaped quote inside the value from breaking JSON (PO146-R4-1)', () => {
     const input = '{"password":"pa\\"ss word","n":1}';
     const out = redactText(input);

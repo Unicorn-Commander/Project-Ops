@@ -51,17 +51,19 @@ const SECRET_PARAM = new RegExp(
   'gi',
 );
 // Quoted-value keyword forms: password="a b", password: "a b", "password":"a b",
-// and the backslash-escaped forms that appear inside a JSON string value
-// (JSON-in-JSON: password=\"a b\"). The unescaped branch consumes escape pairs
-// (`(\\.|[^"\\])*`) so an escaped quote inside the value does not end it early;
-// the escaped branch consumes `\\` pairs and stops at the closing `\"`. The
-// value (spaces included) is replaced by the `[REDACTED]` marker, keeping the
-// surrounding JSON parseable.
+// the single-quoted forms password='a b', and the backslash-escaped forms that
+// appear inside a JSON string value (JSON-in-JSON: password=\"a b\"). The
+// unescaped branches consume escape pairs (`(\\.|[^"\\])*`) so an escaped quote
+// inside the value does not end it early; the escaped branches consume `\\`
+// pairs and stop at the closing `\"` / `\'`. The value (spaces included) is
+// replaced by the `[REDACTED]` marker, keeping the surrounding JSON parseable.
 const SECRET_QUOTED = new RegExp(
   `(["']?)(\\w*(?:${SECRET_NAME_CORE})\\w*)\\1(\\s*[:=]\\s*)` +
     `(?:` +
     `"((?:\\\\.|[^"\\\\])*)"|` +
-    `\\\\"((?:\\\\\\\\|[^"\\\\])*)\\\\"` +
+    `\\\\"((?:\\\\\\\\|[^"\\\\])*)\\\\"|` +
+    `'((?:\\\\.|[^'\\\\])*)'|` +
+    `\\\\'((?:\\\\\\\\|[^'\\\\])*)\\\\'` +
     `)`,
   'gi',
 );
@@ -84,9 +86,21 @@ export function redactText(input: string): string {
   // half-eats a quoted value at its first space.
   out = out.replace(
     SECRET_QUOTED,
-    (_m, quote: string, name: string, sep: string, dq: string, _dqe: string) => {
+    (
+      _m,
+      quote: string,
+      name: string,
+      sep: string,
+      dq: string,
+      dqe: string,
+      sq: string,
+      _sqe: string,
+    ) => {
       const head = `${quote}${name}${quote}${sep}`;
-      return dq !== undefined ? `${head}"[REDACTED]"` : `${head}\\"[REDACTED]\\"`;
+      if (dq !== undefined) return `${head}"[REDACTED]"`;
+      if (dqe !== undefined) return `${head}\\"[REDACTED]\\"`;
+      if (sq !== undefined) return `${head}'[REDACTED]'`;
+      return `${head}\\'[REDACTED]\\'`;
     },
   );
 
