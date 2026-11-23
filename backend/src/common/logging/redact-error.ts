@@ -50,18 +50,31 @@ const SECRET_PARAM = new RegExp(
   `([?&])([^&#=\\s]*(?:${SECRET_NAME_CORE})[^&#=\\s]*)(=[^&#\\s"'<>,;)}]*)?(&)?`,
   'gi',
 );
-// Quoted-value keyword forms: password="a b", password: "a b", "password":"a b".
-// The value runs up to the closing double quote (spaces included) and is
-// replaced by the `[REDACTED]` marker so JSON-shaped log lines stay parseable.
+// Quoted-value keyword forms: password="a b", password: "a b", "password":"a b",
+// and the backslash-escaped forms that appear inside a JSON string value
+// (JSON-in-JSON: password=\"a b\"). The unescaped branch consumes escape pairs
+// (`(\\.|[^"\\])*`) so an escaped quote inside the value does not end it early;
+// the escaped branch consumes `\\` pairs and stops at the closing `\"`. The
+// value (spaces included) is replaced by the `[REDACTED]` marker, keeping the
+// surrounding JSON parseable.
 const SECRET_QUOTED = new RegExp(
-  `(["']?)(\\w*(?:${SECRET_NAME_CORE})\\w*)\\1(\\s*[:=]\\s*)"[^"]*"`,
+  `(["']?)(\\w*(?:${SECRET_NAME_CORE})\\w*)\\1(\\s*[:=]\\s*)` +
+    `(?:` +
+    `"((?:\\\\.|[^"\\\\])*)"|` +
+    `\\\\"((?:\\\\\\\\|[^"\\\\])*)\\\\"` +
+    `)`,
   'gi',
 );
 // The libpq / conninfo keyword form: `name=value` pairs separated by spaces
 // (e.g. `host=db user=app password=s3cret dbname=x`). Requires a word boundary
 // at the start of the token so URL params (`?password=`) are left to
-// SECRET_PARAM and never double-processed.
-const SECRET_KEYWORD = new RegExp(`(?:^|\\s)(\\w*(?:${SECRET_NAME_CORE})\\w*)=\\S+`, 'gi');
+// SECRET_PARAM and never double-processed. A value that is already the
+// `[REDACTED]` marker (optionally quote- or escape-quoted) is left in place so
+// the keyword pass never eats the marker the quoted pass just wrote.
+const SECRET_KEYWORD = new RegExp(
+  `(?:^|\\s)(\\w*(?:${SECRET_NAME_CORE})\\w*)=(?!\\\\?["']?\\[REDACTED\\])\\S+`,
+  'gi',
+);
 
 /** Strip URL userinfo and secret query params from a plain string. */
 export function redactText(input: string): string {
@@ -71,7 +84,10 @@ export function redactText(input: string): string {
   // half-eats a quoted value at its first space.
   out = out.replace(
     SECRET_QUOTED,
-    (_m, quote: string, name: string, sep: string) => `${quote}${name}${quote}${sep}"[REDACTED]"`,
+    (_m, quote: string, name: string, sep: string, dq: string, _dqe: string) => {
+      const head = `${quote}${name}${quote}${sep}`;
+      return dq !== undefined ? `${head}"[REDACTED]"` : `${head}\\"[REDACTED]\\"`;
+    },
   );
 
   // Loop: removing one secret param can leave the next one without its leading

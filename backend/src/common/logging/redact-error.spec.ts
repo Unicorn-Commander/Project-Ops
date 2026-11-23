@@ -168,6 +168,37 @@ describe('redactText: quoted keyword values (PO146-R3-3)', () => {
     expect(parsed.password).toBe('[REDACTED]');
     expect(parsed.n).toBe(3);
   });
+
+  // PO146-R4-1: escaped (JSON-in-JSON) quoted values must not leak.
+  it('redacts password=\\"...\\" inside a JSON string value (PO146-R4-1)', () => {
+    const input = JSON.stringify({ msg: 'conn password="my secret" host=db' });
+    const out = redactText(input);
+    expect(out).toBe('{"msg":"conn password=\\"[REDACTED]\\" host=db"}');
+    expect(out).not.toContain('my secret');
+    expect(out).not.toContain('secret');
+    const parsed = JSON.parse(out) as { msg: string };
+    expect(parsed.msg).toBe('conn password="[REDACTED]" host=db');
+  });
+
+  it('redacts password: \\"...\\" with a space after the colon (PO146-R4-1)', () => {
+    const input = JSON.stringify({ msg: 'x password: "my secret" y' });
+    const out = redactText(input);
+    expect(out).toBe('{"msg":"x password: \\"[REDACTED]\\" y"}');
+    expect(out).not.toContain('my secret');
+    expect(out).not.toContain('secret');
+    const parsed = JSON.parse(out) as { msg: string };
+    expect(parsed.msg).toBe('x password: "[REDACTED]" y');
+  });
+
+  it('keeps an escaped quote inside the value from breaking JSON (PO146-R4-1)', () => {
+    const input = '{"password":"pa\\"ss word","n":1}';
+    const out = redactText(input);
+    expect(out).toBe('{"password":"[REDACTED]","n":1}');
+    expect(out).not.toContain('ss word');
+    const parsed = JSON.parse(out) as { password: string; n: number };
+    expect(parsed.password).toBe('[REDACTED]');
+    expect(parsed.n).toBe(1);
+  });
 });
 
 describe('redactError: thrown values', () => {
