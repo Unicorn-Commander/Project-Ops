@@ -33,7 +33,15 @@ export class InvoicePdfService {
     await this.minio.uploadObject(objectKey, pdf, pdf.length, {
       'Content-Type': 'application/pdf',
     });
-    const previewUrl = await this.minio.getPresignedDownloadUrl(objectKey, 7 * 24 * 3600);
+    // The helper already forces attachment + a safe Content-Type; pass the
+    // server-known name and type explicitly so the preview URL serves the PDF
+    // as a download with application/pdf (never the stored Content-Type).
+    const previewUrl = await this.minio.getPresignedDownloadUrl(
+      objectKey,
+      7 * 24 * 3600,
+      `${this.safe(header.externalRef)}.pdf`,
+      'application/pdf',
+    );
     this.logger.log(`Draft invoice PDF stored: ${objectKey}`);
     return { objectKey, previewUrl };
   }
