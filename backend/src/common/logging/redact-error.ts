@@ -52,10 +52,14 @@ const SECRET_PARAM = new RegExp(
 );
 // Quoted-value keyword forms: password="a b", password: "a b", "password":"a b",
 // the single-quoted forms password='a b', and the backslash-escaped forms that
-// appear inside a JSON string value (JSON-in-JSON: password=\"a b\"). Any run
-// of backslashes may precede each quote — of the KEY as well as of the VALUE
-// (PO146-R5-1: an escaped key like \"password\" leaked completely); the run is
-// captured and re-emitted so the enclosing JSON stays parseable. The unescaped
+// appear inside a JSON string value (JSON-in-JSON: password=\"a b\"). A run of
+// up to THREE backslashes may precede each quote — of the KEY as well as of the
+// VALUE (PO146-R5-1: an escaped key like \"password\" leaked completely); the
+// run is captured and re-emitted so the enclosing JSON stays parseable. The run
+// is BOUNDED at 3 (PO146-R6-1): an unbounded `\\*` backtracks quadratically on
+// long backslash runs (ReDoS — error text can carry user input), and depth-2
+// nesting (the deepest shape pinned in the specs) needs at most 3. The
+// unescaped
 // branches consume escape pairs (`(\\.|[^"\\])*`) so an escaped quote inside the
 // value does not end it early; the escaped branches consume `\\` pairs and stop
 // at the closing `\"` / `\'`. The value (spaces included) is replaced by the
@@ -65,12 +69,12 @@ const SECRET_PARAM = new RegExp(
 // from two levels of JSON.stringify) is NOT guaranteed to be handled cleanly
 // and must not be chased; the spec named for PO146-R5-2 pins today's behaviour.
 const SECRET_QUOTED = new RegExp(
-  `(\\\\*)(["']?)(\\w*(?:${SECRET_NAME_CORE})\\w*)(\\\\*)\\2(\\s*[:=]\\s*)` +
+  `(\\\\{0,3})(["']?)(\\w*(?:${SECRET_NAME_CORE})\\w*)(\\\\{0,3})\\2(\\s*[:=]\\s*)` +
     `(?:` +
     `"((?:\\\\.|[^"\\\\])*)"|` +
-    `(\\\\*)"((?:\\\\\\\\|[^"\\\\])*)\\7"|` +
+    `(\\\\{0,3})"((?:\\\\\\\\|[^"\\\\])*)\\7"|` +
     `'((?:\\\\.|[^'\\\\])*)'|` +
-    `(\\\\*)'((?:\\\\\\\\|[^'\\\\])*)\\10'` +
+    `(\\\\{0,3})'((?:\\\\\\\\|[^'\\\\])*)\\10'` +
     `)`,
   'gi',
 );

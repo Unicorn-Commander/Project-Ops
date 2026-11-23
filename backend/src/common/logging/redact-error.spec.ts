@@ -256,6 +256,18 @@ describe('redactText: quoted keyword values (PO146-R3-3)', () => {
     expect(redactText('password=\\\\"a b\\\\"')).toBe('');
   });
 
+  // PO146-R6-1 (ReDoS): every backslash run in SECRET_QUOTED is bounded to
+  // {0,3}. An unbounded `\\*` backtracked quadratically on long backslash runs
+  // (17 s on a 100 KB run; error text can carry user input), so both shapes
+  // below must complete well under 50 ms.
+  it('is fast on long backslash runs (PO146-R6-1)', () => {
+    for (const input of ['\\'.repeat(100_000), '\\"'.repeat(50_000)]) {
+      const start = performance.now();
+      redactText(input);
+      expect(performance.now() - start).toBeLessThan(50);
+    }
+  });
+
   it('keeps an escaped quote inside the value from breaking JSON (PO146-R4-1)', () => {
     const input = '{"password":"pa\\"ss word","n":1}';
     const out = redactText(input);
