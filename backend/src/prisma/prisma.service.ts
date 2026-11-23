@@ -71,10 +71,9 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
       );
       this.logger.log('Time-tracking constraints ensured (single-running-timer index)');
     } catch (error) {
+      // The failure can quote the connection string; log it redacted.
       this.logger.warn(
-        `Could not ensure time-tracking constraints (table may not exist yet): ${
-          (error as Error).message
-        }`,
+        `Could not ensure time-tracking constraints (table may not exist yet): ${redactError(error)}`,
       );
     }
   }

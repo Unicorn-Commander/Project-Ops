@@ -27,6 +27,25 @@ describe('SentryFilter', () => {
     );
   });
 
+  it('logs a 5xx message redacted, never the raw DSN/secret (PO146-R2-3)', () => {
+    const adapter = { isHeadersSent: () => false, reply: jest.fn() };
+    const filter = new SentryFilter({ httpAdapter: adapter } as any);
+    const error = new Error('db down postgresql://app:REMOVED@db:5432/x password=s3cret');
+    const logger = jest.spyOn((filter as any).logger, 'error').mockImplementation();
+    const response = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    const request = { method: 'GET', originalUrl: '/api/v1/health', headers: {} };
+    const host = {
+      switchToHttp: () => ({ getRequest: () => request, getResponse: () => response }),
+      getArgByIndex: (index: number) => (index === 1 ? response : request),
+    } as unknown as ArgumentsHost;
+
+    filter.catch(error, host);
+
+    const logged = logger.mock.calls.map((c) => c.join(' ')).join('\n');
+    expect(logged).toContain('db down');
+    expect(logged).not.toContain('s3cret');
+  });
+
   it('writes a suspended-workspace refusal as a problem document', () => {
     const filter = new SentryFilter();
     const exception = new ProblemDocumentException({
