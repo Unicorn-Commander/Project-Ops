@@ -16,6 +16,7 @@ import { GuestScope, resolveGuestScope } from '../common/workspace/project-visib
 import {
   MAX_FILE_SIZE,
   dispositionFileName,
+  isDangerousExtension,
   isDangerousMime,
   isIssuedKeyFor,
   newDocumentKey,
@@ -78,10 +79,13 @@ export class DocumentsService {
 
     // A same-site storage origin can render an uploaded HTML/SVG with the
     // site's cookies: refuse the dangerous types before a presigned URL
-    // exists, so they can never enter the shared bucket.
-    if (isDangerousMime(mimeType)) {
+    // exists, so they can never enter the shared bucket. The extension
+    // denylist is checked against the file name (the claim is optional and is
+    // never stored, so the name is the only stable signal here).
+    const fileExtension = safeExtension(fileName);
+    if (isDangerousMime(mimeType) || isDangerousExtension(fileExtension)) {
       this.logger.warn(
-        `Presigned upload refused: dangerous mime type ${mimeType} for ${fileName} (user ${user.id})`,
+        `Presigned upload refused: dangerous type (claimed ${mimeType ?? 'none'}, extension ${fileExtension}) for ${fileName} (user ${user.id})`,
       );
       throw new BadRequestException(
         'File type is not allowed (executable content such as HTML, SVG or XML is refused)',
@@ -89,13 +93,13 @@ export class DocumentsService {
     }
 
     // Server-chosen key under this workspace's prefix (request context, never the body).
-    const fileExtension = safeExtension(fileName);
     const s3Key = newDocumentKey(workspaceId, fileName);
 
-    // MinIO presign runs OUTSIDE the workspace tx (no row-level tenancy).
-    // The URL is hard-capped at the declared size (maxBytes), so a browser PUT
-    // straight to storage cannot overflow the limit before confirm runs.
-    const uploadUrl = await this.minioService.getPresignedUploadUrl(s3Key, 3600, fileSize);
+    // MinIO presign runs OUTSIDE the workspace tx (no row-level tenancy). The
+    // presigned PUT itself cannot enforce a size limit (SigV4-signed PUT
+    // ignores unknown query params); the real cap is the confirm-time HEAD
+    // check, which refuses and deletes an oversized object.
+    const uploadUrl = await this.minioService.getPresignedUploadUrl(s3Key, 3600);
 
     // Create document record with PENDING status (metadata write + audit inside the tx).
     const document = await this.workspaceContext.runForUser(
@@ -165,11 +169,13 @@ export class DocumentsService {
       );
     }
 
-    // Re-check at confirm too: the row is promoted with the SERVER-derived
-    // type, but a caller could still claim a dangerous type for the bytes.
-    if (isDangerousMime(mimeType)) {
+    // Re-check at confirm too, by extension (the claim is optional and never
+    // stored): a file named .html/.svg/.xml etc. is refused even when the
+    // caller claims a harmless mime type, because the presigned PUT lets the
+    // client store the object with whatever Content-Type it sends.
+    if (isDangerousMime(mimeType) || isDangerousExtension(safeExtension(fileName))) {
       this.logger.warn(
-        `confirmUpload refused: dangerous mime type ${mimeType} for ${fileName} (user ${user.id})`,
+        `confirmUpload refused: dangerous type (claimed ${mimeType}, extension ${safeExtension(fileName)}) for ${fileName} (user ${user.id})`,
       );
       throw new BadRequestException(
         'File type is not allowed (executable content such as HTML, SVG or XML is refused)',
@@ -364,10 +370,11 @@ export class DocumentsService {
     }
 
     // Same-site storage renders uploaded HTML/SVG with the site's cookies:
-    // refuse the dangerous types before any bytes reach the bucket.
-    if (isDangerousMime(file.mimetype)) {
+    // refuse the dangerous types (claimed mime OR file name extension) before
+    // any bytes reach the bucket.
+    if (isDangerousMime(file.mimetype) || isDangerousExtension(safeExtension(file.originalname))) {
       this.logger.warn(
-        `Proxy upload refused: dangerous mime type ${file.mimetype} for ${file.originalname} (user ${user.id})`,
+        `Proxy upload refused: dangerous type (mime ${file.mimetype}, extension ${safeExtension(file.originalname)}) for ${file.originalname} (user ${user.id})`,
       );
       throw new BadRequestException(
         'File type is not allowed (executable content such as HTML, SVG or XML is refused)',

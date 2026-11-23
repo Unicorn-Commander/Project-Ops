@@ -75,17 +75,13 @@ export class MinioService implements OnModuleInit {
   }
 
   /**
-   * Presigned PUT capped at `maxBytes`: the URL embeds a `maxBytes` query
-   * parameter the client must echo on the PUT, which S3-compatible storage
-   * enforces (400 on an oversized body). Without it a browser PUT to the
-   * public endpoint has no size bound at all; the bound is what keeps an
-   * oversized object out of the shared bucket before confirm ever runs.
+   * Presigned PUT. A SigV4-signed PUT cannot enforce a size limit: unknown
+   * query params are ignored by S3/MinIO and unsigned extra headers are not
+   * part of the signature, so there is no URL-level cap here. The real cap is
+   * the confirm-time HEAD check in DocumentsService.confirmUpload, which
+   * refuses and deletes an object larger than MAX_FILE_SIZE (or empty).
    */
-  async getPresignedUploadUrl(
-    objectName: string,
-    expirySeconds: number = 3600,
-    maxBytes?: number,
-  ): Promise<string> {
+  async getPresignedUploadUrl(objectName: string, expirySeconds: number = 3600): Promise<string> {
     try {
       const url = await this.signingClient.presignedPutObject(
         this.bucketName,
@@ -93,7 +89,7 @@ export class MinioService implements OnModuleInit {
         expirySeconds,
       );
       this.logger.log(`Generated presigned upload URL for: ${objectName}`);
-      return maxBytes ? `${url}&maxBytes=${maxBytes}` : url;
+      return url;
     } catch (error) {
       this.logger.error('Failed to generate presigned upload URL', error);
       throw error;
@@ -101,23 +97,30 @@ export class MinioService implements OnModuleInit {
   }
 
   /**
-   * Presigned GET that always comes back as a download, never inline: the
-   * response headers are fixed at signing time (Content-Disposition:
-   * attachment + the server-derived safe Content-Type), so a stored object
-   * cannot render as HTML/SVG from same-site storage — the browser saves it
-   * instead of executing it.
+   * Presigned GET that always comes back as a download, never inline. The
+   * response headers are FIXED at signing time (Content-Disposition:
+   * attachment + the server-derived safe Content-Type, default
+   * application/octet-stream), so a stored object can never render as
+   * HTML/SVG from same-site storage: no caller can retrieve the stored,
+   * client-chosen Content-Type through this URL.
    */
   async getPresignedDownloadUrl(
     objectName: string,
     expirySeconds: number = 3600,
-    fileName: string | null = null,
-    contentType: string | null = null,
+    fileName?: string,
+    contentType?: string,
   ): Promise<string> {
     try {
-      const respHeaders: Record<string, string> = {};
-      if (fileName)
-        respHeaders['response-content-disposition'] = `attachment; filename="${fileName}"`;
-      if (contentType) respHeaders['response-content-type'] = contentType;
+      const name =
+        String(fileName ?? '').replace(/[^\x20-\x7e]|["\\]/g, '_') ||
+        objectName.split('/').pop() ||
+        'download';
+      const safeType =
+        (typeof contentType === 'string' && contentType) || 'application/octet-stream';
+      const respHeaders: Record<string, string> = {
+        'response-content-disposition': `attachment; filename="${name}"`,
+        'response-content-type': safeType,
+      };
       const url = await this.signingClient.presignedGetObject(
         this.bucketName,
         objectName,
