@@ -149,6 +149,27 @@ describe('redactText: libpq keyword form', () => {
   });
 });
 
+describe('redactText: quoted keyword values (PO146-R3-3)', () => {
+  it('redacts password="..." with spaces in the value', () => {
+    const out = redactText('retry password="my secret value" host=db now');
+    expect(out).not.toContain('my secret value');
+    expect(out).toContain('host=db');
+  });
+
+  it('redacts password: "..." with a space after the colon', () => {
+    const out = redactText('config says password: "my secret value"');
+    expect(out).not.toContain('my secret value');
+  });
+
+  it('redacts "password":"..." in JSON and keeps the object parseable', () => {
+    const out = redactText('{"password":"my secret","n":3}');
+    expect(out).not.toContain('my secret');
+    const parsed = JSON.parse(out) as { password: string; n: number };
+    expect(parsed.password).toBe('[REDACTED]');
+    expect(parsed.n).toBe(3);
+  });
+});
+
 describe('redactError: thrown values', () => {
   it('renders an Error message redacted', () => {
     const err = new Error('connect postgresql://u:REMOVED@db:5432/x refused');

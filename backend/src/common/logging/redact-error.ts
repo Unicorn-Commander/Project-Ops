@@ -15,8 +15,10 @@
  *    `@` inside it so passwords containing `@`, `/`, `#` are still covered, and
  *  2. drops secret params by NAME (anything containing password / passwd /
  *     pwd / secret / token / key / credential / signature, case-insensitive),
- *    in URL query form (`?password=..&`) and libpq keyword form
- *    (`password=..` separated by spaces, as in a conninfo string).
+ *    in URL query form (`?password=..&`), libpq keyword form (`password=..`
+ *    separated by spaces, as in a conninfo string), and quoted form
+ *    (`password=".."`, `password: ".."`, `"password":".."`), where the value
+ *    (spaces included) is replaced by the `[REDACTED]` marker.
  *
  * It is intentionally conservative: it never invents content, and on anything
  * it cannot describe it returns a fixed, non-throwing fallback.
@@ -48,6 +50,13 @@ const SECRET_PARAM = new RegExp(
   `([?&])([^&#=\\s]*(?:${SECRET_NAME_CORE})[^&#=\\s]*)(=[^&#\\s"'<>,;)}]*)?(&)?`,
   'gi',
 );
+// Quoted-value keyword forms: password="a b", password: "a b", "password":"a b".
+// The value runs up to the closing double quote (spaces included) and is
+// replaced by the `[REDACTED]` marker so JSON-shaped log lines stay parseable.
+const SECRET_QUOTED = new RegExp(
+  `(["']?)(\\w*(?:${SECRET_NAME_CORE})\\w*)\\1(\\s*[:=]\\s*)"[^"]*"`,
+  'gi',
+);
 // The libpq / conninfo keyword form: `name=value` pairs separated by spaces
 // (e.g. `host=db user=app password=s3cret dbname=x`). Requires a word boundary
 // at the start of the token so URL params (`?password=`) are left to
@@ -57,6 +66,13 @@ const SECRET_KEYWORD = new RegExp(`(?:^|\\s)(\\w*(?:${SECRET_NAME_CORE})\\w*)=\\
 /** Strip URL userinfo and secret query params from a plain string. */
 export function redactText(input: string): string {
   let out = input.replace(URL_USERINFO, URL_USERINFO_MARKER);
+
+  // Quoted keyword values first, so the unquoted keyword pass below never
+  // half-eats a quoted value at its first space.
+  out = out.replace(
+    SECRET_QUOTED,
+    (_m, quote: string, name: string, sep: string) => `${quote}${name}${quote}${sep}"[REDACTED]"`,
+  );
 
   // Loop: removing one secret param can leave the next one without its leading
   // delimiter (the previous match consumed it), so re-scan until stable.
