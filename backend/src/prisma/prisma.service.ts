@@ -1,5 +1,6 @@
 import { Injectable, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
+import { redactError } from '../common/logging/redact-error';
 
 /**
  * The subset of PrismaClient passed into a withWorkspace() callback: a
@@ -38,7 +39,9 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     }
 
     this.$on('error' as never, (e: any) => {
-      this.logger.error(`Prisma Error: ${e.message}`);
+      // A Prisma connection error embeds the DATABASE_URL (with its password);
+      // log a redacted rendering only.
+      this.logger.error(`Prisma Error: ${redactError(e?.message)}`);
     });
   }
 
