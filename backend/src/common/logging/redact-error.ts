@@ -59,17 +59,23 @@ const SECRET_PARAM = new RegExp(
 // is BOUNDED at 3 (PO146-R6-1): an unbounded `\\*` backtracks quadratically on
 // long backslash runs (ReDoS — error text can carry user input), and depth-2
 // nesting (the deepest shape pinned in the specs) needs at most 3. The
-// unescaped
-// branches consume escape pairs (`(\\.|[^"\\])*`) so an escaped quote inside the
-// value does not end it early; the escaped branches consume `\\` pairs and stop
-// at the closing `\"` / `\'`. The value (spaces included) is replaced by the
-// `[REDACTED]` marker, keeping the surrounding JSON parseable.
+// unescaped branches consume escape pairs (`(\\.|[^"\\])*`) so an escaped
+// quote inside the value does not end it early; the escaped branches consume
+// `\\` pairs and stop at the closing `\"` / `\'`. The value (spaces included)
+// is replaced by the `[REDACTED]` marker, keeping the surrounding JSON
+// parseable.
+// NAME ANCHOR (PO146-R7-1, ReDoS): the name group is preceded by `(?<!\w)` so
+// a name can only start at a word boundary, and its lead/trail word runs are
+// bounded to `\w{0,64}`; an unanchored `\w*…\w*` backtracked super-linearly
+// on long word runs (100 KB of "a" took ~9 s — error text can carry user
+// input). Real credential names sit at word boundaries, and the specs show
+// the redaction output is byte-identical to the unbounded form.
 // DEPTH LIMIT (PO146-R5-2, out of scope): the value grammar understands ONE
 // level of JSON-in-JSON escaping. Deeper nesting (e.g. `password=\\\"a b\\\"`
 // from two levels of JSON.stringify) is NOT guaranteed to be handled cleanly
 // and must not be chased; the spec named for PO146-R5-2 pins today's behaviour.
 const SECRET_QUOTED = new RegExp(
-  `(\\\\{0,3})(["']?)(\\w*(?:${SECRET_NAME_CORE})\\w*)(\\\\{0,3})\\2(\\s*[:=]\\s*)` +
+  `(\\\\{0,3})(["']?)(?<!\\w)(\\w{0,64}(?:${SECRET_NAME_CORE})\\w{0,64})(\\\\{0,3})\\2(\\s*[:=]\\s*)` +
     `(?:` +
     `"((?:\\\\.|[^"\\\\])*)"|` +
     `(\\\\{0,3})"((?:\\\\\\\\|[^"\\\\])*)\\7"|` +
@@ -83,9 +89,12 @@ const SECRET_QUOTED = new RegExp(
 // at the start of the token so URL params (`?password=`) are left to
 // SECRET_PARAM and never double-processed. A value that is already the
 // `[REDACTED]` marker (optionally quote- or escape-quoted) is left in place so
-// the keyword pass never eats the marker the quoted pass just wrote.
+// the keyword pass never eats the marker the quoted pass just wrote. The name
+// word runs are bounded to `\w{0,64}` (PO146-R7-1, same ReDoS class as
+// SECRET_QUOTED): unbounded `\w*` after the core scanned to end-of-string at
+// every keyword offset (`'password'.repeat(5000)` took ~110 ms).
 const SECRET_KEYWORD = new RegExp(
-  `(?:^|\\s)(\\w*(?:${SECRET_NAME_CORE})\\w*)=(?!\\\\?["']?\\[REDACTED\\])\\S+`,
+  `(?:^|\\s)(\\w{0,64}(?:${SECRET_NAME_CORE})\\w{0,64})=(?!\\\\?["']?\\[REDACTED\\])\\S+`,
   'gi',
 );
 

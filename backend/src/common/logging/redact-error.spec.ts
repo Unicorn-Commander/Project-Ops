@@ -268,6 +268,25 @@ describe('redactText: quoted keyword values (PO146-R3-3)', () => {
     }
   });
 
+  // PO146-R7-1 (ReDoS): the SECRET_QUOTED name group is anchored with
+  // (?<!\w) and its lead/trail word runs are bounded to {0,64}. The old
+  // unanchored `\w*…\w*` backtracked super-linearly on long word runs
+  // (100 KB of "a" took 8.7–11.2 s; "password" x1250 took ~84 s), so every
+  // shape below must complete well under 100 ms.
+  it('is fast on long word runs (PO146-R7-1)', () => {
+    const inputs = [
+      'a'.repeat(100_000),
+      'deadbeef'.repeat(25_000),
+      'password'.repeat(5_000),
+      'password="' + 'a'.repeat(100_000),
+    ];
+    for (const input of inputs) {
+      const start = performance.now();
+      redactText(input);
+      expect(performance.now() - start).toBeLessThan(100);
+    }
+  });
+
   it('keeps an escaped quote inside the value from breaking JSON (PO146-R4-1)', () => {
     const input = '{"password":"pa\\"ss word","n":1}';
     const out = redactText(input);
