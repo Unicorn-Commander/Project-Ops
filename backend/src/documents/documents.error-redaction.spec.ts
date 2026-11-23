@@ -84,6 +84,31 @@ describe('DocumentsController: upload errors never leak the raw error (H2)', () 
     expect(logged(errSpy)).not.toContain('deadbeef');
   });
 
+  // PO146-R2-5: generate-upload-url must rethrow EVERY HttpException (like
+  // confirm-upload), so the 403 a guest gets from refuseGuest stays a 403
+  // instead of becoming a 500.
+  it('a real HTTP exception from generate-upload-url (403 guest) still passes through', async () => {
+    const { controller, service, errSpy } = makeController();
+    (service.generatePresignedUploadUrl as jest.Mock).mockRejectedValue(
+      new ForbiddenException('A project guest cannot add, change or delete documents.'),
+    );
+
+    const res = await controller
+      .generateUploadUrl(
+        'ws',
+        {} as any,
+        { projectId: 'p', fileName: 'a.pdf', fileSize: 1 } as any,
+      )
+      .then(
+        () => null,
+        (e: any) => e,
+      );
+
+    expect(res).toBeInstanceOf(ForbiddenException);
+    expect(res.getStatus()).toBe(403);
+    expect(errSpy).not.toHaveBeenCalled();
+  });
+
   it('a real HTTP exception from confirm-upload (403) still passes through', async () => {
     const { controller, service, errSpy } = makeController();
     (service.confirmUpload as jest.Mock).mockRejectedValue(new ForbiddenException('not yours'));

@@ -86,8 +86,10 @@ export class DocumentsController {
         generateUploadUrlDto.fileSize,
       );
     } catch (error) {
-      // Re-throw if already an HTTP exception
-      if (error instanceof BadRequestException || error instanceof InternalServerErrorException) {
+      // Re-throw every HTTP exception (e.g. the 403 a guest gets from
+      // refuseGuest) so it keeps its own status; only non-HTTP failures are
+      // wrapped below.
+      if (error instanceof HttpException) {
         throw error;
       }
       // Never echo the raw error to the caller: a MinIO presign failure can carry
