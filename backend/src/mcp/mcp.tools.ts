@@ -71,7 +71,14 @@ import {
 import { EXCLUDED_FROM_OPEN_WORK } from '../tasks/open-work-statuses';
 import { withProjectQuote, withTaskMetadataForRole } from '../common/serializers/client-metadata';
 import { coerceDateOnly, serializeDateOnlyFields } from '../common/time/business-time';
-import { newDocumentKey, storageKeyOwned } from '../documents/document-keys';
+import {
+  MCP_CONTENT_EXTRACT_LIMIT,
+  isDangerousExtension,
+  isDangerousMime,
+  newDocumentKey,
+  safeExtension,
+  storageKeyOwned,
+} from '../documents/document-keys';
 
 export {
   CLIENT_MASKED_PROJECT_FIELDS,
@@ -138,10 +145,24 @@ function isTextFriendlyMime(mime: string): boolean {
   return false;
 }
 
-async function streamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer> {
+/**
+ * Buffer a stream with a hard byte cap: an object larger than `maxBytes` is
+ * refused (the stream is destroyed, nothing is kept) instead of buffered
+ * whole into memory.
+ */
+async function streamToBuffer(stream: NodeJS.ReadableStream, maxBytes?: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of stream) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as any));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as any);
+    if (maxBytes !== undefined) {
+      total += buf.length;
+      if (total > maxBytes) {
+        (stream as any).destroy?.();
+        throw new Error(`Stream exceeds ${maxBytes} bytes`);
+      }
+    }
+    chunks.push(buf);
   }
   return Buffer.concat(chunks);
 }
@@ -3116,7 +3137,39 @@ export class ProjectOpsTools {
     }
     const document = found.doc;
 
-    const downloadUrl = await this.minio.getPresignedDownloadUrl(document.s3Key, 3600);
+    // A PENDING row has no confirmed object yet (or a partial one a failed
+    // PUT left behind): reading it whole would buffer unconfirmed bytes into
+    // the agent's context. Refuse it.
+    if (document.status === 'PENDING') {
+      this.logger.warn(
+        `MCP get_document_content: refused PENDING document ${document.id} (no confirmed object)`,
+      );
+      throw new Error(
+        'Document upload is not confirmed yet (PENDING) - retry after upload completes',
+      );
+    }
+    // Text extraction buffers the object whole, so it is capped far below the
+    // document max: a document above MCP_CONTENT_EXTRACT_LIMIT is refused
+    // (use its download URL) instead of pulled into the agent's memory.
+    if ((document.fileSize ?? 0) > MCP_CONTENT_EXTRACT_LIMIT) {
+      this.logger.warn(
+        `MCP get_document_content: refused large document ${document.id} (${document.fileSize} > ${MCP_CONTENT_EXTRACT_LIMIT})`,
+      );
+      throw new Error(
+        `Document exceeds the ${MCP_CONTENT_EXTRACT_LIMIT}-byte limit for content extraction; use its download URL`,
+      );
+    }
+
+    // The presigned-GET helper forces attachment + the server-safe type
+    // (default application/octet-stream), so the URL below never serves the
+    // stored (client-chosen) Content-Type: same-site storage must not render
+    // the object inline, and for text extraction the served type is
+    // irrelevant to the agent (it reads the bytes through the stream).
+    const downloadUrl = await this.minio.getPresignedDownloadUrl(
+      document.s3Key,
+      3600,
+      document.fileName,
+    );
 
     const mime = (document.mimeType || '').toLowerCase();
 
@@ -3135,7 +3188,7 @@ export class ProjectOpsTools {
     let buffer: Buffer;
     try {
       const stream = await this.minio.getObjectStream(document.s3Key);
-      buffer = await streamToBuffer(stream);
+      buffer = await streamToBuffer(stream, MCP_CONTENT_EXTRACT_LIMIT);
     } catch (err) {
       this.logger.warn(
         `MCP get_document_content: stream failed for ${document.id}: ${(err as Error).message}`,
@@ -3240,6 +3293,17 @@ export class ProjectOpsTools {
     }
     if (!args.mimeType || !args.mimeType.trim() || !args.mimeType.includes('/')) {
       throw new Error("'mimeType' is required and must look like 'type/subtype'.");
+    }
+
+    // Same-site storage renders uploaded HTML/SVG with the site's cookies:
+    // refuse dangerous types by claimed mime AND file name extension before
+    // any workspace lookup or bytes reach the shared bucket (parity with the
+    // REST upload paths). The check runs before runScoped so a PAT with no
+    // workspace claim still gets a clear 400-style refusal.
+    if (isDangerousMime(args.mimeType) || isDangerousExtension(safeExtension(args.fileName))) {
+      throw new Error(
+        'File type is not allowed (executable content such as HTML, SVG or XML is refused)',
+      );
     }
 
     // Access check (read) inside the workspace tx, before we touch bytes.

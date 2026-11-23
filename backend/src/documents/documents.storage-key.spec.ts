@@ -66,7 +66,12 @@ function makeWorld() {
   const minio = {
     getBucketName: () => 'shared-bucket',
     getPresignedUploadUrl: jest.fn(async (key: string) => `https://minio.example.com/${key}?put`),
-    getPresignedDownloadUrl: jest.fn(async (key: string) => `https://minio.example.com/${key}?get`),
+    getPresignedDownloadUrl: jest.fn(
+      async (key: string, _exp?: number, fileName?: string, contentType?: string) =>
+        `https://minio.example.com/${key}?get&rd=${encodeURIComponent(
+          JSON.stringify({ fileName, contentType }),
+        )}`,
+    ),
     getObjectStat: jest.fn(async (key: string) => {
       if (!objects.has(key)) throw new Error('NotFound');
       return { size: objects.get(key) };
@@ -119,6 +124,201 @@ describe('document-keys ownership helpers', () => {
     expect(isKeyInWorkspace(row(`invoices/${WS_B}/inv.pdf`), WS_A)).toBe(false);
     expect(legacyProjectIdOf(`projects/pb/${UUID}.pdf`)).toBe('pb');
     expect(legacyProjectIdOf(`projects/pb/anything.pdf`)).toBeNull();
+  });
+});
+
+describe('DocumentsService: presigned URLs are safe on same-site storage', () => {
+  it('presign refuses text/html and image/svg+xml (400, no URL, no row)', async () => {
+    for (const mime of ['text/html', 'image/svg+xml', 'text/xml', 'application/xhtml+xml']) {
+      const w = makeWorld();
+      await expect(
+        w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'page.html', 100, mime),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(w.minio.getPresignedUploadUrl).not.toHaveBeenCalled();
+      expect(w.docs).toHaveLength(0);
+    }
+  });
+
+  it('presign issues a plain presigned PUT (no fake URL-level size cap)', async () => {
+    const w = makeWorld();
+    const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.pdf', 4096);
+    // A SigV4-signed PUT cannot enforce a size (unknown query params are
+    // ignored); the real cap is the confirm-time HEAD check.
+    expect(issued.uploadUrl).not.toContain('maxBytes');
+    expect(w.minio.getPresignedUploadUrl).toHaveBeenCalledWith(expect.any(String), 3600);
+  });
+
+  it('presigned GET forces attachment disposition and a safe server type', async () => {
+    const w = makeWorld();
+    const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'Brief.PDF', 2048);
+    w.objects.set(issued.s3Key, 2048);
+    // Client claims a (non-dangerous) type; confirm stores the server-derived one.
+    await w.service.confirmUpload(
+      WS_A,
+      staff,
+      'pa',
+      'Brief.PDF',
+      2048,
+      'application/octet-stream',
+      issued.s3Key,
+    );
+
+    const url = await w.service.generatePresignedDownloadUrl(WS_A, staff, issued.documentId);
+    const rd = JSON.parse(decodeURIComponent(url.split('rd=')[1])) as {
+      fileName: string;
+      contentType: string;
+    };
+    expect(rd.fileName).toBe('Brief.PDF');
+    expect(rd.contentType).toBe('application/pdf'); // server-derived, never the client claim
+    expect(w.minio.getPresignedDownloadUrl).toHaveBeenCalledWith(
+      issued.s3Key,
+      3600,
+      'Brief.PDF',
+      'application/pdf',
+    );
+  });
+
+  it('presigned GET for an unsafe extension falls back to octet-stream', async () => {
+    const w = makeWorld();
+    const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.xlsx', 100);
+    w.objects.set(issued.s3Key, 100);
+    await w.service.confirmUpload(
+      WS_A,
+      staff,
+      'pa',
+      'x.xlsx',
+      100,
+      'application/octet-stream',
+      issued.s3Key,
+    );
+
+    await w.service.generatePresignedDownloadUrl(WS_A, staff, issued.documentId);
+    expect(w.minio.getPresignedDownloadUrl).toHaveBeenCalledWith(
+      issued.s3Key,
+      3600,
+      'x.xlsx',
+      'application/octet-stream',
+    );
+  });
+
+  it('confirm refuses text/html/svg even when presign was issued for a safe claim (400)', async () => {
+    const w = makeWorld();
+    const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.pdf', 100);
+    w.objects.set(issued.s3Key, 100);
+    for (const mime of ['text/html', 'image/svg+xml']) {
+      await expect(
+        w.service.confirmUpload(WS_A, staff, 'pa', 'x.pdf', 100, mime, issued.s3Key),
+      ).rejects.toMatchObject({ status: 400 });
+    }
+    // Row is still PENDING, object untouched.
+    expect(w.docs).toHaveLength(1);
+    expect(w.docs[0].status).toBe('PENDING');
+    expect(w.objects.has(issued.s3Key)).toBe(true);
+  });
+
+  it('presign and confirm refuse dangerous EXTENSIONS even with a harmless claimed mime', async () => {
+    for (const name of ['page.html', 'x.HTM', 'logo.svg', 'feed.xml', 'app.js', 'w.mjs']) {
+      const w = makeWorld();
+      await expect(
+        w.service.generatePresignedUploadUrl(
+          WS_A,
+          staff,
+          'pa',
+          name,
+          100,
+          'application/octet-stream',
+        ),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(w.minio.getPresignedUploadUrl).not.toHaveBeenCalled();
+      expect(w.docs).toHaveLength(0);
+
+      const w2 = makeWorld();
+      // A presign issued for a SAFE name cannot be confirmed as a dangerous name.
+      const issued = await w2.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.pdf', 100);
+      w2.objects.set(issued.s3Key, 100);
+      await expect(
+        w2.service.confirmUpload(
+          WS_A,
+          staff,
+          'pa',
+          name,
+          100,
+          'application/octet-stream',
+          issued.s3Key,
+        ),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(w2.docs[0].status).toBe('PENDING');
+    }
+  });
+
+  it('proxy upload refuses a dangerous extension even with a harmless mimetype', async () => {
+    const w = makeWorld();
+    const file = {
+      originalname: 'icon.svg',
+      mimetype: 'image/png',
+      size: 100,
+      buffer: Buffer.alloc(100),
+    } as unknown as Express.Multer.File;
+    await expect(w.service.uploadFileProxy(WS_A, staff, file, 'pa')).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(w.minio.uploadObject).not.toHaveBeenCalled();
+  });
+
+  it('confirm stores the server-derived mime type, not the client claim', async () => {
+    const w = makeWorld();
+    const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'Brief.PDF', 2048);
+    w.objects.set(issued.s3Key, 2048);
+    const doc = await w.service.confirmUpload(
+      WS_A,
+      staff,
+      'pa',
+      'Brief.PDF',
+      2048,
+      'application/octet-stream',
+      issued.s3Key,
+    );
+    expect(doc.mimeType).toBe('application/pdf');
+  });
+
+  it('an oversized stored object is refused at confirm AND deleted from the bucket', async () => {
+    const w = makeWorld();
+    const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.pdf', 100);
+    w.objects.set(issued.s3Key, 100 * 1024 * 1024 + 1);
+    await expect(
+      w.service.confirmUpload(WS_A, staff, 'pa', 'x.pdf', 100, 'application/pdf', issued.s3Key),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(w.minio.deleteObject).toHaveBeenCalledWith(issued.s3Key);
+    expect(w.objects.has(issued.s3Key)).toBe(false);
+    // Row is never promoted.
+    expect(w.docs).toHaveLength(1);
+    expect(w.docs[0].status).toBe('PENDING');
+  });
+
+  it('an empty stored object is refused at confirm (row stays PENDING)', async () => {
+    const w = makeWorld();
+    const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.pdf', 100);
+    w.objects.set(issued.s3Key, 0);
+    await expect(
+      w.service.confirmUpload(WS_A, staff, 'pa', 'x.pdf', 100, 'application/pdf', issued.s3Key),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(w.docs[0].status).toBe('PENDING');
+  });
+
+  it('proxy upload refuses a dangerous mime type before touching storage', async () => {
+    const w = makeWorld();
+    const file = {
+      originalname: 'page.html',
+      mimetype: 'text/html',
+      size: 100,
+      buffer: Buffer.alloc(100),
+    } as unknown as Express.Multer.File;
+    await expect(w.service.uploadFileProxy(WS_A, staff, file, 'pa')).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(w.minio.uploadObject).not.toHaveBeenCalled();
+    expect(w.objects.size).toBe(0);
+    expect(w.docs).toHaveLength(0);
   });
 });
 

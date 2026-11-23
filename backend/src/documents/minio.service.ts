@@ -74,6 +74,13 @@ export class MinioService implements OnModuleInit {
     }
   }
 
+  /**
+   * Presigned PUT. A SigV4-signed PUT cannot enforce a size limit: unknown
+   * query params are ignored by S3/MinIO and unsigned extra headers are not
+   * part of the signature, so there is no URL-level cap here. The real cap is
+   * the confirm-time HEAD check in DocumentsService.confirmUpload, which
+   * refuses and deletes an object larger than MAX_FILE_SIZE (or empty).
+   */
   async getPresignedUploadUrl(objectName: string, expirySeconds: number = 3600): Promise<string> {
     try {
       const url = await this.signingClient.presignedPutObject(
@@ -89,12 +96,36 @@ export class MinioService implements OnModuleInit {
     }
   }
 
-  async getPresignedDownloadUrl(objectName: string, expirySeconds: number = 3600): Promise<string> {
+  /**
+   * Presigned GET that always comes back as a download, never inline. The
+   * response headers are FIXED at signing time (Content-Disposition:
+   * attachment + the server-derived safe Content-Type, default
+   * application/octet-stream), so a stored object can never render as
+   * HTML/SVG from same-site storage: no caller can retrieve the stored,
+   * client-chosen Content-Type through this URL.
+   */
+  async getPresignedDownloadUrl(
+    objectName: string,
+    expirySeconds: number = 3600,
+    fileName?: string,
+    contentType?: string,
+  ): Promise<string> {
     try {
+      const name =
+        String(fileName ?? '').replace(/[^\x20-\x7e]|["\\]/g, '_') ||
+        objectName.split('/').pop() ||
+        'download';
+      const safeType =
+        (typeof contentType === 'string' && contentType) || 'application/octet-stream';
+      const respHeaders: Record<string, string> = {
+        'response-content-disposition': `attachment; filename="${name}"`,
+        'response-content-type': safeType,
+      };
       const url = await this.signingClient.presignedGetObject(
         this.bucketName,
         objectName,
         expirySeconds,
+        respHeaders,
       );
       this.logger.log(`Generated presigned download URL for: ${objectName}`);
       return url;

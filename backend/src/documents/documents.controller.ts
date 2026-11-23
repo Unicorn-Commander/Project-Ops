@@ -80,6 +80,7 @@ export class DocumentsController {
         generateUploadUrlDto.projectId,
         generateUploadUrlDto.fileName,
         generateUploadUrlDto.fileSize,
+        generateUploadUrlDto.mimeType,
       );
     } catch (error) {
       // Re-throw if already an HTTP exception
