@@ -177,9 +177,23 @@ export class EmailService {
       const envPassword = this.configService.get<string>('SMTP_PASSWORD');
 
       if (envHost && envUser && envPassword) {
+        // Same guard as the stored host (PO156-R2-P3-1): the env host is
+        // vetted at every send and the socket goes to the vetted address, so
+        // SMTP_HOST can never aim mail (and the SMTP credentials) at a
+        // private, loopback or link-local service either.
+        let pinnedEnv: string;
+        try {
+          pinnedEnv = (await this.vetSmtpHost(envHost)).address;
+        } catch {
+          this.logger.warn(
+            'SMTP_HOST refused by the outbound host guard (not a public internet host); email not sent',
+          );
+          return null;
+        }
         this.logger.log('Using SMTP configuration from environment variables');
         return nodemailer.createTransport({
-          host: envHost,
+          host: pinnedEnv,
+          ...(isIP(envHost) ? {} : { tls: { servername: envHost } }),
           ...SMTP_TIMEOUTS,
           port: this.configService.get<number>('SMTP_PORT', 587),
           secure: this.configService.get<boolean>('SMTP_SECURE', false),

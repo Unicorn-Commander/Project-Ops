@@ -57,7 +57,10 @@ describe('EmailService SMTP host guard + socket timeout (F88)', () => {
     localhost: [{ address: '127.0.0.1', family: 4 }],
   };
 
-  function makeGuarded(stored: Record<string, unknown> | null = null) {
+  function makeGuarded(
+    stored: Record<string, unknown> | null = null,
+    env: Record<string, unknown> = {},
+  ) {
     const prisma = {
       emailConfig: {
         findFirst: jest.fn().mockResolvedValue(stored),
@@ -69,7 +72,8 @@ describe('EmailService SMTP host guard + socket timeout (F88)', () => {
     // The config says "test" (ephemeral encryption key allowed); the host
     // guard reads process.env.NODE_ENV, set below.
     const config = {
-      get: (key: string, fallback?: unknown) => (key === 'NODE_ENV' ? 'test' : fallback),
+      get: (key: string, fallback?: unknown) =>
+        key === 'NODE_ENV' ? 'test' : key in env ? env[key] : fallback,
     } as any;
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
@@ -177,5 +181,37 @@ describe('EmailService SMTP host guard + socket timeout (F88)', () => {
       smtpPassword: (service as any).encryptPassword('not-a-real-password'),
     });
     await expect((service as any).createTransporter()).resolves.toBeNull();
+  });
+
+  describe('env SMTP_HOST path (PO156-R2-P3-1)', () => {
+    const env = (host: string) => ({
+      SMTP_HOST: host,
+      SMTP_USER: 'mailer',
+      SMTP_PASSWORD: 'not-a-real-password',
+    });
+
+    it.each(REFUSED)('env host %s gets no transport', async (host) => {
+      const { service } = makeGuarded(null, env(host));
+      await expect((service as any).createTransporter()).resolves.toBeNull();
+    });
+
+    it('a public env host is pinned to the vetted address, keeps the name for TLS, and has socket timeouts', async () => {
+      const { service } = makeGuarded(null, env('smtp.example.com'));
+      const transporter = await (service as any).createTransporter();
+      expect(transporter).toBeTruthy();
+      const options = transporter.options;
+      expect(options.host).toBe(PUBLIC.address);
+      expect(options.tls).toEqual({ servername: 'smtp.example.com' });
+      expect(options.port).toBe(587);
+      expect(options.auth.user).toBe('mailer');
+      expect(options.socketTimeout).toBeGreaterThan(0);
+    });
+
+    it('an env host that is a public IP literal is used as is (no servername)', async () => {
+      const { service } = makeGuarded(null, env('93.184.216.34'));
+      const transporter = await (service as any).createTransporter();
+      expect(transporter.options.host).toBe('93.184.216.34');
+      expect(transporter.options.tls).toBeUndefined();
+    });
   });
 });
