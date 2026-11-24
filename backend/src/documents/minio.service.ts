@@ -3,6 +3,12 @@ import { ConfigService } from '@nestjs/config';
 import * as Minio from 'minio';
 import { redactError } from '../common/logging/redact-error';
 
+/** A signed browser upload: POST multipart/form-data, `fields` then the file. */
+export interface PresignedUploadPost {
+  url: string;
+  fields: Record<string, string>;
+}
+
 @Injectable()
 export class MinioService implements OnModuleInit {
   private readonly logger = new Logger(MinioService.name);
@@ -76,25 +82,31 @@ export class MinioService implements OnModuleInit {
   }
 
   /**
-   * Presigned PUT. A SigV4-signed PUT cannot enforce a size limit: unknown
-   * query params are ignored by S3/MinIO and unsigned extra headers are not
-   * part of the signature, so there is no URL-level cap here. The real cap is
-   * the confirm-time HEAD check in DocumentsService.confirmUpload, which
-   * refuses and deletes an object larger than MAX_FILE_SIZE (or empty).
+   * Presigned POST policy for ONE object, with the size enforced by storage.
+   * A presigned PUT cannot carry a size limit (the signature covers no body
+   * length), so uploads go through a signed POST policy instead: the policy
+   * pins the bucket, the exact key and `content-length-range [1, maxBytes]`,
+   * and S3/MinIO rejects a form upload outside that range (EntityTooLarge)
+   * before the object exists. The client POSTs multipart/form-data to `url`
+   * with every entry of `fields` first and the file part (`file`) last.
    */
-  async getPresignedUploadUrl(objectName: string, expirySeconds: number = 3600): Promise<string> {
+  async getPresignedUploadPost(
+    objectName: string,
+    maxBytes: number,
+    expirySeconds: number = 3600,
+  ): Promise<PresignedUploadPost> {
     try {
-      const url = await this.signingClient.presignedPutObject(
-        this.bucketName,
-        objectName,
-        expirySeconds,
-      );
-      this.logger.log(`Generated presigned upload URL for: ${objectName}`);
-      return url;
+      const policy = this.signingClient.newPostPolicy();
+      policy.setBucket(this.bucketName);
+      policy.setKey(objectName);
+      policy.setExpires(new Date(Date.now() + expirySeconds * 1000));
+      policy.setContentLengthRange(1, maxBytes);
+      const { postURL, formData } = await this.signingClient.presignedPostPolicy(policy);
+      this.logger.log(`Generated presigned upload policy for: ${objectName}`);
+      return { url: postURL, fields: { ...formData } };
     } catch (error) {
-      // The MinIO error can quote the presigned URL (with its signature); log a
-      // redacted rendering only.
-      this.logger.error(`Failed to generate presigned upload URL: ${redactError(error)}`);
+      // The MinIO error can quote signed material; log a redacted rendering only.
+      this.logger.error(`Failed to generate presigned upload policy: ${redactError(error)}`);
       throw error;
     }
   }

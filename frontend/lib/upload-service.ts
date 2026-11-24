@@ -3,6 +3,10 @@ import { api } from './api';
 
 export interface UploadUrlResponse {
   uploadUrl: string;  // Backend returns 'uploadUrl'
+  // The upload is a signed POST policy (storage enforces the declared size):
+  // send these fields first, then the file, as multipart/form-data.
+  uploadMethod: 'POST';
+  uploadFields: Record<string, string>;
   s3Key: string;      // Backend returns 's3Key'
   documentId: string; // Backend also returns documentId
 }
@@ -53,18 +57,22 @@ export async function getUploadUrl(
 }
 
 /**
- * Upload file to MinIO using presigned URL
+ * Upload file to MinIO with the signed POST policy from getUploadUrl. The
+ * policy fields go first and the file part last; storage rejects a file
+ * larger than the size declared when the policy was requested.
  */
 export async function uploadToMinIO(
   file: File,
-  presignedUrl: string,
+  upload: Pick<UploadUrlResponse, 'uploadUrl' | 'uploadFields'>,
   onProgress?: (percent: number) => void
 ): Promise<void> {
   try {
-    await axios.put(presignedUrl, file, {
-      headers: {
-        'Content-Type': file.type,
-      },
+    const formData = new FormData();
+    for (const [name, value] of Object.entries(upload.uploadFields)) {
+      formData.append(name, value);
+    }
+    formData.append('file', file);
+    await axios.post(upload.uploadUrl, formData, {
       onUploadProgress: (progressEvent: AxiosProgressEvent) => {
         if (onProgress && progressEvent.total) {
           const percent = Math.round((progressEvent.loaded * 100) / progressEvent.total);

@@ -10,6 +10,16 @@ import { v4 as uuidv4 } from 'uuid';
 
 export const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB in bytes
 
+/** Lifetime of a signed upload (the POST policy expiry), in seconds. */
+export const UPLOAD_URL_TTL_SECONDS = 3600;
+
+/**
+ * Extra time a PENDING upload row is kept after its signed upload expired
+ * before the sweeper removes it and its object: an upload that started just
+ * inside the window may still be finishing and about to be confirmed.
+ */
+export const PENDING_UPLOAD_GRACE_SECONDS = 3600;
+
 /**
  * Hard byte cap for MCP get_document_content text extraction: the tool pulls
  * the object whole into memory to extract text, so it must never buffer more

@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import { DocumentsService } from './documents.service';
 import { DocumentsController } from './documents.controller';
 import { MinioService } from './minio.service';
+import { PendingUploadSweeper } from './pending-upload.sweeper';
 import { PrismaModule } from '../prisma/prisma.module';
 import { AuditModule } from '../audit/audit.module';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
@@ -22,6 +23,7 @@ import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membersh
   providers: [
     DocumentsService,
     MinioService,
+    PendingUploadSweeper,
     WorkspaceContextService,
     MembershipService,
     WorkspaceMembershipGuard,

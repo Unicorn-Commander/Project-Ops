@@ -11,7 +11,12 @@ import { PrismaService } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
-import { isIssuedKeyFor, isKeyInWorkspace, legacyProjectIdOf } from './document-keys';
+import {
+  MAX_FILE_SIZE,
+  isIssuedKeyFor,
+  isKeyInWorkspace,
+  legacyProjectIdOf,
+} from './document-keys';
 
 /**
  * Task 4619fbbd D1: all workspaces share one bucket, so the server owns every
@@ -65,7 +70,10 @@ function makeWorld() {
   const objects = new Map<string, number>();
   const minio = {
     getBucketName: () => 'shared-bucket',
-    getPresignedUploadUrl: jest.fn(async (key: string) => `https://minio.example.com/${key}?put`),
+    getPresignedUploadPost: jest.fn(async (key: string, _maxBytes: number, _ttl: number) => ({
+      url: 'https://minio.example.com/shared-bucket',
+      fields: { key, bucket: 'shared-bucket', policy: 'b64policy' },
+    })),
     getPresignedDownloadUrl: jest.fn(
       async (key: string, _exp?: number, fileName?: string, contentType?: string) =>
         `https://minio.example.com/${key}?get&rd=${encodeURIComponent(
@@ -134,18 +142,87 @@ describe('DocumentsService: presigned URLs are safe on same-site storage', () =>
       await expect(
         w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'page.html', 100, mime),
       ).rejects.toMatchObject({ status: 400 });
-      expect(w.minio.getPresignedUploadUrl).not.toHaveBeenCalled();
+      expect(w.minio.getPresignedUploadPost).not.toHaveBeenCalled();
       expect(w.docs).toHaveLength(0);
     }
   });
 
-  it('presign issues a plain presigned PUT (no fake URL-level size cap)', async () => {
+  it('presign issues a POST policy capped at the CLAIMED size (PO-UP-1)', async () => {
     const w = makeWorld();
     const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.pdf', 4096);
-    // A SigV4-signed PUT cannot enforce a size (unknown query params are
-    // ignored); the real cap is the confirm-time HEAD check.
-    expect(issued.uploadUrl).not.toContain('maxBytes');
-    expect(w.minio.getPresignedUploadUrl).toHaveBeenCalledWith(expect.any(String), 3600);
+    // Storage enforces content-length-range [1, claimed]: the cap is on the
+    // bytes actually sent, not on the number the caller typed.
+    expect(w.minio.getPresignedUploadPost).toHaveBeenCalledWith(issued.s3Key, 4096, 3600);
+    expect(issued.uploadMethod).toBe('POST');
+    expect(issued.uploadUrl).toBe('https://minio.example.com/shared-bucket');
+    expect(issued.uploadFields).toMatchObject({ key: issued.s3Key, policy: 'b64policy' });
+  });
+
+  it('presign never signs a range above the 100 MB cap', async () => {
+    const w = makeWorld();
+    await expect(
+      w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.pdf', MAX_FILE_SIZE + 1),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(w.minio.getPresignedUploadPost).not.toHaveBeenCalled();
+    await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.pdf', MAX_FILE_SIZE);
+    expect(w.minio.getPresignedUploadPost).toHaveBeenCalledWith(
+      expect.any(String),
+      MAX_FILE_SIZE,
+      3600,
+    );
+  });
+
+  it('confirm refuses an object larger than the claimed size and deletes it (PO-UP-1)', async () => {
+    const w = makeWorld();
+    const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.pdf', 4096);
+    // 5 MB arrived where 4096 bytes were declared.
+    w.objects.set(issued.s3Key, 5 * 1024 * 1024);
+
+    await expect(
+      w.service.confirmUpload(WS_A, staff, 'pa', 'x.pdf', 4096, 'application/pdf', issued.s3Key),
+    ).rejects.toMatchObject({ status: 400 });
+
+    expect(w.minio.deleteObject).toHaveBeenCalledWith(issued.s3Key);
+    expect(w.objects.has(issued.s3Key)).toBe(false);
+    // Never promoted: the row is still PENDING with no size.
+    expect(w.docs[0]).toMatchObject({ status: 'PENDING', fileSize: 0 });
+  });
+
+  it('confirm refuses an object over the cap whatever size is claimed, and deletes it', async () => {
+    const w = makeWorld();
+    const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.pdf', 4096);
+    w.objects.set(issued.s3Key, MAX_FILE_SIZE + 1);
+
+    await expect(
+      w.service.confirmUpload(
+        WS_A,
+        staff,
+        'pa',
+        'x.pdf',
+        MAX_FILE_SIZE,
+        'application/pdf',
+        issued.s3Key,
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(w.objects.has(issued.s3Key)).toBe(false);
+    expect(w.docs[0].status).toBe('PENDING');
+  });
+
+  it('confirm accepts an object at or under the claimed size and records the STORED size', async () => {
+    const w = makeWorld();
+    const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.pdf', 4096);
+    w.objects.set(issued.s3Key, 4000);
+    const doc = await w.service.confirmUpload(
+      WS_A,
+      staff,
+      'pa',
+      'x.pdf',
+      4096,
+      'application/pdf',
+      issued.s3Key,
+    );
+    expect(doc).toMatchObject({ status: 'UPLOADED', fileSize: 4000 });
+    expect(w.minio.deleteObject).not.toHaveBeenCalled();
   });
 
   it('presigned GET forces attachment disposition and a safe server type', async () => {
@@ -229,7 +306,7 @@ describe('DocumentsService: presigned URLs are safe on same-site storage', () =>
           'application/octet-stream',
         ),
       ).rejects.toMatchObject({ status: 400 });
-      expect(w.minio.getPresignedUploadUrl).not.toHaveBeenCalled();
+      expect(w.minio.getPresignedUploadPost).not.toHaveBeenCalled();
       expect(w.docs).toHaveLength(0);
 
       const w2 = makeWorld();
@@ -396,7 +473,8 @@ describe('DocumentsService: server-owned storage keys (D1)', () => {
       w.service.confirmUpload(WS_A, staff, 'pa', 'x.pdf', 10, 'application/pdf', issued.s3Key),
     ).rejects.toMatchObject({ status: 400 });
 
-    w.objects.set(issued.s3Key, 77);
+    // Smaller than the 10 bytes claimed: the STORED size is what is recorded.
+    w.objects.set(issued.s3Key, 7);
     const doc = await w.service.confirmUpload(
       WS_A,
       staff,
@@ -406,7 +484,7 @@ describe('DocumentsService: server-owned storage keys (D1)', () => {
       'application/pdf',
       issued.s3Key,
     );
-    expect(doc.fileSize).toBe(77);
+    expect(doc.fileSize).toBe(7);
   });
 
   it('create() ignores s3Key/s3Bucket smuggled past the DTO and issues its own key', async () => {
