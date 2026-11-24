@@ -97,14 +97,10 @@ export class DocumentsService {
     const s3Key = newDocumentKey(workspaceId, fileName);
 
     // MinIO presign runs OUTSIDE the workspace tx (no row-level tenancy). The
-    // presigned PUT carries an x-amz-max-bytes cap re-signed into its query
-    // string, so storage itself rejects an over-limit PUT; the confirm-time
-    // HEAD check stays as the backstop (and deletes any oversized object).
-    const uploadUrl = await this.minioService.getPresignedUploadUrl(
-      s3Key,
-      3600,
-      MAX_FILE_SIZE,
-    );
+    // presigned PUT itself cannot enforce a size limit (SigV4-signed PUT
+    // ignores unknown query params); the real cap is the confirm-time HEAD
+    // check, which refuses and deletes an oversized object.
+    const uploadUrl = await this.minioService.getPresignedUploadUrl(s3Key, 3600);
 
     // Create document record with PENDING status (metadata write + audit inside the tx).
     const document = await this.workspaceContext.runForUser(

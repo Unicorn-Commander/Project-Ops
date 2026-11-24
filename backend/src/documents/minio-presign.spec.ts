@@ -76,63 +76,15 @@ describe('MinioService presigned helpers (same-site storage safety)', () => {
     expect(seen!.headers!['response-content-type']).toBe('application/pdf');
   });
 
-  it('getPresignedUploadUrl returns the plain presigned PUT when no cap is requested', async () => {
+  it('getPresignedUploadUrl returns the plain presigned PUT (no fake maxBytes param)', async () => {
     const { service, presignedPutObject } = makeService(() => {});
     const url = await service.getPresignedUploadUrl(
       'documents/ws1/0b9c3f1e-2a4d-4c8e-9f10-1234567890ab.pdf',
       3600,
     );
     expect(presignedPutObject).toHaveBeenCalledTimes(1);
+    // A SigV4-signed PUT ignores unknown query params: appending a size here
+    // would be decorative, so the helper must not do it.
     expect(url).not.toContain('maxBytes');
-  });
-
-  it('getPresignedUploadUrl re-signs a real x-amz-max-bytes cap into the query', async () => {
-    // The fake signing client returns a URL with a REAL SigV4 query (no
-    // signature), so the re-signing path exercises the canonical-request math
-    // end to end and the result carries the cap with a fresh signature.
-    const presignedPutObject = jest.fn(async () =>
-      'https://storage.example.com/documents/ws1/x.pdf' +
-      '?X-Amz-Algorithm=AWS4-HMAC-SHA256' +
-      '&X-Amz-Credential=AK%2F20261124%2Fus-east-1%2Fs3%2Faws4_request' +
-      '&X-Amz-Date=20261124T000000Z' +
-      '&X-Amz-Expires=3600' +
-      '&X-Amz-SignedHeaders=host',
-    );
-    const client = { presignedGetObject: jest.fn(), presignedPutObject } as any;
-    const service = new MinioService({
-      get: (key: string, fallback: string) =>
-        key === 'MINIO_BUCKET_NAME'
-          ? 'bkt'
-          : key === 'MINIO_SECRET_KEY'
-            ? 'topsecret'
-            : fallback,
-    } as any);
-    (service as any).signingClient = client;
-
-    const url = await service.getPresignedUploadUrl('documents/ws1/x.pdf', 3600, 104857600);
-    const parsed = new URL(url);
-    expect(parsed.searchParams.get('x-amz-max-bytes')).toBe('104857600');
-    const sig = parsed.searchParams.get('X-Amz-Signature');
-    expect(sig).toMatch(/^[0-9a-f]{64}$/);
-    // Re-signing must not corrupt the original signed params.
-    expect(parsed.searchParams.get('X-Amz-Credential')).toBe(
-      'AK/20261124/us-east-1/s3/aws4_request',
-    );
-    expect(parsed.searchParams.get('X-Amz-Expires')).toBe('3600');
-    expect(parsed.searchParams.get('X-Amz-Date')).toBe('20261124T000000Z');
-  });
-
-  it('getPresignedUploadUrl degrades to the plain URL when the shape is unexpected', async () => {
-    const presignedPutObject = jest.fn(async () => 'https://storage.example.com/x?weird');
-    const service = new MinioService({
-      get: (key: string, fallback: string) =>
-        key === 'MINIO_BUCKET_NAME' ? 'bkt' : fallback,
-    } as any);
-    (service as any).signingClient = {
-      presignedGetObject: jest.fn(),
-      presignedPutObject,
-    } as any;
-    const url = await service.getPresignedUploadUrl('x', 3600, 10);
-    expect(url).toBe('https://storage.example.com/x?weird');
   });
 });

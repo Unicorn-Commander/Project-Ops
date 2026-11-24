@@ -139,13 +139,13 @@ describe('DocumentsService: presigned URLs are safe on same-site storage', () =>
     }
   });
 
-  it('presign requests the 100MB x-amz-max-bytes cap on the PUT', async () => {
+  it('presign issues a plain presigned PUT (no fake URL-level size cap)', async () => {
     const w = makeWorld();
-    await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.pdf', 4096);
-    // The cap is re-signed INTO the query string (x-amz-max-bytes is part of
-    // the canonical request), so storage rejects an over-limit PUT with 400 —
-    // a real cap, not a decorative param. Confirm-time HEAD stays the backstop.
-    expect(w.minio.getPresignedUploadUrl).toHaveBeenCalledWith(expect.any(String), 3600, 104857600);
+    const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.pdf', 4096);
+    // A SigV4-signed PUT cannot enforce a size (unknown query params are
+    // ignored); the real cap is the confirm-time HEAD check.
+    expect(issued.uploadUrl).not.toContain('maxBytes');
+    expect(w.minio.getPresignedUploadUrl).toHaveBeenCalledWith(expect.any(String), 3600);
   });
 
   it('presigned GET forces attachment disposition and a safe server type', async () => {
