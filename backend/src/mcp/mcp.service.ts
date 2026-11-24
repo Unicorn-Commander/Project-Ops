@@ -56,6 +56,8 @@ import { ProjectsService } from '../projects/projects.service';
 import { AgentEventsService } from '../agents/agent-events.service';
 import { deriveToolTarget, McpActorIdentity, resolveMcpActor } from '../agents/agent-capture.util';
 import { recordMcpToolCall } from './mcp.metrics';
+import { randomUUID } from 'crypto';
+import { redactError } from '../common/logging/redact-error';
 import { GUEST_MCP_WRITE_TOOLS, guestMcpToolAllowed } from './guest-tools';
 import { isGuest, ProjectCaller } from '../common/workspace/project-visibility';
 import { redactMcpResultForGuest } from '../common/workspace/guest-view';
@@ -400,7 +402,7 @@ export class McpService {
           recordMcpToolCall(name, 'error', durationMs);
           const safeMessage = sanitizePrismaError(err);
           this.logger.warn(
-            `MCP tool=${name} status=error durationMs=${durationMs} err=${safeMessage ?? (err as Error).message}`,
+            `MCP tool=${name} status=error durationMs=${durationMs} err=${safeMessage ?? redactError(err)}`,
           );
           if (err instanceof HttpException) {
             const response = err.getResponse();
@@ -417,6 +419,24 @@ export class McpService {
             return {
               isError: true,
               content: [{ type: 'text' as const, text: JSON.stringify({ error: safeMessage }) }],
+            };
+          }
+          // F86: only a message a tool wrote itself (`throw new Error('...')`)
+          // is re-thrown for the MCP SDK to return. A driver, storage, HTTP
+          // client or runtime error (ECONNREFUSED with an internal host, an S3
+          // error, a Prisma connection error quoting DATABASE_URL, a TypeError)
+          // gets a fixed message plus a reference that is also in the log.
+          if (!isToolAuthoredError(err)) {
+            const ref = randomUUID();
+            this.logger.error(`MCP tool=${name} internal error ref=${ref}: ${redactError(err)}`);
+            return {
+              isError: true,
+              content: [
+                {
+                  type: 'text' as const,
+                  text: JSON.stringify({ error: 'internal error', ref }),
+                },
+              ],
             };
           }
           throw err;
@@ -1893,6 +1913,20 @@ function wrap(payload: unknown) {
 }
 
 /** Never expose Prisma's generated query/invocation text over MCP. */
+/**
+ * F86: is this a message a tool wrote for the caller? Tools signal a refusal
+ * with a bare `new Error('Project not found or no access')`. Anything else
+ * that reaches the boundary (an Error subclass such as S3Error / AxiosError /
+ * TypeError / a Prisma error, or a Node system error carrying `code`,
+ * `errno` or `syscall`) is internal and its text must not reach the client.
+ */
+export function isToolAuthoredError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (Object.getPrototypeOf(error) !== Error.prototype || error.name !== 'Error') return false;
+  const sys = error as Error & { code?: unknown; errno?: unknown; syscall?: unknown };
+  return sys.code === undefined && sys.errno === undefined && sys.syscall === undefined;
+}
+
 function sanitizePrismaError(error: unknown): string | null {
   const name = error && typeof error === 'object' ? (error as { name?: unknown }).name : undefined;
   if (name === 'PrismaClientKnownRequestError' || name === 'PrismaClientValidationError') {

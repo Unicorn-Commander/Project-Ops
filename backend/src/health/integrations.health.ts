@@ -108,6 +108,9 @@ export class IntegrationsHealthService {
     return reason;
   }
 
+  // F86: this report is public. A not_configured row carries NO detail (the
+  // variable names are in the operator docs, not in an anonymous response),
+  // and the storage row does not name the bucket.
   private async checkDatabase(): Promise<IntegrationResult> {
     const start = Date.now();
     try {
@@ -150,7 +153,6 @@ export class IntegrationsHealthService {
         name: 'brigade',
         configured: false,
         status: 'not_configured',
-        detail: 'BRIGADE_URL unset',
       };
     }
     if (!apiKey) {
@@ -158,7 +160,6 @@ export class IntegrationsHealthService {
         name: 'brigade',
         configured: false,
         status: 'not_configured',
-        detail: 'BRIGADE_API_KEY unset — assistant cannot call Brigade',
       };
     }
     const base = url.replace(/\/$/, '');
@@ -181,7 +182,6 @@ export class IntegrationsHealthService {
         name: 'registry',
         configured: false,
         status: 'not_configured',
-        detail: 'UC_REGISTRY_URL unset (workspace SoR inert)',
       };
     }
     const timeout = Number(this.config.get('UC_REGISTRY_TIMEOUT_MS') ?? 5000);
@@ -208,7 +208,6 @@ export class IntegrationsHealthService {
         name: 'storage',
         configured: false,
         status: 'not_configured',
-        detail: 'MINIO_* unset or placeholder',
       };
     }
     const start = Date.now();
@@ -230,7 +229,7 @@ export class IntegrationsHealthService {
         name: 'storage',
         configured: true,
         status: exists ? 'ok' : 'down',
-        detail: exists ? `bucket "${bucket}" reachable` : `bucket "${bucket}" missing`,
+        detail: exists ? 'bucket reachable' : 'bucket missing',
         latencyMs: Date.now() - start,
       };
     } catch (e) {

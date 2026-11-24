@@ -347,6 +347,60 @@ describe('McpService tool gating (RBAC + workspace)', () => {
     }
   });
 
+  describe('F86: internal error text never reaches the MCP client', () => {
+    const callWith = async (error: unknown) => {
+      const original = ProjectOpsTools.prototype.getProject;
+      ProjectOpsTools.prototype.getProject = jest.fn().mockRejectedValue(error) as any;
+      try {
+        const svc = makeService('ws-1');
+        const logged = jest.spyOn((svc as any).logger, 'error').mockImplementation(() => undefined);
+        jest.spyOn((svc as any).logger, 'warn').mockImplementation(() => undefined);
+        await svc.createServerForUser(adminUser(), null, null, null);
+        const call = Promise.resolve(registered.get('get_project')!({ id: 'p1' }));
+        await call.catch(() => undefined);
+        return { call, logged };
+      } finally {
+        ProjectOpsTools.prototype.getProject = original;
+      }
+    };
+
+    it.each([
+      [
+        'a Node system error',
+        Object.assign(new Error('connect ECONNREFUSED 10.20.30.40:9000'), {
+          code: 'ECONNREFUSED',
+          syscall: 'connect',
+        }),
+      ],
+      [
+        'an Error subclass (storage / HTTP client)',
+        new (class S3Error extends Error {})('bucket po-docs at minio.internal.example.com denied'),
+      ],
+      ['a runtime TypeError', new TypeError("Cannot read properties of undefined (reading 'x')")],
+      [
+        'a Prisma initialization error',
+        Object.assign(new Error("Can't reach database server at `db.internal.example.com`:5432"), {
+          name: 'PrismaClientInitializationError',
+        }),
+      ],
+      ['a thrown non-Error', 'raw string from 10.20.30.40'],
+    ])('%s becomes a fixed message with a log reference', async (_label, error) => {
+      const { call, logged } = await callWith(error);
+      const result = await call;
+      expect(result.isError).toBe(true);
+      const body = payload(result);
+      expect(body).toEqual({ error: 'internal error', ref: expect.any(String) });
+      expect(result.content[0].text).not.toMatch(/10\.20|internal\.example|ECONN|undefined|bucket/);
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining(`ref=${body.ref}`));
+      expect((ProjectOpsTools.prototype.getProject as any).mock).toBeUndefined();
+    });
+
+    it('a message the tool wrote itself still reaches the caller', async () => {
+      const { call } = await callWith(new Error('Project not found or no access'));
+      await expect(call).rejects.toThrow('Project not found or no access');
+    });
+  });
+
   it('JWT-auth (no granted scopes, no PAT workspace) — tools pass the gate', async () => {
     const svc = makeService('ws-1');
     // grantedScopes=null, patWorkspaceId=null => JWT path.
@@ -363,7 +417,8 @@ describe('McpService tool gating (RBAC + workspace)', () => {
     // not pre-empt with a denial). We detect a denial by its error shape, so a
     // throw from the stubbed-out tool body is fine — it proves the gate let it
     // through to the body.
-    await expect(Promise.resolve(handler({ limit: 1 }))).rejects.toBeDefined();
+    // F86: the stubbed body's runtime error now arrives as the fixed message.
+    expect(payload(await handler({ limit: 1 }))).toMatchObject({ error: 'internal error' });
   });
 
   it('PAT scope gate — a tool whose required scope is missing returns scope_denied', async () => {
@@ -387,7 +442,8 @@ describe('McpService tool gating (RBAC + workspace)', () => {
     // get_project requires read:projects (granted) -> the gate passes and the
     // (real, prisma-backed) tool body runs and throws -> proves no denial.
     const get = registered.get('get_project')!;
-    await expect(Promise.resolve(get({ id: 'p1' }))).rejects.toBeDefined();
+    // F86: the stubbed body's runtime error now arrives as the fixed message.
+    expect(payload(await get({ id: 'p1' }))).toMatchObject({ error: 'internal error' });
   });
 
   it('PAT workspace gate — a drift from the bound workspace returns workspace_denied', async () => {
@@ -411,7 +467,8 @@ describe('McpService tool gating (RBAC + workspace)', () => {
     await svc.createServerForUser(adminUser(), ['read:projects'], 'tok', 'ws-1');
 
     const get = registered.get('get_project')!;
-    await expect(Promise.resolve(get({ id: 'p1' }))).rejects.toBeDefined();
+    // F86: the stubbed body's runtime error now arrives as the fixed message.
+    expect(payload(await get({ id: 'p1' }))).toMatchObject({ error: 'internal error' });
   });
 
   it('workspace gate runs BEFORE the scope gate (drift denies even a granted scope)', async () => {
@@ -442,7 +499,8 @@ describe('McpService tool gating (RBAC + workspace)', () => {
     const portfolio = registered.get('get_portfolio_report')!;
     // Granted -> gate passes, the (real, service-backed) body runs and throws
     // (no stubbed reporting service wired) -> proves no scope denial.
-    await expect(Promise.resolve(portfolio({}))).rejects.toBeDefined();
+    // F86: the stubbed body's runtime error now arrives as the fixed message.
+    expect(payload(await portfolio({}))).toMatchObject({ error: 'internal error' });
   });
 
   it('Wave 2 automation write tool is scope-gated — denied without write:automations', async () => {
