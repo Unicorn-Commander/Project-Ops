@@ -40,6 +40,8 @@ MIGRATIONS=(
   "20260916040000_manual_workspace_invitations" # invitation grants and constraints, also applied in CI
   "20261025000000_rls_for_db_push_tables"     # RLS for the 9 tables whose migrations also CREATE TABLE
   "20261115180000_project_members"            # project_members RLS + grants (guarded; db push made the table)
+  "20261124000000_project_number_high_water"  # project-number counter table + grants (db push made the table)
+  "20261124120000_project_number_high_water_rls" # RLS fence on the counter (ENABLE + FORCE + workspace_isolation)
 )
 
 # --- Teardown trap: always remove the throwaway container ---------------------
