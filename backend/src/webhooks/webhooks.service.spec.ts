@@ -269,3 +269,32 @@ describe('WebhooksService.list', () => {
     }
   });
 });
+
+describe('WebhooksService.listDeliveries (F86-P3: no raw upstream text)', () => {
+  it('returns class words as stored and masks rows written before the classes existed', async () => {
+    const rows = [
+      { id: 'd1', endpointId: 'wh1', status: WebhookDeliveryStatus.FAILED, error: 'refused' },
+      {
+        id: 'd2',
+        endpointId: 'wh1',
+        status: WebhookDeliveryStatus.FAILED,
+        error: 'connect ECONNREFUSED 10.20.30.40:6379',
+      },
+      { id: 'd3', endpointId: 'wh1', status: WebhookDeliveryStatus.FAILED, error: 'HTTP 503' },
+      { id: 'd4', endpointId: 'wh1', status: WebhookDeliveryStatus.SUCCESS, error: null },
+    ];
+    const { svc } = makeService({
+      webhookEndpoint: { findUnique: jest.fn(async () => endpointRow()) },
+      webhookDelivery: {
+        findMany: jest.fn(async () => rows),
+        count: jest.fn(async () => rows.length),
+      },
+    });
+
+    const res = await svc.listDeliveries('ws1', user, 'wh1', {});
+
+    expect(res.data.map((d) => d.error)).toEqual(['refused', 'network', 'network', null]);
+    expect(JSON.stringify(res)).not.toMatch(/10\.20|ECONNREFUSED|6379/);
+    expect(res.total).toBe(4);
+  });
+});

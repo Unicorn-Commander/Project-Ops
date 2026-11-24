@@ -7,7 +7,11 @@ import { CreateWebhookDto } from './dto/create-webhook.dto';
 import { UpdateWebhookDto } from './dto/update-webhook.dto';
 import { WEBHOOK_PING_EVENT, WebhookEventEnvelope, isKnownWebhookEvent } from './webhook-events';
 import { generateWebhookSecret } from './webhook-signing';
-import { DeliveryTarget, WebhookDeliveryService } from './webhook-delivery.service';
+import {
+  DeliveryTarget,
+  WebhookDeliveryService,
+  shownDeliveryError,
+} from './webhook-delivery.service';
 import { HostLookup, systemLookup, vetUrl } from '../common/http/ssrf-guard';
 
 /**
@@ -195,7 +199,14 @@ export class WebhooksService {
           }),
           tx.webhookDelivery.count({ where: { endpointId: id } }),
         ]);
-        return { data, total, limit: take, offset: skip };
+        return {
+          // Rows written before the error classes hold raw upstream text
+          // (errno, address, port): only a class word ever leaves the API.
+          data: data.map((d) => ({ ...d, error: shownDeliveryError(d.error) })),
+          total,
+          limit: take,
+          offset: skip,
+        };
       },
       workspaceId,
     );

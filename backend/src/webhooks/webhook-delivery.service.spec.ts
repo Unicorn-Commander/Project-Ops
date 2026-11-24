@@ -1,6 +1,11 @@
 import axios from 'axios';
 import { WebhookDeliveryStatus } from '@prisma/client';
-import { WebhookDeliveryService } from './webhook-delivery.service';
+import { Logger } from '@nestjs/common';
+import {
+  WebhookDeliveryService,
+  httpErrorClass,
+  transportErrorClass,
+} from './webhook-delivery.service';
 import { WebhookEventEnvelope } from './webhook-events';
 import {
   DELIVERY_HEADER,
@@ -143,15 +148,17 @@ describe('WebhookDeliveryService.deliver', () => {
     expect(outcome.attempts).toBe(2);
   });
 
-  it('records FAILED with the network error message when the POST throws every time', async () => {
-    mockedPost.mockRejectedValue(new Error('ECONNREFUSED'));
+  it('records FAILED with a class word when the POST throws every time', async () => {
+    mockedPost.mockRejectedValue(
+      Object.assign(new Error('connect ECONNREFUSED 93.184.216.34:443'), { code: 'ECONNREFUSED' }),
+    );
     const { svc, updateArgs } = makeService();
 
     const outcome = await svc.deliver('ws1', target, envelope);
 
     expect(mockedPost).toHaveBeenCalledTimes(3);
     expect(outcome.status).toBe(WebhookDeliveryStatus.FAILED);
-    expect(updateArgs[0].data.error).toContain('ECONNREFUSED');
+    expect(updateArgs[0].data.error).toBe('refused');
     expect(updateArgs[0].data.responseCode).toBeNull();
   });
 
@@ -260,5 +267,88 @@ describe('WebhookDeliveryService send-time SSRF guard (PO-SSRF-1)', () => {
     expect(mockedPost).toHaveBeenCalledTimes(1);
     expect(outcome.attempts).toBe(2);
     expect(updateArgs[0].data.error).toBe('blocked');
+  });
+});
+
+describe('WebhookDelivery.error is a class word, never upstream text (F86-P3)', () => {
+  const coded = (message: string, code: string) => Object.assign(new Error(message), { code });
+
+  it.each([
+    [coded('timeout of 5000ms exceeded', 'ECONNABORTED'), 'timeout'],
+    [coded('connect ETIMEDOUT 93.184.216.34:443', 'ETIMEDOUT'), 'timeout'],
+    [coded('getaddrinfo ENOTFOUND hooks.example.com', 'ENOTFOUND'), 'dns'],
+    [coded('getaddrinfo EAI_AGAIN hooks.example.com', 'EAI_AGAIN'), 'dns'],
+    [coded('connect ECONNREFUSED 93.184.216.34:8443', 'ECONNREFUSED'), 'refused'],
+    [coded('certificate has expired', 'CERT_HAS_EXPIRED'), 'tls'],
+    [coded('self-signed certificate', 'DEPTH_ZERO_SELF_SIGNED_CERT'), 'tls'],
+    [
+      coded("Hostname/IP does not match certificate's altnames", 'ERR_TLS_CERT_ALTNAME_INVALID'),
+      'tls',
+    ],
+    [coded('unable to verify the first certificate', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'), 'tls'],
+    [coded('wrong version number', 'EPROTO'), 'tls'],
+    [coded('socket hang up', 'ECONNRESET'), 'network'],
+    [coded('maxContentLength size of 65536 exceeded', 'ERR_BAD_RESPONSE'), 'network'],
+    [new Error('boom'), 'network'],
+    ['a string', 'network'],
+  ])('%s is stored as %s, with the detail in the log under the delivery id', async (err, word) => {
+    mockedPost.mockRejectedValue(err);
+    const warned = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const { svc, updateArgs } = makeService();
+
+    await svc.deliver('ws1', target, envelope);
+
+    expect(updateArgs[0].data.error).toBe(word);
+    const raw = err instanceof Error ? err.message : String(err);
+    // Nothing of the upstream text reaches the row.
+    expect(JSON.stringify(updateArgs[0].data)).not.toContain(raw);
+    expect(JSON.stringify(updateArgs[0].data)).not.toMatch(/93\.184|ECONN|ENOTFOUND|certificate/);
+    // The operator still has it, keyed by the delivery id (the ref).
+    expect(warned).toHaveBeenCalledWith(expect.stringMatching(/ref=d1.*class=/));
+    expect(warned.mock.calls.some((c) => String(c[0]).includes(raw))).toBe(true);
+  });
+
+  it.each([
+    [301, 'redirect'],
+    [302, 'redirect'],
+    [400, 'http_4xx'],
+    [404, 'http_4xx'],
+    [429, 'http_4xx'],
+    [500, 'http_5xx'],
+    [503, 'http_5xx'],
+    [199, 'http_other'],
+  ])('HTTP %i is stored as %s (the code stays in responseCode)', async (status, word) => {
+    mockedPost.mockResolvedValue({ status, statusText: 'Internal detail from upstream' });
+    const { svc, updateArgs } = makeService();
+
+    await svc.deliver('ws1', target, envelope);
+
+    expect(updateArgs[0].data.error).toBe(word);
+    expect(updateArgs[0].data.responseCode).toBe(status);
+    expect(JSON.stringify(updateArgs[0].data)).not.toContain('Internal detail');
+  });
+
+  it('reads the class from error.cause.code too, and never from the message', () => {
+    expect(transportErrorClass({ cause: { code: 'ECONNREFUSED' } })).toBe('refused');
+    expect(transportErrorClass(new Error('ECONNREFUSED ETIMEDOUT ENOTFOUND'))).toBe('network');
+    expect(transportErrorClass(null)).toBe('network');
+    expect(httpErrorClass(418)).toBe('http_4xx');
+  });
+
+  it('the secret and the signature never appear in a log line', async () => {
+    mockedPost.mockRejectedValue(coded('connect ECONNREFUSED 93.184.216.34:443', 'ECONNREFUSED'));
+    const lines: string[] = [];
+    for (const level of ['warn', 'log', 'error'] as const) {
+      jest.spyOn(Logger.prototype, level).mockImplementation((m: any) => {
+        lines.push(String(m));
+      });
+    }
+    const { svc } = makeService();
+
+    await svc.deliver('ws1', target, envelope);
+
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.join('\n')).not.toContain(target.secret);
+    expect(lines.join('\n')).not.toMatch(/sha256=/);
   });
 });
