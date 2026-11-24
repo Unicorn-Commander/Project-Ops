@@ -10,6 +10,7 @@ describe('isSelfSignupRequest', () => {
   it('matches only the open register and client-signup POSTs', () => {
     expect(isSelfSignupRequest('POST', '/api/v1/auth/register')).toBe(true);
     expect(isSelfSignupRequest('POST', '/api/v1/auth/client-signup/invite-token')).toBe(true);
+    expect(isSelfSignupRequest('POST', '/api/v1/auth/client-signup')).toBe(true);
     expect(isSelfSignupRequest('GET', '/api/v1/auth/register')).toBe(false);
     expect(isSelfSignupRequest('POST', '/api/v1/auth/login')).toBe(false);
   });
@@ -71,6 +72,13 @@ describe('self sign-up flag', () => {
       .post('/api/v1/auth/client-signup/invite-token')
       .send({ password: 'example-password', confirmPassword: 'example-password' });
     expect(signup.status).toBe(404);
+
+    const bodySignup = await request(app.getHttpServer()).post('/api/v1/auth/client-signup').send({
+      token: 'invite-token',
+      password: 'example-password',
+      confirmPassword: 'example-password',
+    });
+    expect(bodySignup.status).toBe(404);
     expect(auth.clientSignup).not.toHaveBeenCalled();
   });
 });

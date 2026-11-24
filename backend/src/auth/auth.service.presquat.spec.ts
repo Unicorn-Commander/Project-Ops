@@ -275,8 +275,9 @@ describe('account pre-squatting: every step fails', () => {
     );
     // Say a password reaches the linked row some other way.
     t.users[0].password = await hash('Reset-Secret-1');
+    // Same 401 body as a wrong password (PO157-R2-B3-2b).
     await expect(t.auth.login({ email: squat.email, password: 'Reset-Secret-1' })).rejects.toThrow(
-      'This account signs in through single sign-on.',
+      'Invalid credentials',
     );
   });
 

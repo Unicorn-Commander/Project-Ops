@@ -12,6 +12,7 @@ import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { PatManagementGuard } from './guards/pat-management.guard';
 import { PatController } from './pat/pat.controller';
 import { PatService } from './pat/pat.service';
+import { LoginAttemptLimiter } from './login-attempt-limiter';
 import { MembershipService } from '../common/workspace/membership.service';
 import { UsersModule } from '../users/users.module';
 import { EmailModule } from '../email/email.module';
@@ -43,6 +44,7 @@ import { EmailModule } from '../email/email.module';
     PatManagementGuard,
     PatService,
     MembershipService,
+    LoginAttemptLimiter,
   ],
   exports: [AuthService, JwtModule, PatService, JwtAuthGuard],
 })

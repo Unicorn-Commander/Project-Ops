@@ -8,6 +8,7 @@
  */
 
 import * as Sentry from "@sentry/nextjs";
+import { sentryScrubHooks } from "./lib/sentry-scrub";
 
 const dsn = process.env.SENTRY_DSN || process.env.NEXT_PUBLIC_SENTRY_DSN;
 
@@ -20,5 +21,9 @@ if (dsn) {
       process.env.SENTRY_TRACES_SAMPLE_RATE || "0",
     ),
     sendDefaultPii: false,
+    // PO157-R4-P3-1: an old /auth/client-signup/<token> or
+    // /auth/contact-signup/<token> link can reach this runtime; scrub the
+    // token from every event and breadcrumb, as the browser SDK does.
+    ...sentryScrubHooks,
   });
 }

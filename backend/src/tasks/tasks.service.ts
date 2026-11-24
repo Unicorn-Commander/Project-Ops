@@ -784,6 +784,20 @@ export class TasksService {
             }
           }
 
+          // PO-MASS-1: a move to another project must name a project of THIS
+          // workspace, like create does. The explicit workspaceId keeps the
+          // check whole with tenancy off (RLS inert); a project that does not
+          // exist and one in another workspace get the same 404.
+          if (updateData.projectId !== undefined && updateData.projectId !== task.projectId) {
+            const target = await tx.project.findFirst({
+              where: { id: updateData.projectId, workspaceId },
+              select: { id: true },
+            });
+            if (!target) {
+              throw new NotFoundException(`Project with ID ${updateData.projectId} not found`);
+            }
+          }
+
           // Verify the assignee is a member of this workspace when it changes.
           // The edit dialog re-sends the current assignee, so an unchanged one
           // (who may since have left or been paused) must not block the save.

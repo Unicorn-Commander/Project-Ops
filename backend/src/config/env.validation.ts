@@ -143,6 +143,14 @@ export class EnvironmentVariables {
   @IsString()
   TRUSTED_PROXY_CIDRS?: string;
 
+  // Honour CF-Connecting-IP from a trusted proxy peer. Default false: Traefik
+  // passes a client-sent copy through, so only set this when Cloudflare is
+  // the sole ingress and overwrites the header (PO157-R3-P2-1).
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  TRUST_CF_CONNECTING_IP?: boolean;
+
   // Public API origin used in MCP OAuth protected-resource metadata. When
   // unset, metadata falls back to the request's forwarded proto/host.
   @IsOptional()

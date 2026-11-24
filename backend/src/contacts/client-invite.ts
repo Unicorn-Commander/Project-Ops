@@ -59,10 +59,12 @@ export function assertClientInviteCurrent(
 }
 
 /**
- * Link embedded in the invitation email. The signup page is
- * /auth/client-signup/[token]. Older mail used /auth/contact-signup, which
- * the frontend redirects.
+ * Link embedded in the invitation email: /auth/client-signup#token=<token>.
+ * The token rides in the URL FRAGMENT, which a browser never sends to a
+ * server, so it stays out of proxy access logs and Referer headers
+ * (PO157-R2-B3-1). Links already sent in the old /auth/client-signup/<token>
+ * and /auth/contact-signup/<token> forms keep working in the frontend.
  */
 export function buildClientInviteUrl(frontendUrl: string, invitationToken: string): string {
-  return `${frontendUrl}/auth/client-signup/${invitationToken}`;
+  return `${frontendUrl}/auth/client-signup#token=${encodeURIComponent(invitationToken)}`;
 }

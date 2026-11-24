@@ -1,9 +1,14 @@
 import type { NextConfig } from "next";
 import { withSentryConfig } from "@sentry/nextjs";
+import { clientSignupHeaders } from "./lib/client-signup-token";
 
 const nextConfig: NextConfig = {
   output: 'standalone',
   reactStrictMode: true,
+  // PO157-R2-B3-1: pages that hold an invitation token send no Referer.
+  async headers() {
+    return clientSignupHeaders();
+  },
   images: {
     remotePatterns: [
       {
