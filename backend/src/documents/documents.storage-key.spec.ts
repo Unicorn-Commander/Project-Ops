@@ -137,7 +137,7 @@ describe('document-keys ownership helpers', () => {
 
 describe('DocumentsService: presigned URLs are safe on same-site storage', () => {
   it('presign refuses text/html and image/svg+xml (400, no URL, no row)', async () => {
-    for (const mime of ['text/html', 'image/svg+xml', 'text/xml', 'application/xhtml+xml']) {
+    for (const mime of ['text/html', 'image/svg+xml', 'application/xhtml+xml']) {
       const w = makeWorld();
       await expect(
         w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'page.html', 100, mime),
@@ -293,8 +293,32 @@ describe('DocumentsService: presigned URLs are safe on same-site storage', () =>
     expect(w.objects.has(issued.s3Key)).toBe(true);
   });
 
+  it('presign and confirm accept code files and XML, stored as octet-stream (PO-147-F3)', async () => {
+    for (const [name, mime] of [
+      ['feed.xml', 'text/xml'],
+      ['data.xml', 'application/xml'],
+      ['app.js', 'text/javascript'],
+      ['w.mjs', 'application/javascript'],
+      ['view.jsx', 'application/octet-stream'],
+      ['main.ts', 'video/mp2t'],
+      ['App.vue', 'application/octet-stream'],
+      ['tool.py', 'text/x-python'],
+    ]) {
+      const w = makeWorld();
+      const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', name, 100, mime);
+      w.objects.set(issued.s3Key, 100);
+      const doc = await w.service.confirmUpload(WS_A, staff, 'pa', name, 100, mime, issued.s3Key);
+      expect(doc.status).toBe('UPLOADED');
+      // Never the client's claim: the download type is server-derived, and for
+      // these it is a plain attachment.
+      const url = await w.service.generatePresignedDownloadUrl(WS_A, staff, issued.documentId);
+      const rd = JSON.parse(decodeURIComponent(url.split('rd=')[1])) as { contentType: string };
+      expect(rd.contentType).toBe('application/octet-stream');
+    }
+  });
+
   it('presign and confirm refuse dangerous EXTENSIONS even with a harmless claimed mime', async () => {
-    for (const name of ['page.html', 'x.HTM', 'logo.svg', 'feed.xml', 'app.js', 'w.mjs']) {
+    for (const name of ['page.html', 'x.HTM', 'logo.svg', 'doc.xhtml', 'inc.SHTML']) {
       const w = makeWorld();
       await expect(
         w.service.generatePresignedUploadUrl(

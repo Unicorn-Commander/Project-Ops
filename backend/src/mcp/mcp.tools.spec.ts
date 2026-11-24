@@ -2509,8 +2509,9 @@ describe('ProjectOpsTools.uploadDocument: dangerous type refusal (send-back P2-1
   it.each([
     ['text/html', 'page.html'],
     ['image/svg+xml', 'logo.svg'],
-    ['application/octet-stream', 'feed.xml'], // harmless claim, dangerous name
-    ['application/octet-stream', 'app.js'],
+    ['application/octet-stream', 'page.htm'], // harmless claim, dangerous name
+    ['application/octet-stream', 'doc.xhtml'],
+    ['text/plain', 'inc.shtml'],
   ])('refuses mime=%s name=%s before any storage write', async (mime, name) => {
     const { tools, minio } = makeUploadTools();
     await expect(

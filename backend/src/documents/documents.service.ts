@@ -96,7 +96,7 @@ export class DocumentsService {
         `Presigned upload refused: dangerous type (claimed ${mimeType ?? 'none'}, extension ${fileExtension}) for ${fileName} (user ${user.id})`,
       );
       throw new BadRequestException(
-        'File type is not allowed (executable content such as HTML, SVG or XML is refused)',
+        'File type is not allowed (browser-rendered content such as HTML or SVG is refused)',
       );
     }
 
@@ -185,7 +185,7 @@ export class DocumentsService {
     }
 
     // Re-check at confirm too, by extension (the claim is optional and never
-    // stored): a file named .html/.svg/.xml etc. is refused even when the
+    // stored): a file named .html/.svg etc. is refused even when the
     // caller claims a harmless mime type, because the presigned PUT lets the
     // client store the object with whatever Content-Type it sends.
     if (isDangerousMime(mimeType) || isDangerousExtension(safeExtension(fileName))) {
@@ -193,7 +193,7 @@ export class DocumentsService {
         `confirmUpload refused: dangerous type (claimed ${mimeType}, extension ${safeExtension(fileName)}) for ${fileName} (user ${user.id})`,
       );
       throw new BadRequestException(
-        'File type is not allowed (executable content such as HTML, SVG or XML is refused)',
+        'File type is not allowed (browser-rendered content such as HTML or SVG is refused)',
       );
     }
 
@@ -395,7 +395,7 @@ export class DocumentsService {
         `Proxy upload refused: dangerous type (mime ${file.mimetype}, extension ${safeExtension(file.originalname)}) for ${file.originalname} (user ${user.id})`,
       );
       throw new BadRequestException(
-        'File type is not allowed (executable content such as HTML, SVG or XML is refused)',
+        'File type is not allowed (browser-rendered content such as HTML or SVG is refused)',
       );
     }
 

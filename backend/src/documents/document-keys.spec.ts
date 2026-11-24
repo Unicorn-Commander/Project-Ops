@@ -23,15 +23,7 @@ describe('safeExtension (object-key extension allowlist)', () => {
 });
 
 describe('isDangerousMime (executable-content refusal)', () => {
-  it.each([
-    'text/html',
-    'application/xhtml+xml',
-    'image/svg+xml',
-    'text/xml',
-    'application/xml',
-    'text/javascript',
-    'application/javascript',
-  ])('%s is dangerous', (m) => {
+  it.each(['text/html', 'application/xhtml+xml', 'image/svg+xml'])('%s is dangerous', (m) => {
     expect(isDangerousMime(m)).toBe(true);
   });
 
@@ -41,6 +33,13 @@ describe('isDangerousMime (executable-content refusal)', () => {
     'text/plain',
     'text/csv',
     'application/json',
+    // PO-147-F3: XML and code types are allowed (downloads are forced attachments).
+    'text/xml',
+    'application/xml',
+    'text/javascript',
+    'application/javascript',
+    'application/x-javascript',
+    'application/ecmascript',
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   ])('%s is not dangerous', (m) => {
     expect(isDangerousMime(m)).toBe(false);
@@ -60,12 +59,10 @@ describe('isDangerousMime (executable-content refusal)', () => {
 });
 
 describe('isDangerousExtension (executable-content refusal by file name)', () => {
-  it.each(['html', 'htm', 'svg', 'xml', 'xhtml', 'js', 'mjs', 'jsx', 'ts', 'vue', 'shtml'])(
-    '%s is dangerous',
-    (ext) => {
-      expect(isDangerousExtension(ext)).toBe(true);
-    },
-  );
+  // PO-147-F3: the whole denylist, exactly.
+  it.each(['html', 'htm', 'svg', 'xhtml', 'shtml'])('%s is dangerous', (ext) => {
+    expect(isDangerousExtension(ext)).toBe(true);
+  });
 
   it.each(['pdf', 'png', 'jpg', 'txt', 'csv', 'xlsx', 'docx', 'bin', 'gz'])(
     '%s is not dangerous',
@@ -73,6 +70,32 @@ describe('isDangerousExtension (executable-content refusal by file name)', () =>
       expect(isDangerousExtension(ext)).toBe(false);
     },
   );
+
+  // PO-147-F3: code files and XML are allowed.
+  it.each([
+    'xml',
+    'js',
+    'mjs',
+    'cjs',
+    'jsx',
+    'ts',
+    'tsx',
+    'vue',
+    'py',
+    'go',
+    'rs',
+    'java',
+    'rb',
+    'php',
+    'sh',
+    'sql',
+    'css',
+    'json',
+    'yaml',
+    'md',
+  ])('%s (code or XML) is allowed', (ext) => {
+    expect(isDangerousExtension(ext)).toBe(false);
+  });
 
   it('is case-insensitive and exact', () => {
     expect(isDangerousExtension('HTML')).toBe(true);
