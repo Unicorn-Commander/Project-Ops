@@ -826,14 +826,14 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
           return [{ id: workspaceGuc }];
         }
         if (/INSERT INTO "project_number_high_water"/.test(sql)) {
-          // The upsert's INSERT binds (workspaceId, year, <live CTE>, <live CTE>):
-          // the INSERT's value and the ON CONFLICT's GREATEST both reference the
-          // same live max, computed in the CTE as liveMax + 1. Emulate the CTE
+          // The statement binds (year, workspaceId, workspaceId, year): the live
+          // CTE first, then the INSERT. Both the INSERT's value and the ON
+          // CONFLICT's GREATEST reference the CTE's live max + 1. Emulate the CTE
           // (the live max for this workspace+year) and the GREATEST advance, so
           // this harness enforces the same invariant the real statement does: a
           // counter behind its live rows must jump to the live max + 1, never
           // reissue a held number.
-          const [workspaceId, year] = values;
+          const [year, workspaceId] = values;
           // Same regex as the SQL SUBSTRING: a non-matching number yields NULL,
           // which MAX ignores.
           const pattern = new RegExp(`^PROJ-${year}-([0-9]{6})$`);
