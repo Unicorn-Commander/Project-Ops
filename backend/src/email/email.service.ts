@@ -9,11 +9,13 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { redactError } from '../common/logging/redact-error';
+import { HostLookup, systemLookup, vetHost } from '../common/http/ssrf-guard';
 import { EMAIL_OPS_PORT, EmailOpsPort } from '../email-ops/email-ops.port';
 import type { EmailOpsMode } from '../email-ops/email-ops.port';
 import * as nodemailer from 'nodemailer';
 import { Transporter } from 'nodemailer';
 import { createCipheriv, createDecipheriv, randomBytes } from 'crypto';
+import { isIP } from 'node:net';
 import {
   CreateEmailConfigDto,
   UpdateEmailConfigDto,
@@ -31,6 +33,19 @@ import {
   getNotificationEmailHtml,
   getNotificationEmailText,
 } from './templates/notification.template';
+
+/** One refusal text for every reason an SMTP host is not accepted (no oracle). */
+export const SMTP_HOST_REFUSED = 'SMTP host must be a public internet host';
+
+/**
+ * Socket limits for every SMTP transport, so a host that accepts the TCP
+ * connection and then stalls cannot hold a request (or a notification job).
+ */
+export const SMTP_TIMEOUTS = {
+  connectionTimeout: 10_000,
+  greetingTimeout: 10_000,
+  socketTimeout: 20_000,
+} as const;
 
 export type SmtpFailureClass = 'auth_failed' | 'timeout' | 'connect_failed' | 'rejected';
 
@@ -50,6 +65,9 @@ export class EmailService {
   private readonly ENCRYPTION_KEY: Buffer;
   private readonly ENCRYPTION_IV_LENGTH = 16;
   private readonly ENCRYPTION_ALGORITHM = 'aes-256-cbc';
+
+  /** Resolver for the SMTP host guard (class property so a test swaps it). */
+  protected lookup: HostLookup = systemLookup;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -128,9 +146,22 @@ export class EmailService {
       });
 
       if (dbConfig) {
+        // The stored host is set through the API (operator only): re-vet it at
+        // every send and connect to the vetted address, so it can never reach
+        // a private, loopback or link-local service. TLS still checks the
+        // certificate against the configured name.
+        let pinned: string;
+        try {
+          pinned = (await this.vetSmtpHost(dbConfig.smtpHost)).address;
+        } catch {
+          this.logger.warn('Stored SMTP host refused by the outbound host guard; email not sent');
+          return null;
+        }
         const decryptedPassword = this.decryptPassword(dbConfig.smtpPassword);
         return nodemailer.createTransport({
-          host: dbConfig.smtpHost,
+          host: pinned,
+          ...(isIP(dbConfig.smtpHost) ? {} : { tls: { servername: dbConfig.smtpHost } }),
+          ...SMTP_TIMEOUTS,
           port: dbConfig.smtpPort,
           secure: dbConfig.smtpSecure,
           auth: {
@@ -149,6 +180,7 @@ export class EmailService {
         this.logger.log('Using SMTP configuration from environment variables');
         return nodemailer.createTransport({
           host: envHost,
+          ...SMTP_TIMEOUTS,
           port: this.configService.get<number>('SMTP_PORT', 587),
           secure: this.configService.get<boolean>('SMTP_SECURE', false),
           auth: {
@@ -163,6 +195,28 @@ export class EmailService {
     } catch (error) {
       this.logger.error('Failed to create email transporter', error);
       return null;
+    }
+  }
+
+  /**
+   * Resolve an SMTP host once and return the address to connect to. Throws
+   * when the name does not resolve or ANY answer is not a public address
+   * (loopback is accepted under NODE_ENV=test only).
+   */
+  private async vetSmtpHost(host: string): Promise<{ address: string; family: 4 | 6 }> {
+    const answers = await vetHost(host, {
+      lookup: this.lookup,
+      allowLoopback: process.env.NODE_ENV === 'test',
+    });
+    return answers[0];
+  }
+
+  /** 400 with one fixed text when a host set through the API is not acceptable. */
+  private async assertSmtpHostAllowed(host: string): Promise<void> {
+    try {
+      await this.vetSmtpHost(host);
+    } catch {
+      throw new BadRequestException(SMTP_HOST_REFUSED);
     }
   }
 
@@ -185,6 +239,7 @@ export class EmailService {
    * Create or update email configuration
    */
   async saveConfig(dto: CreateEmailConfigDto): Promise<EmailConfigResponseDto> {
+    await this.assertSmtpHostAllowed(dto.smtpHost);
     const encryptedPassword = this.encryptPassword(dto.smtpPassword);
 
     // Delete any existing config (we only support one config for now)
@@ -220,6 +275,8 @@ export class EmailService {
     if (!existing) {
       throw new NotFoundException('Email configuration not found. Please create one first.');
     }
+
+    if (dto.smtpHost !== undefined) await this.assertSmtpHostAllowed(dto.smtpHost);
 
     const updateData: any = { ...dto };
 

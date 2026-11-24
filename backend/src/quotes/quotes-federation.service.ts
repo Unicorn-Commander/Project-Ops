@@ -38,6 +38,7 @@ import {
   selectTaskLines,
   sortTasksByQuotePosition,
 } from './quote-federation.util';
+import { HostLookup, systemLookup, vetHost } from '../common/http/ssrf-guard';
 
 /** The per-call federation status Customer-Ops records (Amendment 01 A7). */
 export interface QuoteAcceptedResult {
@@ -110,6 +111,9 @@ export class QuotesFederationService {
 
   /** Transport for `pdf.url` (class property, not a ctor param — see HttpCustomerOpsClient). */
   protected fetchImpl: typeof fetch = (input, init) => fetch(input, init);
+
+  /** Resolver for the pdf.url host guard (class property so a test swaps it). */
+  protected lookup: HostLookup = systemLookup;
 
   constructor(
     private readonly workspaceContext: WorkspaceContextService,
@@ -622,6 +626,21 @@ export class QuotesFederationService {
     }
 
     const url = this.requireAllowedPdfOrigin(pdf.url as string);
+    // Post-DNS check (F88): even an allow-listed origin is not fetched when its
+    // host resolves (any A or AAAA answer) to a private, loopback or link-local
+    // address. One fixed text for every reason.
+    try {
+      await vetHost(new URL(url).hostname, {
+        lookup: this.lookup,
+        allowLoopback: process.env.NODE_ENV === 'test',
+      });
+    } catch {
+      throw federationError(
+        HttpStatus.BAD_REQUEST,
+        'PDF_URL_NOT_ALLOWED',
+        'pdf.url host is not a public internet host; send pdf.base64 instead.',
+      );
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), PDF_FETCH_TIMEOUT_MS);
     try {

@@ -208,7 +208,9 @@ function makeLockTable() {
   };
 }
 
-function makeService(opts: { fetchImpl?: any; config?: Record<string, string>; locks?: any } = {}) {
+function makeService(
+  opts: { fetchImpl?: any; config?: Record<string, string>; locks?: any; lookup?: any } = {},
+) {
   const { tx, state } = makeTx();
   const locks = opts.locks;
   const lockKeys: string[] = [];
@@ -260,6 +262,8 @@ function makeService(opts: { fetchImpl?: any; config?: Record<string, string>; l
     config as any,
   );
   if (opts.fetchImpl) svc.useFetch(opts.fetchImpl);
+  // Fake resolver for the pdf.url host guard: no test here touches real DNS.
+  (svc as any).lookup = opts.lookup ?? (async () => [{ address: '93.184.216.34', family: 4 }]);
   return {
     svc,
     tx,
@@ -706,6 +710,43 @@ describe('QuotesFederationService.acceptQuote — failures are classified and cr
       expect(minio.uploadObject).not.toHaveBeenCalled();
     }
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('refuses an allow-listed pdf.url whose host resolves to a private address (F88)', async () => {
+    const realEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      for (const answers of [
+        [{ address: '10.0.0.5', family: 4 }],
+        [{ address: '127.0.0.1', family: 4 }],
+        [{ address: '169.254.169.254', family: 4 }],
+        // A public A next to a private AAAA: every answer is checked.
+        [
+          { address: '93.184.216.34', family: 4 },
+          { address: 'fd00::1', family: 6 },
+        ],
+        [{ address: '::ffff:7f00:1', family: 6 }],
+      ]) {
+        const fetchImpl = jest.fn();
+        const { svc, state, minio } = makeService({ fetchImpl, lookup: async () => answers });
+        await expectFailure(
+          () =>
+            svc.acceptQuote(
+              WS,
+              federationActor,
+              payload({ pdf: { url: 'https://customers.example.dev/q.pdf', file_name: 'q.pdf' } }),
+              { federationActor: 'customer-ops' },
+            ),
+          'PDF_URL_NOT_ALLOWED',
+          400,
+        );
+        expect(fetchImpl).not.toHaveBeenCalled();
+        expect(state.projects).toHaveLength(0);
+        expect(minio.uploadObject).not.toHaveBeenCalled();
+      }
+    } finally {
+      process.env.NODE_ENV = realEnv;
+    }
   });
 
   it('refuses every pdf.url when no origin is allow-listed — fail closed (M2)', async () => {
