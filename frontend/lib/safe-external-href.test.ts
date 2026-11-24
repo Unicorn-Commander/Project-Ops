@@ -60,3 +60,18 @@ test("the billing page renders previewUrl only through safeExternalHref (PO-HTML
   ok(!/href=\{[^}]*previewUrl[^}]*\}/.test(source), "previewUrl must not be put in an href raw");
   ok(/safeExternalHref\(result\.previewUrl\)/.test(source));
 });
+
+test("the draft modal and the quote panel render server URLs only through safeExternalHref (PO156-R2-P2-2)", () => {
+  for (const [file, field] of [
+    ["../components/time-tracking/create-draft-modal.tsx", "previewUrl"],
+    ["../components/project/quote-panel.tsx", "share_url"],
+  ] as const) {
+    const source = readFileSync(new URL(file, import.meta.url), "utf8");
+    ok(source.includes('from "@/lib/safe-external-href"'), file);
+    ok(
+      !new RegExp(`href=\\{[^}]*${field}[^}]*\\}`).test(source),
+      `${field} must not be put in an href raw (${file})`,
+    );
+    ok(new RegExp(`safeExternalHref\\([a-z?.]*${field}\\)`).test(source), file);
+  }
+});

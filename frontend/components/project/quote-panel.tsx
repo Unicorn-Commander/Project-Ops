@@ -5,6 +5,7 @@ import { ExternalLink, FileText } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import api from "@/lib/api";
+import { safeExternalHref } from "@/lib/safe-external-href";
 
 /**
  * Quote panel (QUOTES-CONTRACT-v1 §3): the accepted Customer-Ops quote a
@@ -114,6 +115,9 @@ export function QuotePanel({ endpoint, variant = "staff" }: QuotePanelProps) {
     tiles.push({ label: "Deposit", value: formatCents(quote.totals.deposit_cents, currency) });
   }
 
+  // Only an absolute http(s) URL is ever put in the link (PO156-R2-P2-2).
+  const shareHref = safeExternalHref(quote.share_url);
+
   const header = (
     <div className={isPortal ? "flex flex-wrap items-center gap-2 border-b border-border px-6 py-4" : "mb-4 flex flex-wrap items-center gap-2"}>
       <FileText className="h-5 w-5 text-primary" />
@@ -122,9 +126,9 @@ export function QuotePanel({ endpoint, variant = "staff" }: QuotePanelProps) {
         {quote.number} v{quote.version}
       </span>
       <Badge className={`capitalize ${statusClass}`}>{quote.status || "unknown"}</Badge>
-      {quote.share_url && (
+      {shareHref && (
         <a
-          href={quote.share_url}
+          href={shareHref}
           target="_blank"
           rel="noopener noreferrer"
           className="ml-auto inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"

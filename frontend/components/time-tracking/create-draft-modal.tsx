@@ -50,6 +50,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { ProjectPicker } from "@/components/time-tracking/entity-pickers";
 import { prettyEnum } from "@/lib/time-tracking-styles";
 import { paymentStatusBadgeClass } from "@/lib/badge-styles";
+import { safeExternalHref } from "@/lib/safe-external-href";
 import {
   createBillableDraft,
   formatMoney,
@@ -167,6 +168,8 @@ export function CreateDraftModal({
   };
 
   const draft = result?.draft;
+  // Only an absolute http(s) URL is ever put in the PDF link (PO156-R2-P2-2).
+  const previewHref = safeExternalHref(result?.previewUrl);
 
   return (
     <Dialog
@@ -331,9 +334,9 @@ export function CreateDraftModal({
             )}
 
             {/* PDF link — present for BOTH variants */}
-            {result.previewUrl && (
+            {previewHref && (
               <a
-                href={result.previewUrl}
+                href={previewHref}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline"
