@@ -164,6 +164,22 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   matching the client portal. Existing MCP consumers see one added key and,
   for client-role callers only, five fewer.
 
+### Fixed
+
+- **The no-workspace screen's plan link builds and resolves (PO-NOACCESS-2).**
+  The frontend Dockerfile had no `ARG`/`ENV` for
+  `NEXT_PUBLIC_OPS_CENTER_URL`, so a production build could never inline the
+  Ops-Center origin and the no-workspace screen showed no plan link. The
+  Dockerfile now declares the build arg and re-exports it as `ENV` before
+  `next build` (same pattern as the other `NEXT_PUBLIC_*` args), and both
+  compose files pass it as a build arg with an empty default (the suite
+  compose reads `NEXT_PUBLIC_OPS_CENTER_URL`; the self-host compose passes an
+  empty value: self-hosted installs have no Ops-Center, so the link stays
+  hidden). The link path also moves from `/plans` (404 on the live site) to
+  `/pricing`, which resolves (via `/pricing/`) to the page the link points
+  at. Production value: `https://unicorncommander.ai`, passed as the build
+  arg at image build time.
+
 ### Added
 
 - **Quotes & Proposals seam (QUOTES-CONTRACT-v1 §3 + Amendment 01).** New

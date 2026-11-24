@@ -66,7 +66,7 @@ export function opsCenterPlanHref(raw: string | undefined): string | null {
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
   if (!parsed.hostname) return null;
-  parsed.pathname = "/plans";
+  parsed.pathname = "/pricing";
   parsed.search = "";
   parsed.hash = "";
   return parsed.href;

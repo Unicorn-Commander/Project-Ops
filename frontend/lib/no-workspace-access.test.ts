@@ -63,18 +63,29 @@ test("an unset Ops-Center origin yields no link (no host is hardcoded)", () => {
   equal(opsCenterPlanHref("   "), null);
 });
 
-test("a configured Ops-Center origin yields the /plans path on that origin", () => {
+test("a configured Ops-Center origin yields the /pricing path on that origin", () => {
   equal(
     opsCenterPlanHref("https://ops-center.example.com"),
-    "https://ops-center.example.com/plans",
+    "https://ops-center.example.com/pricing",
   );
 });
 
 test("a configured origin with a path, query or hash keeps only the origin", () => {
   equal(
     opsCenterPlanHref("https://ops-center.example.com/some/path?x=1#frag"),
-    "https://ops-center.example.com/plans",
+    "https://ops-center.example.com/pricing",
   );
+});
+
+// /pricing (not /plans) is the Ops-Center page that actually answers: the
+// live site 404s /plans and 200s /pricing, so the no-workspace link must use
+// the path that resolves.
+test("the plan link uses /pricing, the path the live site answers, not /plans", () => {
+  equal(
+    opsCenterPlanHref("https://unicorncommander.ai"),
+    "https://unicorncommander.ai/pricing",
+  );
+  ok(!opsCenterPlanHref("https://unicorncommander.ai")?.includes("/plans"));
 });
 
 test("an invalid or non-http(s) origin yields no link", () => {

@@ -31,6 +31,9 @@ ARG NEXT_PUBLIC_SENTRY_ENVIRONMENT
 ARG NEXT_PUBLIC_SITE_URL
 ARG NEXT_PUBLIC_UMAMI_SCRIPT_URL
 ARG NEXT_PUBLIC_UMAMI_WEBSITE_ID
+# Origin of the Ops-Center plan page for the no-workspace screen's plan link
+# (frontend/lib/no-workspace-access.ts). Empty = the screen shows no link.
+ARG NEXT_PUBLIC_OPS_CENTER_URL
 # Source-map upload to self-hosted Glitchtip. Build-time only; the token
 # is *not* baked into the runtime image (it's a build ARG that ENV-leaks
 # only into this stage's RUN npm run build, then drops). Without it the
@@ -49,6 +52,7 @@ ENV NEXT_PUBLIC_SENTRY_ENVIRONMENT=${NEXT_PUBLIC_SENTRY_ENVIRONMENT}
 ENV NEXT_PUBLIC_SITE_URL=${NEXT_PUBLIC_SITE_URL}
 ENV NEXT_PUBLIC_UMAMI_SCRIPT_URL=${NEXT_PUBLIC_UMAMI_SCRIPT_URL}
 ENV NEXT_PUBLIC_UMAMI_WEBSITE_ID=${NEXT_PUBLIC_UMAMI_WEBSITE_ID}
+ENV NEXT_PUBLIC_OPS_CENTER_URL=${NEXT_PUBLIC_OPS_CENTER_URL}
 ENV SENTRY_AUTH_TOKEN=${SENTRY_AUTH_TOKEN}
 ENV SENTRY_URL=${SENTRY_URL:-https://glitchtip.example.com}
 
