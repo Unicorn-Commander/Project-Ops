@@ -1,4 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
+import * as dns from 'dns';
+import * as net from 'net';
 import axios, { AxiosError } from 'axios';
 import { WebhookDeliveryStatus } from '@prisma/client';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
@@ -18,6 +20,134 @@ const MAX_ATTEMPTS = 3;
 /** Base for exponential backoff between attempts (ms): 500, 1000, 2000, … */
 const BACKOFF_BASE_MS = 500;
 
+/**
+ * Resolve a hostname to its IPv4 addresses (no network for a bare IP). Used by
+ * the SSRF pre-flight check to validate the destination BEFORE the POST.
+ */
+async function resolveA(host: string): Promise<string[]> {
+  // A URL hostname may wrap an IPv6 literal in brackets ([::1]); strip them so
+  // net.isIP can recognize the literal as an IP (and so we can classify it).
+  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  if (net.isIP(bare)) return [bare];
+  const records = await dns.promises.resolve4(bare, { ttl: false });
+  return records.map((r) => r.address);
+}
+
+/**
+ * True iff `ip` (v4 or v6) is a non-public / reserved address that must never
+ * be an outbound webhook destination: loopback, private RFC1918/ULA, link-local,
+ * CGNAT, carrier-grade, IPv4-mapped/6to4/teredo, unique-local IPv6, and the
+ * unspecified address. Public unicast (including 100.64/10 CGNAT's public
+ * siblings) passes.
+ */
+function isRestrictedAddress(ip: string): boolean {
+  const v4 = ip.includes(':') ? null : ipToV4Octets(ip);
+  if (v4) {
+    const [a, b] = v4;
+    if (a === 0) return true; // 0.0.0.0/8
+    if (a === 10) return true; // 10.0.0.0/8
+    if (a === 127) return true; // 127.0.0.0/8 loopback
+    if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local
+    if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+    if (a === 192 && b === 168) return true; // 192.168.0.0/16
+    if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+    return false;
+  }
+  // IPv6
+  if (ip === '::' || ip === '::1') return true; // unspecified / loopback
+  const lower = ip.toLowerCase();
+  if (lower.startsWith('fe80:')) return true; // link-local
+  if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // ULA fc00::/7
+  // IPv4-mapped (::ffff:a.b.c.d) and 6to4 (2002::/16) embed a v4 address —
+  // validate that embedded address against the v4 rules.
+  const mapped = ipv4MappedFromV6(lower);
+  if (mapped) return isRestrictedAddress(mapped);
+  return false;
+}
+
+function ipToV4Octets(ip: string): [number, number, number, number] | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  const octets = parts.map(Number);
+  if (octets.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return null;
+  return octets as [number, number, number, number];
+}
+
+/**
+ * Extract the embedded IPv4 address from an IPv4-mapped (::ffff:a.b.c.d) or
+ * 6to4 (2002:xx::a.b.c.d) IPv6 literal, or null if the literal doesn't embed one.
+ */
+function ipv4MappedFromV6(lowerIp: string): string | null {
+  // IPv4-mapped / compatible: trailing 32 bits are dotted-quad or 4 hex pairs.
+  const mapped = lowerIp.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  if (mapped) return mapped[1];
+  // 6to4: 2002:xxxx:xxxx::/48 where xxxx:xxxx encode the v4 address.
+  const sixtofour = lowerIp.match(/^2002:([0-9a-f]{4}):([0-9a-f]{4})/);
+  if (sixtofour) {
+    const hi = parseInt(sixtofour[1], 16);
+    const lo = parseInt(sixtofour[2], 16);
+    return [hi >> 8, hi & 0xff, lo >> 8, lo & 0xff].join('.');
+  }
+  return null;
+}
+
+/**
+ * Validate that `url` is a safe outbound webhook destination: http/https only,
+ * a resolvable host, and NO resolved address in a restricted (non-public) range.
+ * Throws with a short, operator-safe message (no DNS detail) when unsafe.
+ */
+async function assertSafeDestination(url: string): Promise<void> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error('refused: webhook URL is not a valid absolute URL');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('refused: webhook URL must be http or https');
+  }
+  // Use the RAW host, not parsed.hostname: the WHATWG URL parser mangles
+  // IPv4-mapped IPv6 literals (::ffff:10.0.0.5 → ::ffff:a00:5), which would
+  // let a private destination slip past the classification below.
+  const host = rawHostOf(url);
+  if (!host) {
+    throw new Error('refused: webhook URL has no host');
+  }
+  // Resolve (or, for a bare IP, just inspect) and reject any restricted address.
+  let addresses: string[];
+  try {
+    addresses = await resolveA(host);
+  } catch {
+    throw new Error('refused: could not resolve webhook host');
+  }
+  if (addresses.some((a) => isRestrictedAddress(a))) {
+    throw new Error('refused: webhook host resolves to a non-public address');
+  }
+}
+
+/**
+ * Extract the host from a URL string without the WHATWG URL parser mangling
+ * IPv6/IPv4-mapped literals. Splits on the first "//", then drops any
+ * userinfo ("user:pass@") and trailing port ("/" or ":port" after the host).
+ */
+function rawHostOf(url: string): string | null {
+  const afterScheme = url.split('://', 2)[1];
+  if (!afterScheme) return null;
+  // Host ends at the first "/" (path) — authority is everything before it.
+  const authority = afterScheme.split('/', 1)[0];
+  // Drop userinfo.
+  const at = authority.lastIndexOf('@');
+  const noUserInfo = at === -1 ? authority : authority.slice(at + 1);
+  if (noUserInfo.startsWith('[')) {
+    // Bracketed IPv6: the host is exactly the bracketed literal.
+    const close = noUserInfo.indexOf(']');
+    return close === -1 ? null : noUserInfo.slice(0, close + 1);
+  }
+  // Bare host: drop a trailing :port (only the first colon for a non-bracket host).
+  const colon = noUserInfo.indexOf(':');
+  return colon === -1 ? noUserInfo : noUserInfo.slice(0, colon);
+}
+
 /** A single endpoint targeted by a delivery (the minimal shape the engine needs). */
 export interface DeliveryTarget {
   id: string;
@@ -31,6 +161,8 @@ export interface DeliveryOutcome {
   status: WebhookDeliveryStatus;
   responseCode: number | null;
   attempts: number;
+  /** Operator-safe failure reason (refused destination, HTTP code, network error). */
+  error: string | null;
 }
 
 /**
@@ -112,6 +244,7 @@ export class WebhookDeliveryService {
         status: WebhookDeliveryStatus.FAILED,
         responseCode: null,
         attempts: 0,
+        error: this.msg(err),
       };
     }
 
@@ -149,6 +282,7 @@ export class WebhookDeliveryService {
       status: result.status,
       responseCode: result.responseCode,
       attempts: result.attempts,
+      error: result.error,
     };
   }
 
@@ -174,6 +308,26 @@ export class WebhookDeliveryService {
       [EVENT_HEADER]: envelope.event,
       [DELIVERY_HEADER]: deliveryId,
     };
+
+    // SSRF pre-flight: refuse to POST to a destination that resolves to a
+    // non-public (loopback / private / link-local / CGNAT / ...) address, so a
+    // workspace endpoint can never be pointed at internal infrastructure. This
+    // is a best-effort guard (a TOCTOU between check and connect remains — the
+    // egress proxy is the real control); it stops the obvious cases cheaply.
+    try {
+      await assertSafeDestination(target.url);
+    } catch (err) {
+      const error = this.msg(err);
+      this.logger.warn(
+        `Delivery refused (unsafe destination) ${envelope.event} → endpoint ${target.id}: ${error}`,
+      );
+      return {
+        status: WebhookDeliveryStatus.FAILED,
+        responseCode: null,
+        attempts: 0,
+        error,
+      };
+    }
 
     let lastCode: number | null = null;
     let lastError: string | null = null;

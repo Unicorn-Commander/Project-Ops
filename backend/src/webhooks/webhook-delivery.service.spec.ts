@@ -1,3 +1,4 @@
+import * as dns from 'dns';
 import axios from 'axios';
 import { WebhookDeliveryStatus } from '@prisma/client';
 import { WebhookDeliveryService } from './webhook-delivery.service';
@@ -52,6 +53,9 @@ function makeService() {
 
 beforeEach(() => {
   mockedPost.mockReset();
+  // The test env has no DNS: default every hostname to a public address so the
+  // pre-flight resolves. Individual SSRF tests override this with their own spy.
+  jest.spyOn(dns.promises, 'resolve4').mockResolvedValue([{ address: '203.0.113.10', ttl: 60 }]);
   // Make backoff instantaneous + deterministic: run the timer callback now.
   jest.spyOn(global, 'setTimeout').mockImplementation(((fn: (...a: any[]) => void) => {
     fn();
@@ -164,5 +168,95 @@ describe('WebhookDeliveryService.deliver', () => {
     expect(outcomes).toHaveLength(2);
     expect(outcomes.every((o) => o.status === WebhookDeliveryStatus.SUCCESS)).toBe(true);
     expect(mockedPost).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('WebhookDeliveryService SSRF pre-flight', () => {
+  it('refuses a private-IP destination without ever calling axios', async () => {
+    const { svc, updateArgs } = makeService();
+    const outcome = await svc.deliver('ws1', { ...target, url: 'http://10.0.0.5/hook' }, envelope);
+    expect(mockedPost).not.toHaveBeenCalled();
+    expect(outcome.status).toBe(WebhookDeliveryStatus.FAILED);
+    expect(outcome.responseCode).toBeNull();
+    expect(outcome.attempts).toBe(0);
+    expect(updateArgs[0].data.error).toMatch(/non-public address/);
+  });
+
+  it('refuses loopback, link-local and 192.168 destinations without calling axios', async () => {
+    for (const url of [
+      'http://127.0.0.1/hook',
+      'http://169.254.169.254/latest/meta-data',
+      'http://192.168.0.10/hook',
+      'http://[::1]/hook',
+      'http://[fe80::1]/hook',
+      'http://[fd12:3456::1]/hook',
+    ]) {
+      mockedPost.mockClear();
+      const { svc } = makeService();
+      const outcome = await svc.deliver('ws1', { ...target, url }, envelope);
+      expect(mockedPost).not.toHaveBeenCalled();
+      expect(outcome.status).toBe(WebhookDeliveryStatus.FAILED);
+      expect(outcome.responseCode).toBeNull();
+      expect(outcome.attempts).toBe(0);
+      expect(outcome.error).toMatch(/non-public address/);
+    }
+  });
+
+  it('refuses an IPv4-mapped IPv6 destination that embeds a private v4 address', async () => {
+    const { svc } = makeService();
+    const outcome = await svc.deliver(
+      'ws1',
+      { ...target, url: 'http://[::ffff:10.0.0.5]/hook' },
+      envelope,
+    );
+    expect(mockedPost).not.toHaveBeenCalled();
+    expect(outcome.status).toBe(WebhookDeliveryStatus.FAILED);
+    expect(outcome.error).toMatch(/non-public address/);
+  });
+
+  it('refuses a non-http(s) scheme without calling axios', async () => {
+    const { svc } = makeService();
+    const outcome = await svc.deliver('ws1', { ...target, url: 'file:///etc/passwd' }, envelope);
+    expect(mockedPost).not.toHaveBeenCalled();
+    expect(outcome.status).toBe(WebhookDeliveryStatus.FAILED);
+    expect(outcome.error).toMatch(/must be http or https/);
+  });
+
+  it('refuses a host that fails to resolve', async () => {
+    (dns.promises.resolve4 as jest.Mock).mockRejectedValueOnce(new Error('ENOTFOUND'));
+    const { svc } = makeService();
+    const outcome = await svc.deliver('ws1', { ...target, url: 'https://nope.example.com/x' }, envelope);
+    expect(mockedPost).not.toHaveBeenCalled();
+    expect(outcome.status).toBe(WebhookDeliveryStatus.FAILED);
+    expect(outcome.error).toMatch(/could not resolve/);
+  });
+
+  it('refuses a hostname that resolves to a private address', async () => {
+    (dns.promises.resolve4 as jest.Mock).mockResolvedValueOnce([{ address: '10.1.2.3', ttl: 60 }]);
+    const { svc } = makeService();
+    const outcome = await svc.deliver('ws1', { ...target, url: 'https://internal.example.com/x' }, envelope);
+    expect(mockedPost).not.toHaveBeenCalled();
+    expect(outcome.status).toBe(WebhookDeliveryStatus.FAILED);
+    expect(outcome.error).toMatch(/non-public address/);
+  });
+
+  it('allows a public IP destination to proceed to the POST', async () => {
+    mockedPost.mockResolvedValue({ status: 200 });
+    const { svc } = makeService();
+    const outcome = await svc.deliver(
+      'ws1',
+      { ...target, url: 'https://203.0.113.10/hook' },
+      envelope,
+    );
+    expect(outcome.status).toBe(WebhookDeliveryStatus.SUCCESS);
+    expect(mockedPost).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows a hostname that resolves to a public address', async () => {
+    mockedPost.mockResolvedValue({ status: 200 });
+    const { svc } = makeService();
+    const outcome = await svc.deliver('ws1', { ...target, url: 'https://public.example.com/x' }, envelope);
+    expect(outcome.status).toBe(WebhookDeliveryStatus.SUCCESS);
+    expect(mockedPost).toHaveBeenCalledTimes(1);
   });
 });
