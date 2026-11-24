@@ -6,6 +6,7 @@ describe('PrincipalThrottlerGuard', () => {
 
   afterEach(() => {
     delete process.env.TRUSTED_PROXY_CIDRS;
+    delete process.env.TRUST_CF_CONNECTING_IP;
   });
 
   it('gives two authenticated users behind one proxy independent buckets', async () => {
@@ -20,7 +21,8 @@ describe('PrincipalThrottlerGuard', () => {
     await expect(tracker({ user: { id: 'user-a' } })).resolves.toBe('user:user-a');
   });
 
-  it('uses CF-Connecting-IP for an unauthenticated request through a trusted proxy', async () => {
+  it('uses CF-Connecting-IP through a trusted proxy only when TRUST_CF_CONNECTING_IP=true', async () => {
+    process.env.TRUST_CF_CONNECTING_IP = 'true';
     await expect(
       tracker({
         socket: { remoteAddress: '172.18.0.2' },
@@ -42,12 +44,56 @@ describe('PrincipalThrottlerGuard', () => {
     ).toBe('198.51.100.7');
   });
 
-  it('uses the first X-Forwarded-For address when the peer is trusted', () => {
+  it('takes the rightmost X-Forwarded-For hop that is not a trusted proxy', () => {
     expect(
       resolveClientIp({
         socket: { remoteAddress: '10.4.0.9' },
         headers: { 'x-forwarded-for': '198.51.100.24, 10.4.0.8' },
       }),
     ).toBe('198.51.100.24');
+  });
+
+  // PO157-R3-P2-1: Traefik appends, so a client-sent hop stays on the left.
+  const viaTraefik = (headers: Record<string, unknown>) =>
+    resolveClientIp({ socket: { remoteAddress: '172.18.0.2' }, headers });
+
+  it('ignores a forged leftmost X-Forwarded-For hop', () => {
+    expect(viaTraefik({ 'x-forwarded-for': '198.51.100.24' })).toBe('198.51.100.24');
+    expect(viaTraefik({ 'x-forwarded-for': '203.0.113.66, 198.51.100.24' })).toBe('198.51.100.24');
+    expect(viaTraefik({ 'x-forwarded-for': '203.0.113.67, 198.51.100.24' })).toBe('198.51.100.24');
+  });
+
+  it("keys a 'forged, real-client, traefik' chain on real-client", () => {
+    expect(viaTraefik({ 'x-forwarded-for': '203.0.113.66, 198.51.100.24, 172.18.0.3' })).toBe(
+      '198.51.100.24',
+    );
+  });
+
+  it('joins repeated X-Forwarded-For headers before walking them', () => {
+    expect(viaTraefik({ 'x-forwarded-for': ['203.0.113.66', '198.51.100.24, 10.0.0.5'] })).toBe(
+      '198.51.100.24',
+    );
+  });
+
+  it('ignores a forged CF-Connecting-IP while TRUST_CF_CONNECTING_IP is unset or false', () => {
+    const headers = { 'cf-connecting-ip': '203.0.113.9', 'x-forwarded-for': '198.51.100.24' };
+    expect(viaTraefik(headers)).toBe('198.51.100.24');
+    process.env.TRUST_CF_CONNECTING_IP = 'false';
+    expect(viaTraefik(headers)).toBe('198.51.100.24');
+    expect(viaTraefik({ 'cf-connecting-ip': '203.0.113.9' })).toBe('172.18.0.2');
+  });
+
+  it('uses CF-Connecting-IP when TRUST_CF_CONNECTING_IP=true', () => {
+    process.env.TRUST_CF_CONNECTING_IP = 'true';
+    expect(
+      viaTraefik({ 'cf-connecting-ip': '203.0.113.9', 'x-forwarded-for': '198.51.100.24' }),
+    ).toBe('203.0.113.9');
+  });
+
+  it('stops at an unparseable hop and keys on the nearest trusted address', () => {
+    expect(viaTraefik({ 'x-forwarded-for': '198.51.100.24, not-an-ip, 10.0.0.5' })).toBe(
+      '10.0.0.5',
+    );
+    expect(viaTraefik({ 'x-forwarded-for': '' })).toBe('172.18.0.2');
   });
 });

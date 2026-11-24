@@ -30,10 +30,11 @@ export function loginAccountKey(email: string, clientIp: string): string {
  * PO157-R2-B3-2: the key is (email, client IP), not the email alone, so a
  * stranger cannot lock a real user out by spending the account's attempts
  * from somewhere else. Only FAILED attempts count. The client IP is the one
- * the per-IP throttler trusts (resolveClientIp: CF-Connecting-IP, else the
- * first X-Forwarded-For hop, and only when the socket peer is a proxy in
- * TRUSTED_PROXY_CIDRS; otherwise the socket address). A client cannot pick
- * its own key by sending those headers straight to the backend.
+ * the per-IP throttler trusts (resolveClientIp: when the socket peer is a
+ * proxy in TRUSTED_PROXY_CIDRS, the rightmost X-Forwarded-For hop that is not
+ * a trusted proxy, as appended by Traefik; CF-Connecting-IP only with
+ * TRUST_CF_CONNECTING_IP=true; otherwise the socket address). A client cannot
+ * pick its own key with a forged header (PO157-R3-P2-1).
  *
  * Registered and unknown emails take the same path and get the same 429.
  */

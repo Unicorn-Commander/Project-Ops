@@ -54,20 +54,48 @@ function readString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
+/**
+ * The caller's address for throttling and the per-account sign-in limit.
+ *
+ * Forwarded headers count only when the socket peer is a proxy in
+ * TRUSTED_PROXY_CIDRS. Our ingress (Traefik) APPENDS the address it saw to
+ * X-Forwarded-For and keeps whatever the client sent on the left, so the
+ * leftmost hop is client-chosen. We walk the chain right to left, skip hops
+ * that are our own proxies, and take the first one that is not: that is the
+ * address the outermost trusted proxy actually saw (PO157-R3-P2-1).
+ *
+ * CF-Connecting-IP is honoured only when TRUST_CF_CONNECTING_IP=true, for a
+ * deployment where Cloudflare is the only way in. Traefik does not strip a
+ * client-sent copy, so by default it is ignored.
+ */
 export function resolveClientIp(req: Record<string, any>): string {
   const peer = normalizeIp(req.socket?.remoteAddress || req.connection?.remoteAddress);
   if (!peer || !isTrustedProxy(peer)) return peer || normalizeIp(req.ip) || 'unknown';
 
-  const forwarded = firstValidIp(req.headers?.['cf-connecting-ip']);
-  if (forwarded) return forwarded;
+  if (trustCfConnectingIp()) {
+    const cf = firstValidIp(req.headers?.['cf-connecting-ip']);
+    if (cf) return cf;
+  }
 
-  const xForwardedFor = req.headers?.['x-forwarded-for'];
-  const firstForwarded = Array.isArray(xForwardedFor)
-    ? xForwardedFor[0]
-    : typeof xForwardedFor === 'string'
-      ? xForwardedFor.split(',')[0]
-      : undefined;
-  return firstValidIp(firstForwarded) || peer;
+  const raw = req.headers?.['x-forwarded-for'];
+  const joined = Array.isArray(raw) ? raw.join(',') : typeof raw === 'string' ? raw : '';
+  const hops = joined.split(',');
+  let nearest = peer;
+  for (let index = hops.length - 1; index >= 0; index -= 1) {
+    const hop = normalizeIp(hops[index]);
+    // A hop we cannot parse was not written by our proxy chain; nothing to
+    // its left can be trusted, so stop at the last trusted hop we saw.
+    if (!hop) break;
+    if (!isTrustedProxy(hop)) return hop;
+    nearest = hop;
+  }
+  return nearest;
+}
+
+function trustCfConnectingIp(): boolean {
+  // Same truthy spellings env.validation's toBool accepts; default off.
+  const value = (process.env.TRUST_CF_CONNECTING_IP ?? '').trim().toLowerCase();
+  return ['true', '1', 'yes', 'on'].includes(value);
 }
 
 function firstValidIp(value: unknown): string | null {
