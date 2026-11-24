@@ -61,6 +61,10 @@ import type { WorkspacesService } from '../workspaces/workspaces.service';
 import type { AuditService } from '../audit/audit.service';
 import { clampLimit, clampOffset } from '../common/pagination/clamp';
 import {
+  assertAssigneeInWorkspace,
+  assigneeCheckEnforced,
+} from '../common/workspace/assignee-membership';
+import {
   assertGuestMayWriteProject,
   assertGuestTaskInput,
   fenceLegacyProjectWhere,
@@ -402,6 +406,26 @@ export class ProjectOpsTools {
     await this.resolveCaller(user, workspaceId);
     const result = await ws.runForUser(user, (tx) => fn(tx, workspaceId), workspaceId);
     return serializeDateOnlyFields(result);
+  }
+
+  /**
+   * AUD-PO-3: a NEW assignee must be an ACTIVE member of the active workspace
+   * (see assertAssigneeInWorkspace). `current` is the stored assignee on an
+   * update: re-sending it is not a change and is not re-checked.
+   */
+  private async assertAssignee(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    assignedToId: string | undefined,
+    current?: string | null,
+  ): Promise<void> {
+    if (assignedToId === undefined || assignedToId === current) return;
+    await assertAssigneeInWorkspace(
+      tx,
+      workspaceId,
+      assignedToId,
+      assigneeCheckEnforced(this.workspace),
+    );
   }
 
   // ── Project visibility (task ed38db55) ───────────────────
@@ -2109,6 +2133,7 @@ export class ProjectOpsTools {
           : 1;
       const projectNumber = `P-${String(next).padStart(5, '0')}`;
       const metadata = await this.resolveProjectMetadata(tx, workspaceId, {}, args.customFields);
+      await this.assertAssignee(tx, workspaceId, args.assignedToId);
       return tx.project.create({
         data: {
           workspaceId,
@@ -2265,11 +2290,12 @@ export class ProjectOpsTools {
       }
       const found = await tx.project.findFirst({
         where,
-        select: { id: true, projectNumber: true, metadata: true },
+        select: { id: true, projectNumber: true, metadata: true, assignedToId: true },
       });
       if (!found) {
         throw new Error('Project not found or no access');
       }
+      await this.assertAssignee(tx, workspaceId, args.assignedToId, found.assignedToId);
 
       if (args.organizationId) {
         const orgId = await this.resolveOrganizationId(tx, user, args.organizationId);
@@ -2380,6 +2406,7 @@ export class ProjectOpsTools {
             metadata: true,
             fixedAmount: true,
             invoicedAt: true,
+            assignedToId: true,
           },
         });
         if (!found) {
@@ -2392,6 +2419,7 @@ export class ProjectOpsTools {
           force: args.force,
           overrideDependencies: args.overrideDependencies,
         });
+        await this.assertAssignee(tx, workspaceId, args.assignedToId, found.assignedToId);
         if (guest && (args.projectId || args.projectNumber)) {
           throw new ForbiddenException('A project guest cannot move a task to another project.');
         }
@@ -2540,6 +2568,7 @@ export class ProjectOpsTools {
         recurrenceRule: args.recurrenceRule,
         fixedAmount: args.fixedAmount,
       });
+      await this.assertAssignee(tx, workspaceId, args.assignedToId);
 
       // Mirror TasksService.createInTx parent validation: workspace RLS makes
       // cross-workspace parents invisible (not-found); same-project is explicit.

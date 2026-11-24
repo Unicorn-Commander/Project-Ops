@@ -172,7 +172,7 @@ jobs:
         env:
           INVITATION_ADMIN_DATABASE_URL: postgresql://postgres:REMOVED@postgres:5432/project_ops?schema=public
           INVITATION_APP_DATABASE_URL: postgresql://project_ops_app:REMOVED@postgres:5432/project_ops?schema=public
-        run: node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config tests/jest-integration.json --runInBand --runTestsByPath tests/integration/invitations/workspace-invitations.integration.test.ts tests/integration/users/public-user.integration.test.ts tests/integration/tasks/task-comments-rbac.integration.test.ts tests/integration/access/project-and-triage-read.integration.test.ts tests/integration/access/project-members.integration.test.ts tests/integration/projects/project-number.integration.test.ts
+        run: node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config tests/jest-integration.json --runInBand --runTestsByPath tests/integration/invitations/workspace-invitations.integration.test.ts tests/integration/users/public-user.integration.test.ts tests/integration/tasks/task-comments-rbac.integration.test.ts tests/integration/access/project-and-triage-read.integration.test.ts tests/integration/access/project-members.integration.test.ts tests/integration/projects/project-number.integration.test.ts tests/integration/batch-b/assignee-membership.integration.test.ts
 
   # ---------------------------------------------------------------------------
   # FRONTEND — install, lint, typecheck, production build.
