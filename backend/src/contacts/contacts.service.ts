@@ -43,9 +43,10 @@ import { Decimal } from '@prisma/client/runtime/library';
  * `omit` with `include`/`select` on one args object, so the shared constant is
  * the whitelist of scalar fields a read may return; it deliberately excludes
  * `invitationToken` (the only token/secret column on the Contact model).
- * Spreading it into the `select` of any Contact read makes the credential
- * unselectable there. The write paths (create, update, inviteToPortal,
- * clientSignup) are exempt: the token is only ever written by the service.
+ * Every service read that returns a Contact row to an API caller must spread
+ * it into its `select` (including the read-backs of `update` and the soft
+ * `remove`): they are reads to the caller even though they run after a write,
+ * and only the write args themselves (`data:`) may carry the token.
  * inviteToPortal hands back `{ invitationUrl }` only (no raw token) so the
  * sender's copy-link UI keeps working while the credential never crosses the
  * API boundary.
@@ -72,11 +73,6 @@ export const CONTACT_READ_SCALAR_SELECT = {
   createdById: true,
   createdAt: true,
   updatedAt: true,
-} as const;
-
-/** The credential columns a Contact read must never return (PO-INVTOK-1). */
-export const CONTACT_READ_OMIT = {
-  invitationToken: true,
 } as const;
 
 @Injectable()
@@ -295,7 +291,10 @@ export class ContactsService {
         const contact = await tx.contact.update({
           where: { id },
           data: updateContactDto,
-          include: {
+          // PO153-R2-1: the read-back is a read for the caller (PATCH
+          // /contacts/:id): whitelist scalar select excludes invitationToken.
+          select: {
+            ...CONTACT_READ_SCALAR_SELECT,
             organization: {
               select: {
                 id: true,
@@ -342,10 +341,13 @@ export class ContactsService {
         // Check if contact exists (workspace-scoped via tx).
         const contact = await this.findOneInTx(tx, id);
 
-        // Soft delete - just set isActive to false
+        // Soft delete - just set isActive to false. PO153-R2-2: the read-back
+        // is a read for the caller (DELETE /contacts/:id): whitelist scalar
+        // select excludes invitationToken.
         const deletedContact = await tx.contact.update({
           where: { id },
           data: { isActive: false },
+          select: { ...CONTACT_READ_SCALAR_SELECT },
         });
 
         // Audit logging (workspace-scoped per Phase 2 A1).

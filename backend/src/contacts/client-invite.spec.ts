@@ -1,6 +1,7 @@
 import { GoneException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { AuthService } from '../auth/auth.service';
-import { CONTACT_READ_OMIT, CONTACT_READ_SCALAR_SELECT, ContactsService } from './contacts.service';
+import { CONTACT_READ_SCALAR_SELECT, ContactsService } from './contacts.service';
 import {
   CLIENT_INVITE_EXPIRED_MESSAGE,
   CLIENT_INVITE_TTL_DAYS_DEFAULT,
@@ -230,11 +231,12 @@ describe('CONTACT_READ_SCALAR_SELECT on contact reads (PO-INVTOK-1)', () => {
         fn(tx),
       ),
     };
+    const auditService = { log: jest.fn(async () => undefined) };
     return new ContactsService(
       {} as never,
       workspaceContext as never,
       { isConfigured: jest.fn(async () => false) } as never,
-      {} as never,
+      auditService as never,
     );
   }
 
@@ -295,10 +297,59 @@ describe('CONTACT_READ_SCALAR_SELECT on contact reads (PO-INVTOK-1)', () => {
     expect(stats.totalContacts).toBe(1);
   });
 
-  it('shared constant omits the token and keeps the UI fields', () => {
-    expect(CONTACT_READ_SCALAR_SELECT).not.toHaveProperty('invitationToken');
-    expect(CONTACT_READ_SCALAR_SELECT).not.toHaveProperty('user');
-    expect(CONTACT_READ_OMIT).toEqual({ invitationToken: true });
+  it('never returns the token from the PATCH read-back (PO153-R2-1)', async () => {
+    const findUnique = jest.fn(async (args: { select?: Record<string, unknown> }) => {
+      const out = project(args);
+      out.organization = null;
+      out.createdBy = { id: 'staff-1', email: 'staff-1@example.com' };
+      out._count = { projects: 0 };
+      return out;
+    });
+    const findFirst = jest.fn(async () => null);
+    const update = jest.fn(async (args: { select?: Record<string, unknown> }) => project(args));
+    const svc = makeSvc({ contact: { findUnique, findFirst, update } } as never);
+
+    const result = await svc.update('ws-1', { id: 'staff-1' } as never, 'c-1', {
+      firstName: 'Ada',
+    } as never);
+
+    const updateArgs = update.mock.calls[0][0] as { select?: Record<string, unknown> };
+    expect(updateArgs.select).not.toHaveProperty('invitationToken');
+    expect('invitationToken' in result).toBe(false);
+    expect(JSON.stringify(result)).not.toContain('live-secret-token');
+    // The non-secret scalars still arrive, so the PATCH response keeps working.
+    expect(result).toMatchObject({ id: 'c-1', email: 'ada.example@example.com' });
+  });
+
+  it('never returns the token from the DELETE read-back (PO153-R2-2)', async () => {
+    const findUnique = jest.fn(async (args: { select?: Record<string, unknown> }) => {
+      const out = project(args);
+      out.organization = null;
+      out.createdBy = { id: 'staff-1', email: 'staff-1@example.com' };
+      out._count = { projects: 0 };
+      return out;
+    });
+    const update = jest.fn(async (args: { select?: Record<string, unknown> }) => project(args));
+    const svc = makeSvc({ contact: { findUnique, update } } as never);
+
+    const result = await svc.remove('ws-1', { id: 'staff-1' } as never, 'c-1');
+
+    const updateArgs = update.mock.calls[0][0] as { select?: Record<string, unknown> };
+    expect(updateArgs.select).not.toHaveProperty('invitationToken');
+    expect('invitationToken' in result).toBe(false);
+    expect(JSON.stringify(result)).not.toContain('live-secret-token');
+    expect(result).toMatchObject({ id: 'c-1', email: 'ada.example@example.com' });
+  });
+
+  it('pins the shared constant to the schema (PO153-R2-5)', () => {
+    // The constant must be EXACTLY the model's scalar fields minus the
+    // credential column: a field added to the Contact model later would widen
+    // the read, so this fails until the select is reviewed.
+    const scalarFields = Object.keys(Prisma.ContactScalarFieldEnum);
+    const expected = Object.fromEntries(
+      scalarFields.filter((field) => field !== 'invitationToken').map((field) => [field, true]),
+    );
+    expect(CONTACT_READ_SCALAR_SELECT).toEqual(expected);
     for (const field of ['id', 'firstName', 'lastName', 'email', 'company', 'isActive']) {
       expect(CONTACT_READ_SCALAR_SELECT).toHaveProperty(field, true);
     }
