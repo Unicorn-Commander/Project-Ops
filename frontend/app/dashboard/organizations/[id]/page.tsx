@@ -37,6 +37,7 @@ import { EditOrganizationModal } from '@/components/modals/edit-organization-mod
 import { CreateContactModal } from '@/components/modals/create-contact-modal';
 import { HierarchyTree } from '@/components/organizations/hierarchy-tree';
 import { activeBadgeClass, statusBadgeClass, paymentStatusBadgeClass, iconWellClass } from '@/lib/badge-styles';
+import { safeExternalHref } from '@/lib/safe-href';
 import { ProjectsRollupCard } from '@/components/project/projects-rollup-card';
 import { recordVisit } from '@/lib/recently-visited';
 import { format } from 'date-fns';
@@ -209,16 +210,29 @@ export default function OrganizationProfilePage() {
                 {organization.website && (
                   <div className="col-span-2">
                     <label className="text-sm text-muted-foreground">Website</label>
-                    <a
-                      href={organization.website}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-primary hover:underline flex items-center gap-2 mt-1"
-                    >
-                      <Globe className="h-4 w-4" />
-                      {organization.website}
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
+                    {(() => {
+                      const href = safeExternalHref(organization.website);
+                      if (!href) {
+                        return (
+                          <p className="text-foreground flex items-center gap-2 mt-1">
+                            <Globe className="h-4 w-4 text-muted-foreground" />
+                            {organization.website}
+                          </p>
+                        );
+                      }
+                      return (
+                        <a
+                          href={href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-primary hover:underline flex items-center gap-2 mt-1"
+                        >
+                          <Globe className="h-4 w-4" />
+                          {organization.website}
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      );
+                    })()}
                   </div>
                 )}
                 <div className="col-span-2">

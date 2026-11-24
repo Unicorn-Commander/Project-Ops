@@ -234,6 +234,12 @@ export class WorkspacesService {
    * Rename a workspace (OWNER or ADMIN). This is how an owner replaces the
    * placeholder name a workspace gets when no org name was known at creation.
    * Only the display name changes; the slug and id stay as they are.
+   *
+   * Creation registers the workspace with uc-registry, so a rename must
+   * re-assert it: the registry POST is idempotent on the supplied uuid and the
+   * stable Idempotency-Key, so this only syncs the new display name to the SoR
+   * (best-effort + loud, like creation — a registry outage never breaks a
+   * local rename).
    */
   async rename(user: User, workspaceId: string, displayName: string) {
     const name = displayName.trim();
@@ -249,6 +255,20 @@ export class WorkspacesService {
       where: { id: workspaceId },
       data: { displayName: name },
     });
+
+    const outcome = await this.registry.registerWorkspace({
+      id: updated.id,
+      slug: updated.slug,
+      displayName: updated.displayName,
+      isolationMode: updated.isolationMode,
+      isolationTier: updated.isolationTier,
+    });
+    if (!outcome.ok) {
+      this.logger.warn(
+        `uc-registry: ${outcome.message} (workspace ${updated.id} renamed locally; SoR reconcile pending)`,
+      );
+    }
+
     await this.audit.log({
       workspaceId,
       userId: user.id,

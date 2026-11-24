@@ -335,18 +335,7 @@ export function CreateDraftModal({
 
             {/* PDF link — present for BOTH variants */}
             {previewHref && (
-              <a
-                href={previewHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline"
-              >
-                <FileText className="h-4 w-4" />
-                {result.status === "INVOICED"
-                  ? "View / download PDF"
-                  : "View draft PDF"}
-                <ExternalLink className="h-3.5 w-3.5 opacity-70" />
-              </a>
+              <PdfLink href={previewHref} invoiced={result.status === "INVOICED"} />
             )}
 
             {/* Unpriced warning */}
@@ -473,5 +462,25 @@ export function CreateDraftModal({
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * PO-HTML-2: render the "View PDF" anchor only when `href` is a safe absolute
+ * http(s) link; a data:/javascript: previewUrl must never become an href.
+ */
+function PdfLink({ href, invoiced }: { href: string | null; invoiced: boolean }) {
+  if (!href) return null;
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline"
+    >
+      <FileText className="h-4 w-4" />
+      {invoiced ? "View / download PDF" : "View draft PDF"}
+      <ExternalLink className="h-3.5 w-3.5 opacity-70" />
+    </a>
   );
 }

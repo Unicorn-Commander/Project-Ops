@@ -126,6 +126,9 @@ jobs:
             "20260916040000_manual_workspace_invitations"
             "20261025000000_rls_for_db_push_tables"
             "20261115180000_project_members"
+            "20261124000000_project_number_high_water"
+            "20261124120000_project_number_high_water_rls"
+            "20261124230000_project_number_high_water_revoke_delete"
           )
           for m in "${MIGRATIONS[@]}"; do
             file="prisma/migrations/${m}/migration.sql"
@@ -172,7 +175,7 @@ jobs:
         env:
           INVITATION_ADMIN_DATABASE_URL: postgresql://postgres:REMOVED@postgres:5432/project_ops?schema=public
           INVITATION_APP_DATABASE_URL: postgresql://project_ops_app:REMOVED@postgres:5432/project_ops?schema=public
-        run: node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config tests/jest-integration.json --runInBand --runTestsByPath tests/integration/invitations/workspace-invitations.integration.test.ts tests/integration/users/public-user.integration.test.ts tests/integration/tasks/task-comments-rbac.integration.test.ts tests/integration/access/project-and-triage-read.integration.test.ts tests/integration/access/project-members.integration.test.ts tests/integration/projects/project-number.integration.test.ts tests/integration/batch-b/assignee-membership.integration.test.ts tests/integration/batch-b/clone-source-read.integration.test.ts tests/integration/batch-b/mcp-delete-document.integration.test.ts
+        run: node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config tests/jest-integration.json --runInBand --runTestsByPath tests/integration/invitations/workspace-invitations.integration.test.ts tests/integration/users/public-user.integration.test.ts tests/integration/tasks/task-comments-rbac.integration.test.ts tests/integration/access/project-and-triage-read.integration.test.ts tests/integration/access/project-members.integration.test.ts tests/integration/projects/project-number.integration.test.ts tests/integration/projects/project-number-high-water-rls.integration.test.ts tests/integration/batch-b/assignee-membership.integration.test.ts tests/integration/batch-b/clone-source-read.integration.test.ts tests/integration/batch-b/mcp-delete-document.integration.test.ts
 
       # The document proof needs S3-compatible storage that enforces a POST
       # policy's content-length-range. MinIO publishes no server binary any

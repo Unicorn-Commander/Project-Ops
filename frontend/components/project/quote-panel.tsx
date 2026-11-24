@@ -101,6 +101,9 @@ export function QuotePanel({ endpoint, variant = "staff" }: QuotePanelProps) {
   const statusClass = STATUS_CLASS[statusKey] ?? "border-border bg-muted text-muted-foreground";
   const taxNote = data.tax_note || "Amounts exclude tax; tax is applied on the invoice.";
   const isPortal = variant === "portal";
+  // PO-HTML-2: only render the "Open quote" anchor when the share URL is a safe
+  // absolute http(s) link; a data:/javascript: URL must never become an href.
+  const shareHref = safeExternalHref(quote.share_url);
 
   const tiles: Array<{ label: string; value: string }> = [
     { label: "One-time", value: formatCents(quote.totals?.one_time_total_cents, currency) },
@@ -114,9 +117,6 @@ export function QuotePanel({ endpoint, variant = "staff" }: QuotePanelProps) {
     // deliberate choice here rather than an accident of the payload.
     tiles.push({ label: "Deposit", value: formatCents(quote.totals.deposit_cents, currency) });
   }
-
-  // Only an absolute http(s) URL is ever put in the link (PO156-R2-P2-2).
-  const shareHref = safeExternalHref(quote.share_url);
 
   const header = (
     <div className={isPortal ? "flex flex-wrap items-center gap-2 border-b border-border px-6 py-4" : "mb-4 flex flex-wrap items-center gap-2"}>

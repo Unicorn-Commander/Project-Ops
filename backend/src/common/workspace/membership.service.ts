@@ -24,7 +24,8 @@ export const UNNAMED_WORKSPACE_DISPLAY_NAME = 'New workspace';
 /**
  * True when the workspace still has a placeholder name the owner should
  * replace: the current fallback, or the ID-like `Organization <first 8 of the
- * org id>` that sign-in used to write.
+ * org id>` that sign-in used to write. The org id of a legacy workspace may be
+ * its own id (orgless provisioning), so both ids are probed.
  */
 export function workspaceNeedsName(ws: {
   id: string;
@@ -33,8 +34,13 @@ export function workspaceNeedsName(ws: {
 }): boolean {
   const name = ws.displayName.trim();
   if (!name || name === UNNAMED_WORKSPACE_DISPLAY_NAME) return true;
-  const legacy = [ws.id, ws.orgId].filter((v): v is string => !!v);
-  return legacy.some((id) => name === `Organization ${id.slice(0, 8)}`);
+  // The legacy writer used the first 8 chars of the org id, hyphens and case
+  // intact. A legacy workspace's org id is its own id (orgless provisioning),
+  // so probe ws.id too when orgId is absent: `Organization 1a2b3c4d` must be
+  // recognized as a placeholder, not a chosen name.
+  return [ws.id, ws.orgId].some(
+    (id): id is string => !!id && name === `Organization ${id.slice(0, 8)}`,
+  );
 }
 
 /**

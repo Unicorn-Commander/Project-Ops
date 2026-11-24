@@ -224,7 +224,7 @@ describe('WorkspacesService', () => {
   // AUD-PO-5: the owner replaces a placeholder workspace name from the dashboard.
   describe('rename', () => {
     it('lets an OWNER rename, audits it, and clears needsName', async () => {
-      const { svc, prisma, audit } = make({
+      const { svc, prisma, audit, registry } = make({
         membershipByKey: { 'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner') },
         workspace: { id: WS, slug: 'org-1a2b3c4d', displayName: 'New workspace' },
         prismaOverrides: {},
@@ -247,6 +247,15 @@ describe('WorkspacesService', () => {
       });
       expect(audit.log).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'UPDATE', resource: 'Workspace', resourceId: WS }),
+      );
+      // Creation registered the workspace; a rename re-asserts the new name to
+      // the SoR (idempotent on the supplied uuid + Idempotency-Key).
+      expect(registry.registerWorkspace).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: WS,
+          slug: 'org-1a2b3c4d',
+          displayName: 'Fictional Acme Studio',
+        }),
       );
     });
 

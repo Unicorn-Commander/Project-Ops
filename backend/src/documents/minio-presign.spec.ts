@@ -83,6 +83,20 @@ describe('MinioService presigned helpers (same-site storage safety)', () => {
     expect(seen!.headers!['response-content-disposition']).toMatch(/^attachment; filename="[^"]*"/);
   });
 
+  it('getPresignedDownloadUrl refuses a non-allowlisted caller type (PO-147-F2)', async () => {
+    let seen: { object: string; headers?: Record<string, string> } | null = null;
+    const { service } = makeService((c) => (seen = c));
+    // text/html and image/svg+xml would let a stored object render as a page on
+    // the app's site — neither is in INLINE_TYPES, so the helper must degrade to octet-stream.
+    await service.getPresignedDownloadUrl('documents/ws1/x.html', 3600, 'evil.html', 'text/html');
+    expect(seen!.headers!['response-content-type']).toBe('application/octet-stream');
+    await service.getPresignedDownloadUrl('documents/ws1/x.svg', 3600, 'evil.svg', 'image/svg+xml');
+    expect(seen!.headers!['response-content-type']).toBe('application/octet-stream');
+    // an allowlisted inline type still passes through
+    await service.getPresignedDownloadUrl('documents/ws1/x.pdf', 3600, 'ok.pdf', 'application/pdf');
+    expect(seen!.headers!['response-content-type']).toBe('application/pdf');
+  });
+
   it('getPresignedUploadPost signs a POST policy: exact key, bucket, expiry and content-length-range', async () => {
     const { service, presignedPostPolicy, policies } = makeService(() => {});
     const key = 'documents/ws1/0b9c3f1e-2a4d-4c8e-9f10-1234567890ab.pdf';
