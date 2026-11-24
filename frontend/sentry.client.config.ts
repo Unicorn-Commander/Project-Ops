@@ -7,6 +7,7 @@
  */
 
 import * as Sentry from "@sentry/nextjs";
+import { scrubBreadcrumb, scrubEvent } from "./lib/sentry-scrub";
 
 const dsn = process.env.NEXT_PUBLIC_SENTRY_DSN;
 
@@ -24,6 +25,12 @@ if (dsn) {
     // Don't ship document.cookie / localStorage / form values — those
     // contain JWTs, names, project descriptions, etc.
     sendDefaultPii: false,
+    // PO157-R3-P3-3: the signup page URL can hold an invitation token
+    // (#token=..., or the old /auth/client-signup/<token> path) until the
+    // page clears it; scrub it from every event and breadcrumb.
+    beforeBreadcrumb: (breadcrumb) => scrubBreadcrumb(breadcrumb),
+    beforeSend: (event) => scrubEvent(event),
+    beforeSendTransaction: (event) => scrubEvent(event),
     // Ignore noise from extensions + intermittent network failures the
     // user can do nothing about.
     ignoreErrors: [
