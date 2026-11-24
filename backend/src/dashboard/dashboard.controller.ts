@@ -21,6 +21,7 @@ import { UserRole, User } from '@prisma/client';
 export class DashboardController {
   constructor(private readonly dashboardService: DashboardService) {}
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get('overview')
   @ApiOperation({ summary: 'Get dashboard overview statistics' })
   @ApiResponse({ status: 200, description: 'Returns overview statistics' })
@@ -28,6 +29,7 @@ export class DashboardController {
     return this.dashboardService.getOverview(workspaceId, user);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get('project-statistics')
   @ApiOperation({ summary: 'Get project statistics' })
   @ApiResponse({ status: 200, description: 'Returns project statistics' })
@@ -35,6 +37,7 @@ export class DashboardController {
     return this.dashboardService.getProjectStatistics(workspaceId, user);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get('project-breakdown')
   @ApiOperation({ summary: 'Get project counts grouped by status and priority' })
   @ApiResponse({
@@ -45,6 +48,7 @@ export class DashboardController {
     return this.dashboardService.getProjectBreakdown(workspaceId, user);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get('upcoming-due-dates')
   @ApiOperation({ summary: 'Get projects with upcoming due dates' })
   @ApiQuery({ name: 'days', required: false, type: Number })
@@ -57,6 +61,7 @@ export class DashboardController {
     return this.dashboardService.getUpcomingDueDates(workspaceId, days, user);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get('user-activity')
   @ApiOperation({ summary: 'Get current user activity statistics' })
   @ApiResponse({ status: 200, description: 'Returns user activity statistics' })

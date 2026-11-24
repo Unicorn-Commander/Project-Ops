@@ -54,6 +54,7 @@ export class TimeEntriesController {
     return this.timer.stopTimer(workspaceId, user);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get('timer/running')
   @ApiOperation({ summary: 'Get the current running timer, if any' })
   getRunning(@CurrentWorkspace() workspaceId: string, @CurrentUser() user: User) {
@@ -72,6 +73,7 @@ export class TimeEntriesController {
     return this.entries.logTime(workspaceId, user, dto);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get()
   @ApiOperation({ summary: 'List time entries (visibility-scoped, paginated)' })
   list(
@@ -82,6 +84,7 @@ export class TimeEntriesController {
     return this.entries.list(workspaceId, user, query);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get(':id')
   @ApiOperation({ summary: 'Get a single time entry' })
   @ApiResponse({ status: 404, description: 'Not found' })

@@ -352,6 +352,11 @@ export class UsersService {
       async (tx) => {
         const target = await tx.user.findUnique({ where: { id } });
         if (!target) throw new NotFoundException('User not found');
+        // A portal CLIENT may read only their own record, never staff or other
+        // customers (same text as not-found).
+        if (caller.role === UserRole.CLIENT && caller.id !== id) {
+          throw new NotFoundException('User not found');
+        }
         const global = isEffectiveAdmin(caller) && workspaceId === operatorWorkspaceId;
         if (caller.id !== id && !global) {
           const member = await tx.membership.findUnique({

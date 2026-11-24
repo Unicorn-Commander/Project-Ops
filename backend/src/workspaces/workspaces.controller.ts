@@ -10,7 +10,9 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
-import { User } from '@prisma/client';
+import { User, UserRole } from '@prisma/client';
+import { Roles } from '../common/decorators/roles.decorator';
+import { RolesGuard } from '../common/guards/roles.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
@@ -65,6 +67,10 @@ export class WorkspacesController {
     return this.workspaces.rename(user, workspaceId, dto.displayName);
   }
 
+  // A portal CLIENT is an external customer: the roster (staff emails, pending
+  // invites) is not theirs. RolesGuard runs after the class-level membership guard.
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
+  @UseGuards(RolesGuard)
   @Get(':workspaceId/members')
   @ApiOperation({ summary: 'List members of a workspace (any member)' })
   @ApiResponse({ status: 200, description: 'List of members + pending invites' })

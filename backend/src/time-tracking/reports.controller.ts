@@ -1,8 +1,9 @@
 import { Controller, Get, Query, UseGuards, Header } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
-import { User } from '@prisma/client';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { User, UserRole } from '@prisma/client';
+import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { CurrentWorkspace } from '../common/workspace/current-workspace.decorator';
 import { TimeTrackingEnabledGuard } from '../common/workspace/time-tracking-enabled.guard';
@@ -16,6 +17,7 @@ import { ReportsService } from './reports.service';
 export class ReportsController {
   constructor(private readonly reports: ReportsService) {}
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get('utilization')
   @ApiOperation({ summary: 'Utilization (billable/total hours) by user' })
   utilization(
@@ -28,6 +30,7 @@ export class ReportsController {
     return this.reports.getUtilization(workspaceId, user, { from, to, userId });
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get('realization')
   @ApiOperation({ summary: 'Realization (billed/billable amount)' })
   realization(
@@ -39,12 +42,14 @@ export class ReportsController {
     return this.reports.getRealization(workspaceId, user, { from, to });
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get('wip')
   @ApiOperation({ summary: 'Work in progress (approved, unbilled value) by project' })
   wip(@CurrentWorkspace() workspaceId: string, @CurrentUser() user: User) {
     return this.reports.getWip(workspaceId, user);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get('export.csv')
   @Header('Content-Type', 'text/csv')
   @Header('Content-Disposition', 'attachment; filename="time-entries.csv"')

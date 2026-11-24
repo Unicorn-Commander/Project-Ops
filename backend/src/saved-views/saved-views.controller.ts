@@ -14,11 +14,13 @@ import { SavedViewsService } from './saved-views.service';
 import { CreateSavedViewDto } from './dto/create-saved-view.dto';
 import { UpdateSavedViewDto } from './dto/update-saved-view.dto';
 import { ListSavedViewsDto } from './dto/list-saved-views.dto';
+import { Roles } from '../common/decorators/roles.decorator';
+import { RolesGuard } from '../common/guards/roles.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { CurrentWorkspace } from '../common/workspace/current-workspace.decorator';
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
-import { User } from '@prisma/client';
+import { User, UserRole } from '@prisma/client';
 import { SAVED_VIEW_SCOPES } from './saved-views.constants';
 
 /**
@@ -31,11 +33,12 @@ import { SAVED_VIEW_SCOPES } from './saved-views.constants';
  */
 @ApiTags('saved-views')
 @Controller('saved-views')
-@UseGuards(JwtAuthGuard, WorkspaceMembershipGuard)
+@UseGuards(JwtAuthGuard, RolesGuard, WorkspaceMembershipGuard)
 @ApiBearerAuth('JWT-auth')
 export class SavedViewsController {
   constructor(private readonly savedViewsService: SavedViewsService) {}
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get()
   @ApiOperation({
     summary:

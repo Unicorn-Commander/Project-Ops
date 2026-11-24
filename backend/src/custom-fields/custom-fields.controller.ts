@@ -14,11 +14,13 @@ import { CustomFieldsService } from './custom-fields.service';
 import { CreateCustomFieldDto } from './dto/create-custom-field.dto';
 import { UpdateCustomFieldDto } from './dto/update-custom-field.dto';
 import { ListCustomFieldsDto } from './dto/list-custom-fields.dto';
+import { Roles } from '../common/decorators/roles.decorator';
+import { RolesGuard } from '../common/guards/roles.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { CurrentWorkspace } from '../common/workspace/current-workspace.decorator';
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
-import { CustomFieldEntity, User } from '@prisma/client';
+import { CustomFieldEntity, User, UserRole } from '@prisma/client';
 
 /**
  * Custom-field DEFINITIONS for tasks / projects (workspace-defined attributes).
@@ -30,11 +32,12 @@ import { CustomFieldEntity, User } from '@prisma/client';
  */
 @ApiTags('custom-fields')
 @Controller('custom-fields')
-@UseGuards(JwtAuthGuard, WorkspaceMembershipGuard)
+@UseGuards(JwtAuthGuard, RolesGuard, WorkspaceMembershipGuard)
 @ApiBearerAuth('JWT-auth')
 export class CustomFieldsController {
   constructor(private readonly customFieldsService: CustomFieldsService) {}
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get()
   @ApiOperation({
     summary: 'List custom-field definitions for an entity (ordered by position, label)',
