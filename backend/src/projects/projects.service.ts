@@ -1697,13 +1697,34 @@ export class ProjectsService {
    * mis-calling path that must be loud, not silent.
    */
   private async generateProjectNumber(tx: WorkspaceTxClient): Promise<string> {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('project_number:' || COALESCE(current_setting('app.current_workspace', true), '')))`;
-
+    // Check the GUC FIRST and fail closed before taking the advisory lock. The
+    // lock is keyed on the GUC's workspace, so a no-GUC call would lock the
+    // empty-string bucket (every mis-calling path serialising on one lock and
+    // aborting its tx) before it ever throws. Throwing first means a mint
+    // without a workspace context is loud, takes no lock, and aborts nothing
+    // past its own caller. A caller that must mint a number runs inside
+    // withWorkspace, which sets the GUC (PrismaService:131); a mint without one
+    // is a programming error, so it is loud, not silent.
     const workspaceId = (
       await tx.$queryRaw<Array<{ id: string | null }>>`
       SELECT current_setting('app.current_workspace', true) AS id
     `
     )[0]?.id;
+
+    if (!workspaceId) {
+      // No GUC (a direct-service call outside a workspace tx). Failing closed is
+      // required: an unlocked fallback to the live-row max could reissue a number
+      // a tenant already holds (the exact AUD-PO-1 reissue this exists to prevent)
+      // and would bypass the counter's RLS fence.
+      throw new InternalServerErrorException(
+        'generateProjectNumber: no workspace context (app.current_workspace GUC unset)',
+      );
+    }
+
+    // The lock serialises concurrent creates in ONE workspace until commit, so
+    // two parallel mints cannot read the same mark. It is taken only AFTER the
+    // GUC is confirmed, keyed on that workspace.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('project_number:' || ${workspaceId}))`;
 
     const year = new Date().getFullYear();
     const prefix = `PROJ-${year}-`;
@@ -1714,18 +1735,6 @@ export class ProjectsService {
     });
     const liveMax = latest ? parseInt(latest.projectNumber.slice(prefix.length), 10) : 0;
     const safeLiveMax = Number.isFinite(liveMax) ? liveMax : 0;
-
-    if (!workspaceId) {
-      // No GUC (a direct-service call outside a workspace tx). Failing closed is
-      // required: an unlocked fallback to the live-row max could reissue a number
-      // a tenant already holds (the exact AUD-PO-1 reissue this exists to prevent)
-      // and would bypass the counter's RLS fence. A caller that must mint a number
-      // runs inside withWorkspace, which sets the GUC (PrismaService:131); a mint
-      // without one is a programming error, so it is loud, not silent.
-      throw new InternalServerErrorException(
-        'generateProjectNumber: no workspace context (app.current_workspace GUC unset)',
-      );
-    }
 
     // The mark starts at the live-row max on first mint (workspaces that minted
     // numbers before the mark existed continue from where they left off); it

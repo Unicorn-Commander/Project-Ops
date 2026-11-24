@@ -4,7 +4,12 @@ import {
   PROJECT_STATUS_CHANGED_EVENT,
 } from './projects.service';
 import { ProjectStatus } from '@prisma/client';
-import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  InternalServerErrorException,
+  NotFoundException,
+} from '@nestjs/common';
 
 /**
  * Unit tests for the Wave 2 project features on ProjectsService: custom-field
@@ -801,7 +806,7 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
     const highWater = new Map<string, number>(); // `${workspaceId}:${year}` -> last
     let lockHeld: Promise<void> | null = null;
     const order: string[] = [];
-    const makeTx = (release: { fn?: () => void }) => ({
+    const makeTx = (release: { fn?: () => void }, workspaceGuc = 'ws1') => ({
       // pg_advisory_xact_lock: block until the previous holder's tx ends.
       $executeRaw: jest.fn(async () => {
         while (lockHeld) await lockHeld;
@@ -817,7 +822,8 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
       $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
         const sql = strings.join('?');
         if (/current_setting\('app\.current_workspace'/.test(sql)) {
-          return [{ id: 'ws1' }];
+          order.push('guc');
+          return [{ id: workspaceGuc }];
         }
         if (/INSERT INTO "project_number_high_water"/.test(sql)) {
           const [workspaceId, year, insertLast] = values;
@@ -861,10 +867,10 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
       },
     });
     const workspaceContext = {
-      runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => {
+      runForUser: jest.fn(async (_u: any, fn: (t: any) => any, workspaceId?: string) => {
         const release: { fn?: () => void } = {};
         try {
-          return await fn(makeTx(release));
+          return await fn(makeTx(release, workspaceId ?? 'ws1'));
         } finally {
           release.fn?.(); // tx end releases the xact lock
         }
@@ -907,11 +913,40 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
     await expect(svc.create('ws1', user, dto)).resolves.toMatchObject({ projectNumber: num(4) });
   });
 
-  it('takes the workspace advisory lock before reading the max (concurrent creates do not collide)', async () => {
+  it('checks the GUC, then takes the workspace advisory lock, then reads the max', async () => {
     const { svc, rows, order } = makeTable();
     const dto = { title: 'T', clientName: 'Acme' } as any;
     await Promise.all(Array.from({ length: 5 }, () => svc.create('ws1', user, dto)));
     expect(rows.map((r) => r.projectNumber).sort()).toEqual([1, 2, 3, 4, 5].map(num));
-    expect(order.slice(0, 2)).toEqual(['lock', 'read']);
+    // GUC is read BEFORE the lock, so a no-GUC call can throw before it ever
+    // serialises on a lock. With N concurrent mints every one does its (async)
+    // GUC read before any can hold the lock, so the first event must be a GUC
+    // check and no lock may appear before the first GUC check.
+    expect(order[0]).toBe('guc');
+    const firstLock = order.indexOf('lock');
+    const firstGuc = order.indexOf('guc');
+    expect(firstLock).toBeGreaterThanOrEqual(firstGuc);
+  });
+
+  it('throws InternalServerErrorException and never takes the lock when the GUC is unset', async () => {
+    // A direct-service call outside a workspace tx (the real-world mis-calling
+    // path) hands the mint a tx whose app.current_workspace GUC is unset. The
+    // service must read the GUC first, fail closed, and never serialise callers
+    // on the empty-string lock bucket.
+    const { svc } = makeTable();
+    const tx = {
+      $executeRaw: jest.fn(async () => 1),
+      $queryRaw: jest.fn(async () => [{ id: null }]), // GUC unset
+      project: {
+        findFirst: jest.fn(async () => null),
+        create: jest.fn(async () => ({})),
+      },
+    };
+    await expect((svc as any).generateProjectNumber(tx)).rejects.toBeInstanceOf(
+      InternalServerErrorException,
+    );
+    expect(tx.$executeRaw).not.toHaveBeenCalled(); // lock never taken
+    expect(tx.project.findFirst).not.toHaveBeenCalled();
+    expect(tx.project.create).not.toHaveBeenCalled();
   });
 });
