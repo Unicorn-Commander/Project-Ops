@@ -129,7 +129,8 @@ export class AuthController {
 
   // PO-TOK-URL: the old path form is kept for one release so a client still
   // running the previous frontend bundle can finish signing up. The request
-  // logger and the Sentry filter redact its token segment. Remove next release.
+  // logger and the Sentry filter redact its token segment. Every response
+  // carries a Deprecation header (PO157-R2-B3-1b). Remove next release.
   @Post('client-signup/:token')
   @ApiOperation({
     summary: 'Deprecated: client portal signup with the token in the path',
@@ -144,7 +145,13 @@ export class AuthController {
   })
   @ApiResponse({ status: 404, description: 'Invalid invitation token' })
   @ApiResponse({ status: 410, description: 'Invitation has expired' })
-  async clientSignup(@Param('token') token: string, @Body() dto: ClientSignupDto) {
+  async clientSignup(
+    @Param('token') token: string,
+    @Body() dto: ClientSignupDto,
+    @Res({ passthrough: true }) res: { setHeader(name: string, value: string): void },
+  ) {
+    // Set first, so error responses carry it too.
+    res.setHeader('Deprecation', 'true');
     if (selfSignupDisabled((key) => this.configService.get<string>(key))) {
       throw new NotFoundException();
     }

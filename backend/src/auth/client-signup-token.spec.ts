@@ -99,6 +99,27 @@ describe('client signup keeps the invitation token out of logs (PO-TOK-URL)', ()
     expect(logged.join('\n')).not.toContain(INVITE_TOKEN);
   });
 
+  it('marks the deprecated path route with a Deprecation header (PO157-R2-B3-1b)', async () => {
+    auth.clientSignup.mockResolvedValue({ access_token: 'example-jwt' });
+    const ok = await request(app.getHttpServer())
+      .post(`/auth/client-signup/${INVITE_TOKEN}`)
+      .send(body);
+    expect(ok.status).toBe(201);
+    expect(ok.headers['deprecation']).toBe('true');
+
+    auth.clientSignup.mockRejectedValue(new Error('database unavailable'));
+    const failed = await request(app.getHttpServer())
+      .post(`/auth/client-signup/${INVITE_TOKEN}`)
+      .send(body);
+    expect(failed.status).toBe(500);
+    expect(failed.headers['deprecation']).toBe('true');
+
+    const current = await request(app.getHttpServer())
+      .post('/auth/client-signup')
+      .send({ ...body, token: INVITE_TOKEN });
+    expect(current.headers['deprecation']).toBeUndefined();
+  });
+
   it('refuses a body without a token', async () => {
     const res = await request(app.getHttpServer()).post('/auth/client-signup').send(body);
     expect(res.status).toBe(400);
