@@ -1,4 +1,4 @@
-import { redactError, redactText } from './redact-error';
+import { redactError, redactRequestUrl, redactText } from './redact-error';
 
 describe('redactText: URL userinfo', () => {
   it('strips user:password@ from a DSN', () => {
@@ -341,5 +341,35 @@ describe('redactError: thrown values', () => {
     expect(redactError(null)).toBe('null');
     expect(redactError(undefined)).toBe('undefined');
     expect(redactError('plain string')).toBe('plain string');
+  });
+});
+
+describe('redactRequestUrl: client-signup invite token (PO-SSO-2)', () => {
+  it('replaces the invite token in the path with the marker, keeping the route', () => {
+    expect(redactRequestUrl('/auth/client-signup/inv_abc123')).toBe(
+      '/auth/client-signup/[REDACTED]',
+    );
+  });
+
+  it('redacts the token when the path is embedded in a longer log line', () => {
+    expect(redactRequestUrl('POST /auth/client-signup/inv_abc123 500 - join failed')).toBe(
+      'POST /auth/client-signup/[REDACTED] 500 - join failed',
+    );
+  });
+
+  it('redacts the token when it also appears in a query string', () => {
+    expect(redactRequestUrl('/auth/client-signup/inv_abc123?next=/x')).toBe(
+      '/auth/client-signup/[REDACTED]?next=/x',
+    );
+  });
+
+  it('leaves other path segments untouched', () => {
+    expect(redactRequestUrl('/api/v1/projects/prj-42')).toBe('/api/v1/projects/prj-42');
+    expect(redactRequestUrl('/auth/register')).toBe('/auth/register');
+  });
+
+  it('leaves a trailing slash and empty-ish shapes alone', () => {
+    expect(redactRequestUrl('/auth/client-signup/')).toBe('/auth/client-signup/');
+    expect(redactRequestUrl('')).toBe('');
   });
 });
