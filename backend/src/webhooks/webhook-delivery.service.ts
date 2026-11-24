@@ -62,6 +62,14 @@ const DELIVERY_ERROR_CLASSES: ReadonlySet<string> = new Set<DeliveryErrorClass>(
 /**
  * What a stored error may be shown as: the class word itself, or `network` for
  * a row written before the classes existed (those hold raw upstream text).
+ *
+ * Old rows are handled by this READ-TIME MASK, not by a data migration
+ * (PO156-R2-P3-2). The mask is an allow-list, so it covers every row no matter
+ * when or by which build it was written (including rows a previous build
+ * writes during a rolling deploy, after a migration would already have run),
+ * it needs no write on a ring and nothing to roll back. The one API read of
+ * these rows (WebhooksService.listDeliveries) goes through it. The old text
+ * does stay at rest in `webhook_deliveries.error` until the rows age out.
  */
 export function shownDeliveryError(stored: string | null): string | null {
   if (stored === null || stored === undefined) return null;

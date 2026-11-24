@@ -4,6 +4,7 @@ import { Logger } from '@nestjs/common';
 import {
   WebhookDeliveryService,
   httpErrorClass,
+  shownDeliveryError,
   transportErrorClass,
 } from './webhook-delivery.service';
 import { WebhookEventEnvelope } from './webhook-events';
@@ -350,5 +351,42 @@ describe('WebhookDelivery.error is a class word, never upstream text (F86-P3)', 
     expect(lines.length).toBeGreaterThan(0);
     expect(lines.join('\n')).not.toContain(target.secret);
     expect(lines.join('\n')).not.toMatch(/sha256=/);
+  });
+});
+
+describe('shownDeliveryError: read-time mask for rows written before the classes (PO156-R2-P3-2)', () => {
+  it('passes every class word and null through unchanged', () => {
+    for (const word of [
+      'blocked',
+      'timeout',
+      'dns',
+      'tls',
+      'refused',
+      'redirect',
+      'http_4xx',
+      'http_5xx',
+      'http_other',
+      'network',
+    ]) {
+      expect(shownDeliveryError(word)).toBe(word);
+    }
+    expect(shownDeliveryError(null)).toBeNull();
+  });
+
+  it('shows anything else as "network": old raw text never leaves, whatever its shape', () => {
+    for (const stored of [
+      'connect ECONNREFUSED 10.20.30.40:6379',
+      'getaddrinfo ENOTFOUND redis.internal.example.com',
+      'timeout of 5000ms exceeded',
+      'HTTP 503',
+      'self-signed certificate in certificate chain',
+      // Near misses are not class words either.
+      'Refused',
+      ' refused',
+      'refused: 10.0.0.1',
+      '',
+    ]) {
+      expect(shownDeliveryError(stored)).toBe('network');
+    }
   });
 });
