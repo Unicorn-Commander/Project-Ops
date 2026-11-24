@@ -27,7 +27,7 @@ import * as Sentry from '@sentry/node';
 import { BaseExceptionFilter, HttpAdapterHost } from '@nestjs/core';
 import { Request, Response } from 'express';
 import { ProblemDocumentException } from '../http/problem-document';
-import { redactText } from '../logging/redact-error';
+import { redactRequestUrl, redactText } from '../logging/redact-error';
 
 @Catch()
 export class SentryFilter extends BaseExceptionFilter implements ExceptionFilter {
@@ -65,15 +65,18 @@ export class SentryFilter extends BaseExceptionFilter implements ExceptionFilter
       // A 5xx message can embed a DSN / presigned URL; log it redacted.
       const message =
         exception instanceof Error ? redactText(exception.message) : 'Unknown exception';
+      // PO-SSO-2: the URL can carry the single-use client-signup invite token
+      // in its path; redact it before it reaches the log or the Sentry tag.
+      const redactedUrl = redactRequestUrl(req?.originalUrl ?? req?.url ?? '');
       this.logger.error(
-        `${req?.method ?? 'UNKNOWN'} ${req?.originalUrl ?? req?.url ?? 'UNKNOWN'} ${status} - ${message}${requestId ? ` requestId=${requestId}` : ''}`,
+        `${req?.method ?? 'UNKNOWN'} ${redactedUrl || 'UNKNOWN'} ${status} - ${message}${requestId ? ` requestId=${requestId}` : ''}`,
         // The stack's first line repeats the message, so it needs the same
         // redaction before it reaches the log.
         exception instanceof Error ? redactText(exception.stack ?? '') || undefined : undefined,
       );
       Sentry.withScope((scope) => {
         scope.setTag('http.method', req?.method);
-        scope.setTag('http.url', req?.originalUrl ?? req?.url);
+        scope.setTag('http.url', redactedUrl);
         // The user is set by Passport — exists on most authenticated routes.
         const user = (req as any)?.user;
         if (user?.id) {
