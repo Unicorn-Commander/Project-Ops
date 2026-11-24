@@ -826,10 +826,26 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
           return [{ id: workspaceGuc }];
         }
         if (/INSERT INTO "project_number_high_water"/.test(sql)) {
-          const [workspaceId, year, insertLast] = values;
+          // The upsert's INSERT binds (workspaceId, year, <live CTE>, <live CTE>):
+          // the INSERT's value and the ON CONFLICT's GREATEST both reference the
+          // same live max, computed in the CTE as liveMax + 1. Emulate the CTE
+          // (the live max for this workspace+year) and the GREATEST advance, so
+          // this harness enforces the same invariant the real statement does: a
+          // counter behind its live rows must jump to the live max + 1, never
+          // reissue a held number.
+          const [workspaceId, year] = values;
+          const liveMax = rows
+            .filter(
+              (r) =>
+                r.workspaceId === workspaceId &&
+                r.projectNumber.startsWith(`PROJ-${year}-`) &&
+                /^\d{6}$/.test(r.projectNumber.slice(-6)),
+            )
+            .reduce((m, r) => Math.max(m, Number(r.projectNumber.slice(-6))), 0);
+          const insertValue = liveMax + 1;
           const key = `${workspaceId}:${year}`;
           const current = highWater.get(key);
-          const last = current === undefined ? insertLast : current + 1;
+          const last = current === undefined ? insertValue : Math.max(current + 1, insertValue);
           highWater.set(key, last);
           return [{ last }];
         }
@@ -883,7 +899,16 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
       { emit: jest.fn() } as any,
       undefined as any,
     );
-    return { svc, rows, order };
+    return {
+      svc,
+      rows,
+      order,
+      // Plant the high-water mark directly (the integration proof's "counter
+      // behind its live rows" shape, reproduced in-memory).
+      setCounter: (workspaceId: string, last: number) => {
+        highWater.set(`${workspaceId}:${year}`, last);
+      },
+    };
   }
 
   const num = (n: number) => `PROJ-${year}-${String(n).padStart(6, '0')}`;
@@ -911,6 +936,22 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
     await svc.create('ws1', user, dto);
     await svc.remove('ws1', user, b.id);
     await expect(svc.create('ws1', user, dto)).resolves.toMatchObject({ projectNumber: num(4) });
+  });
+
+  it('a counter behind its live rows jumps to the live max + 1, never reissues', async () => {
+    // PO-155-G1: a counter left behind its live rows (an import or restore that
+    // lands projects without the counter) must not hand out a number a live row
+    // already holds. Plant the counter at 2 with a live row at 3, like the
+    // integration proof does, and the next mint must take 4, not 3.
+    const { svc, rows, setCounter } = makeTable();
+    const dto = { title: 'T', clientName: 'Acme' } as any;
+    rows.push({ id: 'restored', workspaceId: 'ws1', projectNumber: num(3) });
+    setCounter('ws1', 2); // counter behind the live row at 3 -> ON CONFLICT path
+    const c = await svc.create('ws1', user, dto);
+    expect(c.projectNumber).toBe(num(4));
+    // A second create advances from there, so the counter never falls back.
+    const d = await svc.create('ws1', user, dto);
+    expect(d.projectNumber).toBe(num(5));
   });
 
   it('checks the GUC, then takes the workspace advisory lock, then reads the max', async () => {
