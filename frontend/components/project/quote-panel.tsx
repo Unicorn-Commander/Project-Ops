@@ -5,6 +5,7 @@ import { ExternalLink, FileText } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import api from "@/lib/api";
+import { safeExternalHref } from "@/lib/safe-href";
 
 /**
  * Quote panel (QUOTES-CONTRACT-v1 §3): the accepted Customer-Ops quote a
@@ -100,6 +101,9 @@ export function QuotePanel({ endpoint, variant = "staff" }: QuotePanelProps) {
   const statusClass = STATUS_CLASS[statusKey] ?? "border-border bg-muted text-muted-foreground";
   const taxNote = data.tax_note || "Amounts exclude tax; tax is applied on the invoice.";
   const isPortal = variant === "portal";
+  // PO-HTML-2: only render the "Open quote" anchor when the share URL is a safe
+  // absolute http(s) link; a data:/javascript: URL must never become an href.
+  const shareHref = safeExternalHref(quote.share_url);
 
   const tiles: Array<{ label: string; value: string }> = [
     { label: "One-time", value: formatCents(quote.totals?.one_time_total_cents, currency) },
@@ -122,9 +126,9 @@ export function QuotePanel({ endpoint, variant = "staff" }: QuotePanelProps) {
         {quote.number} v{quote.version}
       </span>
       <Badge className={`capitalize ${statusClass}`}>{quote.status || "unknown"}</Badge>
-      {quote.share_url && (
+      {shareHref && (
         <a
-          href={quote.share_url}
+          href={shareHref}
           target="_blank"
           rel="noopener noreferrer"
           className="ml-auto inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
