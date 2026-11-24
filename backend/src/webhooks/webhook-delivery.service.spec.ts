@@ -47,8 +47,18 @@ function makeService() {
   };
 
   const svc = new WebhookDeliveryService(workspaceContext as any);
-  return { svc, tx, createArgs, updateArgs };
+  // Fake resolver (no network): fixed answers per name, public otherwise.
+  const lookup = jest.fn(async (host: string) => FAKE_DNS[host] ?? [PUBLIC]);
+  (svc as any).lookup = lookup;
+  return { svc, tx, createArgs, updateArgs, lookup };
 }
+
+const PUBLIC = { address: '93.184.216.34', family: 4 };
+const FAKE_DNS: Record<string, { address: string; family: number }[]> = {
+  localhost: [{ address: '127.0.0.1', family: 4 }],
+  'rebound.example.com': [{ address: '10.0.0.5', family: 4 }],
+  'mixed.example.com': [PUBLIC, { address: '169.254.169.254', family: 4 }],
+};
 
 beforeEach(() => {
   mockedPost.mockReset();
@@ -164,5 +174,91 @@ describe('WebhookDeliveryService.deliver', () => {
     expect(outcomes).toHaveLength(2);
     expect(outcomes.every((o) => o.status === WebhookDeliveryStatus.SUCCESS)).toBe(true);
     expect(mockedPost).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('WebhookDeliveryService send-time SSRF guard (PO-SSRF-1)', () => {
+  const realEnv = process.env.NODE_ENV;
+  beforeEach(() => {
+    process.env.NODE_ENV = 'production';
+  });
+  afterEach(() => {
+    process.env.NODE_ENV = realEnv;
+  });
+
+  it.each([
+    'https://127.0.0.1/hook',
+    'http://localhost:4000/hook',
+    'https://10.1.2.3/hook',
+    'https://169.254.169.254/latest/meta-data/',
+    'https://[::ffff:7f00:1]/hook',
+    'https://169.254.169.254#@example.com/',
+    // Saved while it resolved publicly, private by the time it is sent.
+    'https://rebound.example.com/hook',
+    'https://mixed.example.com/hook',
+  ])('never POSTs to %s: one attempt, FAILED, no retry', async (url) => {
+    const { svc, updateArgs } = makeService();
+
+    const outcome = await svc.deliver('ws1', { ...target, url }, envelope);
+
+    expect(mockedPost).not.toHaveBeenCalled();
+    expect(outcome.status).toBe(WebhookDeliveryStatus.FAILED);
+    expect(outcome.attempts).toBe(1);
+    expect(updateArgs[0].data).toMatchObject({
+      status: WebhookDeliveryStatus.FAILED,
+      responseCode: null,
+      error: 'blocked',
+    });
+  });
+
+  it('pins the socket to the vetted address, caps the response and follows no redirect', async () => {
+    mockedPost.mockResolvedValue({ status: 200 });
+    const { svc, lookup } = makeService();
+
+    await svc.deliver('ws1', target, envelope);
+
+    expect(lookup).toHaveBeenCalledTimes(1);
+    const config = mockedPost.mock.calls[0][2];
+    expect(config.maxRedirects).toBe(0);
+    expect(config.proxy).toBe(false);
+    expect(config.maxContentLength).toBeGreaterThan(0);
+    expect(config.maxContentLength).toBeLessThanOrEqual(1024 * 1024);
+    // Whatever name the socket layer asks for, the agent answers the vetted IP.
+    for (const agent of [config.httpsAgent, config.httpAgent]) {
+      const cb = jest.fn();
+      agent.options.lookup('evil-rebind.example.com', {}, cb);
+      expect(cb).toHaveBeenCalledWith(null, PUBLIC.address, 4);
+    }
+  });
+
+  it('a redirect to a private address is a failed attempt, never followed', async () => {
+    mockedPost.mockResolvedValue({
+      status: 302,
+      headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+    });
+    const { svc, updateArgs } = makeService();
+
+    const outcome = await svc.deliver('ws1', target, envelope);
+
+    expect(outcome.status).toBe(WebhookDeliveryStatus.FAILED);
+    // Only ever the stored public url: the Location is never requested.
+    expect(mockedPost.mock.calls.every((c) => c[0] === target.url)).toBe(true);
+    expect(mockedPost.mock.calls.every((c) => c[2].maxRedirects === 0)).toBe(true);
+    expect(updateArgs[0].data.responseCode).toBe(302);
+    expect(JSON.stringify(updateArgs[0].data)).not.toContain('169.254');
+  });
+
+  it('re-resolves on every attempt (a rebind between retries is caught)', async () => {
+    mockedPost.mockResolvedValue({ status: 500 });
+    const { svc, lookup, updateArgs } = makeService();
+    lookup
+      .mockResolvedValueOnce([PUBLIC])
+      .mockResolvedValueOnce([{ address: '10.0.0.9', family: 4 }]);
+
+    const outcome = await svc.deliver('ws1', target, envelope);
+
+    expect(mockedPost).toHaveBeenCalledTimes(1);
+    expect(outcome.attempts).toBe(2);
+    expect(updateArgs[0].data.error).toBe('blocked');
   });
 });

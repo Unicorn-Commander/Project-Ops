@@ -10,9 +10,18 @@ import {
   serializeEnvelope,
   signatureHeaderValue,
 } from './webhook-signing';
+import {
+  HostLookup,
+  SsrfBlockedError,
+  pinnedAgents,
+  systemLookup,
+  vetUrl,
+} from '../common/http/ssrf-guard';
 
 /** Per-request timeout (ms) for an outbound delivery POST. */
 const DELIVERY_TIMEOUT_MS = 5_000;
+/** Most response bytes read from a receiver; a webhook reply body is never used. */
+const MAX_RESPONSE_BYTES = 64 * 1024;
 /** Total POST attempts (1 initial + retries) before a delivery is marked FAILED. */
 const MAX_ATTEMPTS = 3;
 /** Base for exponential backoff between attempts (ms): 500, 1000, 2000, … */
@@ -56,6 +65,9 @@ export interface DeliveryOutcome {
 @Injectable()
 export class WebhookDeliveryService {
   private readonly logger = new Logger(WebhookDeliveryService.name);
+
+  /** Resolver for the send-time url guard (class property so a test swaps it). */
+  protected lookup: HostLookup = systemLookup;
 
   constructor(private readonly workspaceContext: WorkspaceContextService) {}
 
@@ -180,7 +192,19 @@ export class WebhookDeliveryService {
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
+        // Re-vet at EVERY send (the stored url was only checked when it was
+        // saved): resolve once, refuse a private/loopback/link-local answer,
+        // then pin the socket to the vetted address so a second DNS answer
+        // cannot rebind the request inward.
+        const vetted = await vetUrl(target.url, {
+          lookup: this.lookup,
+          allowLoopback: process.env.NODE_ENV === 'test',
+        });
         const res = await axios.post(target.url, rawBody, {
+          ...pinnedAgents(vetted.address),
+          // An env proxy would connect for us and skip the pin.
+          proxy: false,
+          maxContentLength: MAX_RESPONSE_BYTES,
           headers,
           timeout: DELIVERY_TIMEOUT_MS,
           // We classify status ourselves (don't let axios throw on non-2xx),
@@ -189,6 +213,9 @@ export class WebhookDeliveryService {
           // The body is already a JSON string; send it verbatim so the bytes the
           // receiver hashes equal the bytes we signed.
           transformRequest: [(d) => d],
+          // Never follow a redirect: a public receiver that 302s inward would
+          // otherwise aim the signed POST at an internal address. A 3xx is a
+          // plain failed attempt.
           maxRedirects: 0,
         });
 
@@ -203,6 +230,15 @@ export class WebhookDeliveryService {
         }
         lastError = `HTTP ${res.status}`;
       } catch (err) {
+        if (err instanceof SsrfBlockedError) {
+          // A refused target is not transient: do not retry, never POST.
+          return {
+            status: WebhookDeliveryStatus.FAILED,
+            responseCode: null,
+            attempts: attempt,
+            error: 'blocked',
+          };
+        }
         // Network/timeout/DNS error — no HTTP status.
         lastCode = (err as AxiosError)?.response?.status ?? null;
         lastError = this.msg(err);

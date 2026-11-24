@@ -1,6 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { WebhookDeliveryStatus } from '@prisma/client';
-import { WebhooksService } from './webhooks.service';
+import { WEBHOOK_URL_REFUSED, WebhooksService } from './webhooks.service';
 
 /**
  * Unit tests for WebhooksService. The workspace chokepoint is mocked to invoke
@@ -15,8 +15,21 @@ function makeService(tx: any) {
   };
   const delivery = { deliver: jest.fn(), deliverToTargets: jest.fn() };
   const svc = new WebhooksService(workspaceContext as any, delivery as any);
+  // Fake resolver (no network): the names below map to fixed answers,
+  // everything else is a public address.
+  (svc as any).lookup = async (host: string) => FAKE_DNS[host] ?? [PUBLIC];
   return { svc, workspaceContext, delivery };
 }
+
+const PUBLIC = { address: '93.184.216.34', family: 4 };
+const FAKE_DNS: Record<string, { address: string; family: number }[]> = {
+  localhost: [
+    { address: '127.0.0.1', family: 4 },
+    { address: '::1', family: 6 },
+  ],
+  'internal.example.com': [{ address: '10.0.0.5', family: 4 }],
+  'mixed.example.com': [PUBLIC, { address: 'fd00::1', family: 6 }],
+};
 
 const user = { id: 'u1', email: 'a@x.co', keycloakId: 'kc1' } as any;
 
@@ -89,11 +102,72 @@ describe('WebhooksService.create', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('allows http for localhost dev receivers', async () => {
+  it('allows http for localhost receivers under NODE_ENV=test only', async () => {
+    expect(process.env.NODE_ENV).toBe('test');
     const create = jest.fn(async ({ data }: any) => endpointRow({ url: data.url }));
     const { svc } = makeService({ webhookEndpoint: { create } });
     await expect(
       svc.create('ws1', user, { url: 'http://localhost:4000/hook', events: ['task.created'] }),
+    ).resolves.toBeDefined();
+  });
+});
+
+describe('WebhooksService url guard outside NODE_ENV=test (PO-SSRF-1)', () => {
+  const realEnv = process.env.NODE_ENV;
+  beforeEach(() => {
+    process.env.NODE_ENV = 'production';
+  });
+  afterEach(() => {
+    process.env.NODE_ENV = realEnv;
+  });
+
+  const REFUSED = [
+    'http://localhost:4000/hook',
+    'https://localhost:4000/hook',
+    'http://127.0.0.1:8080/hook',
+    'https://127.0.0.1/hook',
+    'https://10.1.2.3/hook',
+    'https://169.254.169.254/latest/meta-data/',
+    'https://172.17.0.1/hook',
+    'https://192.168.1.10/hook',
+    'https://[::1]/hook',
+    'https://[::ffff:7f00:1]/hook',
+    'https://[64:ff9b::a9fe:a9fe]/hook',
+    'https://[2002:7f00:1::1]/hook',
+    'https://2130706433/hook',
+    'https://169.254.169.254#@example.com/',
+    'https://internal.example.com/hook',
+    'https://mixed.example.com/hook',
+    'http://hooks.example.com/in',
+    'ftp://hooks.example.com/in',
+    'not a url',
+  ];
+
+  it.each(REFUSED)('create refuses %s with the one fixed message', async (url) => {
+    const create = jest.fn();
+    const { svc } = makeService({ webhookEndpoint: { create } });
+    const err = await svc.create('ws1', user, { url, events: ['task.created'] }).catch((e) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    // Same text for every reason: no oracle for what a host resolves to.
+    expect(err.message).toBe(WEBHOOK_URL_REFUSED);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it.each(REFUSED)('update refuses %s and writes nothing', async (url) => {
+    const findUnique = jest.fn(async () => endpointRow());
+    const update = jest.fn();
+    const { svc } = makeService({ webhookEndpoint: { findUnique, update } });
+    const err = await svc.update('ws1', user, 'wh1', { url }).catch((e) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.message).toBe(WEBHOOK_URL_REFUSED);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('still accepts an https url on a public host', async () => {
+    const create = jest.fn(async ({ data }: any) => endpointRow({ url: data.url }));
+    const { svc } = makeService({ webhookEndpoint: { create } });
+    await expect(
+      svc.create('ws1', user, { url: 'https://hooks.example.com/in', events: ['task.created'] }),
     ).resolves.toBeDefined();
   });
 });
