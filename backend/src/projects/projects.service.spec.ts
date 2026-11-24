@@ -808,6 +808,9 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
           rows.push(row);
           return row;
         }),
+        findUnique: jest.fn(async ({ where }: any) =>
+          rows.find((r) => r.id === where.id) ?? null,
+        ),
         delete: jest.fn(async ({ where }: any) => {
           const i = rows.findIndex((r) => r.id === where.id);
           return rows.splice(i, 1)[0];

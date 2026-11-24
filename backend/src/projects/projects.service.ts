@@ -1516,22 +1516,43 @@ export class ProjectsService {
     );
   }
 
+  /**
+   * Delete a project. The DELETE audit is written BEFORE the delete, on the
+   * SAME workspace tx: after the row is gone the audit_logs projectId FK no
+   * longer holds, and on a second pooled connection (the tx-less AuditService
+   * path) the FK check would wait on the delete's own row lock until the 5 s
+   * transaction timeout, so DELETE /projects/:id 500s under the app role.
+   * Pre-delete, the row is still visible, so the FK holds and no lock is
+   * waited on; the delete's ON DELETE SET NULL then nulls the reference.
+   * Fetch the project first (404 if absent) for the audit's projectNumber.
+   */
   async remove(workspaceId: string, user: User, id: string): Promise<Project> {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        const project = await tx.project.findUnique({
+          where: { id },
+          select: { id: true, projectNumber: true },
+        });
+        if (!project) {
+          throw new NotFoundException(`Project with ID ${id} not found`);
+        }
+
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: id,
+            action: 'DELETE',
+            resource: 'Project',
+            resourceId: id,
+            details: { projectNumber: project.projectNumber },
+          },
+          tx,
+        );
+
         const projectData = await tx.project.delete({
           where: { id },
-        });
-
-        await this.auditService.log({
-          workspaceId,
-          userId: user.id,
-          projectId: id,
-          action: 'DELETE',
-          resource: 'Project',
-          resourceId: id,
-          details: { projectNumber: projectData.projectNumber },
         });
 
         this.logger.log(

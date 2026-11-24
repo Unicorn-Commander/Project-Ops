@@ -178,11 +178,15 @@ suite('project number: real HTTP/PostgreSQL', () => {
       `PROJ-${year}-000003`,
     ]);
 
-    // Deleted directly, not via DELETE /projects/:id: on this base that route
-    // writes its audit row on a second connection whose FK check waits on the
-    // delete's own row lock until the 5 s tx timeout (500). That is a separate
-    // defect outside AUD-PO-1; this test is about the number that follows.
-    await admin.project.delete({ where: { id: made[0].id } });
+    // The product route must work: DELETE /projects/:id under the app role.
+    // (On the pre-fix base this 500s after the 5 s tx timeout: the DELETE
+    // audit row was written on a second connection whose FK check waited on
+    // the delete's own row lock.)
+    const removed = await request(app.getHttpServer())
+      .delete(`/projects/${made[0].id}`)
+      .set('Authorization', `Bearer ${token(owner)}`)
+      .set('X-Workspace-Id', workspace.id);
+    expect(removed.status).toBe(200);
 
     const again = await create(owner, workspace.id, 'four');
     expect(again.status).toBe(201);
@@ -226,5 +230,35 @@ suite('project number: real HTTP/PostgreSQL', () => {
     const again = await create(owner, workspace.id, 'd');
     expect(again.status).toBe(201);
     expect(number(again.body)).toBe(4);
+  });
+
+  // Item 3: DELETE /projects/:id returned 500 after the 5 s tx timeout under
+  // project_ops_app: the DELETE audit row was written on a second pooled
+  // connection (AuditService.log without the caller's tx) whose FK check waited
+  // on the delete's own row lock. The audit must run on the same tx as the
+  // delete, like the CREATE audit.
+  it('DELETE /projects/:id returns 200 under the app role and writes the audit in-tx', async () => {
+    const { workspace, owner } = await fixture();
+    const res = await create(owner, workspace.id, 'delete me');
+    expect(res.status).toBe(201);
+    const id = res.body.id as string;
+    const projectNumber = res.body.projectNumber as string;
+
+    const removed = await request(app.getHttpServer())
+      .delete(`/projects/${id}`)
+      .set('Authorization', `Bearer ${token(owner)}`)
+      .set('X-Workspace-Id', workspace.id);
+    expect(removed.status).toBe(200);
+
+    const rows = await admin.project.findMany({ where: { id } });
+    expect(rows).toEqual([]);
+    // The delete's ON DELETE SET NULL nulls the audit's projectId, so the
+    // row is found by resource/resourceId, not by project.
+    const audits = await admin.auditLog.findMany({
+      where: { workspaceId: workspace.id, action: 'DELETE', resource: 'Project', resourceId: id },
+      orderBy: { timestamp: 'desc' },
+    });
+    expect(audits).toHaveLength(1);
+    expect(audits[0].details).toMatchObject({ projectNumber });
   });
 });
