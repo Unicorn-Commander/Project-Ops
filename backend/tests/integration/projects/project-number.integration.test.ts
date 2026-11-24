@@ -114,6 +114,7 @@ suite('project number: real HTTP/PostgreSQL', () => {
       await admin.auditLog.deleteMany({ where });
       await admin.project.deleteMany({ where });
       await admin.membership.deleteMany({ where });
+      await admin.projectNumberHighWater.deleteMany({ where });
       await admin.workspace.deleteMany({ where: { id: { in: createdWorkspaceIds } } });
     }
     await admin?.user.deleteMany({
@@ -159,6 +160,10 @@ suite('project number: real HTTP/PostgreSQL', () => {
       .set('Authorization', `Bearer ${token(user)}`)
       .set('X-Workspace-Id', workspaceId)
       .send({ title, clientName: 'Synthetic client' });
+
+  // The number sequence is a per-workspace high-water mark; this suite's
+  // fixtures are fresh random workspaces, so the first mint is always 1.
+  const number = (p: { projectNumber: string }) => Number(p.projectNumber.slice(-6));
   it('create x3, delete the first, create again: 201 with a new unique number', async () => {
     const { workspace, owner } = await fixture();
     const made: Array<{ id: string; projectNumber: string }> = [];
@@ -182,6 +187,8 @@ suite('project number: real HTTP/PostgreSQL', () => {
     const again = await create(owner, workspace.id, 'four');
     expect(again.status).toBe(201);
     expect(again.body.projectNumber).toBe(`PROJ-${year}-000004`);
+    expect(made.map((p) => number(p))).toEqual([1, 2, 3]);
+    expect(number(again.body)).toBe(4);
   });
 
   it('concurrent creates on separate connections never collide', async () => {
@@ -191,9 +198,10 @@ suite('project number: real HTTP/PostgreSQL', () => {
       Array.from({ length: n }, (_, i) => create(owner, workspace.id, `parallel ${i}`)),
     );
     expect(results.map((r) => r.status)).toEqual(Array(n).fill(201));
-    const numbers = results.map((r) => r.body.projectNumber).sort();
-    expect(numbers).toEqual(
-      Array.from({ length: n }, (_, i) => `PROJ-${year}-${String(i + 1).padStart(6, '0')}`),
+    const numbers = results.map((r) => number(r.body));
+    // Fresh workspace: exactly the first n sequences, never a gap or a repeat.
+    expect([...numbers].sort((a, b) => a - b)).toEqual(
+      Array.from({ length: n }, (_, i) => i + 1),
     );
 
     // The parallel requests really did run on more than one connection.
@@ -201,5 +209,22 @@ suite('project number: real HTTP/PostgreSQL', () => {
       SELECT count(*)::bigint AS n FROM pg_stat_activity
       WHERE usename = 'project_ops_app' AND datname = current_database()`;
     expect(Number(backends[0].n)).toBeGreaterThan(1);
+  });
+
+  it('deleting the NEWEST project never reissues its number', async () => {
+    const { workspace, owner } = await fixture();
+    const made: Array<{ id: string; projectNumber: string }> = [];
+    for (const title of ['a', 'b', 'c']) {
+      const res = await create(owner, workspace.id, title);
+      expect(res.status).toBe(201);
+      made.push(res.body);
+    }
+    expect(made.map((p) => number(p))).toEqual([1, 2, 3]);
+
+    await admin.project.delete({ where: { id: made[2].id } });
+
+    const again = await create(owner, workspace.id, 'd');
+    expect(again.status).toBe(201);
+    expect(number(again.body)).toBe(4);
   });
 });

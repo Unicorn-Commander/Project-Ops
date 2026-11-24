@@ -1560,19 +1560,31 @@ export class ProjectsService {
 
   /**
    * Generate the next project number. Runs on the passed workspace `tx` so the
-   * lookup is computed against the workspace-scoped row set (under live RLS) and
-   * is consistent with the create it precedes. Callers MUST invoke this inside
-   * the same runForUser tx as the insert (see {@link createInTx}).
+   * sequence is consistent with the create it precedes. Callers MUST invoke
+   * this inside the same runForUser tx as the insert (see {@link createInTx}).
    *
-   * The number is the highest existing `PROJ-<year>-NNNNNN` in the workspace
-   * plus one, NOT a row count: a count reissues an existing number as soon as a
-   * project is deleted, which then fails the per-workspace unique constraint
-   * forever. A transaction-scoped advisory lock keyed on the tx's workspace GUC
+   * The number comes from a per-(workspace, year) HIGH-WATER MARK row
+   * (`project_number_high_water`), NOT from a count or a max over live rows:
+   * both of those reissue a number as soon as the newest project is deleted
+   * (PROJ-<year>-000003 deleted -> the next create would take 000003 again,
+   * violating the per-workspace unique constraint or, worse, silently colliding
+   * with a number a concurrent tenant already holds in the registry). The mark
+   * starts at the highest number already in use, so workspaces that minted
+   * numbers before the mark existed continue from where they left off.
+   *
+   * The upsert runs with an explicit `workspaceId`, so it is correct under
+   * either live RLS (the row's stamp equals the tx's GUC) or the inert-RLS
+   * owner connection (where the scoped-table policy simply does not apply).
+   * A transaction-scoped advisory lock keyed on the tx's workspace GUC
    * serialises concurrent creates in one workspace until commit, so two
-   * parallel creates cannot read the same max.
+   * parallel creates cannot read the same mark.
    */
   private async generateProjectNumber(tx: WorkspaceTxClient): Promise<string> {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('project_number:' || COALESCE(current_setting('app.current_workspace', true), '')))`;
+
+    const workspaceId = (await tx.$queryRaw<Array<{ id: string | null }>>`
+      SELECT current_setting('app.current_workspace', true) AS id
+    `)[0]?.id;
 
     const year = new Date().getFullYear();
     const prefix = `PROJ-${year}-`;
@@ -1581,9 +1593,28 @@ export class ProjectsService {
       orderBy: { projectNumber: 'desc' },
       select: { projectNumber: true },
     });
+    const liveMax = latest ? parseInt(latest.projectNumber.slice(prefix.length), 10) : 0;
+    const safeLiveMax = Number.isFinite(liveMax) ? liveMax : 0;
 
-    const last = latest ? parseInt(latest.projectNumber.slice(prefix.length), 10) : 0;
-    const sequence = ((Number.isFinite(last) ? last : 0) + 1).toString().padStart(6, '0');
+    if (!workspaceId) {
+      // No GUC (direct-service call outside a workspace tx): fall back to the
+      // live-row max so numbering still works; there is no RLS fence to serve.
+      const sequence = (safeLiveMax + 1).toString().padStart(6, '0');
+      return `${prefix}${sequence}`;
+    }
+
+    // The mark starts at the live-row max on first mint (workspaces that minted
+    // numbers before the mark existed continue from where they left off); it
+    // only ever advances, so a deleted newest project can never hand its number
+    // back out. The write itself is the durable record that the number is gone.
+    const rows = await tx.$queryRaw<Array<{ last: number }>>`
+      INSERT INTO "project_number_high_water" ("workspaceId", "year", "last")
+      VALUES (${workspaceId}, ${year}, ${safeLiveMax + 1})
+      ON CONFLICT ("workspaceId", "year")
+      DO UPDATE SET "last" = "project_number_high_water"."last" + 1
+      RETURNING "last"
+    `;
+    const sequence = (rows[0]?.last ?? safeLiveMax + 1).toString().padStart(6, '0');
     return `${prefix}${sequence}`;
   }
 

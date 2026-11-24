@@ -52,6 +52,7 @@ describe('ProjectsService.create — custom fields + project.created event', () 
     const projectCreate = jest.fn(async () => created);
     const tx = {
       $executeRaw: jest.fn(async () => 1),
+      $queryRaw: jest.fn(async () => [{ id: 'ws1' }]),
       project: { findFirst: jest.fn(async () => null), create: projectCreate },
     };
     const { svc, emit, customFields } = makeService({
@@ -86,6 +87,7 @@ describe('ProjectsService.create — custom fields + project.created event', () 
   it('throws BadRequest when customFields supplied but no service is wired', async () => {
     const tx = {
       $executeRaw: jest.fn(async () => 1),
+      $queryRaw: jest.fn(async () => [{ id: 'ws1' }]),
       project: { findFirst: jest.fn(async () => null), create: jest.fn() },
     };
     const { svc } = makeService({ tx }); // no validateValues
@@ -103,6 +105,7 @@ describe('ProjectsService.create — custom fields + project.created event', () 
     const created = { id: 'p2', projectNumber: 'PROJ-2' };
     const tx = {
       $executeRaw: jest.fn(async () => 1),
+      $queryRaw: jest.fn(async () => [{ id: 'ws1' }]),
       project: { findFirst: jest.fn(async () => null), create: jest.fn(async () => created) },
     };
     const { svc, emit } = makeService({ tx });
@@ -122,6 +125,7 @@ describe('ProjectsService.create — custom fields + project.created event', () 
     const created = { id: 'p-new', projectNumber: 'PROJ-2026-000001' };
     const tx = {
       $executeRaw: jest.fn(async () => 1),
+      $queryRaw: jest.fn(async () => [{ id: 'ws1' }]),
       project: { findFirst: jest.fn(async () => null), create: jest.fn(async () => created) },
     };
     const { svc, auditService } = makeService({ tx });
@@ -446,6 +450,7 @@ describe('ProjectsService — safe User selects (never the full User row)', () =
     const create = jest.fn(async () => created);
     const tx = {
       $executeRaw: jest.fn(async () => 1),
+      $queryRaw: jest.fn(async () => [{ id: 'ws1' }]),
       project: { findFirst: jest.fn(async () => null), create },
     };
     const { svc } = makeService({ tx });
@@ -586,6 +591,7 @@ describe('ProjectsService.clone', () => {
     const targetTaskCreates: any[] = [];
     const targetTx = {
       $executeRaw: jest.fn(async () => 1),
+      $queryRaw: jest.fn(async () => [{ id: overrides.targetWorkspace ?? 'workspace-a' }]),
       project: {
         findFirst: jest.fn(async () => null),
         create: jest.fn(async ({ data }: any) => ({
@@ -747,6 +753,7 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
 
   function makeTable() {
     const rows: any[] = [];
+    const highWater = new Map<string, number>(); // `${workspaceId}:${year}` -> last
     let lockHeld: Promise<void> | null = null;
     const order: string[] = [];
     const makeTx = (release: { fn?: () => void }) => ({
@@ -761,6 +768,21 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
         });
         order.push('lock');
         return 1;
+      }),
+      $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
+        const sql = strings.join('?');
+        if (/current_setting\('app\.current_workspace'/.test(sql)) {
+          return [{ id: 'ws1' }];
+        }
+        if (/INSERT INTO "project_number_high_water"/.test(sql)) {
+          const [workspaceId, year, insertLast] = values;
+          const key = `${workspaceId}:${year}`;
+          const current = highWater.get(key);
+          const last = current === undefined ? insertLast : current + 1;
+          highWater.set(key, last);
+          return [{ last }];
+        }
+        throw new Error(`unexpected raw sql: ${sql}`);
       }),
       project: {
         findFirst: jest.fn(async ({ where, orderBy }: any) => {
