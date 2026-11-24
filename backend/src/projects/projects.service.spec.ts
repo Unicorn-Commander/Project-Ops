@@ -834,14 +834,15 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
           // counter behind its live rows must jump to the live max + 1, never
           // reissue a held number.
           const [workspaceId, year] = values;
+          // Same regex as the SQL SUBSTRING: a non-matching number yields NULL,
+          // which MAX ignores.
+          const pattern = new RegExp(`^PROJ-${year}-([0-9]{6})$`);
           const liveMax = rows
-            .filter(
-              (r) =>
-                r.workspaceId === workspaceId &&
-                r.projectNumber.startsWith(`PROJ-${year}-`) &&
-                /^\d{6}$/.test(r.projectNumber.slice(-6)),
-            )
-            .reduce((m, r) => Math.max(m, Number(r.projectNumber.slice(-6))), 0);
+            .filter((r) => r.workspaceId === workspaceId)
+            .reduce((m, r) => {
+              const hit = pattern.exec(r.projectNumber);
+              return hit ? Math.max(m, Number(hit[1])) : m;
+            }, 0);
           const insertValue = liveMax + 1;
           const key = `${workspaceId}:${year}`;
           const current = highWater.get(key);

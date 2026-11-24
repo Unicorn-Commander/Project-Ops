@@ -1741,13 +1741,15 @@ export class ProjectsService {
     // this year, so the upsert stays one atomic read-write and the query runs
     // as project_ops_app inside the request's tenant context, never bypassing
     // RLS. The mark only ever advances, so a deleted newest project can never
-    // hand its number back out.
+    // hand its number back out. The regex SUBSTRING returns NULL for a row that
+    // is not PROJ-<year>-<6 digits> (legacy or imported numbers), and MAX
+    // ignores NULL, so a malformed row can neither be misread nor make the
+    // CAST throw (22P02).
     const rows = await tx.$queryRaw<Array<{ last: number }>>`
       WITH live (m) AS (
-        SELECT COALESCE(MAX(CAST(SUBSTRING("projectNumber" FROM 13 FOR 6) AS INTEGER)), 0) AS m
+        SELECT COALESCE(MAX(CAST(SUBSTRING("projectNumber" FROM '^PROJ-' || ${year}::text || '-([0-9]{6})$') AS INTEGER)), 0) AS m
         FROM "projects"
         WHERE "workspaceId" = ${workspaceId}
-          AND "projectNumber" LIKE 'PROJ-' || ${year} || '-%'
       )
       INSERT INTO "project_number_high_water" ("workspaceId", "year", "last")
       VALUES (${workspaceId}, ${year}, (SELECT m + 1 FROM live))
