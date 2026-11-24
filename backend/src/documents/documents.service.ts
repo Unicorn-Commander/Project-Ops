@@ -104,9 +104,9 @@ export class DocumentsService {
     const s3Key = newDocumentKey(workspaceId, fileName);
 
     // MinIO presign runs OUTSIDE the workspace tx (no row-level tenancy). The
-    // upload is a signed POST policy whose content-length-range is the size
-    // the caller claimed (already capped at MAX_FILE_SIZE above), so storage
-    // itself refuses a larger body. The confirm-time HEAD check stays as the
+    // upload is a signed POST policy whose content-length-range is EXACTLY
+    // the size the caller claimed (already capped at MAX_FILE_SIZE above), so
+    // storage itself refuses a larger or a shorter body. The confirm-time HEAD check stays as the
     // second line.
     const upload = await this.minioService.getPresignedUploadPost(
       s3Key,

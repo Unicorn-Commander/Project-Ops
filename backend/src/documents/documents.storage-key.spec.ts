@@ -150,8 +150,8 @@ describe('DocumentsService: presigned URLs are safe on same-site storage', () =>
   it('presign issues a POST policy capped at the CLAIMED size (PO-UP-1)', async () => {
     const w = makeWorld();
     const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'x.pdf', 4096);
-    // Storage enforces content-length-range [1, claimed]: the cap is on the
-    // bytes actually sent, not on the number the caller typed.
+    // Storage enforces content-length-range [claimed, claimed]: the check is
+    // on the bytes actually sent, not on the number the caller typed.
     expect(w.minio.getPresignedUploadPost).toHaveBeenCalledWith(issued.s3Key, 4096, 3600);
     expect(issued.uploadMethod).toBe('POST');
     expect(issued.uploadUrl).toBe('https://minio.example.com/shared-bucket');

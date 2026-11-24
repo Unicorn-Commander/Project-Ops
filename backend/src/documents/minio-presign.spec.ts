@@ -97,7 +97,7 @@ describe('MinioService presigned helpers (same-site storage safety)', () => {
       expect.arrayContaining([
         ['eq', '$bucket', 'bkt'],
         ['eq', '$key', key],
-        ['content-length-range', 1, 4096],
+        ['content-length-range', 4096, 4096],
       ]),
     );
     const ttl = policy.expiration.getTime() - before;
@@ -105,6 +105,16 @@ describe('MinioService presigned helpers (same-site storage safety)', () => {
     expect(ttl).toBeLessThan(3600_000 + 5_000);
     expect(upload.url).toBe('https://storage.example.com/bkt');
     expect(upload.fields).toMatchObject({ key, bucket: 'bkt', policy: 'b64policy' });
+  });
+
+  it('refuses to sign a range for a size that is not a positive whole number (PO156-R2-P3-3)', async () => {
+    const { service, presignedPostPolicy } = makeService(() => {});
+    for (const size of [0, -1, 1.5, NaN, Infinity]) {
+      await expect(service.getPresignedUploadPost('documents/ws1/a.pdf', size)).rejects.toThrow(
+        'upload policy size',
+      );
+    }
+    expect(presignedPostPolicy).not.toHaveBeenCalled();
   });
 
   it('there is no presigned PUT helper left (a PUT signature cannot cap the size)', () => {
@@ -133,7 +143,7 @@ describe('MinioService presigned helpers (same-site storage safety)', () => {
       expect.arrayContaining([
         ['eq', '$key', key],
         ['eq', '$bucket', 'bkt'],
-        ['content-length-range', 1, 4096],
+        ['content-length-range', 4096, 4096],
       ]),
     );
     expect(new Date(policy.expiration).getTime()).toBeGreaterThan(Date.now() + 3500_000);

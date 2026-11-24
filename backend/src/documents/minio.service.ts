@@ -85,22 +85,27 @@ export class MinioService implements OnModuleInit {
    * Presigned POST policy for ONE object, with the size enforced by storage.
    * A presigned PUT cannot carry a size limit (the signature covers no body
    * length), so uploads go through a signed POST policy instead: the policy
-   * pins the bucket, the exact key and `content-length-range [1, maxBytes]`,
-   * and S3/MinIO rejects a form upload outside that range (EntityTooLarge)
-   * before the object exists. The client POSTs multipart/form-data to `url`
+   * pins the bucket, the exact key and `content-length-range [n, n]` where n
+   * is the size the caller declared (PO156-R2-P3-3: an exact size, not a
+   * 1..n window, so the object that lands is the size that was declared and
+   * nothing shorter or longer can take its key), and S3/MinIO rejects a form
+   * upload outside that range before the object exists. The client POSTs multipart/form-data to `url`
    * with every entry of `fields` first and the file part (`file`) last.
    */
   async getPresignedUploadPost(
     objectName: string,
-    maxBytes: number,
+    exactBytes: number,
     expirySeconds: number = 3600,
   ): Promise<PresignedUploadPost> {
+    if (!Number.isSafeInteger(exactBytes) || exactBytes < 1) {
+      throw new Error('upload policy size must be a positive whole number of bytes');
+    }
     try {
       const policy = this.signingClient.newPostPolicy();
       policy.setBucket(this.bucketName);
       policy.setKey(objectName);
       policy.setExpires(new Date(Date.now() + expirySeconds * 1000));
-      policy.setContentLengthRange(1, maxBytes);
+      policy.setContentLengthRange(exactBytes, exactBytes);
       const { postURL, formData } = await this.signingClient.presignedPostPolicy(policy);
       this.logger.log(`Generated presigned upload policy for: ${objectName}`);
       return { url: postURL, fields: { ...formData } };

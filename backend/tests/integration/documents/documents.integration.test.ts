@@ -165,6 +165,9 @@ suite('Document UUID CRUD, workspace RLS and signed object bytes', () => {
     // PO-UP-1: storage itself refuses a body over the signed content-length-range.
     const tooBig = await fetch(post.url, { method: 'POST', body: form(body + 'x') });
     expect(tooBig.status).toBe(400);
+    // PO156-R2-P3-3: the range is exact, so a shorter body is refused too.
+    const tooSmall = await fetch(post.url, { method: 'POST', body: form(body.slice(1)) });
+    expect(tooSmall.status).toBe(400);
     expect((await fetch(await minio.getPresignedDownloadUrl(key))).status).toBe(404);
     expect((await fetch(post.url, { method: 'POST', body: form(body) })).status).toBe(204);
     const get = await minio.getPresignedDownloadUrl(key);
