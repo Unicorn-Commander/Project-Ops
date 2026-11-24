@@ -1,6 +1,7 @@
--- PO-BF-3: per-account sign-in attempt counter (model LoginAttemptWindow).
--- One row per account key (a SHA-256 hex of the normalised email; unknown
--- emails get a row too, so the counter is no existence oracle). Control-plane
+-- PO-BF-3: per-account sign-in failure counter (model LoginAttemptWindow).
+-- One row per key: a SHA-256 hex of the normalised email and the client IP
+-- (PO157-R2-B3-2); unknown emails get a row too, so the counter is no
+-- existence oracle. Control-plane
 -- table: no workspaceId, no RLS, like memberships. Purely additive and
 -- idempotent, because CI and run.sh create the table with `prisma db push`
 -- first and then feed this file to psql.

@@ -1375,10 +1375,10 @@ model InternalApproval {
   @@map("internal_approvals")
 }
 
-// PO-BF-3: per-account sign-in attempt counter, shared by every replica and
-// kept across restarts. Keyed by a SHA-256 of the normalised email, so an
-// unknown email is counted exactly like a registered one and no address is
-// stored in the clear. Control-plane table (no workspace, no RLS).
+// PO-BF-3: per-account sign-in failure counter, shared by every replica and
+// kept across restarts. Keyed by a SHA-256 of the normalised email and the
+// client IP (PO157-R2-B3-2), so an unknown email is counted exactly like a
+// registered one and no address or IP is stored in the clear. Control-plane table (no workspace, no RLS).
 model LoginAttemptWindow {
   accountKey  String   @id @db.VarChar(64)
   windowStart DateTime @default(now()) @db.Timestamptz(3)

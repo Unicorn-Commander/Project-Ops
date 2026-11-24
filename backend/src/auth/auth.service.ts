@@ -156,10 +156,15 @@ export class AuthService {
     return this.membershipService.listActiveWorkspaces(user);
   }
 
-  async login(loginDto: LoginDto) {
-    // PO-BF-3: per-account ceiling, counted before the lookup so a registered
-    // and an unknown email are limited (and refused) the same way.
-    await this.loginAttemptLimiter?.consume(loginDto.email);
+  /**
+   * `clientIp` is the caller as resolveClientIp sees it (the same source the
+   * per-IP throttler trusts); the per-account limit is keyed on it too.
+   */
+  async login(loginDto: LoginDto, clientIp = 'unknown') {
+    // PO-BF-3: per-account ceiling, checked before the lookup so a registered
+    // and an unknown email are limited (and refused) the same way. Keyed on
+    // (email, client IP) and fed by failures only (PO157-R2-B3-2).
+    await this.loginAttemptLimiter?.assertAllowed(loginDto.email, clientIp);
 
     const user = await this.usersService.findByEmail(loginDto.email);
 
@@ -171,6 +176,7 @@ export class AuthService {
       usable ? user.password! : await getDummyPasswordHash(),
     );
     if (!usable || !isPasswordValid) {
+      await this.loginAttemptLimiter?.recordFailure(loginDto.email, clientIp);
       throw new UnauthorizedException(INVALID_CREDENTIALS_MESSAGE);
     }
 
@@ -185,7 +191,7 @@ export class AuthService {
       throw new UnauthorizedException('This account signs in through single sign-on.');
     }
 
-    await this.loginAttemptLimiter?.reset(loginDto.email);
+    await this.loginAttemptLimiter?.reset(loginDto.email, clientIp);
     await this.usersService.updateLastLogin(user.id);
 
     const payload: JwtPayload = {

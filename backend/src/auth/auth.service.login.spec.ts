@@ -11,7 +11,8 @@ import { LoginAttemptLimiter, LOGIN_ACCOUNT_LIMIT_MESSAGE } from './login-attemp
  * PO-BF-1/2/3 at the service: every refused password sign-in carries the one
  * text, pays one bcrypt compare at the stored cost (a dummy hash when the row
  * has none, so the response time is no existence oracle), and the per-account
- * limiter runs before the user lookup.
+ * limiter is checked before the user lookup, keyed on (email, client IP),
+ * and fed by failures only (PO157-R2-B3-2).
  */
 describe('AuthService.login refusals (PO-BF)', () => {
   let rows: Record<string, Partial<User>>;
@@ -26,7 +27,8 @@ describe('AuthService.login refusals (PO-BF)', () => {
       updateLastLogin: jest.fn(async () => undefined),
     };
     const limiter = {
-      consume: jest.fn(async () => void calls.push('consume')),
+      assertAllowed: jest.fn(async () => void calls.push('check')),
+      recordFailure: jest.fn(async () => void calls.push('failure')),
       reset: jest.fn(async () => void calls.push('reset')),
     };
     const membership = { listActiveWorkspaces: jest.fn(async () => []) };
@@ -74,11 +76,12 @@ describe('AuthService.login refusals (PO-BF)', () => {
     ['an inactive row', 'off@example.com', 'Example-Password-1'],
     ['a wrong password', 'ada@example.com', 'Wrong-Password-1'],
   ])('refuses %s with the one text', async (_label, email, password) => {
-    const { auth } = build();
-    await expect(reason(auth.login({ email, password }))).resolves.toBe(
+    const { auth, limiter } = build();
+    await expect(reason(auth.login({ email, password }, '203.0.113.7'))).resolves.toBe(
       `401 ${INVALID_CREDENTIALS_MESSAGE}`,
     );
-    expect(calls).toEqual(['consume', 'lookup']);
+    expect(calls).toEqual(['check', 'lookup', 'failure']);
+    expect(limiter.recordFailure).toHaveBeenCalledWith(email, '203.0.113.7');
   });
 
   it('spends a full bcrypt compare on a row with no hash to check', async () => {
@@ -102,16 +105,23 @@ describe('AuthService.login refusals (PO-BF)', () => {
     }
   });
 
-  it('counts the attempt before the lookup and clears it on success', async () => {
-    const { auth } = build();
-    const session = await auth.login({ email: 'ada@example.com', password: 'Example-Password-1' });
+  it('checks before the lookup, counts no success, and clears on success', async () => {
+    const { auth, limiter } = build();
+    const session = await auth.login(
+      { email: 'ada@example.com', password: 'Example-Password-1' },
+      '203.0.113.7',
+    );
     expect(typeof session.access_token).toBe('string');
-    expect(calls).toEqual(['consume', 'lookup', 'reset']);
+    expect(calls).toEqual(['check', 'lookup', 'reset']);
+    expect(limiter.assertAllowed).toHaveBeenCalledWith('ada@example.com', '203.0.113.7');
+    expect(limiter.reset).toHaveBeenCalledWith('ada@example.com', '203.0.113.7');
   });
 
   it('stops at the limiter with no lookup', async () => {
     const { auth, limiter } = build();
-    limiter.consume.mockRejectedValueOnce(new HttpException(LOGIN_ACCOUNT_LIMIT_MESSAGE, 429));
+    limiter.assertAllowed.mockRejectedValueOnce(
+      new HttpException(LOGIN_ACCOUNT_LIMIT_MESSAGE, 429),
+    );
     await expect(
       reason(auth.login({ email: 'ada@example.com', password: 'Example-Password-1' })),
     ).resolves.toBe(`429 ${LOGIN_ACCOUNT_LIMIT_MESSAGE}`);
@@ -130,5 +140,28 @@ describe('AuthService.login refusals (PO-BF)', () => {
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
     expect((err as Error).message).not.toMatch(/not set/i);
+  });
+});
+
+describe('AuthController.login client IP (PO157-R2-B3-2)', () => {
+  // The per-account key uses the throttler's IP source: forwarded headers
+  // count only when the socket peer is a trusted proxy.
+  it('passes the throttler-trusted client IP to the service', async () => {
+    const { AuthController } = await import('./auth.controller');
+    const login = jest.fn(async () => ({}));
+    const controller = new AuthController({ login } as any, {} as any);
+    const viaProxy = {
+      socket: { remoteAddress: '10.0.0.5' },
+      headers: { 'x-forwarded-for': '203.0.113.7, 10.0.0.5' },
+    };
+    const direct = {
+      socket: { remoteAddress: '198.51.100.9' },
+      headers: { 'x-forwarded-for': '203.0.113.7' },
+    };
+    const dto = { email: 'ada@example.com', password: 'x' };
+    await controller.login(dto, viaProxy);
+    await controller.login(dto, direct);
+    expect(login).toHaveBeenNthCalledWith(1, dto, '203.0.113.7');
+    expect(login).toHaveBeenNthCalledWith(2, dto, '198.51.100.9');
   });
 });

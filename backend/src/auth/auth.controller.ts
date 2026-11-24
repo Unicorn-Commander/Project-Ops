@@ -25,6 +25,7 @@ import { Public } from '../common/decorators/public.decorator';
 import { SkipWorkspaceMembership } from '../common/workspace/skip-workspace-membership.decorator';
 import { User } from '@prisma/client';
 import { selfSignupDisabled } from '../common/workspace/feature-flags';
+import { resolveClientIp } from '../common/guards/principal-throttler.guard';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -42,8 +43,10 @@ export class AuthController {
   @ApiResponse({ status: 200, description: 'Returns JWT token and user info' })
   @ApiResponse({ status: 401, description: 'Invalid credentials' })
   @ApiResponse({ status: 429, description: 'Too many login attempts, please try again later' })
-  async login(@Body() loginDto: LoginDto) {
-    return this.authService.login(loginDto);
+  async login(@Body() loginDto: LoginDto, @Req() req: Record<string, any>) {
+    // Same client-IP source as the per-IP throttler: forwarded headers are
+    // honoured only from a proxy in TRUSTED_PROXY_CIDRS (PO157-R2-B3-2).
+    return this.authService.login(loginDto, resolveClientIp(req));
   }
 
   @Get('profile')

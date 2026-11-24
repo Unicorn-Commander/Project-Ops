@@ -20,11 +20,16 @@ const suite = adminUrl && appUrl ? describe : describe.skip;
 const DOMAIN = '@login-limit.example.com';
 const PASSWORD = 'Example-Password-1';
 
+const IP_A = '203.0.113.10';
+const IP_B = '198.51.100.20';
+
 /**
  * PO-BF-1..3 on real PostgreSQL as the non-bypass application role: the
  * per-account counter is shared state in the database (not process memory),
  * a registered and an unknown email are limited and refused alike, a
  * successful sign-in clears the counter, and an expired window starts over.
+ * PO157-R2-B3-2: the key is (email, client IP) and only failures count, so
+ * failures from IP A never lock the owner out on IP B.
  */
 suite('PO-BF per-account sign-in limit, real PostgreSQL', () => {
   let admin: PrismaClient;
@@ -86,7 +91,9 @@ suite('PO-BF per-account sign-in limit, real PostgreSQL', () => {
   });
 
   afterAll(async () => {
-    const keys = ['ada', 'sso', 'nobody', 'reset'].map((n) => loginAccountKey(`${n}${DOMAIN}`));
+    const keys = ['ada', 'sso', 'nobody'].flatMap((n) =>
+      [IP_A, IP_B].map((ip) => loginAccountKey(`${n}${DOMAIN}`, ip)),
+    );
     await admin?.loginAttemptWindow.deleteMany({ where: { accountKey: { in: keys } } });
     await admin?.user.deleteMany({ where: { email: { endsWith: DOMAIN, mode: 'insensitive' } } });
     await prisma?.$disconnect();
@@ -97,58 +104,80 @@ suite('PO-BF per-account sign-in limit, real PostgreSQL', () => {
   it('refuses an unknown email, an SSO-only row and a wrong password with one text', async () => {
     const auth = build(prisma);
     const results = await Promise.all([
-      outcome(auth.login({ email: `nobody${DOMAIN}`, password: PASSWORD })),
-      outcome(auth.login({ email: `sso${DOMAIN}`, password: PASSWORD })),
-      outcome(auth.login({ email: `ada${DOMAIN}`, password: 'Wrong-Password-1' })),
+      outcome(auth.login({ email: `nobody${DOMAIN}`, password: PASSWORD }, IP_A)),
+      outcome(auth.login({ email: `sso${DOMAIN}`, password: PASSWORD }, IP_A)),
+      outcome(auth.login({ email: `ada${DOMAIN}`, password: 'Wrong-Password-1' }, IP_A)),
     ]);
     expect(results).toEqual(Array(3).fill('401 Invalid credentials'));
   });
 
-  it('caps attempts per account, for registered and unknown emails alike', async () => {
+  it('11 failures from IP A block IP A, for registered and unknown emails alike', async () => {
     // A fresh service (as after a restart, or on another replica) still sees
     // the counts the first test wrote: the store is the database.
     const auth = build(prisma);
     for (const name of ['ada', 'nobody']) {
       const email = `${name}${DOMAIN}`;
       const seen: string[] = [];
-      for (let i = 0; i < LOGIN_ACCOUNT_MAX_ATTEMPTS + 2; i++) {
-        seen.push(await outcome(auth.login({ email, password: 'Wrong-Password-1' })));
+      // One failure per account was already recorded by the first test.
+      for (let i = 0; i < LOGIN_ACCOUNT_MAX_ATTEMPTS; i++) {
+        seen.push(await outcome(auth.login({ email, password: 'Wrong-Password-1' }, IP_A)));
       }
-      // One attempt per account was already spent by the first test.
       expect(seen.slice(0, LOGIN_ACCOUNT_MAX_ATTEMPTS - 1)).toEqual(
         Array(LOGIN_ACCOUNT_MAX_ATTEMPTS - 1).fill('401 Invalid credentials'),
       );
-      expect(seen.slice(LOGIN_ACCOUNT_MAX_ATTEMPTS - 1)).toEqual(
-        Array(3).fill(`429 ${LOGIN_ACCOUNT_LIMIT_MESSAGE}`),
-      );
+      expect(seen[LOGIN_ACCOUNT_MAX_ATTEMPTS - 1]).toBe(`429 ${LOGIN_ACCOUNT_LIMIT_MESSAGE}`);
     }
-    // The right password does not get past the ceiling either, and a
-    // case variant of the email is the same account.
-    await expect(outcome(auth.login({ email: `ADA${DOMAIN}`, password: PASSWORD }))).resolves.toBe(
-      `429 ${LOGIN_ACCOUNT_LIMIT_MESSAGE}`,
-    );
+    // The right password from IP A does not get past the ceiling, and a case
+    // variant of the email is the same account.
+    await expect(
+      outcome(auth.login({ email: `ADA${DOMAIN}`, password: PASSWORD }, IP_A)),
+    ).resolves.toBe(`429 ${LOGIN_ACCOUNT_LIMIT_MESSAGE}`);
     const rows = await admin.loginAttemptWindow.findMany({
-      where: { accountKey: { in: [loginAccountKey(`ada${DOMAIN}`)] } },
+      where: { accountKey: { in: [loginAccountKey(`ada${DOMAIN}`, IP_A)] } },
     });
     expect(rows).toHaveLength(1);
+    expect(rows[0].attempts).toBe(LOGIN_ACCOUNT_MAX_ATTEMPTS);
     expect(rows[0].accountKey).not.toContain('@');
+    expect(rows[0].accountKey).not.toContain(IP_A);
+  });
+
+  it('11 failures from IP A do not block the right password from IP B', async () => {
+    const auth = build(prisma);
+    const session = await auth.login({ email: `ada${DOMAIN}`, password: PASSWORD }, IP_B);
+    expect(typeof session.access_token).toBe('string');
+    // IP A stays blocked; IP B's success cleared only IP B's counter.
+    await expect(
+      outcome(auth.login({ email: `ada${DOMAIN}`, password: PASSWORD }, IP_A)),
+    ).resolves.toBe(`429 ${LOGIN_ACCOUNT_LIMIT_MESSAGE}`);
+  });
+
+  it('counts failures only: successful sign-ins never fill the window', async () => {
+    const auth = build(prisma);
+    for (let i = 0; i < LOGIN_ACCOUNT_MAX_ATTEMPTS + 2; i++) {
+      const session = await auth.login({ email: `ada${DOMAIN}`, password: PASSWORD }, IP_B);
+      expect(typeof session.access_token).toBe('string');
+    }
+    await expect(
+      admin.loginAttemptWindow.findUnique({
+        where: { accountKey: loginAccountKey(`ada${DOMAIN}`, IP_B) },
+      }),
+    ).resolves.toBeNull();
   });
 
   it('starts over once the window has passed, and a success clears the count', async () => {
     const auth = build(prisma);
+    const key = loginAccountKey(`ada${DOMAIN}`, IP_A);
     await admin.loginAttemptWindow.update({
-      where: { accountKey: loginAccountKey(`ada${DOMAIN}`) },
+      where: { accountKey: key },
       data: { windowStart: new Date(Date.now() - 16 * 60 * 1000) },
     });
-    const session = await auth.login({ email: `ada${DOMAIN}`, password: PASSWORD });
+    const session = await auth.login({ email: `ada${DOMAIN}`, password: PASSWORD }, IP_A);
     expect(typeof session.access_token).toBe('string');
     await expect(
-      admin.loginAttemptWindow.findUnique({
-        where: { accountKey: loginAccountKey(`ada${DOMAIN}`) },
-      }),
+      admin.loginAttemptWindow.findUnique({ where: { accountKey: key } }),
     ).resolves.toBeNull();
     await expect(
-      auth.login({ email: `ada${DOMAIN}`, password: 'Wrong-Password-1' }),
+      auth.login({ email: `ada${DOMAIN}`, password: 'Wrong-Password-1' }, IP_A),
     ).rejects.toThrow(UnauthorizedException);
   });
 });
