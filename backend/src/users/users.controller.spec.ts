@@ -505,6 +505,14 @@ describe('GET /users/:id (findPublicOne): users has no RLS, membership is the bo
     await expect(t.controller.findOne('alice', alice, A)).resolves.toMatchObject({ id: 'alice' });
   });
 
+  it('a portal CLIENT reads only themselves, never staff or other customers', async () => {
+    const t = build();
+    const client = Object.assign({ ...t.byId('alice')! }, { role: UserRole.CLIENT });
+    await expect(t.controller.findOne('shared', client, A)).rejects.toThrow(NotFoundException);
+    await expect(t.controller.findOne('ownerA', client, A)).rejects.toThrow(NotFoundException);
+    await expect(t.controller.findOne('alice', client, A)).resolves.toMatchObject({ id: 'alice' });
+  });
+
   it('only the operator workspace looks up globally', async () => {
     const t = build();
     t.users.push(user('bOnly'));

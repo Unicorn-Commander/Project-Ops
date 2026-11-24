@@ -48,6 +48,7 @@ export class ContactsController {
     return this.contactsService.create(workspaceId, user, createContactDto);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get()
   @ApiOperation({ summary: 'Get all contacts with pagination and search' })
   @ApiQuery({ name: 'skip', required: false, type: Number })
@@ -73,6 +74,7 @@ export class ContactsController {
     });
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get('stats')
   @ApiOperation({ summary: 'Get contact statistics for dashboard' })
   @ApiResponse({ status: 200, description: 'Contact statistics' })
@@ -80,6 +82,7 @@ export class ContactsController {
     return this.contactsService.getContactStats(workspaceId, user);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get(':id')
   @ApiOperation({ summary: 'Get contact by ID' })
   @ApiResponse({ status: 200, description: 'Contact details' })
@@ -120,6 +123,7 @@ export class ContactsController {
     return this.contactsService.remove(workspaceId, user, id);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get(':id/projects')
   @ApiOperation({ summary: 'Get all projects for a contact' })
   @ApiQuery({ name: 'skip', required: false, type: Number })
@@ -139,6 +143,7 @@ export class ContactsController {
     });
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get(':id/billing')
   @ApiOperation({ summary: 'Get billing summary for a contact' })
   @ApiResponse({ status: 200, description: 'Billing summary for contact' })

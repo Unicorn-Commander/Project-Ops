@@ -51,6 +51,7 @@ export class OrganizationsController {
     return this.organizationsService.create(workspaceId, user, createOrganizationDto);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get()
   @ApiOperation({ summary: 'Get all organizations with pagination and filters' })
   @ApiQuery({ name: 'page', required: false, type: Number })
@@ -113,6 +114,7 @@ export class OrganizationsController {
     return this.organizationsService.getStats(workspaceId, user);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get(':id')
   @ApiOperation({ summary: 'Get organization by ID' })
   @ApiResponse({ status: 200, description: 'Returns organization details' })
@@ -125,6 +127,7 @@ export class OrganizationsController {
     return this.organizationsService.findOne(workspaceId, user, id);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get(':id/hierarchy')
   @ApiOperation({ summary: 'Get organization with full child hierarchy' })
   @ApiResponse({ status: 200, description: 'Returns organization with complete hierarchy tree' })
@@ -137,6 +140,7 @@ export class OrganizationsController {
     return this.organizationsService.getHierarchy(workspaceId, user, id);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get(':id/contacts')
   @ApiOperation({ summary: 'Get all contacts for organization' })
   @ApiResponse({ status: 200, description: 'Returns list of contacts' })
@@ -149,6 +153,7 @@ export class OrganizationsController {
     return this.organizationsService.getContacts(workspaceId, user, id);
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get(':id/projects')
   @ApiOperation({ summary: 'Get all projects for organization' })
   @ApiQuery({

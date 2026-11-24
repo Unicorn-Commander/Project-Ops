@@ -23,6 +23,7 @@ import { ReportingService } from './reporting.service';
 export class ReportingController {
   constructor(private readonly reporting: ReportingService) {}
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get('portfolio')
   @ApiOperation({ summary: 'Per-project health roll-up + workspace totals' })
   portfolio(@CurrentWorkspace() workspaceId: string, @CurrentUser() user: User) {
@@ -45,6 +46,7 @@ export class ReportingController {
     return this.reporting.getProfitability(workspaceId, user, { from, to });
   }
 
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get('throughput')
   @ApiOperation({ summary: 'Tasks/projects completed over a window (by week + status)' })
   @ApiQuery({ name: 'from', required: false, type: String })
