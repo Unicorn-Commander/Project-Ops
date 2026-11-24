@@ -110,6 +110,8 @@ services:
       args:
         NEXT_PUBLIC_API_URL: http://127.0.0.1:3201/api/v1
         NEXT_PUBLIC_AUTH_MODE: ${PROJECT_OPS_AUTH_MODE:-local}
+        # Self-hosted installs have no Ops-Center; empty = no plan link.
+        NEXT_PUBLIC_OPS_CENTER_URL: ${NEXT_PUBLIC_OPS_CENTER_URL:-}
     environment:
       NODE_ENV: production
       PORT: "3200"

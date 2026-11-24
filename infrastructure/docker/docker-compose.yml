@@ -255,6 +255,9 @@ services:
         NEXT_PUBLIC_SENTRY_DSN: ${SENTRY_DSN_FRONTEND:-}
         NEXT_PUBLIC_SENTRY_RELEASE: ${SENTRY_RELEASE:-}
         NEXT_PUBLIC_SENTRY_ENVIRONMENT: ${NODE_ENV:-production}
+        # Origin of the Ops-Center plan page for the no-workspace screen's
+        # plan link; empty = the screen shows no link.
+        NEXT_PUBLIC_OPS_CENTER_URL: ${NEXT_PUBLIC_OPS_CENTER_URL:-}
         # Per-environment site config; empty = no canonical, no analytics.
         NEXT_PUBLIC_SITE_URL: ${PUBLIC_SITE_URL:-}
         NEXT_PUBLIC_UMAMI_SCRIPT_URL: ${UMAMI_SCRIPT_URL:-}
