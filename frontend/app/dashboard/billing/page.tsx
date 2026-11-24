@@ -34,6 +34,7 @@ import { useEffectiveRole } from "@/hooks/use-effective-role";
 import { iconWellClass, paymentStatusBadgeClass } from "@/lib/badge-styles";
 import { prettyEnum } from "@/lib/time-tracking-styles";
 import { csvFilename, downloadCsv } from "@/lib/csv-export";
+import { safeExternalHref } from "@/lib/safe-external-href";
 import { CreateDraftModal } from "@/components/time-tracking/create-draft-modal";
 import {
   getTimeEntries,
@@ -495,6 +496,8 @@ export default function BillingPage() {
                 const { result } = item;
                 const draft = result.draft;
                 const isInvoiced = result.status === "INVOICED";
+                // Only an absolute http(s) URL is ever put in the link.
+                const previewHref = safeExternalHref(result.previewUrl);
                 const label = isInvoiced
                   ? result.invoice.invoiceNumber ||
                     result.invoice.externalRef ||
@@ -556,9 +559,9 @@ export default function BillingPage() {
                       </p>
                     )}
 
-                    {result.previewUrl && (
+                    {previewHref && (
                       <a
-                        href={result.previewUrl}
+                        href={previewHref}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="mt-2 inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline"
