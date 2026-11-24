@@ -35,9 +35,14 @@ describe('client invite url and lifetime', () => {
     else process.env.FRONTEND_URL = originalFrontend;
   });
 
-  it('builds /auth/client-signup/<token>', () => {
+  it('builds /auth/client-signup#token=<token>, no token in path or query', () => {
     const url = buildClientInviteUrl('https://portal.example', 'abc123');
-    expect(url).toBe('https://portal.example/auth/client-signup/abc123');
+    expect(url).toBe('https://portal.example/auth/client-signup#token=abc123');
+    const parsed = new URL(url);
+    expect(parsed.pathname).toBe('/auth/client-signup');
+    expect(parsed.pathname).not.toContain('abc123');
+    expect(parsed.search).toBe('');
+    expect(parsed.hash).toBe('#token=abc123');
     expect(url).not.toContain('/auth/contact-signup/');
   });
 
@@ -134,7 +139,7 @@ describe('ContactsService.inviteToPortal', () => {
     // copy-link URL (the invite UI needs the URL, not the bare credential).
     expect('invitationToken' in result).toBe(false);
     expect(result.invitationUrl).toBe(
-      `https://portal.example/auth/client-signup/${written.invitationToken}`,
+      `https://portal.example/auth/client-signup#token=${written.invitationToken}`,
     );
     expect(result.invitationUrl).not.toContain('contact-signup');
     expect(result.emailSent).toBe(false);
@@ -190,7 +195,7 @@ describe('ContactsService.inviteToPortal', () => {
 
     expect('invitationToken' in result).toBe(false);
     expect(result.invitationUrl).toMatch(
-      /^https:\/\/portal\.example\/auth\/client-signup\/[0-9a-f]{32}$/,
+      /^https:\/\/portal\.example\/auth\/client-signup#token=[0-9a-f]{32}$/,
     );
     // The URL embeds exactly the token written at rest, so the emailed link and
     // the sender's copy-link stay the same credential.
