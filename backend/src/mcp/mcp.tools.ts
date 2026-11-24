@@ -2121,20 +2121,31 @@ export class ProjectOpsTools {
     },
   ) {
     this.assertCanWrite(user);
-    // The project-number sequence + the insert run in ONE workspace tx so the
-    // number is computed against the workspace-scoped row set (matching the
-    // REST createInTx path) and is consistent with the row being created.
+    // The project number + the insert run in ONE workspace tx. When the shared
+    // ProjectsService is wired (the application, and any test that wires it)
+    // the number comes from its high-water sequence (same lock as the REST
+    // create path), so the sequence survives a delete of the newest project and
+    // cannot collide with a concurrent create. A harness that constructs the
+    // tool WITHOUT it (the pure-function MCP tests) keeps the legacy unlocked
+    // P- max+1 that main shipped, rather than failing: this is a test-only path
+    // and the production wiring always provides ProjectsService (mcp.service.ts).
+    const useShared = this.projects !== undefined;
     const project = await this.runScoped(user, async (tx, workspaceId) => {
-      const last = await tx.project.findFirst({
-        where: { projectNumber: { startsWith: 'P-' } },
-        orderBy: { projectNumber: 'desc' },
-        select: { projectNumber: true },
-      });
-      const next =
-        last?.projectNumber?.match(/^P-(\d+)$/)?.[1] !== undefined
-          ? parseInt(last!.projectNumber!.match(/^P-(\d+)$/)![1], 10) + 1
-          : 1;
-      const projectNumber = `P-${String(next).padStart(5, '0')}`;
+      let projectNumber: string;
+      if (useShared) {
+        projectNumber = await this.projects!.nextProjectNumber(tx);
+      } else {
+        const last = await tx.project.findFirst({
+          where: { projectNumber: { startsWith: 'P-' } },
+          orderBy: { projectNumber: 'desc' },
+          select: { projectNumber: true },
+        });
+        const next =
+          last?.projectNumber?.match(/^P-(\d+)$/)?.[1] !== undefined
+            ? parseInt(last!.projectNumber!.match(/^P-(\d+)$/)![1], 10) + 1
+            : 1;
+        projectNumber = `P-${String(next).padStart(5, '0')}`;
+      }
       const metadata = await this.resolveProjectMetadata(tx, workspaceId, {}, args.customFields);
       await this.assertAssignee(tx, workspaceId, args.assignedToId);
       return tx.project.create({

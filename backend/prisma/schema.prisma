@@ -244,6 +244,19 @@ model ProjectMember {
   @@map("project_members")
 }
 
+// High-water mark for the per-workspace project-number sequence: the highest
+// sequence handed out per (workspace, year), so deleting the newest project
+// never reissues its number (a count or a max over live rows would).
+model ProjectNumberHighWater {
+  workspaceId String
+  year        Int
+  last        Int      @default(0)
+
+  @@id([workspaceId, year])
+  @@index([workspaceId])
+  @@map("project_number_high_water")
+}
+
 // ============================================================
 // CORE MODELS
 // ============================================================

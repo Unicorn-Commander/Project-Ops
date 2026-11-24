@@ -136,6 +136,12 @@ export class NotificationEmailListener {
     };
   }): Promise<void> {
     await this.guard('task.status_changed', async () => {
+      // A move to COMPLETED emits BOTH task.status_changed and task.completed
+      // (see tasks.service emitStatusEvents). Only task.completed emails the
+      // assignee for that transition: handling it here too would send TWO
+      // emails per completion. Every OTHER status flip emails exactly once,
+      // from this handler. Other listeners still see both events.
+      if (payload?.toStatus === 'COMPLETED') return;
       const recipient = payload.task?.assignedToId;
       if (!recipient || !payload?.taskId) return;
       const title = payload.task?.title ?? 'a task';

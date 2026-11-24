@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  InternalServerErrorException,
   Logger,
   Optional,
   Inject,
@@ -1604,22 +1605,43 @@ export class ProjectsService {
     );
   }
 
+  /**
+   * Delete a project. The DELETE audit is written BEFORE the delete, on the
+   * SAME workspace tx: after the row is gone the audit_logs projectId FK no
+   * longer holds, and on a second pooled connection (the tx-less AuditService
+   * path) the FK check would wait on the delete's own row lock until the 5 s
+   * transaction timeout, so DELETE /projects/:id 500s under the app role.
+   * Pre-delete, the row is still visible, so the FK holds and no lock is
+   * waited on; the delete's ON DELETE SET NULL then nulls the reference.
+   * Fetch the project first (404 if absent) for the audit's projectNumber.
+   */
   async remove(workspaceId: string, user: User, id: string): Promise<Project> {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        const project = await tx.project.findUnique({
+          where: { id },
+          select: { id: true, projectNumber: true },
+        });
+        if (!project) {
+          throw new NotFoundException(`Project with ID ${id} not found`);
+        }
+
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: id,
+            action: 'DELETE',
+            resource: 'Project',
+            resourceId: id,
+            details: { projectNumber: project.projectNumber },
+          },
+          tx,
+        );
+
         const projectData = await tx.project.delete({
           where: { id },
-        });
-
-        await this.auditService.log({
-          workspaceId,
-          userId: user.id,
-          projectId: id,
-          action: 'DELETE',
-          resource: 'Project',
-          resourceId: id,
-          details: { projectNumber: projectData.projectNumber },
         });
 
         this.logger.log(
@@ -1637,10 +1659,11 @@ export class ProjectsService {
 
   /**
    * Public wrapper over {@link generateProjectNumber} so the recurrence service
-   * (ProjectsRecurrenceService) mints instance numbers through the SAME
-   * workspace-scoped sequence the interactive create path uses, inside its own
-   * workspace tx. Kept here (not duplicated in the scheduler) so there is one
-   * source of truth for project numbering.
+   * (ProjectsRecurrenceService) and the MCP create_project tool mint instance
+   * numbers through the SAME workspace-scoped sequence the interactive create
+   * path uses, inside their own workspace tx. Kept here (not duplicated in the
+   * scheduler or the tool) so there is one source of truth for project
+   * numbering: the P- sequence no longer has its own unlocked max+1.
    */
   async nextProjectNumber(tx: WorkspaceTxClient): Promise<string> {
     return this.generateProjectNumber(tx);
@@ -1648,19 +1671,60 @@ export class ProjectsService {
 
   /**
    * Generate the next project number. Runs on the passed workspace `tx` so the
-   * lookup is computed against the workspace-scoped row set (under live RLS) and
-   * is consistent with the create it precedes. Callers MUST invoke this inside
-   * the same runForUser tx as the insert (see {@link createInTx}).
+   * sequence is consistent with the create it precedes. Callers MUST invoke
+   * this inside the same runForUser tx as the insert (see {@link createInTx}).
    *
-   * The number is the highest existing `PROJ-<year>-NNNNNN` in the workspace
-   * plus one, NOT a row count: a count reissues an existing number as soon as a
-   * project is deleted, which then fails the per-workspace unique constraint
-   * forever. A transaction-scoped advisory lock keyed on the tx's workspace GUC
+   * The number comes from a per-(workspace, year) HIGH-WATER MARK row
+   * (`project_number_high_water`), NOT from a count or a max over live rows:
+   * both of those reissue a number as soon as the newest project is deleted
+   * (PROJ-<year>-000003 deleted -> the next create would take 000003 again,
+   * violating the per-workspace unique constraint or, worse, silently colliding
+   * with a number a concurrent tenant already holds in the registry). The mark
+   * starts at the highest number already in use, so workspaces that minted
+   * numbers before the mark existed continue from where they left off.
+   *
+   * The upsert runs with an explicit `workspaceId`, so it is correct under
+   * either live RLS (the row's stamp equals the tx's GUC) or the inert-RLS
+   * owner connection (where the scoped-table policy simply does not apply).
+   * A transaction-scoped advisory lock keyed on the tx's workspace GUC
    * serialises concurrent creates in one workspace until commit, so two
-   * parallel creates cannot read the same max.
+   * parallel creates cannot read the same mark.
+   *
+   * When the GUC is absent the method THROWS (fail closed) instead of falling
+   * back to an unlocked live-row max: that fallback could reissue a number and
+   * would bypass the counter's RLS fence. Callers that mint a number run inside
+   * a workspace tx (withWorkspace sets the GUC), so this only fires on a
+   * mis-calling path that must be loud, not silent.
    */
   private async generateProjectNumber(tx: WorkspaceTxClient): Promise<string> {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('project_number:' || COALESCE(current_setting('app.current_workspace', true), '')))`;
+    // Check the GUC FIRST and fail closed before taking the advisory lock. The
+    // lock is keyed on the GUC's workspace, so a no-GUC call would lock the
+    // empty-string bucket (every mis-calling path serialising on one lock and
+    // aborting its tx) before it ever throws. Throwing first means a mint
+    // without a workspace context is loud, takes no lock, and aborts nothing
+    // past its own caller. A caller that must mint a number runs inside
+    // withWorkspace, which sets the GUC (PrismaService:131); a mint without one
+    // is a programming error, so it is loud, not silent.
+    const workspaceId = (
+      await tx.$queryRaw<Array<{ id: string | null }>>`
+      SELECT current_setting('app.current_workspace', true) AS id
+    `
+    )[0]?.id;
+
+    if (!workspaceId) {
+      // No GUC (a direct-service call outside a workspace tx). Failing closed is
+      // required: an unlocked fallback to the live-row max could reissue a number
+      // a tenant already holds (the exact AUD-PO-1 reissue this exists to prevent)
+      // and would bypass the counter's RLS fence.
+      throw new InternalServerErrorException(
+        'generateProjectNumber: no workspace context (app.current_workspace GUC unset)',
+      );
+    }
+
+    // The lock serialises concurrent creates in ONE workspace until commit, so
+    // two parallel mints cannot read the same mark. It is taken only AFTER the
+    // GUC is confirmed, keyed on that workspace.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('project_number:' || ${workspaceId}))`;
 
     const year = new Date().getFullYear();
     const prefix = `PROJ-${year}-`;
@@ -1669,9 +1733,21 @@ export class ProjectsService {
       orderBy: { projectNumber: 'desc' },
       select: { projectNumber: true },
     });
+    const liveMax = latest ? parseInt(latest.projectNumber.slice(prefix.length), 10) : 0;
+    const safeLiveMax = Number.isFinite(liveMax) ? liveMax : 0;
 
-    const last = latest ? parseInt(latest.projectNumber.slice(prefix.length), 10) : 0;
-    const sequence = ((Number.isFinite(last) ? last : 0) + 1).toString().padStart(6, '0');
+    // The mark starts at the live-row max on first mint (workspaces that minted
+    // numbers before the mark existed continue from where they left off); it
+    // only ever advances, so a deleted newest project can never hand its number
+    // back out. The write itself is the durable record that the number is gone.
+    const rows = await tx.$queryRaw<Array<{ last: number }>>`
+      INSERT INTO "project_number_high_water" ("workspaceId", "year", "last")
+      VALUES (${workspaceId}, ${year}, ${safeLiveMax + 1})
+      ON CONFLICT ("workspaceId", "year")
+      DO UPDATE SET "last" = "project_number_high_water"."last" + 1
+      RETURNING "last"
+    `;
+    const sequence = (rows[0]?.last ?? safeLiveMax + 1).toString().padStart(6, '0');
     return `${prefix}${sequence}`;
   }
 

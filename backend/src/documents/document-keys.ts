@@ -135,6 +135,18 @@ export function inlineContentType(fileName: string): string | null {
   return INLINE_TYPES[safeExtension(fileName)] ?? null;
 }
 
+/**
+ * PO-147-F2: whether a content type is one the app may serve inline (a value
+ * in INLINE_TYPES) or the octet-stream fallback. The presign GET helper uses
+ * this to refuse a caller-supplied type that would let a stored object render
+ * as something other than an attachment or an allowlisted inline type.
+ */
+export function isInlineType(contentType: string): boolean {
+  return (
+    contentType === 'application/octet-stream' || Object.values(INLINE_TYPES).includes(contentType)
+  );
+}
+
 /** A file name safe inside a quoted Content-Disposition filename parameter. */
 export function dispositionFileName(fileName: string): string {
   return String(fileName ?? '').replace(/[^\x20-\x7e]|["\\]/g, '_') || 'download';

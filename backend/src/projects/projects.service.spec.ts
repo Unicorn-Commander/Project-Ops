@@ -4,7 +4,12 @@ import {
   PROJECT_STATUS_CHANGED_EVENT,
 } from './projects.service';
 import { ProjectStatus } from '@prisma/client';
-import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  InternalServerErrorException,
+  NotFoundException,
+} from '@nestjs/common';
 
 /**
  * Unit tests for the Wave 2 project features on ProjectsService: custom-field
@@ -52,6 +57,7 @@ describe('ProjectsService.create — custom fields + project.created event', () 
     const projectCreate = jest.fn(async () => created);
     const tx = {
       $executeRaw: jest.fn(async () => 1),
+      $queryRaw: jest.fn(async () => [{ id: 'ws1' }]),
       project: { findFirst: jest.fn(async () => null), create: projectCreate },
     };
     const { svc, emit, customFields } = makeService({
@@ -86,6 +92,7 @@ describe('ProjectsService.create — custom fields + project.created event', () 
   it('throws BadRequest when customFields supplied but no service is wired', async () => {
     const tx = {
       $executeRaw: jest.fn(async () => 1),
+      $queryRaw: jest.fn(async () => [{ id: 'ws1' }]),
       project: { findFirst: jest.fn(async () => null), create: jest.fn() },
     };
     const { svc } = makeService({ tx }); // no validateValues
@@ -103,6 +110,7 @@ describe('ProjectsService.create — custom fields + project.created event', () 
     const created = { id: 'p2', projectNumber: 'PROJ-2' };
     const tx = {
       $executeRaw: jest.fn(async () => 1),
+      $queryRaw: jest.fn(async () => [{ id: 'ws1' }]),
       project: { findFirst: jest.fn(async () => null), create: jest.fn(async () => created) },
     };
     const { svc, emit } = makeService({ tx });
@@ -122,6 +130,7 @@ describe('ProjectsService.create — custom fields + project.created event', () 
     const created = { id: 'p-new', projectNumber: 'PROJ-2026-000001' };
     const tx = {
       $executeRaw: jest.fn(async () => 1),
+      $queryRaw: jest.fn(async () => [{ id: 'ws1' }]),
       project: { findFirst: jest.fn(async () => null), create: jest.fn(async () => created) },
     };
     const { svc, auditService } = makeService({ tx });
@@ -446,6 +455,7 @@ describe('ProjectsService — safe User selects (never the full User row)', () =
     const create = jest.fn(async () => created);
     const tx = {
       $executeRaw: jest.fn(async () => 1),
+      $queryRaw: jest.fn(async () => [{ id: 'ws1' }]),
       project: { findFirst: jest.fn(async () => null), create },
     };
     const { svc } = makeService({ tx });
@@ -593,6 +603,7 @@ describe('ProjectsService.clone', () => {
     const targetTaskCreates: any[] = [];
     const targetTx = {
       $executeRaw: jest.fn(async () => 1),
+      $queryRaw: jest.fn(async () => [{ id: overrides.targetWorkspace ?? 'workspace-a' }]),
       project: {
         findFirst: jest.fn(async () => null),
         create: jest.fn(async ({ data }: any) => ({
@@ -792,9 +803,10 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
 
   function makeTable() {
     const rows: any[] = [];
+    const highWater = new Map<string, number>(); // `${workspaceId}:${year}` -> last
     let lockHeld: Promise<void> | null = null;
     const order: string[] = [];
-    const makeTx = (release: { fn?: () => void }) => ({
+    const makeTx = (release: { fn?: () => void }, workspaceGuc = 'ws1') => ({
       // pg_advisory_xact_lock: block until the previous holder's tx ends.
       $executeRaw: jest.fn(async () => {
         while (lockHeld) await lockHeld;
@@ -806,6 +818,22 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
         });
         order.push('lock');
         return 1;
+      }),
+      $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
+        const sql = strings.join('?');
+        if (/current_setting\('app\.current_workspace'/.test(sql)) {
+          order.push('guc');
+          return [{ id: workspaceGuc }];
+        }
+        if (/INSERT INTO "project_number_high_water"/.test(sql)) {
+          const [workspaceId, year, insertLast] = values;
+          const key = `${workspaceId}:${year}`;
+          const current = highWater.get(key);
+          const last = current === undefined ? insertLast : current + 1;
+          highWater.set(key, last);
+          return [{ last }];
+        }
+        throw new Error(`unexpected raw sql: ${sql}`);
       }),
       project: {
         findFirst: jest.fn(async ({ where, orderBy }: any) => {
@@ -831,6 +859,7 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
           rows.push(row);
           return row;
         }),
+        findUnique: jest.fn(async ({ where }: any) => rows.find((r) => r.id === where.id) ?? null),
         delete: jest.fn(async ({ where }: any) => {
           const i = rows.findIndex((r) => r.id === where.id);
           return rows.splice(i, 1)[0];
@@ -838,10 +867,10 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
       },
     });
     const workspaceContext = {
-      runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => {
+      runForUser: jest.fn(async (_u: any, fn: (t: any) => any, workspaceId?: string) => {
         const release: { fn?: () => void } = {};
         try {
-          return await fn(makeTx(release));
+          return await fn(makeTx(release, workspaceId ?? 'ws1'));
         } finally {
           release.fn?.(); // tx end releases the xact lock
         }
@@ -884,11 +913,40 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
     await expect(svc.create('ws1', user, dto)).resolves.toMatchObject({ projectNumber: num(4) });
   });
 
-  it('takes the workspace advisory lock before reading the max (concurrent creates do not collide)', async () => {
+  it('checks the GUC, then takes the workspace advisory lock, then reads the max', async () => {
     const { svc, rows, order } = makeTable();
     const dto = { title: 'T', clientName: 'Acme' } as any;
     await Promise.all(Array.from({ length: 5 }, () => svc.create('ws1', user, dto)));
     expect(rows.map((r) => r.projectNumber).sort()).toEqual([1, 2, 3, 4, 5].map(num));
-    expect(order.slice(0, 2)).toEqual(['lock', 'read']);
+    // GUC is read BEFORE the lock, so a no-GUC call can throw before it ever
+    // serialises on a lock. With N concurrent mints every one does its (async)
+    // GUC read before any can hold the lock, so the first event must be a GUC
+    // check and no lock may appear before the first GUC check.
+    expect(order[0]).toBe('guc');
+    const firstLock = order.indexOf('lock');
+    const firstGuc = order.indexOf('guc');
+    expect(firstLock).toBeGreaterThanOrEqual(firstGuc);
+  });
+
+  it('throws InternalServerErrorException and never takes the lock when the GUC is unset', async () => {
+    // A direct-service call outside a workspace tx (the real-world mis-calling
+    // path) hands the mint a tx whose app.current_workspace GUC is unset. The
+    // service must read the GUC first, fail closed, and never serialise callers
+    // on the empty-string lock bucket.
+    const { svc } = makeTable();
+    const tx = {
+      $executeRaw: jest.fn(async () => 1),
+      $queryRaw: jest.fn(async () => [{ id: null }]), // GUC unset
+      project: {
+        findFirst: jest.fn(async () => null),
+        create: jest.fn(async () => ({})),
+      },
+    };
+    await expect((svc as any).generateProjectNumber(tx)).rejects.toBeInstanceOf(
+      InternalServerErrorException,
+    );
+    expect(tx.$executeRaw).not.toHaveBeenCalled(); // lock never taken
+    expect(tx.project.findFirst).not.toHaveBeenCalled();
+    expect(tx.project.create).not.toHaveBeenCalled();
   });
 });

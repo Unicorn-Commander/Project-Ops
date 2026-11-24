@@ -338,7 +338,7 @@ describe('NotificationEmailListener — mentions + status', () => {
       workspaceId: 'ws1',
       taskId: 't1',
       fromStatus: 'IN_PROGRESS',
-      toStatus: 'COMPLETED',
+      toStatus: 'BLOCKED',
       actorId: 'u-actor',
       task: {
         title: 'Ship it',
@@ -349,8 +349,50 @@ describe('NotificationEmailListener — mentions + status', () => {
     });
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][2].body).toContain('In Progress');
-    expect(send.mock.calls[0][2].body).toContain('Completed');
+    expect(send.mock.calls[0][2].body).toContain('Blocked');
     expect(send.mock.calls[0][2].body).toContain('Alex');
+  });
+
+  it('a move to COMPLETED emails exactly once (task.completed, not both events)', async () => {
+    // tasks.service emits BOTH task.status_changed and task.completed on a move
+    // to COMPLETED. The status_changed handler must stay silent for that
+    // transition; only the completed handler sends. A regression here is the
+    // assignee getting two emails per completion.
+    const on = applyPreferencePatch(mergePreferences(null), {
+      events: {
+        [PreferenceKey.TASK_STATUS_CHANGED]: true,
+        [PreferenceKey.TASK_COMPLETED]: true,
+      },
+    });
+    const { listener, send } = makeListener({
+      recipients: {
+        'u-assignee': {
+          email: 'a@x.co',
+          name: 'A',
+          preferences: on,
+          role: UserRole.STAFF,
+          keycloakId: 'kc-assignee',
+        },
+      },
+    });
+    const completion = {
+      workspaceId: 'ws1',
+      taskId: 't1',
+      actorId: 'u-actor',
+      task: { title: 'Ship it', assignedToId: 'u-assignee', projectId: 'p1' },
+    };
+
+    await listener.onTaskStatusChanged({
+      ...completion,
+      fromStatus: 'IN_PROGRESS',
+      toStatus: 'COMPLETED',
+      task: { ...completion.task, updatedAt: '2026-10-23T06:00:00.000Z' },
+    });
+    expect(send).not.toHaveBeenCalled();
+
+    await listener.onTaskCompleted(completion);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][2].subject).toContain('Task completed');
   });
 
   it('uses a persisted task updatedAt so repeated status flips get distinct keys', async () => {
@@ -372,8 +414,8 @@ describe('NotificationEmailListener — mentions + status', () => {
     await listener.onTaskStatusChanged({
       workspaceId: 'ws1',
       taskId: 't1',
-      fromStatus: 'IN_PROGRESS',
-      toStatus: 'COMPLETED',
+      fromStatus: 'NEW',
+      toStatus: 'IN_PROGRESS',
       actorId: 'u-actor',
       task: {
         title: 'Ship it',
@@ -384,8 +426,8 @@ describe('NotificationEmailListener — mentions + status', () => {
     await listener.onTaskStatusChanged({
       workspaceId: 'ws1',
       taskId: 't1',
-      fromStatus: 'COMPLETED',
-      toStatus: 'IN_PROGRESS',
+      fromStatus: 'IN_PROGRESS',
+      toStatus: 'BLOCKED',
       actorId: 'u-actor',
       task: {
         title: 'Ship it',
