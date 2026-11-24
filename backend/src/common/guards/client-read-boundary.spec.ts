@@ -13,8 +13,8 @@ import { RolesGuard } from './roles.guard';
  * client-write-boundary.spec.ts.
  *
  * A portal CLIENT is an external customer of the workspace. This spec
- * discovers EVERY `@Get` route of every `*.controller.ts` and demands an
- * explicit decision for CLIENT:
+ * discovers EVERY `@Get` route of every controller and demands an explicit
+ * decision for CLIENT:
  *   - CLOSED: an `@Roles(...)` that excludes CLIENT, with RolesGuard on the
  *     route (a `@Roles` without the guard is a silent no-op), refused by the
  *     real RolesGuard; or
@@ -22,6 +22,16 @@ import { RolesGuard } from './roles.guard';
  *     is safe for a client (public, own data, or scoped in the service).
  * A new GET route with neither fails this spec, and an allow-list entry that
  * no longer matches a route (or is closed anyway) fails too.
+ *
+ * PO-158-P3-2: discovery is not a file-name convention. A controller is any
+ * class decorated with `@Controller(` anywhere in `src` (a rename to a
+ * non-`*.controller.ts` file would otherwise drop it from the boundary), and
+ * a handler is any `@Get` method anywhere on the prototype chain (an
+ * inherited handler would otherwise be invisible to `getOwnPropertyNames`).
+ * Each allow-list entry that claims service-side scoping (the client's own
+ * contact's documents, the client's own project's quote, the client's own
+ * capacity row) is verified behaviorally with a fake Prisma: the client sees
+ * its own row and not another client's.
  */
 
 /** key = `<file relative to src>#<Class>.<method>` */
@@ -87,13 +97,29 @@ const CLIENT_READ_ALLOWED: Record<string, string> = {
     'ProjectsService.findOne visibility, client-masked panel',
 };
 
-function controllerFiles(dir: string, out: string[] = []): string[] {
+function allTsFiles(dir: string, out: string[] = []): string[] {
   for (const entry of fs.readdirSync(dir)) {
     const full = path.join(dir, entry);
-    if (fs.statSync(full).isDirectory()) controllerFiles(full, out);
-    else if (/\.controller\.ts$/.test(entry)) out.push(full);
+    if (fs.statSync(full).isDirectory()) allTsFiles(full, out);
+    else if (/\.ts$/.test(entry) && !/\.spec\.ts$/.test(entry)) out.push(full);
   }
   return out;
+}
+
+/**
+ * A controller is any class decorated with `@Controller(` in any source file:
+ * the file-name convention (`*.controller.ts`) would miss a controller that
+ * lives in a renamed file, and the decorator is what makes NestJS route it.
+ */
+const decoratedClasses = new Map<string, string>();
+for (const file of allTsFiles(path.join(process.cwd(), 'src')).sort()) {
+  const text = fs.readFileSync(file, 'utf8');
+  if (!/@Controller\s*\(/.test(text)) continue;
+  const rel = path.relative(path.join(process.cwd(), 'src'), file);
+  for (const m of text.matchAll(/^export\s+class\s+([A-Za-z0-9_$]+)/gm)) {
+    decoratedClasses.set(`${rel}#${m[1]}`, rel);
+    decoratedClasses.set(rel, rel);
+  }
 }
 
 type Route = { key: string; controller: any; method: string; roles?: UserRole[] };
@@ -104,23 +130,39 @@ async function discoverGetRoutes(): Promise<Route[]> {
   (globalThis as any).require ??= () => ({ version: '0.0.0' });
   const src = path.join(process.cwd(), 'src');
   const routes: Route[] = [];
-  for (const file of controllerFiles(src).sort()) {
-    const mod: Record<string, unknown> = await import(file);
+  const seen = new Set<string>();
+  for (const file of allTsFiles(src).sort()) {
+    const rel = path.relative(src, file);
+    if (!decoratedClasses.has(rel)) continue;
+    let mod: Record<string, unknown>;
+    try {
+      mod = await import(file);
+    } catch {
+      // a controller that cannot be imported in this harness still has a file
+      // on disk: fail loudly instead of silently leaving it outside the boundary
+      throw new Error(`client-read-boundary: cannot import controller file ${rel}`);
+    }
     for (const exported of Object.values(mod)) {
       if (typeof exported !== 'function') continue;
       if (Reflect.getMetadata(PATH_METADATA, exported) === undefined) continue;
-      for (const method of Object.getOwnPropertyNames(exported.prototype)) {
-        const handler = exported.prototype[method];
-        if (typeof handler !== 'function') continue;
-        if (Reflect.getMetadata(METHOD_METADATA, handler) !== RequestMethod.GET) continue;
-        const roles: UserRole[] | undefined =
-          Reflect.getMetadata(ROLES_KEY, handler) ?? Reflect.getMetadata(ROLES_KEY, exported);
-        routes.push({
-          key: `${path.relative(src, file)}#${exported.name}.${method}`,
-          controller: exported,
-          method,
-          roles,
-        });
+      // Walk the WHOLE prototype chain: a handler inherited from a base
+      // controller is invisible to getOwnPropertyNames and would escape the
+      // boundary (PO-158-P3-2).
+      let proto: any = exported.prototype;
+      while (proto && proto !== Function.prototype) {
+        for (const method of Object.getOwnPropertyNames(proto)) {
+          if (method === 'constructor') continue;
+          const handler = proto[method];
+          if (typeof handler !== 'function') continue;
+          if (Reflect.getMetadata(METHOD_METADATA, handler) !== RequestMethod.GET) continue;
+          const key = `${path.relative(src, file)}#${exported.name}.${method}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const roles: UserRole[] | undefined =
+            Reflect.getMetadata(ROLES_KEY, handler) ?? Reflect.getMetadata(ROLES_KEY, exported);
+          routes.push({ key, controller: exported, method, roles });
+        }
+        proto = Object.getPrototypeOf(proto);
       }
     }
   }
