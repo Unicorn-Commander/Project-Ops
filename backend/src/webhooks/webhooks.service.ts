@@ -7,7 +7,19 @@ import { CreateWebhookDto } from './dto/create-webhook.dto';
 import { UpdateWebhookDto } from './dto/update-webhook.dto';
 import { WEBHOOK_PING_EVENT, WebhookEventEnvelope, isKnownWebhookEvent } from './webhook-events';
 import { generateWebhookSecret } from './webhook-signing';
-import { DeliveryTarget, WebhookDeliveryService } from './webhook-delivery.service';
+import {
+  DeliveryTarget,
+  WebhookDeliveryService,
+  shownDeliveryError,
+} from './webhook-delivery.service';
+import { HostLookup, systemLookup, vetUrl } from '../common/http/ssrf-guard';
+
+/**
+ * One refusal text for every reason a url is not deliverable (bad scheme,
+ * private address, name that does not resolve), so the answer is not an oracle
+ * for what a host resolves to from inside the deployment.
+ */
+export const WEBHOOK_URL_REFUSED = 'Webhook url must be an https URL on a public internet host';
 
 /**
  * Endpoint as returned to clients: the raw `secret` is NEVER serialized. We
@@ -37,6 +49,9 @@ export type CreatedWebhookEndpoint = SafeWebhookEndpoint & { secret: string };
 export class WebhooksService {
   private readonly logger = new Logger(WebhooksService.name);
 
+  /** Resolver for the url guard (class property so a test swaps it; no network). */
+  protected lookup: HostLookup = systemLookup;
+
   constructor(
     private readonly workspaceContext: WorkspaceContextService,
     private readonly delivery: WebhookDeliveryService,
@@ -65,7 +80,7 @@ export class WebhooksService {
   }
 
   /**
-   * Create an endpoint. Validates the URL (https, or http only for loopback) and
+   * Create an endpoint. Validates the URL (https on a public host) and
    * that every requested event is known; generates the signing secret. The
    * plaintext secret is returned ONCE here and never again.
    */
@@ -74,7 +89,7 @@ export class WebhooksService {
     user: User,
     dto: CreateWebhookDto,
   ): Promise<CreatedWebhookEndpoint> {
-    this.assertDeliverableUrl(dto.url);
+    await this.assertDeliverableUrl(dto.url);
     const events = this.normalizeEvents(dto.events);
     const secret = generateWebhookSecret();
 
@@ -113,7 +128,7 @@ export class WebhooksService {
     id: string,
     dto: UpdateWebhookDto,
   ): Promise<SafeWebhookEndpoint | CreatedWebhookEndpoint> {
-    if (dto.url !== undefined) this.assertDeliverableUrl(dto.url);
+    if (dto.url !== undefined) await this.assertDeliverableUrl(dto.url);
     const events = dto.events !== undefined ? this.normalizeEvents(dto.events) : undefined;
     const rotatedSecret = dto.rotateSecret ? generateWebhookSecret() : undefined;
 
@@ -184,7 +199,14 @@ export class WebhooksService {
           }),
           tx.webhookDelivery.count({ where: { endpointId: id } }),
         ]);
-        return { data, total, limit: take, offset: skip };
+        return {
+          // Rows written before the error classes hold raw upstream text
+          // (errno, address, port): only a class word ever leaves the API.
+          data: data.map((d) => ({ ...d, error: shownDeliveryError(d.error) })),
+          total,
+          limit: take,
+          offset: skip,
+        };
       },
       workspaceId,
     );
@@ -257,29 +279,21 @@ export class WebhooksService {
   }
 
   /**
-   * Enforce the transport rule: https required, EXCEPT http is allowed when the
-   * host is loopback (localhost / 127.0.0.1 / [::1]) for local dev receivers.
-   * Anything else (other schemes, plain http to a public host) is rejected so a
-   * secret-bearing signed POST never crosses the wire in clear text.
+   * Enforce the delivery rule at create/update: the url must be https and its
+   * host (taken from `new URL`, resolved once, every A and AAAA answer checked)
+   * must be a public address. Loopback over http is accepted only under
+   * NODE_ENV=test. The same check runs again at send, where the request is
+   * also pinned to the vetted address (WebhookDeliveryService).
    */
-  private assertDeliverableUrl(url: string): void {
-    let parsed: URL;
+  private async assertDeliverableUrl(url: string): Promise<void> {
     try {
-      parsed = new URL(url);
+      await vetUrl(url, {
+        lookup: this.lookup,
+        allowLoopback: process.env.NODE_ENV === 'test',
+      });
     } catch {
-      throw new BadRequestException('Webhook url must be a valid absolute URL');
+      throw new BadRequestException(WEBHOOK_URL_REFUSED);
     }
-
-    const host = parsed.hostname.toLowerCase();
-    const isLoopback =
-      host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
-
-    if (parsed.protocol === 'https:') return;
-    if (parsed.protocol === 'http:' && isLoopback) return;
-
-    throw new BadRequestException(
-      'Webhook url must use https (http is allowed only for localhost/127.0.0.1 dev receivers)',
-    );
   }
 
   /** Strip the secret, append a last-4 hint. */

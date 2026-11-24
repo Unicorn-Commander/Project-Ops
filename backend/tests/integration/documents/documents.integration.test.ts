@@ -151,11 +151,25 @@ suite('Document UUID CRUD, workspace RLS and signed object bytes', () => {
     await expect(tools.getDocumentContent(owner, { documentId: id })).rejects.toThrow();
     expect((await fetch(content.downloadUrl)).status).toBe(404);
   });
-  it('signs public PUT and GET without URL host rewriting', async () => {
+  it('signs a public POST policy and GET without URL host rewriting', async () => {
     const key = `proof-${randomUUID()}`;
-    const put = await minio.getPresignedUploadUrl(key);
-    expect(new URL(put).hostname).toBe('localhost');
-    expect((await fetch(put, { method: 'PUT', body: 'signed byte roundtrip' })).status).toBe(200);
+    const body = 'signed byte roundtrip';
+    const post = await minio.getPresignedUploadPost(key, body.length);
+    expect(new URL(post.url).hostname).toBe('localhost');
+    const form = (bytes: string) => {
+      const data = new FormData();
+      for (const [name, value] of Object.entries(post.fields)) data.append(name, value);
+      data.append('file', new Blob([bytes]));
+      return data;
+    };
+    // PO-UP-1: storage itself refuses a body over the signed content-length-range.
+    const tooBig = await fetch(post.url, { method: 'POST', body: form(body + 'x') });
+    expect(tooBig.status).toBe(400);
+    // PO156-R2-P3-3: the range is exact, so a shorter body is refused too.
+    const tooSmall = await fetch(post.url, { method: 'POST', body: form(body.slice(1)) });
+    expect(tooSmall.status).toBe(400);
+    expect((await fetch(await minio.getPresignedDownloadUrl(key))).status).toBe(404);
+    expect((await fetch(post.url, { method: 'POST', body: form(body) })).status).toBe(204);
     const get = await minio.getPresignedDownloadUrl(key);
     const res = await fetch(get);
     expect(res.status).toBe(200);

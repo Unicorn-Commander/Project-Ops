@@ -177,6 +177,41 @@ jobs:
           INVITATION_APP_DATABASE_URL: postgresql://project_ops_app:REMOVED@postgres:5432/project_ops?schema=public
         run: node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config tests/jest-integration.json --runInBand --runTestsByPath tests/integration/invitations/workspace-invitations.integration.test.ts tests/integration/users/public-user.integration.test.ts tests/integration/tasks/task-comments-rbac.integration.test.ts tests/integration/access/project-and-triage-read.integration.test.ts tests/integration/access/project-members.integration.test.ts tests/integration/projects/project-number.integration.test.ts tests/integration/projects/project-number-high-water-rls.integration.test.ts tests/integration/batch-b/assignee-membership.integration.test.ts tests/integration/batch-b/clone-source-read.integration.test.ts tests/integration/batch-b/mcp-delete-document.integration.test.ts
 
+      # The document proof needs S3-compatible storage that enforces a POST
+      # policy's content-length-range. MinIO publishes no server binary any
+      # more, so the pinned conda-forge build is fetched and checked against
+      # its sha256. The proof signs for two hosts (127.0.0.1 and localhost) on
+      # one port, so the server runs inside the job container, not as a service.
+      - name: Install MinIO server for the document proof (pinned, sha256 checked)
+        env:
+          MINIO_PKG_URL: https://conda.anaconda.org/conda-forge/linux-64/minio-server-2025.10.15.17.29.55-ha770c72_1.conda
+          MINIO_PKG_SHA256: 4de06c59e37080837f9c6c3b40f1eac87c4b8dbf2f693b453de721bbe3354b72
+        run: |
+          set -euo pipefail
+          apt-get update && apt-get install -y --no-install-recommends unzip zstd
+          curl -fsSL -o /tmp/minio.conda "${MINIO_PKG_URL}"
+          echo "${MINIO_PKG_SHA256}  /tmp/minio.conda" | sha256sum -c -
+          mkdir -p /tmp/minio-pkg /opt/minio
+          unzip -q -o /tmp/minio.conda 'pkg-*.tar.zst' -d /tmp/minio-pkg
+          zstd -dc /tmp/minio-pkg/pkg-*.tar.zst | tar -xf - -C /opt/minio
+          /opt/minio/bin/minio --version
+
+      - name: Document proof (real MinIO POST policy range, RLS as project_ops_app)
+        env:
+          DOCUMENT_PROOF_ADMIN_URL: postgresql://postgres:REMOVED@postgres:5432/project_ops?schema=public
+          DOCUMENT_PROOF_APP_URL: postgresql://project_ops_app:REMOVED@postgres:5432/project_ops?schema=public
+          MINIO_ROOT_USER: proofuser
+          MINIO_ROOT_PASSWORD: proofpassword
+        run: |
+          set -euo pipefail
+          /opt/minio/bin/minio server /tmp/minio-data --address 127.0.0.1:55520 --console-address 127.0.0.1:55521 > /tmp/minio.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:55520/minio/health/live; then break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:55520/minio/health/live || { cat /tmp/minio.log; exit 1; }
+          node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config tests/jest-integration.json --runInBand --runTestsByPath tests/integration/documents/documents.integration.test.ts
+
   # ---------------------------------------------------------------------------
   # FRONTEND — install, lint, typecheck, production build.
   # ---------------------------------------------------------------------------

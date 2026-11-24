@@ -3345,7 +3345,7 @@ export class ProjectOpsTools {
     // workspace claim still gets a clear 400-style refusal.
     if (isDangerousMime(args.mimeType) || isDangerousExtension(safeExtension(args.fileName))) {
       throw new Error(
-        'File type is not allowed (executable content such as HTML, SVG or XML is refused)',
+        'File type is not allowed (browser-rendered content such as HTML or SVG is refused)',
       );
     }
 

@@ -1,5 +1,5 @@
 import { BadRequestException, Logger } from '@nestjs/common';
-import { EmailService, smtpFailureClass } from './email.service';
+import { EmailService, SMTP_HOST_REFUSED, smtpFailureClass } from './email.service';
 
 function makeService() {
   const prisma = { emailConfig: { findFirst: jest.fn().mockResolvedValue(null) } } as any;
@@ -44,5 +44,174 @@ describe('EmailService.sendTestEmail (F86: no SMTP text to the caller)', () => {
   it('classifies by code, never by echoing text', () => {
     expect(smtpFailureClass(undefined)).toBe('connect_failed');
     expect(smtpFailureClass('boom')).toBe('connect_failed');
+  });
+});
+
+describe('EmailService SMTP host guard + socket timeout (F88)', () => {
+  const realEnv = process.env.NODE_ENV;
+  const PUBLIC = { address: '93.184.216.34', family: 4 };
+  const DNS: Record<string, { address: string; family: number }[]> = {
+    'smtp.example.com': [PUBLIC],
+    'relay.internal.example.com': [{ address: '10.20.30.40', family: 4 }],
+    'mixed.example.com': [PUBLIC, { address: 'fd00::25', family: 6 }],
+    localhost: [{ address: '127.0.0.1', family: 4 }],
+  };
+
+  function makeGuarded(
+    stored: Record<string, unknown> | null = null,
+    env: Record<string, unknown> = {},
+  ) {
+    const prisma = {
+      emailConfig: {
+        findFirst: jest.fn().mockResolvedValue(stored),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+        create: jest.fn(async ({ data }: any) => ({ id: 'ec1', ...data })),
+        update: jest.fn(async ({ data }: any) => ({ id: 'ec1', ...stored, ...data })),
+      },
+    } as any;
+    // The config says "test" (ephemeral encryption key allowed); the host
+    // guard reads process.env.NODE_ENV, set below.
+    const config = {
+      get: (key: string, fallback?: unknown) =>
+        key === 'NODE_ENV' ? 'test' : key in env ? env[key] : fallback,
+    } as any;
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    const service = new EmailService(prisma, config);
+    (service as any).lookup = async (host: string) => {
+      if (!DNS[host]) throw new Error('ENOTFOUND');
+      return DNS[host];
+    };
+    return { service, prisma };
+  }
+
+  const dto = (smtpHost: string) =>
+    ({
+      smtpHost,
+      smtpPort: 587,
+      smtpSecure: false,
+      smtpUser: 'mailer',
+      smtpPassword: 'not-a-real-password',
+      fromName: 'Ops',
+      fromEmail: 'ops@example.com',
+      isEnabled: true,
+    }) as any;
+
+  beforeEach(() => {
+    process.env.NODE_ENV = 'production';
+  });
+  afterEach(() => {
+    process.env.NODE_ENV = realEnv;
+    jest.restoreAllMocks();
+  });
+
+  const REFUSED = [
+    '127.0.0.1',
+    'localhost',
+    '10.0.0.25',
+    '169.254.169.254',
+    '172.17.0.1',
+    '::1',
+    '::ffff:7f00:1',
+    'relay.internal.example.com',
+    'mixed.example.com',
+    'nx.example.com',
+  ];
+
+  it.each(REFUSED)('saveConfig refuses host %s with the one fixed text', async (host) => {
+    const { service, prisma } = makeGuarded();
+    const err = await service.saveConfig(dto(host)).catch((e) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.message).toBe(SMTP_HOST_REFUSED);
+    expect(prisma.emailConfig.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.emailConfig.create).not.toHaveBeenCalled();
+  });
+
+  it.each(REFUSED)('updateConfig refuses host %s and writes nothing', async (host) => {
+    const { service, prisma } = makeGuarded({ id: 'ec1', smtpHost: 'smtp.example.com' });
+    const err = await service.updateConfig({ smtpHost: host } as any).catch((e) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.message).toBe(SMTP_HOST_REFUSED);
+    expect(prisma.emailConfig.update).not.toHaveBeenCalled();
+  });
+
+  it('saveConfig accepts a public host; updateConfig without a host is not re-checked', async () => {
+    const { service, prisma } = makeGuarded({ id: 'ec1', smtpHost: 'smtp.example.com' });
+    await expect(service.saveConfig(dto('smtp.example.com'))).resolves.toMatchObject({
+      smtpHost: 'smtp.example.com',
+      smtpPassword: '********',
+    });
+    await expect(service.updateConfig({ fromName: 'New' } as any)).resolves.toBeDefined();
+    expect(prisma.emailConfig.update).toHaveBeenCalled();
+  });
+
+  it('the transport connects to the vetted address, keeps the name for TLS, and has socket timeouts', async () => {
+    const { service } = makeGuarded();
+    const stored = {
+      id: 'ec1',
+      isEnabled: true,
+      smtpHost: 'smtp.example.com',
+      smtpPort: 587,
+      smtpSecure: false,
+      smtpUser: 'mailer',
+      smtpPassword: (service as any).encryptPassword('not-a-real-password'),
+    };
+    (service as any).prisma.emailConfig.findFirst.mockResolvedValue(stored);
+    // Building a transport opens no socket; read back what it was built with.
+    const transporter = await (service as any).createTransporter();
+    expect(transporter).toBeTruthy();
+
+    const options = transporter.options;
+    expect(options.host).toBe(PUBLIC.address);
+    expect(options.tls).toEqual({ servername: 'smtp.example.com' });
+    expect(options.connectionTimeout).toBeGreaterThan(0);
+    expect(options.greetingTimeout).toBeGreaterThan(0);
+    expect(options.socketTimeout).toBeGreaterThan(0);
+  });
+
+  it('a stored host that now resolves to a private address gets no transport (re-check at send)', async () => {
+    const { service } = makeGuarded();
+    (service as any).prisma.emailConfig.findFirst.mockResolvedValue({
+      id: 'ec1',
+      isEnabled: true,
+      smtpHost: 'relay.internal.example.com',
+      smtpPort: 25,
+      smtpSecure: false,
+      smtpUser: 'mailer',
+      smtpPassword: (service as any).encryptPassword('not-a-real-password'),
+    });
+    await expect((service as any).createTransporter()).resolves.toBeNull();
+  });
+
+  describe('env SMTP_HOST path (PO156-R2-P3-1)', () => {
+    const env = (host: string) => ({
+      SMTP_HOST: host,
+      SMTP_USER: 'mailer',
+      SMTP_PASSWORD: 'not-a-real-password',
+    });
+
+    it.each(REFUSED)('env host %s gets no transport', async (host) => {
+      const { service } = makeGuarded(null, env(host));
+      await expect((service as any).createTransporter()).resolves.toBeNull();
+    });
+
+    it('a public env host is pinned to the vetted address, keeps the name for TLS, and has socket timeouts', async () => {
+      const { service } = makeGuarded(null, env('smtp.example.com'));
+      const transporter = await (service as any).createTransporter();
+      expect(transporter).toBeTruthy();
+      const options = transporter.options;
+      expect(options.host).toBe(PUBLIC.address);
+      expect(options.tls).toEqual({ servername: 'smtp.example.com' });
+      expect(options.port).toBe(587);
+      expect(options.auth.user).toBe('mailer');
+      expect(options.socketTimeout).toBeGreaterThan(0);
+    });
+
+    it('an env host that is a public IP literal is used as is (no servername)', async () => {
+      const { service } = makeGuarded(null, env('93.184.216.34'));
+      const transporter = await (service as any).createTransporter();
+      expect(transporter.options.host).toBe('93.184.216.34');
+      expect(transporter.options.tls).toBeUndefined();
+    });
   });
 });

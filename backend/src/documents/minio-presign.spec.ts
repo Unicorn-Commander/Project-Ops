@@ -16,15 +16,36 @@ describe('MinioService presigned helpers (same-site storage safety)', () => {
         return `https://storage.example.com/${encodeURIComponent(object)}?signed`;
       },
     );
-    const presignedPutObject = jest.fn(async (_bucket: string, object: string, _exp?: number) => {
-      return `https://storage.example.com/${encodeURIComponent(object)}?signed-put`;
+    const policies: any[] = [];
+    const newPostPolicy = jest.fn(() => {
+      const policy: any = { formData: {}, conditions: [] as unknown[][] };
+      policy.setBucket = (b: string) => {
+        policy.conditions.push(['eq', '$bucket', b]);
+        policy.formData.bucket = b;
+      };
+      policy.setKey = (k: string) => {
+        policy.conditions.push(['eq', '$key', k]);
+        policy.formData.key = k;
+      };
+      policy.setExpires = (d: Date) => {
+        policy.expiration = d;
+      };
+      policy.setContentLengthRange = (min: number, max: number) => {
+        policy.conditions.push(['content-length-range', min, max]);
+      };
+      policies.push(policy);
+      return policy;
     });
-    const client = { presignedGetObject, presignedPutObject } as any;
+    const presignedPostPolicy = jest.fn(async (policy: any) => ({
+      postURL: 'https://storage.example.com/bkt',
+      formData: { ...policy.formData, policy: 'b64policy', 'x-amz-signature': 'sig' },
+    }));
+    const client = { presignedGetObject, newPostPolicy, presignedPostPolicy } as any;
     const service = new MinioService({
       get: (key: string, fallback: string) => (key === 'MINIO_BUCKET_NAME' ? 'bkt' : fallback),
     } as any);
     (service as any).signingClient = client;
-    return { service, presignedGetObject, presignedPutObject };
+    return { service, presignedGetObject, presignedPostPolicy, policies };
   }
 
   it('getPresignedDownloadUrl ALWAYS signs attachment + safe type, even when the caller passes nothing', async () => {
@@ -76,15 +97,69 @@ describe('MinioService presigned helpers (same-site storage safety)', () => {
     expect(seen!.headers!['response-content-type']).toBe('application/pdf');
   });
 
-  it('getPresignedUploadUrl returns the plain presigned PUT (no fake maxBytes param)', async () => {
-    const { service, presignedPutObject } = makeService(() => {});
-    const url = await service.getPresignedUploadUrl(
-      'documents/ws1/0b9c3f1e-2a4d-4c8e-9f10-1234567890ab.pdf',
-      3600,
+  it('getPresignedUploadPost signs a POST policy: exact key, bucket, expiry and content-length-range', async () => {
+    const { service, presignedPostPolicy, policies } = makeService(() => {});
+    const key = 'documents/ws1/0b9c3f1e-2a4d-4c8e-9f10-1234567890ab.pdf';
+    const before = Date.now();
+
+    const upload = await service.getPresignedUploadPost(key, 4096, 3600);
+
+    expect(presignedPostPolicy).toHaveBeenCalledTimes(1);
+    const policy = policies[0];
+    // PO-UP-1: storage enforces the byte range; nothing larger can be stored.
+    expect(policy.conditions).toEqual(
+      expect.arrayContaining([
+        ['eq', '$bucket', 'bkt'],
+        ['eq', '$key', key],
+        ['content-length-range', 4096, 4096],
+      ]),
     );
-    expect(presignedPutObject).toHaveBeenCalledTimes(1);
-    // A SigV4-signed PUT ignores unknown query params: appending a size here
-    // would be decorative, so the helper must not do it.
-    expect(url).not.toContain('maxBytes');
+    const ttl = policy.expiration.getTime() - before;
+    expect(ttl).toBeGreaterThanOrEqual(3600_000);
+    expect(ttl).toBeLessThan(3600_000 + 5_000);
+    expect(upload.url).toBe('https://storage.example.com/bkt');
+    expect(upload.fields).toMatchObject({ key, bucket: 'bkt', policy: 'b64policy' });
+  });
+
+  it('refuses to sign a range for a size that is not a positive whole number (PO156-R2-P3-3)', async () => {
+    const { service, presignedPostPolicy } = makeService(() => {});
+    for (const size of [0, -1, 1.5, NaN, Infinity]) {
+      await expect(service.getPresignedUploadPost('documents/ws1/a.pdf', size)).rejects.toThrow(
+        'upload policy size',
+      );
+    }
+    expect(presignedPostPolicy).not.toHaveBeenCalled();
+  });
+
+  it('there is no presigned PUT helper left (a PUT signature cannot cap the size)', () => {
+    const { service } = makeService(() => {});
+    expect((service as any).getPresignedUploadUrl).toBeUndefined();
+  });
+
+  it('the REAL minio client signs the range into the policy document (offline, no network)', async () => {
+    const service = new MinioService({
+      get: (key: string, fallback: string) =>
+        ({ MINIO_BUCKET_NAME: 'bkt', MINIO_PUBLIC_ENDPOINT: 'storage.example.com' })[key] ??
+        fallback,
+    } as any);
+    const key = 'documents/ws1/0b9c3f1e-2a4d-4c8e-9f10-1234567890ab.pdf';
+
+    const upload = await service.getPresignedUploadPost(key, 4096, 3600);
+
+    expect(new URL(upload.url).hostname).toBe('storage.example.com');
+    expect(upload.fields.key).toBe(key);
+    expect(upload.fields['x-amz-signature']).toMatch(/^[0-9a-f]{64}$/);
+    // The signed policy is what storage evaluates: it must carry the exact
+    // key, the bucket and the byte range, so none of them can be changed
+    // without breaking the signature.
+    const policy = JSON.parse(Buffer.from(upload.fields.policy, 'base64').toString('utf8'));
+    expect(policy.conditions).toEqual(
+      expect.arrayContaining([
+        ['eq', '$key', key],
+        ['eq', '$bucket', 'bkt'],
+        ['content-length-range', 4096, 4096],
+      ]),
+    );
+    expect(new Date(policy.expiration).getTime()).toBeGreaterThan(Date.now() + 3500_000);
   });
 });

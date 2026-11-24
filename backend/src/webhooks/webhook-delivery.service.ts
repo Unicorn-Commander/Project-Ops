@@ -1,7 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
-import axios, { AxiosError } from 'axios';
+import axios from 'axios';
 import { WebhookDeliveryStatus } from '@prisma/client';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
+import { redactError } from '../common/logging/redact-error';
 import { WebhookEventEnvelope } from './webhook-events';
 import {
   DELIVERY_HEADER,
@@ -10,13 +11,97 @@ import {
   serializeEnvelope,
   signatureHeaderValue,
 } from './webhook-signing';
+import {
+  HostLookup,
+  SsrfBlockedError,
+  pinnedAgents,
+  systemLookup,
+  vetUrl,
+} from '../common/http/ssrf-guard';
 
 /** Per-request timeout (ms) for an outbound delivery POST. */
 const DELIVERY_TIMEOUT_MS = 5_000;
+/** Most response bytes read from a receiver; a webhook reply body is never used. */
+const MAX_RESPONSE_BYTES = 64 * 1024;
 /** Total POST attempts (1 initial + retries) before a delivery is marked FAILED. */
 const MAX_ATTEMPTS = 3;
 /** Base for exponential backoff between attempts (ms): 500, 1000, 2000, … */
 const BACKOFF_BASE_MS = 500;
+
+/**
+ * The only words ever stored in WebhookDelivery.error (and so returned by the
+ * delivery log). The raw upstream text (errno, address, port, TLS detail, a
+ * receiver's status line) goes to the server log with the delivery id as the
+ * reference, never to the row.
+ */
+export type DeliveryErrorClass =
+  | 'blocked'
+  | 'timeout'
+  | 'dns'
+  | 'tls'
+  | 'refused'
+  | 'redirect'
+  | 'http_4xx'
+  | 'http_5xx'
+  | 'http_other'
+  | 'network';
+
+const DELIVERY_ERROR_CLASSES: ReadonlySet<string> = new Set<DeliveryErrorClass>([
+  'blocked',
+  'timeout',
+  'dns',
+  'tls',
+  'refused',
+  'redirect',
+  'http_4xx',
+  'http_5xx',
+  'http_other',
+  'network',
+]);
+
+/**
+ * What a stored error may be shown as: the class word itself, or `network` for
+ * a row written before the classes existed (those hold raw upstream text).
+ *
+ * Old rows are handled by this READ-TIME MASK, not by a data migration
+ * (PO156-R2-P3-2). The mask is an allow-list, so it covers every row no matter
+ * when or by which build it was written (including rows a previous build
+ * writes during a rolling deploy, after a migration would already have run),
+ * it needs no write on a ring and nothing to roll back. The one API read of
+ * these rows (WebhooksService.listDeliveries) goes through it. The old text
+ * does stay at rest in `webhook_deliveries.error` until the rows age out.
+ */
+export function shownDeliveryError(stored: string | null): string | null {
+  if (stored === null || stored === undefined) return null;
+  return DELIVERY_ERROR_CLASSES.has(stored) ? stored : 'network';
+}
+
+/** Class of a non-2xx response status. */
+export function httpErrorClass(status: number): DeliveryErrorClass {
+  if (status >= 300 && status < 400) return 'redirect';
+  if (status >= 400 && status < 500) return 'http_4xx';
+  if (status >= 500 && status < 600) return 'http_5xx';
+  return 'http_other';
+}
+
+const TLS_CODE =
+  /^(CERT_|ERR_TLS|ERR_SSL|EPROTO$|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_|HOSTNAME_MISMATCH)/;
+
+/** Class of a thrown transport error, by its `code` (never by echoing text). */
+export function transportErrorClass(err: unknown): DeliveryErrorClass {
+  if (err instanceof SsrfBlockedError) return 'blocked';
+  const own = String((err as { code?: unknown } | null)?.code ?? '');
+  const cause = String((err as { cause?: { code?: unknown } } | null)?.cause?.code ?? '');
+  for (const code of [own, cause]) {
+    if (!code) continue;
+    if (code === 'ECONNABORTED' || code === 'ETIMEDOUT' || code === 'ERR_CANCELED')
+      return 'timeout';
+    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'EAI_FAIL') return 'dns';
+    if (code === 'ECONNREFUSED') return 'refused';
+    if (TLS_CODE.test(code)) return 'tls';
+  }
+  return 'network';
+}
 
 /** A single endpoint targeted by a delivery (the minimal shape the engine needs). */
 export interface DeliveryTarget {
@@ -41,7 +126,7 @@ export interface DeliveryOutcome {
  *    bytes under the endpoint secret, and POST the same bytes with the signature
  *    + event + delivery-id headers.
  *  - Persist a {@link WebhookDelivery} row recording status / responseCode /
- *    attempts / error, inside the endpoint's workspace RLS transaction (no
+ *    attempts / error (a {@link DeliveryErrorClass} word, never upstream text), inside the endpoint's workspace RLS transaction (no
  *    request user → `runInWorkspace`).
  *  - Retry transient failures with exponential backoff up to {@link MAX_ATTEMPTS};
  *    2xx ⇒ SUCCESS, otherwise FAILED after the last attempt.
@@ -56,6 +141,9 @@ export interface DeliveryOutcome {
 @Injectable()
 export class WebhookDeliveryService {
   private readonly logger = new Logger(WebhookDeliveryService.name);
+
+  /** Resolver for the send-time url guard (class property so a test swaps it). */
+  protected lookup: HostLookup = systemLookup;
 
   constructor(private readonly workspaceContext: WorkspaceContextService) {}
 
@@ -140,7 +228,7 @@ export class WebhookDeliveryService {
       );
     } else {
       this.logger.warn(
-        `Delivery FAILED ${envelope.event} → endpoint ${target.id} (delivery=${deliveryId}, attempts=${result.attempts}): ${result.error ?? 'unknown'}`,
+        `Delivery FAILED ${envelope.event} → endpoint ${target.id} (ref=${deliveryId}, attempts=${result.attempts}, class=${result.error ?? 'unknown'})`,
       );
     }
 
@@ -166,7 +254,7 @@ export class WebhookDeliveryService {
     status: WebhookDeliveryStatus;
     responseCode: number | null;
     attempts: number;
-    error: string | null;
+    error: DeliveryErrorClass | null;
   }> {
     const headers = {
       'Content-Type': 'application/json',
@@ -176,11 +264,23 @@ export class WebhookDeliveryService {
     };
 
     let lastCode: number | null = null;
-    let lastError: string | null = null;
+    let lastError: DeliveryErrorClass | null = null;
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
+        // Re-vet at EVERY send (the stored url was only checked when it was
+        // saved): resolve once, refuse a private/loopback/link-local answer,
+        // then pin the socket to the vetted address so a second DNS answer
+        // cannot rebind the request inward.
+        const vetted = await vetUrl(target.url, {
+          lookup: this.lookup,
+          allowLoopback: process.env.NODE_ENV === 'test',
+        });
         const res = await axios.post(target.url, rawBody, {
+          ...pinnedAgents(vetted.address),
+          // An env proxy would connect for us and skip the pin.
+          proxy: false,
+          maxContentLength: MAX_RESPONSE_BYTES,
           headers,
           timeout: DELIVERY_TIMEOUT_MS,
           // We classify status ourselves (don't let axios throw on non-2xx),
@@ -189,6 +289,9 @@ export class WebhookDeliveryService {
           // The body is already a JSON string; send it verbatim so the bytes the
           // receiver hashes equal the bytes we signed.
           transformRequest: [(d) => d],
+          // Never follow a redirect: a public receiver that 302s inward would
+          // otherwise aim the signed POST at an internal address. A 3xx is a
+          // plain failed attempt.
           maxRedirects: 0,
         });
 
@@ -201,11 +304,29 @@ export class WebhookDeliveryService {
             error: null,
           };
         }
-        lastError = `HTTP ${res.status}`;
+        lastError = httpErrorClass(res.status);
+        this.logger.warn(
+          `Delivery attempt ${attempt}/${MAX_ATTEMPTS} failed (ref=${deliveryId}, class=${lastError}): HTTP ${res.status}`,
+        );
       } catch (err) {
-        // Network/timeout/DNS error — no HTTP status.
-        lastCode = (err as AxiosError)?.response?.status ?? null;
-        lastError = this.msg(err);
+        const errorClass = transportErrorClass(err);
+        // The detail (errno, address, port) stays in the log, keyed by the
+        // delivery id; the row and the API only ever get the class word.
+        this.logger.warn(
+          `Delivery attempt ${attempt}/${MAX_ATTEMPTS} failed (ref=${deliveryId}, class=${errorClass}): ${redactError(err)}`,
+        );
+        if (errorClass === 'blocked') {
+          // A refused target is not transient: do not retry, never POST.
+          return {
+            status: WebhookDeliveryStatus.FAILED,
+            responseCode: null,
+            attempts: attempt,
+            error: errorClass,
+          };
+        }
+        // Network/timeout/DNS error: no HTTP status.
+        lastCode = null;
+        lastError = errorClass;
       }
 
       // Backoff before the next attempt (skip after the final attempt).

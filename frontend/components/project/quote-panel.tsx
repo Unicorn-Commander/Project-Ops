@@ -5,7 +5,7 @@ import { ExternalLink, FileText } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import api from "@/lib/api";
-import { safeExternalHref } from "@/lib/safe-href";
+import { safeExternalHref } from "@/lib/safe-external-href";
 
 /**
  * Quote panel (QUOTES-CONTRACT-v1 §3): the accepted Customer-Ops quote a

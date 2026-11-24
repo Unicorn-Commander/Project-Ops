@@ -10,6 +10,16 @@ import { v4 as uuidv4 } from 'uuid';
 
 export const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB in bytes
 
+/** Lifetime of a signed upload (the POST policy expiry), in seconds. */
+export const UPLOAD_URL_TTL_SECONDS = 3600;
+
+/**
+ * Extra time a PENDING upload row is kept after its signed upload expired
+ * before the sweeper removes it and its object: an upload that started just
+ * inside the window may still be finishing and about to be confirmed.
+ */
+export const PENDING_UPLOAD_GRACE_SECONDS = 3600;
+
 /**
  * Hard byte cap for MCP get_document_content text extraction: the tool pulls
  * the object whole into memory to extract text, so it must never buffer more
@@ -153,25 +163,17 @@ export function dispositionFileName(fileName: string): string {
 }
 
 /**
- * Mime types that may execute script or forge a same-site request when a
- * browser renders them. Storage is a different origin but the SAME SITE as
- * the app, so an uploaded HTML/SVG page can still read the site's cookies and
- * call the app's APIs — these types never reach a stored object or a presigned
- * URL, at upload (presign + confirm) and at download.
+ * Mime types a browser renders as a document that can run script. Storage is
+ * a different origin but the SAME SITE as the app, so an uploaded HTML/SVG
+ * page could read the site's cookies and call the app's APIs: these types
+ * never reach a stored object, at upload (presign + confirm + proxy + MCP).
+ *
+ * PO-147-F3 (decided by Aaron, PWR-84 1d): the list is HTML and SVG only.
+ * XML and script/code types are allowed: every download is forced to an
+ * attachment with a server-derived Content-Type (application/octet-stream for
+ * them), so they are saved, never rendered or run from storage.
  */
-const DANGEROUS_MIME = new Set([
-  'text/html',
-  'application/xhtml+xml',
-  'image/svg+xml',
-  'text/xml',
-  'application/xml',
-  'application/x-javascript',
-  'text/javascript',
-  'application/javascript',
-  'application/ecmascript',
-  'application/x-ecmascript',
-  'text/ecmascript',
-]);
+const DANGEROUS_MIME = new Set(['text/html', 'application/xhtml+xml', 'image/svg+xml']);
 
 /** Lower-cased, no-parameter mime type. */
 function mimeBase(mime: string | null | undefined): string {
@@ -187,25 +189,16 @@ export function isDangerousMime(mime: string | null | undefined): boolean {
 }
 
 /**
- * Extensions that, like the dangerous mime types above, allow a browser to
- * execute script or forge a same-site request when it renders the file. The
- * claimed mime type is optional and never stored, so the file NAME is checked
- * against this denylist at presign, confirm and proxy upload: a caller who
- * names an upload x.html with a harmless claimed type is still refused.
+ * Extensions a browser renders as a script-capable document (the same set as
+ * the mime types above). The claimed mime type is optional and never stored,
+ * so the file NAME is checked against this denylist at presign, confirm, proxy
+ * upload and MCP upload: a caller who names an upload x.html with a harmless
+ * claimed type is still refused.
+ *
+ * PO-147-F3 (decided by Aaron, PWR-84 1d): html, htm, svg, xhtml, shtml only.
+ * Code files (js, mjs, jsx, ts, vue, ...) and xml are allowed.
  */
-const DANGEROUS_EXTENSIONS = new Set([
-  'html',
-  'htm',
-  'svg',
-  'xml',
-  'xhtml',
-  'js',
-  'mjs',
-  'jsx',
-  'ts',
-  'vue',
-  'shtml',
-]);
+const DANGEROUS_EXTENSIONS = new Set(['html', 'htm', 'svg', 'xhtml', 'shtml']);
 
 /** True when the file name's extension must never reach the shared bucket. */
 export function isDangerousExtension(ext: string): boolean {

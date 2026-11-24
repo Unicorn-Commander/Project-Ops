@@ -16,6 +16,7 @@ import { WorkspaceContextService } from '../common/workspace/workspace-context.s
 import { GuestScope, resolveGuestScope } from '../common/workspace/project-visibility';
 import {
   MAX_FILE_SIZE,
+  UPLOAD_URL_TTL_SECONDS,
   dispositionFileName,
   isDangerousExtension,
   isDangerousMime,
@@ -60,7 +61,13 @@ export class DocumentsService {
     fileName: string,
     fileSize: number,
     mimeType?: string,
-  ): Promise<{ uploadUrl: string; documentId: string; s3Key: string }> {
+  ): Promise<{
+    uploadUrl: string;
+    uploadMethod: 'POST';
+    uploadFields: Record<string, string>;
+    documentId: string;
+    s3Key: string;
+  }> {
     await this.refuseGuest(user, workspaceId);
     // Runtime validation: File size limit (100MB)
 
@@ -89,7 +96,7 @@ export class DocumentsService {
         `Presigned upload refused: dangerous type (claimed ${mimeType ?? 'none'}, extension ${fileExtension}) for ${fileName} (user ${user.id})`,
       );
       throw new BadRequestException(
-        'File type is not allowed (executable content such as HTML, SVG or XML is refused)',
+        'File type is not allowed (browser-rendered content such as HTML or SVG is refused)',
       );
     }
 
@@ -97,10 +104,15 @@ export class DocumentsService {
     const s3Key = newDocumentKey(workspaceId, fileName);
 
     // MinIO presign runs OUTSIDE the workspace tx (no row-level tenancy). The
-    // presigned PUT itself cannot enforce a size limit (SigV4-signed PUT
-    // ignores unknown query params); the real cap is the confirm-time HEAD
-    // check, which refuses and deletes an oversized object.
-    const uploadUrl = await this.minioService.getPresignedUploadUrl(s3Key, 3600);
+    // upload is a signed POST policy whose content-length-range is EXACTLY
+    // the size the caller claimed (already capped at MAX_FILE_SIZE above), so
+    // storage itself refuses a larger or a shorter body. The confirm-time HEAD check stays as the
+    // second line.
+    const upload = await this.minioService.getPresignedUploadPost(
+      s3Key,
+      Math.min(Math.ceil(fileSize), MAX_FILE_SIZE),
+      UPLOAD_URL_TTL_SECONDS,
+    );
 
     // Create document record with PENDING status (metadata write + audit inside the tx).
     const document = await this.workspaceContext.runForUser(
@@ -138,7 +150,9 @@ export class DocumentsService {
     this.logger.log(`Presigned upload URL generated for ${fileName}`);
 
     return {
-      uploadUrl,
+      uploadUrl: upload.url,
+      uploadMethod: 'POST',
+      uploadFields: upload.fields,
       documentId: document.id,
       s3Key,
     };
@@ -171,7 +185,7 @@ export class DocumentsService {
     }
 
     // Re-check at confirm too, by extension (the claim is optional and never
-    // stored): a file named .html/.svg/.xml etc. is refused even when the
+    // stored): a file named .html/.svg etc. is refused even when the
     // caller claims a harmless mime type, because the presigned PUT lets the
     // client store the object with whatever Content-Type it sends.
     if (isDangerousMime(mimeType) || isDangerousExtension(safeExtension(fileName))) {
@@ -179,7 +193,7 @@ export class DocumentsService {
         `confirmUpload refused: dangerous type (claimed ${mimeType}, extension ${safeExtension(fileName)}) for ${fileName} (user ${user.id})`,
       );
       throw new BadRequestException(
-        'File type is not allowed (executable content such as HTML, SVG or XML is refused)',
+        'File type is not allowed (browser-rendered content such as HTML or SVG is refused)',
       );
     }
 
@@ -213,21 +227,24 @@ export class DocumentsService {
     } catch {
       throw new BadRequestException('Uploaded file not found in storage');
     }
-    // Cap at confirm: an oversized object (or an empty one) is never promoted
-    // to a Document row — and it is deleted from the shared bucket so it can
-    // never be fetched through a presigned URL or the proxy.
-    if (!storedSize || storedSize > MAX_FILE_SIZE) {
+    // Cap at confirm: an object that is empty, larger than the cap, or larger
+    // than the size the caller claims is never promoted to a Document row, and
+    // it is deleted from the shared bucket so it can never be fetched through
+    // a presigned URL or the proxy.
+    if (!storedSize || storedSize > MAX_FILE_SIZE || storedSize > fileSize) {
       this.logger.warn(
-        `confirmUpload refused: object ${storagePath} is ${storedSize} bytes (max ${MAX_FILE_SIZE}); deleting`,
+        `confirmUpload refused: object ${storagePath} is ${storedSize} bytes (claimed ${fileSize}, max ${MAX_FILE_SIZE}); deleting`,
       );
       try {
         await this.minioService.deleteObject(storagePath);
       } catch (error) {
         this.logger.warn(
-          `confirmUpload: failed to delete oversized object ${storagePath}: ${(error as Error).message}`,
+          `confirmUpload: failed to delete oversized object ${storagePath}: ${redactError(error)}`,
         );
       }
-      throw new BadRequestException('Uploaded file is empty or exceeds 100MB');
+      throw new BadRequestException(
+        'Uploaded file is empty, larger than its declared size, or exceeds 100MB',
+      );
     }
 
     // Promote the issued PENDING row (metadata write + audit inside the tx).
@@ -378,7 +395,7 @@ export class DocumentsService {
         `Proxy upload refused: dangerous type (mime ${file.mimetype}, extension ${safeExtension(file.originalname)}) for ${file.originalname} (user ${user.id})`,
       );
       throw new BadRequestException(
-        'File type is not allowed (executable content such as HTML, SVG or XML is refused)',
+        'File type is not allowed (browser-rendered content such as HTML or SVG is refused)',
       );
     }
 

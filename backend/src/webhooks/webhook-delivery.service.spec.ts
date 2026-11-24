@@ -1,6 +1,12 @@
 import axios from 'axios';
 import { WebhookDeliveryStatus } from '@prisma/client';
-import { WebhookDeliveryService } from './webhook-delivery.service';
+import { Logger } from '@nestjs/common';
+import {
+  WebhookDeliveryService,
+  httpErrorClass,
+  shownDeliveryError,
+  transportErrorClass,
+} from './webhook-delivery.service';
 import { WebhookEventEnvelope } from './webhook-events';
 import {
   DELIVERY_HEADER,
@@ -47,8 +53,18 @@ function makeService() {
   };
 
   const svc = new WebhookDeliveryService(workspaceContext as any);
-  return { svc, tx, createArgs, updateArgs };
+  // Fake resolver (no network): fixed answers per name, public otherwise.
+  const lookup = jest.fn(async (host: string) => FAKE_DNS[host] ?? [PUBLIC]);
+  (svc as any).lookup = lookup;
+  return { svc, tx, createArgs, updateArgs, lookup };
 }
+
+const PUBLIC = { address: '93.184.216.34', family: 4 };
+const FAKE_DNS: Record<string, { address: string; family: number }[]> = {
+  localhost: [{ address: '127.0.0.1', family: 4 }],
+  'rebound.example.com': [{ address: '10.0.0.5', family: 4 }],
+  'mixed.example.com': [PUBLIC, { address: '169.254.169.254', family: 4 }],
+};
 
 beforeEach(() => {
   mockedPost.mockReset();
@@ -133,15 +149,17 @@ describe('WebhookDeliveryService.deliver', () => {
     expect(outcome.attempts).toBe(2);
   });
 
-  it('records FAILED with the network error message when the POST throws every time', async () => {
-    mockedPost.mockRejectedValue(new Error('ECONNREFUSED'));
+  it('records FAILED with a class word when the POST throws every time', async () => {
+    mockedPost.mockRejectedValue(
+      Object.assign(new Error('connect ECONNREFUSED 93.184.216.34:443'), { code: 'ECONNREFUSED' }),
+    );
     const { svc, updateArgs } = makeService();
 
     const outcome = await svc.deliver('ws1', target, envelope);
 
     expect(mockedPost).toHaveBeenCalledTimes(3);
     expect(outcome.status).toBe(WebhookDeliveryStatus.FAILED);
-    expect(updateArgs[0].data.error).toContain('ECONNREFUSED');
+    expect(updateArgs[0].data.error).toBe('refused');
     expect(updateArgs[0].data.responseCode).toBeNull();
   });
 
@@ -164,5 +182,211 @@ describe('WebhookDeliveryService.deliver', () => {
     expect(outcomes).toHaveLength(2);
     expect(outcomes.every((o) => o.status === WebhookDeliveryStatus.SUCCESS)).toBe(true);
     expect(mockedPost).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('WebhookDeliveryService send-time SSRF guard (PO-SSRF-1)', () => {
+  const realEnv = process.env.NODE_ENV;
+  beforeEach(() => {
+    process.env.NODE_ENV = 'production';
+  });
+  afterEach(() => {
+    process.env.NODE_ENV = realEnv;
+  });
+
+  it.each([
+    'https://127.0.0.1/hook',
+    'http://localhost:4000/hook',
+    'https://10.1.2.3/hook',
+    'https://169.254.169.254/latest/meta-data/',
+    'https://[::ffff:7f00:1]/hook',
+    'https://169.254.169.254#@example.com/',
+    // Saved while it resolved publicly, private by the time it is sent.
+    'https://rebound.example.com/hook',
+    'https://mixed.example.com/hook',
+  ])('never POSTs to %s: one attempt, FAILED, no retry', async (url) => {
+    const { svc, updateArgs } = makeService();
+
+    const outcome = await svc.deliver('ws1', { ...target, url }, envelope);
+
+    expect(mockedPost).not.toHaveBeenCalled();
+    expect(outcome.status).toBe(WebhookDeliveryStatus.FAILED);
+    expect(outcome.attempts).toBe(1);
+    expect(updateArgs[0].data).toMatchObject({
+      status: WebhookDeliveryStatus.FAILED,
+      responseCode: null,
+      error: 'blocked',
+    });
+  });
+
+  it('pins the socket to the vetted address, caps the response and follows no redirect', async () => {
+    mockedPost.mockResolvedValue({ status: 200 });
+    const { svc, lookup } = makeService();
+
+    await svc.deliver('ws1', target, envelope);
+
+    expect(lookup).toHaveBeenCalledTimes(1);
+    const config = mockedPost.mock.calls[0][2];
+    expect(config.maxRedirects).toBe(0);
+    expect(config.proxy).toBe(false);
+    expect(config.maxContentLength).toBeGreaterThan(0);
+    expect(config.maxContentLength).toBeLessThanOrEqual(1024 * 1024);
+    // Whatever name the socket layer asks for, the agent answers the vetted IP.
+    for (const agent of [config.httpsAgent, config.httpAgent]) {
+      const cb = jest.fn();
+      agent.options.lookup('evil-rebind.example.com', {}, cb);
+      expect(cb).toHaveBeenCalledWith(null, PUBLIC.address, 4);
+    }
+  });
+
+  it('a redirect to a private address is a failed attempt, never followed', async () => {
+    mockedPost.mockResolvedValue({
+      status: 302,
+      headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+    });
+    const { svc, updateArgs } = makeService();
+
+    const outcome = await svc.deliver('ws1', target, envelope);
+
+    expect(outcome.status).toBe(WebhookDeliveryStatus.FAILED);
+    // Only ever the stored public url: the Location is never requested.
+    expect(mockedPost.mock.calls.every((c) => c[0] === target.url)).toBe(true);
+    expect(mockedPost.mock.calls.every((c) => c[2].maxRedirects === 0)).toBe(true);
+    expect(updateArgs[0].data.responseCode).toBe(302);
+    expect(JSON.stringify(updateArgs[0].data)).not.toContain('169.254');
+  });
+
+  it('re-resolves on every attempt (a rebind between retries is caught)', async () => {
+    mockedPost.mockResolvedValue({ status: 500 });
+    const { svc, lookup, updateArgs } = makeService();
+    lookup
+      .mockResolvedValueOnce([PUBLIC])
+      .mockResolvedValueOnce([{ address: '10.0.0.9', family: 4 }]);
+
+    const outcome = await svc.deliver('ws1', target, envelope);
+
+    expect(mockedPost).toHaveBeenCalledTimes(1);
+    expect(outcome.attempts).toBe(2);
+    expect(updateArgs[0].data.error).toBe('blocked');
+  });
+});
+
+describe('WebhookDelivery.error is a class word, never upstream text (F86-P3)', () => {
+  const coded = (message: string, code: string) => Object.assign(new Error(message), { code });
+
+  it.each([
+    [coded('timeout of 5000ms exceeded', 'ECONNABORTED'), 'timeout'],
+    [coded('connect ETIMEDOUT 93.184.216.34:443', 'ETIMEDOUT'), 'timeout'],
+    [coded('getaddrinfo ENOTFOUND hooks.example.com', 'ENOTFOUND'), 'dns'],
+    [coded('getaddrinfo EAI_AGAIN hooks.example.com', 'EAI_AGAIN'), 'dns'],
+    [coded('connect ECONNREFUSED 93.184.216.34:8443', 'ECONNREFUSED'), 'refused'],
+    [coded('certificate has expired', 'CERT_HAS_EXPIRED'), 'tls'],
+    [coded('self-signed certificate', 'DEPTH_ZERO_SELF_SIGNED_CERT'), 'tls'],
+    [
+      coded("Hostname/IP does not match certificate's altnames", 'ERR_TLS_CERT_ALTNAME_INVALID'),
+      'tls',
+    ],
+    [coded('unable to verify the first certificate', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'), 'tls'],
+    [coded('wrong version number', 'EPROTO'), 'tls'],
+    [coded('socket hang up', 'ECONNRESET'), 'network'],
+    [coded('maxContentLength size of 65536 exceeded', 'ERR_BAD_RESPONSE'), 'network'],
+    [new Error('boom'), 'network'],
+    ['a string', 'network'],
+  ])('%s is stored as %s, with the detail in the log under the delivery id', async (err, word) => {
+    mockedPost.mockRejectedValue(err);
+    const warned = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const { svc, updateArgs } = makeService();
+
+    await svc.deliver('ws1', target, envelope);
+
+    expect(updateArgs[0].data.error).toBe(word);
+    const raw = err instanceof Error ? err.message : String(err);
+    // Nothing of the upstream text reaches the row.
+    expect(JSON.stringify(updateArgs[0].data)).not.toContain(raw);
+    expect(JSON.stringify(updateArgs[0].data)).not.toMatch(/93\.184|ECONN|ENOTFOUND|certificate/);
+    // The operator still has it, keyed by the delivery id (the ref).
+    expect(warned).toHaveBeenCalledWith(expect.stringMatching(/ref=d1.*class=/));
+    expect(warned.mock.calls.some((c) => String(c[0]).includes(raw))).toBe(true);
+  });
+
+  it.each([
+    [301, 'redirect'],
+    [302, 'redirect'],
+    [400, 'http_4xx'],
+    [404, 'http_4xx'],
+    [429, 'http_4xx'],
+    [500, 'http_5xx'],
+    [503, 'http_5xx'],
+    [199, 'http_other'],
+  ])('HTTP %i is stored as %s (the code stays in responseCode)', async (status, word) => {
+    mockedPost.mockResolvedValue({ status, statusText: 'Internal detail from upstream' });
+    const { svc, updateArgs } = makeService();
+
+    await svc.deliver('ws1', target, envelope);
+
+    expect(updateArgs[0].data.error).toBe(word);
+    expect(updateArgs[0].data.responseCode).toBe(status);
+    expect(JSON.stringify(updateArgs[0].data)).not.toContain('Internal detail');
+  });
+
+  it('reads the class from error.cause.code too, and never from the message', () => {
+    expect(transportErrorClass({ cause: { code: 'ECONNREFUSED' } })).toBe('refused');
+    expect(transportErrorClass(new Error('ECONNREFUSED ETIMEDOUT ENOTFOUND'))).toBe('network');
+    expect(transportErrorClass(null)).toBe('network');
+    expect(httpErrorClass(418)).toBe('http_4xx');
+  });
+
+  it('the secret and the signature never appear in a log line', async () => {
+    mockedPost.mockRejectedValue(coded('connect ECONNREFUSED 93.184.216.34:443', 'ECONNREFUSED'));
+    const lines: string[] = [];
+    for (const level of ['warn', 'log', 'error'] as const) {
+      jest.spyOn(Logger.prototype, level).mockImplementation((m: any) => {
+        lines.push(String(m));
+      });
+    }
+    const { svc } = makeService();
+
+    await svc.deliver('ws1', target, envelope);
+
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.join('\n')).not.toContain(target.secret);
+    expect(lines.join('\n')).not.toMatch(/sha256=/);
+  });
+});
+
+describe('shownDeliveryError: read-time mask for rows written before the classes (PO156-R2-P3-2)', () => {
+  it('passes every class word and null through unchanged', () => {
+    for (const word of [
+      'blocked',
+      'timeout',
+      'dns',
+      'tls',
+      'refused',
+      'redirect',
+      'http_4xx',
+      'http_5xx',
+      'http_other',
+      'network',
+    ]) {
+      expect(shownDeliveryError(word)).toBe(word);
+    }
+    expect(shownDeliveryError(null)).toBeNull();
+  });
+
+  it('shows anything else as "network": old raw text never leaves, whatever its shape', () => {
+    for (const stored of [
+      'connect ECONNREFUSED 10.20.30.40:6379',
+      'getaddrinfo ENOTFOUND redis.internal.example.com',
+      'timeout of 5000ms exceeded',
+      'HTTP 503',
+      'self-signed certificate in certificate chain',
+      // Near misses are not class words either.
+      'Refused',
+      ' refused',
+      'refused: 10.0.0.1',
+      '',
+    ]) {
+      expect(shownDeliveryError(stored)).toBe('network');
+    }
   });
 });

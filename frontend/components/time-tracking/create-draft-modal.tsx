@@ -30,7 +30,6 @@ import {
   PlugZap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { safeExternalHref } from "@/lib/safe-href";
 import {
   Dialog,
   DialogContent,
@@ -51,6 +50,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { ProjectPicker } from "@/components/time-tracking/entity-pickers";
 import { prettyEnum } from "@/lib/time-tracking-styles";
 import { paymentStatusBadgeClass } from "@/lib/badge-styles";
+import { safeExternalHref } from "@/lib/safe-external-href";
 import {
   createBillableDraft,
   formatMoney,
@@ -168,6 +168,8 @@ export function CreateDraftModal({
   };
 
   const draft = result?.draft;
+  // Only an absolute http(s) URL is ever put in the PDF link (PO156-R2-P2-2).
+  const previewHref = safeExternalHref(result?.previewUrl);
 
   return (
     <Dialog
@@ -332,8 +334,8 @@ export function CreateDraftModal({
             )}
 
             {/* PDF link — present for BOTH variants */}
-            {result.previewUrl && (
-              <PdfLink href={safeExternalHref(result.previewUrl)} invoiced={result.status === "INVOICED"} />
+            {previewHref && (
+              <PdfLink href={previewHref} invoiced={result.status === "INVOICED"} />
             )}
 
             {/* Unpriced warning */}
