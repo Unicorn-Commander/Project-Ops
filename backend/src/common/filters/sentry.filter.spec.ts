@@ -46,6 +46,30 @@ describe('SentryFilter', () => {
     expect(logged).not.toContain('s3cret');
   });
 
+  it('redacts the client-signup invite token from the logged URL (PO-SSO-2)', () => {
+    const adapter = { isHeadersSent: () => false, reply: jest.fn() };
+    const filter = new SentryFilter({ httpAdapter: adapter } as any);
+    const error = new Error('join failed');
+    const logger = jest.spyOn((filter as any).logger, 'error').mockImplementation();
+    const response = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    const inviteToken = 'inv_9f8e7d6c5b4a3210fedcba9876543210';
+    const request = {
+      method: 'POST',
+      originalUrl: `/auth/client-signup/${inviteToken}`,
+      headers: {},
+    };
+    const host = {
+      switchToHttp: () => ({ getRequest: () => request, getResponse: () => response }),
+      getArgByIndex: (index: number) => (index === 1 ? response : request),
+    } as unknown as ArgumentsHost;
+
+    filter.catch(error, host);
+
+    const logged = logger.mock.calls.map((c) => c.join(' ')).join('\n');
+    expect(logged).toContain('/auth/client-signup/[REDACTED]');
+    expect(logged).not.toContain(inviteToken);
+  });
+
   it('writes a suspended-workspace refusal as a problem document', () => {
     const filter = new SentryFilter();
     const exception = new ProblemDocumentException({

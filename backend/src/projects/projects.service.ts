@@ -19,6 +19,10 @@ import {
   resolveProjectCaller,
 } from '../common/workspace/project-visibility';
 import { MembershipService } from '../common/workspace/membership.service';
+import {
+  assertAssigneeInWorkspace,
+  assigneeCheckEnforced,
+} from '../common/workspace/assignee-membership';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 import { AssignProjectDto } from './dto/assign-project.dto';
@@ -362,6 +366,26 @@ export class ProjectsService {
   }
 
   /**
+   * AUD-PO-3: a NEW project assignee must be an ACTIVE member of this
+   * workspace (see assertAssigneeInWorkspace). `current` is the stored
+   * assignee on an update: re-sending it, or clearing it, is not checked.
+   */
+  private async assertAssignee(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    assignedToId: string | null | undefined,
+    current?: string | null,
+  ): Promise<void> {
+    if (assignedToId === undefined || assignedToId === null || assignedToId === current) return;
+    await assertAssigneeInWorkspace(
+      tx,
+      workspaceId,
+      assignedToId,
+      assigneeCheckEnforced(this.workspaceContext),
+    );
+  }
+
+  /**
    * Create a project for the acting user's active workspace. Opens the
    * workspace RLS transaction and delegates to {@link createInTx}, which runs
    * the project-number count + create together inside that single tx.
@@ -428,6 +452,8 @@ export class ProjectsService {
       metadataWithType,
       customFields,
     );
+
+    await this.assertAssignee(tx, workspaceId, createProjectDto.assignedToId);
 
     const projectData = await tx.project.create({
       data: {
@@ -514,6 +540,7 @@ export class ProjectsService {
 
     const sourceWorkspace = await this.resolveCloneSourceWorkspace(user, sourceWorkspaceId);
     const targetWorkspace = options.targetWorkspaceId?.trim() || sourceWorkspace;
+    const guestFence = await this.assertCanReadCloneSource(user, sourceWorkspace);
     const visibility = await this.buildCloneVisibilityWhere(user, sourceWorkspace);
     const includeTasks = options.includeTasks !== false;
 
@@ -522,7 +549,11 @@ export class ProjectsService {
       async (tx) => {
         const project = await tx.project.findFirst({
           where: {
-            AND: [{ id: sourceProjectId, workspaceId: sourceWorkspace }, visibility],
+            AND: [
+              { id: sourceProjectId, workspaceId: sourceWorkspace },
+              visibility,
+              ...(guestFence ? [guestFence] : []),
+            ],
           },
         });
         if (!project) {
@@ -794,6 +825,38 @@ export class ProjectsService {
     }
     if (typeof context.resolve === 'function') return context.resolve(user);
     throw new BadRequestException('A source workspace is required to clone a project');
+  }
+
+  /**
+   * F87 (defence in depth): clone() itself decides whether the caller may
+   * READ from the source workspace; it does not lean on the HTTP guard or on
+   * RLS, both of which are inert with tenancy off.
+   *
+   *  - An ACTIVE membership of the source workspace passes. A GUEST is
+   *    returned their `project_members` fence, which the source read ANDs in.
+   *  - No membership, tenancy ON: 403.
+   *  - No membership, tenancy OFF: only the workspace the context resolves
+   *    for this user WITHOUT a request override (token claim, else the
+   *    configured default) may be the source. A caller-chosen workspace id
+   *    is refused, where before the id alone selected the tenant filter.
+   *
+   * Fails closed: a lookup error propagates and the clone does not run.
+   */
+  private async assertCanReadCloneSource(
+    user: User,
+    sourceWorkspace: string,
+  ): Promise<Prisma.ProjectWhereInput | null> {
+    // Minimal unit doubles construct the service without MembershipService.
+    if (!this.membership) return null;
+    const refuse = () => new ForbiddenException('Not a member of the requested workspace.');
+    const role = await this.membership.getActiveMembershipRole(user, sourceWorkspace);
+    if (role) {
+      return guestProjectFence(await this.projectCaller(user, sourceWorkspace));
+    }
+    if (this.membership.isTenancyEnabled()) throw refuse();
+    const own = await this.workspaceContext.resolveAuthorized(user);
+    if (own !== sourceWorkspace) throw refuse();
+    return null;
   }
 
   private async buildCloneVisibilityWhere(
@@ -1334,6 +1397,19 @@ export class ProjectsService {
           }
         }
 
+        if (projectDataFields.assignedToId != null) {
+          const stored = await tx.project.findUnique({
+            where: { id },
+            select: { assignedToId: true },
+          });
+          await this.assertAssignee(
+            tx,
+            workspaceId,
+            projectDataFields.assignedToId,
+            stored?.assignedToId,
+          );
+        }
+
         const projectData = await tx.project.update({
           where: { id },
           data: {
@@ -1472,6 +1548,18 @@ export class ProjectsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        if (assignProjectDto.assignedToId != null) {
+          const stored = await tx.project.findUnique({
+            where: { id },
+            select: { assignedToId: true },
+          });
+          await this.assertAssignee(
+            tx,
+            workspaceId,
+            assignProjectDto.assignedToId,
+            stored?.assignedToId,
+          );
+        }
         const projectData = await tx.project.update({
           where: { id },
           data: {

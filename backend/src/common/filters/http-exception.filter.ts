@@ -7,6 +7,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
+import { redactError } from '../logging/redact-error';
 
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -32,23 +33,21 @@ export class AllExceptionsFilter implements ExceptionFilter {
         message = exceptionResponse as string;
       }
     } else if (exception instanceof Error) {
-      message = exception.message;
-      this.logger.error(exception.stack);
+      // F86: a non-HTTP error (driver, storage, runtime) keeps the fixed
+      // 'Internal server error' body. Its text goes to the log only, redacted.
+      this.logger.error(redactError(exception));
     }
 
     const errorResponse = {
       statusCode: status,
       timestamp: new Date().toISOString(),
-      path: request.url,
+      path: request.path,
       method: request.method,
       message,
       ...(errors && { errors }),
     };
 
-    this.logger.error(
-      `${request.method} ${request.url} ${status} - ${message}`,
-      exception instanceof Error ? exception.stack : '',
-    );
+    this.logger.error(`${request.method} ${request.path} ${status} - ${message}`);
 
     response.status(status).json(errorResponse);
   }

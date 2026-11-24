@@ -132,6 +132,11 @@ export class WorkspaceContextService {
     );
   }
 
+  /** The tenancy master switch, as MembershipService reads it. */
+  isTenancyEnabled(): boolean {
+    return this.membership.isTenancyEnabled();
+  }
+
   /** The caller for the project visibility rule; see MembershipService.projectCaller. */
   async projectCaller(
     user: Pick<User, 'id' | 'role' | 'keycloakId'>,

@@ -191,3 +191,24 @@ function appendDiagnosticFields(parts: string[], source: unknown): void {
 export function redactError(input: unknown): string {
   return redactText(describe(input));
 }
+
+/**
+ * PO-SSO-2: redact the single-use invite token that rides in the PATH of
+ * `POST /auth/client-signup/:token` (and its query, if ever echoed). The token
+ * is a bearer credential: anyone who replays it joins the invited workspace as
+ * the invited member, so it must never reach the logs or Sentry.
+ *
+ * This is deliberately route-specific rather than a generic "hide path
+ * segments" rule: most path segments are safe to log, and over-broad masking
+ * would hide the route from operators. It matches the exact segment
+ * `client-signup/<token>` — the token is a single non-slash, non-empty path
+ * segment — and replaces ONLY the token with the marker, leaving the route
+ * prefix intact so the log line still names the endpoint. A trailing slash or
+ * a query string on the same path is left for the rest of the redactor.
+ */
+const CLIENT_SIGNUP_TOKEN = /\/client-signup\/(?!\/)([^/?#\s]+)/gi;
+
+export function redactRequestUrl(input: string): string {
+  if (!input) return input;
+  return input.replace(CLIENT_SIGNUP_TOKEN, '/client-signup/[REDACTED]');
+}

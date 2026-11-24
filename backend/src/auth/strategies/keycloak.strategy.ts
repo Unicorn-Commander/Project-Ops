@@ -4,11 +4,13 @@ import { PassportStrategy } from '@nestjs/passport';
 import { Strategy } from 'passport-oauth2';
 import { ConfigService } from '@nestjs/config';
 import { AuthService } from '../auth.service';
+import { KeycloakStateStore } from './keycloak-state';
 
 @Injectable()
 export class KeycloakStrategy extends PassportStrategy(Strategy, 'keycloak') {
   private readonly logger = new Logger(KeycloakStrategy.name);
   private readonly userinfoURL: string;
+  private readonly stateStore: KeycloakStateStore;
 
   constructor(
     private configService: ConfigService,
@@ -24,6 +26,15 @@ export class KeycloakStrategy extends PassportStrategy(Strategy, 'keycloak') {
       '/api/v1/auth/keycloak/callback',
     );
 
+    // PO-SSO-1: state + PKCE (S256) against login CSRF. The app runs no
+    // express-session, so the (state, code_verifier) pair lives in a
+    // short-lived signed __Host- cookie (see KeycloakStateStore) instead of
+    // the built-in session stores. The signing key is derived from
+    // JWT_SECRET (the existing app secret) under a domain-separated label.
+    // The store throws here (fail closed) if JWT_SECRET is empty or unset,
+    // because an empty secret would make the HMAC key a public constant.
+    const stateStore = new KeycloakStateStore(configService.get<string>('JWT_SECRET') ?? '');
+
     super({
       authorizationURL: `${keycloakUrl}/realms/${realm}/protocol/openid-connect/auth`,
       tokenURL: `${keycloakUrl}/realms/${realm}/protocol/openid-connect/token`,
@@ -31,6 +42,9 @@ export class KeycloakStrategy extends PassportStrategy(Strategy, 'keycloak') {
       clientSecret: configService.get('KEYCLOAK_CLIENT_SECRET'),
       callbackURL,
       scope: ['openid', 'profile', 'email'],
+      state: true,
+      pkce: 'S256',
+      store: stateStore,
     });
 
     this.userinfoURL = `${keycloakUrl}/realms/${realm}/protocol/openid-connect/userinfo`;

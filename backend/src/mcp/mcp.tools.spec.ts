@@ -2190,6 +2190,13 @@ describe('ProjectOpsTools — document update/delete MCP parity', () => {
     const minio = {
       deleteObject: jest.fn(txOverrides?.deleteObject ?? (async () => undefined)),
     };
+    const documents = {
+      remove: jest.fn(async (_ws: string, _user: User, id: string) => ({
+        id,
+        fileName: 'brief.pdf',
+        projectId: 'p1',
+      })),
+    };
     const tools = new ProjectOpsTools(
       {} as any,
       minio as any,
@@ -2198,10 +2205,19 @@ describe('ProjectOpsTools — document update/delete MCP parity', () => {
       undefined,
       null,
       workspace,
+      undefined,
+      undefined,
+      undefined,
+      null,
+      undefined,
+      undefined,
+      undefined,
+      documents as any,
     );
-    return { tools, tx, minio };
+    return { tools, tx, minio, documents, workspace };
   }
 
+  const manager = baseUser({ id: 'manager-1', role: UserRole.MANAGER });
   const staff = baseUser({ id: 'staff-1', role: UserRole.STAFF });
   const client = baseUser({ id: 'client-1', role: UserRole.CLIENT });
   const admin = baseUser({ id: 'admin-1', role: UserRole.ADMIN });
@@ -2298,98 +2314,60 @@ describe('ProjectOpsTools — document update/delete MCP parity', () => {
     expect(minio.deleteObject).not.toHaveBeenCalled();
   });
 
-  it('delete_document removes MinIO object then DB row for uploaded files', async () => {
-    const { tools, tx, minio } = makeDocTools();
-    const out = await tools.deleteDocument(staff, { documentId: 'doc-1' });
-    expect(out).toEqual({
-      deleted: true,
-      documentId: 'doc-1',
-      fileName: 'brief.pdf',
-      projectId: 'p1',
-    });
-    expect(minio.deleteObject).toHaveBeenCalledWith(
-      'documents/ws-docs/0b9c3f1e-2a4d-4c8e-9f10-1234567890ab.pdf',
+  // PO-MCP-1: the tool is REST DELETE /documents/:id over MCP. Storage-key
+  // ownership, PENDING rows and MinIO failures are DocumentsService.remove's
+  // job (documents.storage-key.spec.ts, documents.remove-redaction.spec.ts).
+  it('delete_document refuses STAFF, as REST @Roles(ADMIN, MANAGER) does', async () => {
+    const { tools, tx, documents } = makeDocTools();
+    await expect(tools.deleteDocument(staff, { documentId: 'doc-1' })).rejects.toThrow(
+      'Only ADMIN or MANAGER roles can delete documents.',
     );
-    expect(tx.document.delete).toHaveBeenCalledWith({ where: { id: 'doc-1' } });
+    expect(tx.document.findFirst).not.toHaveBeenCalled();
+    expect(documents.remove).not.toHaveBeenCalled();
   });
 
-  it('delete_document skips MinIO when not uploaded / zero size', async () => {
-    const { tools, minio, tx } = makeDocTools({
-      findFirst: async () => ({
-        id: 'doc-pending',
-        fileName: 'pending.pdf',
-        s3Key: 'projects/p1/pending.pdf',
-        status: 'PENDING',
-        fileSize: 0,
+  it.each([admin, manager])(
+    'delete_document as $role delegates to DocumentsService.remove',
+    async (caller) => {
+      const { tools, tx, minio, documents } = makeDocTools();
+      const out = await tools.deleteDocument(caller, { documentId: 'doc-1' });
+      expect(out).toEqual({
+        deleted: true,
+        documentId: 'doc-1',
+        fileName: 'brief.pdf',
         projectId: 'p1',
-      }),
-    });
-    await tools.deleteDocument(admin, { documentId: 'doc-pending' });
-    expect(minio.deleteObject).not.toHaveBeenCalled();
-    expect(tx.document.delete).toHaveBeenCalledWith({ where: { id: 'doc-pending' } });
-  });
+      });
+      expect(documents.remove).toHaveBeenCalledTimes(1);
+      expect(documents.remove).toHaveBeenCalledWith(WS_ID, caller, 'doc-1');
+      // No second, inline delete next to the service's.
+      expect(tx.document.delete).not.toHaveBeenCalled();
+      expect(minio.deleteObject).not.toHaveBeenCalled();
+    },
+  );
 
-  it('delete_document never deletes a storage key outside the workspace', async () => {
-    const { tools, tx, minio } = makeDocTools({
-      findFirst: async () => ({
-        id: 'doc-x',
-        fileName: 'theirs.pdf',
-        s3Key: 'documents/ws-other/0b9c3f1e-2a4d-4c8e-9f10-1234567890ab.pdf',
-        status: 'UPLOADED',
-        fileSize: 1024,
-        projectId: 'p1',
-        workspaceId: WS_ID,
-      }),
-    });
-    await tools.deleteDocument(staff, { documentId: 'doc-x' });
-    expect(minio.deleteObject).not.toHaveBeenCalled();
-    expect(tx.document.delete).toHaveBeenCalledWith({ where: { id: 'doc-x' } });
-  });
-
-  it('delete_document deletes a legacy projects/<id>/ key only when the project is in the workspace', async () => {
-    const legacy = {
-      id: 'doc-l',
-      fileName: 'old.pdf',
-      s3Key: 'projects/p1/0b9c3f1e-2a4d-4c8e-9f10-1234567890ab.pdf',
-      status: 'UPLOADED',
-      fileSize: 1024,
-      projectId: 'p1',
-      workspaceId: WS_ID,
-    };
-    const foreign = makeDocTools({ findFirst: async () => legacy });
-    await foreign.tools.deleteDocument(staff, { documentId: 'doc-l' });
-    expect(foreign.minio.deleteObject).not.toHaveBeenCalled();
-    expect(foreign.tx.project.findFirst).toHaveBeenCalledWith({
-      where: { id: 'p1', workspaceId: WS_ID },
-      select: { id: true },
-    });
-
-    const own = makeDocTools({
-      findFirst: async () => legacy,
-      projectFindFirst: async () => ({ id: 'p1' }),
-    });
-    await own.tools.deleteDocument(staff, { documentId: 'doc-l' });
-    expect(own.minio.deleteObject).toHaveBeenCalledWith(legacy.s3Key);
-  });
-
-  it('delete_document continues DB delete when MinIO fails', async () => {
-    const { tools, tx, minio } = makeDocTools({
-      deleteObject: async () => {
-        throw new Error('minio down');
-      },
-    });
-    const out = await tools.deleteDocument(staff, { documentId: 'doc-1' });
-    expect(out.deleted).toBe(true);
-    expect(minio.deleteObject).toHaveBeenCalled();
-    expect(tx.document.delete).toHaveBeenCalled();
+  it('delete_document without the service wired deletes nothing (fail closed)', async () => {
+    const { tx, minio, workspace } = makeDocTools();
+    const bare = new ProjectOpsTools(
+      {} as any,
+      minio as any,
+      { log: () => {}, warn: () => {} },
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+    await expect(bare.deleteDocument(admin, { documentId: 'doc-1' })).rejects.toThrow(
+      'Document deletion is not enabled on this server',
+    );
+    expect(tx.document.delete).not.toHaveBeenCalled();
   });
 
   it('delete_document not-found when invisible/missing', async () => {
-    const { tools, minio } = makeDocTools({ findFirst: async () => null });
-    await expect(tools.deleteDocument(staff, { documentId: 'gone' })).rejects.toThrow(
+    const { tools, documents } = makeDocTools({ findFirst: async () => null });
+    await expect(tools.deleteDocument(admin, { documentId: 'gone' })).rejects.toThrow(
       /Document not found/,
     );
-    expect(minio.deleteObject).not.toHaveBeenCalled();
+    expect(documents.remove).not.toHaveBeenCalled();
   });
 });
 

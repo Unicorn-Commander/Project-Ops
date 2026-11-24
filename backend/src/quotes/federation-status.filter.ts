@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import * as Sentry from '@sentry/node';
 import { Request, Response } from 'express';
+import { redactRequestUrl } from '../common/logging/redact-error';
 
 /**
  * Every non-2xx from the quotes federation route carries ONE envelope
@@ -33,17 +34,18 @@ export class FederationStatusFilter implements ExceptionFilter {
     const req = ctx.getRequest<Request>();
 
     const { httpStatus, code, reason } = FederationStatusFilter.classify(exception);
+    // PO-SSO-2: the URL can carry the single-use client-signup invite token in
+    // its path; redact it before it reaches the log.
+    const redactedUrl = redactRequestUrl(req?.originalUrl ?? req?.url ?? '');
 
     if (httpStatus >= 500) {
       this.logger.error(
-        `${req?.method} ${req?.originalUrl ?? req?.url} → ${httpStatus} ${code}: ${reason}`,
+        `${req?.method} ${redactedUrl} → ${httpStatus} ${code}: ${reason}`,
         exception instanceof Error ? exception.stack : undefined,
       );
       Sentry.captureException(exception);
     } else {
-      this.logger.warn(
-        `${req?.method} ${req?.originalUrl ?? req?.url} → ${httpStatus} ${code}: ${reason}`,
-      );
+      this.logger.warn(`${req?.method} ${redactedUrl} → ${httpStatus} ${code}: ${reason}`);
     }
 
     res.status(httpStatus).json({ status: 'failed', code, reason, http_status: httpStatus });

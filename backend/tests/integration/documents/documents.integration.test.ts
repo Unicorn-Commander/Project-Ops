@@ -6,6 +6,8 @@ import { MembershipService } from '../../../src/common/workspace/membership.serv
 import { WorkspaceContextService } from '../../../src/common/workspace/workspace-context.service';
 import { ProjectOpsTools, buildVisibilityFilter } from '../../../src/mcp/mcp.tools';
 import { MinioService } from '../../../src/documents/minio.service';
+import { DocumentsService } from '../../../src/documents/documents.service';
+import { AuditService } from '../../../src/audit/audit.service';
 const suite =
   process.env.DOCUMENT_PROOF_ADMIN_URL && process.env.DOCUMENT_PROOF_APP_URL
     ? describe
@@ -17,7 +19,24 @@ suite('Document UUID CRUD, workspace RLS and signed object bytes', () => {
     b = randomUUID(),
     project = randomUUID();
   const toolsFor = (user: User) =>
-    new ProjectOpsTools(db, minio, console as any, undefined, undefined, null, ws);
+    new ProjectOpsTools(
+      db,
+      minio,
+      console as any,
+      undefined,
+      undefined,
+      null,
+      ws,
+      undefined,
+      undefined,
+      undefined,
+      null,
+      undefined,
+      undefined,
+      undefined,
+      // PO-MCP-1: delete_document runs the REST service method.
+      new DocumentsService(db, minio, new AuditService(db, ws), ws),
+    );
   beforeAll(async () => {
     admin = new PrismaClient({
       datasources: { db: { url: process.env.DOCUMENT_PROOF_ADMIN_URL! } },

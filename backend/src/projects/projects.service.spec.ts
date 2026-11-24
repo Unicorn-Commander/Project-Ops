@@ -522,7 +522,14 @@ describe('ProjectsService.clone', () => {
     roundingMode: null,
   } as any;
 
-  function makeCloneHarness(overrides: { sourceProject?: any; targetWorkspace?: string } = {}) {
+  function makeCloneHarness(
+    overrides: {
+      sourceProject?: any;
+      targetWorkspace?: string;
+      sourceRole?: string | null;
+      tenancy?: boolean;
+    } = {},
+  ) {
     const sourceTx = {
       project: {
         findFirst: jest.fn(async () =>
@@ -634,7 +641,12 @@ describe('ProjectsService.clone', () => {
     };
     const emit = jest.fn();
     const auditService = { log: jest.fn(async () => undefined) };
-    const membership = { isTenancyEnabled: jest.fn(() => true) };
+    const membership = {
+      isTenancyEnabled: jest.fn(() => overrides.tenancy ?? true),
+      getActiveMembershipRole: jest.fn(async () =>
+        overrides.sourceRole === undefined ? 'MEMBER' : overrides.sourceRole,
+      ),
+    };
     let runCount = 0;
     const svc = new ProjectsService(
       {} as any,
@@ -649,6 +661,39 @@ describe('ProjectsService.clone', () => {
     );
     return { svc, sourceTx, targetTx, targetTaskCreates, workspaceContext, emit, auditService };
   }
+
+  describe('F87: clone() itself checks the caller can read the source workspace', () => {
+    it('tenancy ON, no membership of the source workspace: 403, source never read', async () => {
+      const h = makeCloneHarness({ sourceRole: null, tenancy: true });
+      await expect(h.svc.clone(cloneUser, 'roadmap-template', {}, 'workspace-a')).rejects.toThrow(
+        'Not a member of the requested workspace.',
+      );
+      expect(h.workspaceContext.runForUser).not.toHaveBeenCalled();
+    });
+
+    it('tenancy OFF, a caller-chosen workspace that is not their own: 403', async () => {
+      const h = makeCloneHarness({ sourceRole: null, tenancy: false });
+      await expect(
+        h.svc.clone(cloneUser, 'roadmap-template', {}, 'workspace-foreign'),
+      ).rejects.toThrow('Not a member of the requested workspace.');
+      expect(h.workspaceContext.runForUser).not.toHaveBeenCalled();
+    });
+
+    it('tenancy OFF, the workspace the context resolves for the caller: clone runs', async () => {
+      const h = makeCloneHarness({ sourceRole: null, tenancy: false });
+      const result = await h.svc.clone(cloneUser, 'roadmap-template', {}, 'workspace-a');
+      expect(result.project.id).toBe('cloned-roadmap');
+    });
+
+    it('a lookup failure refuses the clone (fail closed)', async () => {
+      const h = makeCloneHarness();
+      (h.svc as any).membership.getActiveMembershipRole.mockRejectedValue(new Error('db down'));
+      await expect(h.svc.clone(cloneUser, 'roadmap-template', {}, 'workspace-a')).rejects.toThrow(
+        'db down',
+      );
+      expect(h.workspaceContext.runForUser).not.toHaveBeenCalled();
+    });
+  });
 
   it('copies the tree, remaps parents/dependencies, shifts dates, and suppresses task events', async () => {
     const h = makeCloneHarness({ targetWorkspace: 'workspace-b' });
