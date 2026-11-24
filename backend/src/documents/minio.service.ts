@@ -129,7 +129,7 @@ export class MinioService implements OnModuleInit {
       // (document-keys.ts). Kept inline here so the object-name fallback is
       // preserved; reconciling the two copies is a follow-up, not part of this fix.
       const name =
-        (typeof fileName === 'string' && fileName)
+        typeof fileName === 'string' && fileName
           ? fileName.replace(/[^\x20-\x7e]|["\\]/g, '_')
           : objectName.split('/').pop() || 'download';
       const respHeaders: Record<string, string> = {

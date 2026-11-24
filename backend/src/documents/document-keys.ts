@@ -143,8 +143,7 @@ export function inlineContentType(fileName: string): string | null {
  */
 export function isInlineType(contentType: string): boolean {
   return (
-    contentType === 'application/octet-stream' ||
-    Object.values(INLINE_TYPES).includes(contentType)
+    contentType === 'application/octet-stream' || Object.values(INLINE_TYPES).includes(contentType)
   );
 }
 

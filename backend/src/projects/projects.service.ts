@@ -1692,9 +1692,11 @@ export class ProjectsService {
   private async generateProjectNumber(tx: WorkspaceTxClient): Promise<string> {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('project_number:' || COALESCE(current_setting('app.current_workspace', true), '')))`;
 
-    const workspaceId = (await tx.$queryRaw<Array<{ id: string | null }>>`
+    const workspaceId = (
+      await tx.$queryRaw<Array<{ id: string | null }>>`
       SELECT current_setting('app.current_workspace', true) AS id
-    `)[0]?.id;
+    `
+    )[0]?.id;
 
     const year = new Date().getFullYear();
     const prefix = `PROJ-${year}-`;

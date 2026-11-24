@@ -59,7 +59,7 @@ describe('MCP create_project — project number via the shared sequence', () => 
 
     expect(nextProjectNumber).toHaveBeenCalledTimes(1);
     expect((nextProjectNumber as jest.Mock).mock.calls[0][0]).toBe(tx);
-    expect((tx.project.findFirst as jest.Mock)).not.toHaveBeenCalled();
+    expect(tx.project.findFirst as jest.Mock).not.toHaveBeenCalled();
     expect(result.projectNumber).toBe('PROJ-2026-000042');
     expect(projectCreate.mock.calls[0][0].data.projectNumber).toBe('PROJ-2026-000042');
   });
@@ -84,8 +84,8 @@ describe('MCP create_project — project number via the shared sequence', () => 
       undefined,
       undefined,
     );
-    await expect(
-      tools.createProject(staff, { title: 'T', clientName: 'C' }),
-    ).rejects.toThrow('Projects are not enabled on this server');
+    await expect(tools.createProject(staff, { title: 'T', clientName: 'C' })).rejects.toThrow(
+      'Projects are not enabled on this server',
+    );
   });
 });
