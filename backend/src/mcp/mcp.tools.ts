@@ -2094,20 +2094,16 @@ export class ProjectOpsTools {
     },
   ) {
     this.assertCanWrite(user);
-    // The project-number sequence + the insert run in ONE workspace tx so the
-    // number is computed against the workspace-scoped row set (matching the
-    // REST createInTx path) and is consistent with the row being created.
+    if (!this.projects) {
+      throw new Error('Projects are not enabled on this server');
+    }
+    // The project number + the insert run in ONE workspace tx. The number comes
+    // from ProjectsService (the shared high-water sequence, same lock as the
+    // REST create path) instead of this tool's own unlocked P- max+1, so the
+    // sequence survives a delete of the newest project and cannot collide with
+    // a concurrent create.
     const project = await this.runScoped(user, async (tx, workspaceId) => {
-      const last = await tx.project.findFirst({
-        where: { projectNumber: { startsWith: 'P-' } },
-        orderBy: { projectNumber: 'desc' },
-        select: { projectNumber: true },
-      });
-      const next =
-        last?.projectNumber?.match(/^P-(\d+)$/)?.[1] !== undefined
-          ? parseInt(last!.projectNumber!.match(/^P-(\d+)$/)![1], 10) + 1
-          : 1;
-      const projectNumber = `P-${String(next).padStart(5, '0')}`;
+      const projectNumber = await this.projects!.nextProjectNumber(tx);
       const metadata = await this.resolveProjectMetadata(tx, workspaceId, {}, args.customFields);
       return tx.project.create({
         data: {

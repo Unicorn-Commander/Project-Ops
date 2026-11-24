@@ -751,6 +751,22 @@ describe('MembershipService', () => {
       expect(workspaceNeedsName({ id: ORG, displayName: 'Fictional Acme Studio' })).toBe(false);
     });
 
+    it('workspaceNeedsName catches a legacy name on a workspace WITHOUT orgId', () => {
+      // Legacy orgless provisioning named the workspace from its own id
+      // (`Organization <first 8 of the workspace id>`); orgId is null there, so
+      // the id must be probed as the org id.
+      expect(
+        workspaceNeedsName({ id: ORG, orgId: null, displayName: 'Organization 1a2b3c4d' }),
+      ).toBe(true);
+      expect(
+        workspaceNeedsName({ id: 'local-id', orgId: null, displayName: 'Organization local-id' }),
+      ).toBe(true);
+      // A real name is never a placeholder, even with no orgId.
+      expect(
+        workspaceNeedsName({ id: ORG, orgId: null, displayName: 'Fictional Acme Studio' }),
+      ).toBe(false);
+    });
+
     it('the switcher entry carries needsName for a placeholder-named workspace', async () => {
       const prisma = {
         membership: {

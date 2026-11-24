@@ -1570,10 +1570,11 @@ export class ProjectsService {
 
   /**
    * Public wrapper over {@link generateProjectNumber} so the recurrence service
-   * (ProjectsRecurrenceService) mints instance numbers through the SAME
-   * workspace-scoped sequence the interactive create path uses, inside its own
-   * workspace tx. Kept here (not duplicated in the scheduler) so there is one
-   * source of truth for project numbering.
+   * (ProjectsRecurrenceService) and the MCP create_project tool mint instance
+   * numbers through the SAME workspace-scoped sequence the interactive create
+   * path uses, inside their own workspace tx. Kept here (not duplicated in the
+   * scheduler or the tool) so there is one source of truth for project
+   * numbering: the P- sequence no longer has its own unlocked max+1.
    */
   async nextProjectNumber(tx: WorkspaceTxClient): Promise<string> {
     return this.generateProjectNumber(tx);
