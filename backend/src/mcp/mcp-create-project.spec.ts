@@ -64,12 +64,21 @@ describe('MCP create_project — project number via the shared sequence', () => 
     expect(projectCreate.mock.calls[0][0].data.projectNumber).toBe('PROJ-2026-000042');
   });
 
-  it('refuses when the Projects service is not wired', async () => {
+  it('keeps the legacy unlocked P- sequence when the Projects service is not wired', async () => {
+    // Test harnesses that construct the tool without ProjectsService keep main's
+    // legacy unlocked P- max+1 (the production wiring always provides it).
     const workspace = {
       resolveAuthorized: async () => WS_ID,
-      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) =>
-        fn({} as any, WS_ID),
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx0(), WS_ID),
     } as any;
+    function tx0() {
+      return {
+        project: {
+          findFirst: jest.fn(async () => ({ projectNumber: 'P-00041' })),
+          create: jest.fn(async (arg: any) => ({ id: 'p1', ...arg.data })),
+        },
+      };
+    }
     const tools = new ProjectOpsTools(
       {} as any,
       {} as any,
@@ -84,8 +93,7 @@ describe('MCP create_project — project number via the shared sequence', () => 
       undefined,
       undefined,
     );
-    await expect(tools.createProject(staff, { title: 'T', clientName: 'C' })).rejects.toThrow(
-      'Projects are not enabled on this server',
-    );
+    const result = await tools.createProject(staff, { title: 'T', clientName: 'C' });
+    expect(result.projectNumber).toBe('P-00042');
   });
 });
