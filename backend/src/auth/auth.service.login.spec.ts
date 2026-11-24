@@ -141,6 +141,31 @@ describe('AuthService.login refusals (PO-BF)', () => {
     expect(err).toBeInstanceOf(UnauthorizedException);
     expect((err as Error).message).not.toMatch(/not set/i);
   });
+
+  it('an SSO-linked row with the right password gets the wrong-password body (B3-2b)', async () => {
+    const { auth, limiter } = build();
+    rows['linked@example.com'] = {
+      ...rows['ada@example.com'],
+      id: 'u-4',
+      email: 'linked@example.com',
+      keycloakId: 'kc-linked-example',
+      localLoginAllowed: false,
+    };
+    const body = async (email: string, password: string) => {
+      const err = await auth.login({ email, password }, '203.0.113.7').catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(UnauthorizedException);
+      return {
+        status: (err as HttpException).getStatus(),
+        body: (err as HttpException).getResponse(),
+      };
+    };
+    const linked = await body('linked@example.com', 'Example-Password-1');
+    const wrong = await body('ada@example.com', 'Wrong-Password-1');
+    expect(linked).toEqual(wrong);
+    expect(JSON.stringify(linked)).not.toMatch(/single sign-on/i);
+    expect(limiter.recordFailure).toHaveBeenCalledWith('linked@example.com', '203.0.113.7');
+    expect(limiter.reset).not.toHaveBeenCalled();
+  });
 });
 
 describe('AuthController.login client IP (PO157-R2-B3-2)', () => {

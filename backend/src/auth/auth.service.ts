@@ -186,9 +186,14 @@ export class AuthService {
     // password planted on a row BEFORE it was linked (account pre-squatting)
     // would still open the linked account.
     // Checked after the compare so a wrong password learns nothing extra.
+    // PO157-R2-B3-2b: the refusal is the same 401 body as a wrong password
+    // and counts as a failure, so a right password on a linked row is not
+    // confirmed to the caller (no credential-stuffing oracle). The login
+    // page already offers the SSO button.
     if (user.keycloakId && !user.localLoginAllowed) {
       this.logger.warn(`Refused password login for SSO-linked account ${user.email}`);
-      throw new UnauthorizedException('This account signs in through single sign-on.');
+      await this.loginAttemptLimiter?.recordFailure(loginDto.email, clientIp);
+      throw new UnauthorizedException(INVALID_CREDENTIALS_MESSAGE);
     }
 
     await this.loginAttemptLimiter?.reset(loginDto.email, clientIp);
