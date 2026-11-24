@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import * as http from 'node:http';
+import * as https from 'node:https';
 import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -38,7 +41,15 @@ import {
   selectTaskLines,
   sortTasksByQuotePosition,
 } from './quote-federation.util';
-import { HostLookup, systemLookup, vetHost } from '../common/http/ssrf-guard';
+import {
+  HostLookup,
+  ResolvedAddress,
+  pinnedLookup,
+  systemLookup,
+  vetHost,
+} from '../common/http/ssrf-guard';
+import { redactError } from '../common/logging/redact-error';
+import { transportErrorClass } from '../webhooks/webhook-delivery.service';
 
 /** The per-call federation status Customer-Ops records (Amendment 01 A7). */
 export interface QuoteAcceptedResult {
@@ -81,6 +92,51 @@ interface TxOutcome {
 
 const PDF_FETCH_TIMEOUT_MS = 15_000;
 
+/** What the pdf.url transport hands back: status, declared length, streamed body. */
+export interface PdfResponse {
+  status: number;
+  contentLength: number | null;
+  body: AsyncIterable<Uint8Array>;
+}
+
+/** GET `url` over a socket that may only connect to `address`. Never follows a redirect. */
+export type PdfTransport = (
+  url: string,
+  target: { address: ResolvedAddress; signal: AbortSignal },
+) => Promise<PdfResponse>;
+
+/**
+ * The real transport (PO156-R2-P2-1). A one-shot node http(s) request whose
+ * `lookup` only ever answers the vetted address, so there is no second DNS
+ * resolution to rebind. The URL keeps its name: the Host header, SNI and the
+ * certificate check all use it. node's http client follows no redirect and
+ * reads no proxy variable; a 3xx is returned as a plain status.
+ */
+export const pinnedPdfGet: PdfTransport = (url, { address, signal }) =>
+  new Promise<PdfResponse>((resolve, reject) => {
+    const client = new URL(url).protocol === 'https:' ? https : http;
+    const req = client.request(
+      url,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/pdf' },
+        agent: false,
+        lookup: pinnedLookup(address) as any,
+        signal,
+      },
+      (res) => {
+        const declared = Number(res.headers['content-length']);
+        resolve({
+          status: res.statusCode ?? 0,
+          contentLength: Number.isFinite(declared) ? declared : null,
+          body: res,
+        });
+      },
+    );
+    req.on('error', reject);
+    req.end();
+  });
+
 /**
  * The Project-Ops half of `quote.accepted` (QUOTES-CONTRACT-v1 §3, Amendment 01
  * A7/A14/A16/A17): turn an accepted quote into a project, one task per accepted
@@ -110,7 +166,7 @@ export class QuotesFederationService {
   private readonly logger = new Logger(QuotesFederationService.name);
 
   /** Transport for `pdf.url` (class property, not a ctor param — see HttpCustomerOpsClient). */
-  protected fetchImpl: typeof fetch = (input, init) => fetch(input, init);
+  protected pdfTransport: PdfTransport = pinnedPdfGet;
 
   /** Resolver for the pdf.url host guard (class property so a test swaps it). */
   protected lookup: HostLookup = systemLookup;
@@ -125,8 +181,8 @@ export class QuotesFederationService {
   ) {}
 
   /** Test seam: swap the PDF transport. */
-  useFetch(impl: typeof fetch): this {
-    this.fetchImpl = impl;
+  usePdfTransport(impl: PdfTransport): this {
+    this.pdfTransport = impl;
     return this;
   }
 
@@ -629,11 +685,13 @@ export class QuotesFederationService {
     // Post-DNS check (F88): even an allow-listed origin is not fetched when its
     // host resolves (any A or AAAA answer) to a private, loopback or link-local
     // address. One fixed text for every reason.
+    let address: ResolvedAddress;
     try {
-      await vetHost(new URL(url).hostname, {
+      const answers = await vetHost(new URL(url).hostname, {
         lookup: this.lookup,
         allowLoopback: process.env.NODE_ENV === 'test',
       });
+      address = answers[0];
     } catch {
       throw federationError(
         HttpStatus.BAD_REQUEST,
@@ -644,14 +702,10 @@ export class QuotesFederationService {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), PDF_FETCH_TIMEOUT_MS);
     try {
-      const res = await this.fetchImpl(url, {
-        method: 'GET',
-        headers: { Accept: 'application/pdf' },
-        signal: controller.signal,
-        // Never follow a redirect: a pinned origin that 302s inward would
-        // otherwise hand us an internal endpoint (M2).
-        redirect: 'manual',
-      });
+      // The socket goes to the address vetted above and nowhere else: the
+      // name is NOT resolved a second time, so a resolver that answers public
+      // for the check and private for the fetch (rebinding) gains nothing.
+      const res = await this.pdfTransport(url, { address, signal: controller.signal });
       if (res.status >= 300 && res.status < 400) {
         throw federationError(
           HttpStatus.BAD_GATEWAY,
@@ -660,22 +714,21 @@ export class QuotesFederationService {
             'Send a direct URL on the allow-listed origin, or send pdf.base64.',
         );
       }
-      if (!res.ok) {
+      if (res.status < 200 || res.status >= 300) {
         throw federationError(
           HttpStatus.BAD_GATEWAY,
           'PDF_FETCH_FAILED',
           `Fetching the accepted PDF returned HTTP ${res.status}.`,
         );
       }
-      const declared = Number(res.headers.get('content-length') ?? '0');
-      if (declared > QUOTE_PDF_MAX_BYTES) {
+      if ((res.contentLength ?? 0) > QUOTE_PDF_MAX_BYTES) {
         throw federationError(
           HttpStatus.PAYLOAD_TOO_LARGE,
           'PDF_TOO_LARGE',
           `The accepted PDF exceeds ${QUOTE_PDF_MAX_BYTES} bytes.`,
         );
       }
-      const bytes = await this.readCappedBody(res);
+      const bytes = await this.readCappedBody(res.body);
       if (bytes.length === 0) {
         throw federationError(
           HttpStatus.BAD_GATEWAY,
@@ -686,59 +739,46 @@ export class QuotesFederationService {
       return bytes;
     } catch (err) {
       if (err instanceof HttpException) throw err;
+      // The caller gets a fixed class word; the upstream text (errno, address,
+      // port, TLS detail) goes to the server log under a reference.
+      const errorClass = controller.signal.aborted ? 'timeout' : transportErrorClass(err);
+      const ref = randomUUID();
+      this.logger.warn(
+        `pdf.url fetch failed (ref=${ref}, class=${errorClass}): ${redactError(err)}`,
+      );
       throw federationError(
         HttpStatus.BAD_GATEWAY,
         'PDF_FETCH_FAILED',
-        `Could not fetch the accepted PDF: ${(err as Error).message}`,
+        `Could not fetch the accepted PDF (${errorClass}, ref ${ref}).`,
       );
     } finally {
       // Covers the BODY read too, not only the headers: a peer that sends
       // headers and then stalls is aborted by the same timer.
       clearTimeout(timer);
+      controller.abort();
     }
   }
 
   /**
    * Read the response body with the cap enforced **while streaming**, so a
    * lying or absent `content-length` cannot make us buffer an unbounded body
-   * into memory first and check afterwards (M2). Falls back to `arrayBuffer()`
-   * only when the runtime gives us no stream (test doubles).
+   * into memory first and check afterwards (M2). Leaving the loop early (cap
+   * or abort) ends the iterator, which destroys the socket instead of
+   * draining it.
    */
-  private async readCappedBody(res: Response): Promise<Buffer> {
-    const body = res.body as ReadableStream<Uint8Array> | null | undefined;
-    if (!body || typeof body.getReader !== 'function') {
-      const bytes = Buffer.from(await res.arrayBuffer());
-      if (bytes.length > QUOTE_PDF_MAX_BYTES) {
+  private async readCappedBody(body: AsyncIterable<Uint8Array>): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const value of body) {
+      total += value.byteLength;
+      if (total > QUOTE_PDF_MAX_BYTES) {
         throw federationError(
           HttpStatus.PAYLOAD_TOO_LARGE,
           'PDF_TOO_LARGE',
           `The accepted PDF exceeds ${QUOTE_PDF_MAX_BYTES} bytes.`,
         );
       }
-      return bytes;
-    }
-
-    const reader = body.getReader();
-    const chunks: Buffer[] = [];
-    let total = 0;
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value) continue;
-        total += value.byteLength;
-        if (total > QUOTE_PDF_MAX_BYTES) {
-          throw federationError(
-            HttpStatus.PAYLOAD_TOO_LARGE,
-            'PDF_TOO_LARGE',
-            `The accepted PDF exceeds ${QUOTE_PDF_MAX_BYTES} bytes.`,
-          );
-        }
-        chunks.push(Buffer.from(value));
-      }
-    } finally {
-      // Stop the transfer on the cap/abort path instead of draining it.
-      await reader.cancel().catch(() => undefined);
+      chunks.push(Buffer.from(value));
     }
     return Buffer.concat(chunks, total);
   }

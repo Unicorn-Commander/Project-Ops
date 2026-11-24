@@ -1,5 +1,7 @@
-import { HttpException } from '@nestjs/common';
-import { QuotesFederationService } from './quotes-federation.service';
+import * as http from 'node:http';
+import { AddressInfo } from 'node:net';
+import { HttpException, Logger } from '@nestjs/common';
+import { QuotesFederationService, pinnedPdfGet } from './quotes-federation.service';
 import { QuoteAcceptedDto } from './dto/quote-accepted.dto';
 import { PROJECT_CREATED_EVENT } from '../projects/projects.service';
 
@@ -261,7 +263,7 @@ function makeService(
     emitter as any,
     config as any,
   );
-  if (opts.fetchImpl) svc.useFetch(opts.fetchImpl);
+  if (opts.fetchImpl) svc.usePdfTransport(opts.fetchImpl);
   // Fake resolver for the pdf.url host guard: no test here touches real DNS.
   (svc as any).lookup = opts.lookup ?? (async () => [{ address: '93.184.216.34', family: 4 }]);
   return {
@@ -279,6 +281,11 @@ function makeService(
 }
 
 /** Assert a classified A7 failure: the right code, the right HTTP status. */
+/** A response body for the fake pdf.url transport: one chunk, then done. */
+async function* bodyOf(bytes: Uint8Array): AsyncGenerator<Uint8Array> {
+  if (bytes.length) yield bytes;
+}
+
 async function expectFailure(run: () => Promise<unknown>, code: string, httpStatus: number) {
   let err: HttpException | undefined;
   try {
@@ -644,11 +651,9 @@ describe('QuotesFederationService.acceptQuote — failures are classified and cr
 
   it('fetches pdf.url and stores it; a failed fetch is PDF_FETCH_FAILED with nothing created', async () => {
     const okFetch = jest.fn(async () => ({
-      ok: true,
       status: 200,
-      headers: { get: () => String(PDF_BYTES.length) },
-      arrayBuffer: async () =>
-        PDF_BYTES.buffer.slice(PDF_BYTES.byteOffset, PDF_BYTES.byteOffset + PDF_BYTES.length),
+      contentLength: PDF_BYTES.length,
+      body: bodyOf(PDF_BYTES),
     }));
     const { svc, state, minio } = makeService({ fetchImpl: okFetch });
     const r = await svc.acceptQuote(
@@ -664,27 +669,40 @@ describe('QuotesFederationService.acceptQuote — failures are classified and cr
     );
     expect(okFetch).toHaveBeenCalledWith(
       'https://customers.example.dev/api/quotes/q-0001/versions/1/pdf',
-      expect.objectContaining({ method: 'GET' }),
+      // Pinned to the address the guard vetted, not to the name.
+      expect.objectContaining({ address: { address: '93.184.216.34', family: 4 } }),
     );
     expect(r.document_id).toBe('d1');
     expect(minio.uploadObject).toHaveBeenCalledTimes(1);
     expect(state.documents[0].fileName).toBe('q.pdf');
 
     const badFetch = jest.fn(async () => {
-      throw new Error('ECONNREFUSED');
+      throw Object.assign(new Error('connect ECONNREFUSED 10.9.8.7:8443'), {
+        code: 'ECONNREFUSED',
+      });
     });
     const failing = makeService({ fetchImpl: badFetch });
-    await expectFailure(
-      () =>
-        failing.svc.acceptQuote(
-          WS,
-          federationActor,
-          payload({ pdf: { url: 'https://customers.example.dev/pdf', file_name: 'q.pdf' } }),
-          { federationActor: 'customer-ops' },
-        ),
-      'PDF_FETCH_FAILED',
-      502,
-    );
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const err: HttpException = await failing.svc
+      .acceptQuote(
+        WS,
+        federationActor,
+        payload({ pdf: { url: 'https://customers.example.dev/pdf', file_name: 'q.pdf' } }),
+        { federationActor: 'customer-ops' },
+      )
+      .catch((e) => e);
+    expect(err.getStatus()).toBe(502);
+    expect(err.getResponse()).toMatchObject({ status: 'failed', code: 'PDF_FETCH_FAILED' });
+    // PO156-R2-P2-1: a fixed class word and a reference, never the upstream
+    // text (which names an internal address and port).
+    const shown = JSON.stringify(err.getResponse());
+    expect(shown).toMatch(/Could not fetch the accepted PDF \(refused, ref [0-9a-f-]{36}\)/);
+    expect(shown).not.toContain('10.9.8.7');
+    expect(shown).not.toContain('ECONNREFUSED');
+    // The detail is in the server log, under the same reference.
+    const ref = /ref ([0-9a-f-]{36})/.exec(shown)![1];
+    expect(warn.mock.calls.some((c) => String(c[0]).includes(ref))).toBe(true);
+    warn.mockRestore();
     expect(failing.state.projects).toHaveLength(0);
     expect(failing.minio.uploadObject).not.toHaveBeenCalled();
   });
@@ -749,6 +767,135 @@ describe('QuotesFederationService.acceptQuote — failures are classified and cr
     }
   });
 
+  it('a resolver that answers public then private cannot rebind the fetch: one lookup, socket pinned (PO156-R2-P2-1)', async () => {
+    const realEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      // First answer public (passes the guard), every later answer private.
+      const lookup = jest
+        .fn()
+        .mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }])
+        .mockResolvedValue([{ address: '10.0.0.5', family: 4 }]);
+      const transport = jest.fn(async () => ({
+        status: 200,
+        contentLength: PDF_BYTES.length,
+        body: bodyOf(PDF_BYTES),
+      }));
+      const { svc } = makeService({ fetchImpl: transport, lookup });
+      await svc.acceptQuote(
+        WS,
+        federationActor,
+        payload({ pdf: { url: 'https://customers.example.dev/q.pdf', file_name: 'q.pdf' } }),
+        { federationActor: 'customer-ops' },
+      );
+      // The name was resolved exactly once; the private second answer was
+      // never asked for, and the transport was told to connect to the vetted
+      // public address only.
+      expect(lookup).toHaveBeenCalledTimes(1);
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect((transport.mock.calls[0] as any[])[1].address).toEqual({
+        address: '93.184.216.34',
+        family: 4,
+      });
+
+      // And when the private answer is the one the guard sees, nothing is fetched.
+      const second = makeService({ fetchImpl: transport, lookup });
+      await expectFailure(
+        () =>
+          second.svc.acceptQuote(
+            WS,
+            federationActor,
+            payload({ pdf: { url: 'https://customers.example.dev/q.pdf', file_name: 'q.pdf' } }),
+            { federationActor: 'customer-ops' },
+          ),
+        'PDF_URL_NOT_ALLOWED',
+        400,
+      );
+      expect(transport).toHaveBeenCalledTimes(1);
+    } finally {
+      process.env.NODE_ENV = realEnv;
+    }
+  });
+
+  describe('the real pinned transport (loopback sockets only, no DNS)', () => {
+    let server: http.Server;
+    let port: number;
+    const seen: Array<{ host?: string; url?: string }> = [];
+
+    beforeAll(async () => {
+      server = http.createServer((req, res) => {
+        seen.push({ host: req.headers.host, url: req.url });
+        if (req.url === '/redirect') {
+          res.writeHead(302, { Location: `http://127.0.0.1:${port}/q.pdf` });
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/pdf' });
+        res.end(PDF_BYTES);
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      port = (server.address() as AddressInfo).port;
+    });
+    afterAll(async () => {
+      await new Promise((resolve) => server.close(resolve));
+    });
+    beforeEach(() => {
+      seen.length = 0;
+    });
+
+    it('connects to the vetted address and keeps the name in Host; the name itself is never resolved', async () => {
+      // pdf-origin.invalid cannot resolve (RFC 6761), so this request can only
+      // succeed if the socket goes to the pinned address.
+      const url = `http://pdf-origin.invalid:${port}/q.pdf`;
+      const res = await pinnedPdfGet(url, {
+        address: { address: '127.0.0.1', family: 4 },
+        signal: new AbortController().signal,
+      });
+      expect(res.status).toBe(200);
+      const chunks: Buffer[] = [];
+      for await (const c of res.body) chunks.push(Buffer.from(c));
+      expect(Buffer.concat(chunks).equals(PDF_BYTES)).toBe(true);
+      expect(seen).toEqual([{ host: `pdf-origin.invalid:${port}`, url: '/q.pdf' }]);
+    });
+
+    it('end to end: guard answer is the socket target, and a 3xx is not followed', async () => {
+      const origin = `http://pdf-origin.invalid:${port}`;
+      const lookup = jest
+        .fn()
+        .mockResolvedValueOnce([{ address: '127.0.0.1', family: 4 }])
+        .mockResolvedValue([{ address: '10.0.0.5', family: 4 }]);
+      // NODE_ENV is "test" here, so a loopback answer passes the guard.
+      const { svc, minio } = makeService({ lookup, config: { CUSTOMER_OPS_BASE_URL: origin } });
+      const r = await svc.acceptQuote(
+        WS,
+        federationActor,
+        payload({ pdf: { url: `${origin}/q.pdf`, file_name: 'q.pdf' } }),
+        { federationActor: 'customer-ops' },
+      );
+      expect(r.document_id).toBe('d1');
+      expect(minio.uploadObject).toHaveBeenCalledTimes(1);
+      expect(lookup).toHaveBeenCalledTimes(1);
+
+      seen.length = 0;
+      const again = makeService({
+        lookup: async () => [{ address: '127.0.0.1', family: 4 }],
+        config: { CUSTOMER_OPS_BASE_URL: origin },
+      });
+      await expectFailure(
+        () =>
+          again.svc.acceptQuote(
+            WS,
+            federationActor,
+            payload({ pdf: { url: `${origin}/redirect`, file_name: 'q.pdf' } }),
+            { federationActor: 'customer-ops' },
+          ),
+        'PDF_FETCH_FAILED',
+        502,
+      );
+      expect(seen.map((s) => s.url)).toEqual(['/redirect']);
+    });
+  });
+
   it('refuses every pdf.url when no origin is allow-listed — fail closed (M2)', async () => {
     const fetchImpl = jest.fn();
     const { svc } = makeService({ fetchImpl, config: {} });
@@ -775,9 +922,9 @@ describe('QuotesFederationService.acceptQuote — failures are classified and cr
 
   it('does not follow redirects on pdf.url (M2)', async () => {
     const redirecting = jest.fn(async () => ({
-      ok: false,
       status: 302,
-      headers: { get: () => null },
+      contentLength: null,
+      body: bodyOf(Buffer.alloc(0)),
     }));
     const { svc, state } = makeService({ fetchImpl: redirecting });
     await expectFailure(
@@ -791,9 +938,11 @@ describe('QuotesFederationService.acceptQuote — failures are classified and cr
       'PDF_FETCH_FAILED',
       502,
     );
+    // One request, to the allow-listed url only: the Location is never fetched.
+    expect(redirecting).toHaveBeenCalledTimes(1);
     expect(redirecting).toHaveBeenCalledWith(
       'https://customers.example.dev/q.pdf',
-      expect.objectContaining({ redirect: 'manual' }),
+      expect.anything(),
     );
     expect(state.projects).toHaveLength(0);
   });
@@ -806,22 +955,19 @@ describe('QuotesFederationService.acceptQuote — failures are classified and cr
     chunk.set([0x25, 0x50, 0x44, 0x46, 0x2d]); // "%PDF-"
     let cancelled = false;
     const streaming = jest.fn(async () => ({
-      ok: true,
       status: 200,
-      headers: { get: () => null }, // content-length absent
+      contentLength: null, // content-length absent
       body: {
-        getReader: () => ({
-          read: async () => {
+        [Symbol.asyncIterator]: () => ({
+          next: async () => {
             served += 1;
             return { done: false, value: chunk };
           },
-          cancel: async () => {
+          return: async () => {
             cancelled = true;
+            return { done: true, value: undefined };
           },
         }),
-      },
-      arrayBuffer: async () => {
-        throw new Error('must not buffer the whole body');
       },
     }));
     const { svc, state, minio } = makeService({ fetchImpl: streaming });
