@@ -1728,26 +1728,34 @@ export class ProjectsService {
 
     const year = new Date().getFullYear();
     const prefix = `PROJ-${year}-`;
-    const latest = await tx.project.findFirst({
-      where: { projectNumber: { startsWith: prefix } },
-      orderBy: { projectNumber: 'desc' },
-      select: { projectNumber: true },
-    });
-    const liveMax = latest ? parseInt(latest.projectNumber.slice(prefix.length), 10) : 0;
-    const safeLiveMax = Number.isFinite(liveMax) ? liveMax : 0;
 
-    // The mark starts at the live-row max on first mint (workspaces that minted
-    // numbers before the mark existed continue from where they left off); it
-    // only ever advances, so a deleted newest project can never hand its number
-    // back out. The write itself is the durable record that the number is gone.
+    // The mark never falls behind the live rows: it starts at the live-row max
+    // on first mint (workspaces that minted numbers before the mark existed
+    // continue from where they left off) and the ON CONFLICT path advances it to
+    // GREATEST(current + 1, live max + 1). A counter behind its live rows (a
+    // dogfood rollback then roll-forward, two images at once, an import or a
+    // restore that lands projects without the counter) would otherwise reissue
+    // a number that still exists and every create in that workspace+year would
+    // fail on the unique constraint forever. The live max is computed in the
+    // SAME statement, scoped to this workspace (the GUC the RLS fence pins) and
+    // this year, so the upsert stays one atomic read-write and the query runs
+    // as project_ops_app inside the request's tenant context, never bypassing
+    // RLS. The mark only ever advances, so a deleted newest project can never
+    // hand its number back out.
     const rows = await tx.$queryRaw<Array<{ last: number }>>`
+      WITH live (m) AS (
+        SELECT COALESCE(MAX(CAST(SUBSTRING("projectNumber" FROM 13 FOR 6) AS INTEGER)), 0) AS m
+        FROM "projects"
+        WHERE "workspaceId" = ${workspaceId}
+          AND "projectNumber" LIKE 'PROJ-' || ${year} || '-%'
+      )
       INSERT INTO "project_number_high_water" ("workspaceId", "year", "last")
-      VALUES (${workspaceId}, ${year}, ${safeLiveMax + 1})
+      VALUES (${workspaceId}, ${year}, (SELECT m + 1 FROM live))
       ON CONFLICT ("workspaceId", "year")
-      DO UPDATE SET "last" = "project_number_high_water"."last" + 1
+      DO UPDATE SET "last" = GREATEST("project_number_high_water"."last" + 1, (SELECT m + 1 FROM live))
       RETURNING "last"
     `;
-    const sequence = (rows[0]?.last ?? safeLiveMax + 1).toString().padStart(6, '0');
+    const sequence = (rows[0]?.last ?? 1).toString().padStart(6, '0');
     return `${prefix}${sequence}`;
   }
 
