@@ -29,14 +29,11 @@
  * environments that have not provisioned the role.
  */
 import { randomUUID } from 'crypto';
-import { readFileSync } from 'fs';
-import { join } from 'path';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 
 // The checked-out source of the service under test. jest runs with rootDir
 // backend/ (tests/jest-integration.json), so process.cwd() is backend/ and the
 // service source sits at src/projects/projects.service.ts relative to it.
-const SERVICE_SOURCE = join(process.cwd(), 'src', 'projects', 'projects.service.ts');
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
@@ -223,16 +220,6 @@ suite('project number: counter behind live rows (as project_ops_app)', () => {
       .set('X-Workspace-Id', workspaceId)
       .send({ title, clientName: 'Synthetic client' });
 
-  /** Mirror of PrismaService.withWorkspace: SET LOCAL the GUC, run fn on tx. */
-  function withWorkspace<T>(workspaceId: string | null, fn: (tx: any) => Promise<T>): Promise<T> {
-    return prisma.$transaction(async (tx) => {
-      if (workspaceId !== null) {
-        await tx.$executeRaw`SELECT set_config('app.current_workspace', ${workspaceId}, true)`;
-      }
-      return fn(tx);
-    });
-  }
-
   it('counter at 2 with a live PROJ-000003 row: the next create is PROJ-000004, not P2002', async () => {
     const { workspace, owner } = await fixture();
     await plantBehind(workspace.id, owner, 2, 3);
@@ -248,6 +235,35 @@ suite('project number: counter behind live rows (as project_ops_app)', () => {
     // ON MAIN THIS 500s (P2002): the counter hands out 3, which the live row
     // already holds. With the fix the mark jumps to the live max + 1 = 4.
     const res = await create(owner, workspace.id, 'created after restore');
+    expect(res.status).toBe(201);
+    expect(res.body.projectNumber).toBe(`PROJ-${year}-000004`);
+  });
+
+  it('a live PROJ-012345 row with the counter at 2: the next create is PROJ-012346', async () => {
+    const { workspace, owner } = await fixture();
+    await plantBehind(workspace.id, owner, 2, 12345);
+
+    // A 6-digit sequence above 9999: reading only the last 4 digits would give
+    // 2345 and re-issue a held number.
+    const res = await create(owner, workspace.id, 'above four digits');
+    expect(res.status).toBe(201);
+    expect(res.body.projectNumber).toBe(`PROJ-${year}-012346`);
+  });
+
+  it('a malformed legacy row PROJ-<year>-ABCDEF does not break the create', async () => {
+    const { workspace, owner } = await fixture();
+    await plantBehind(workspace.id, owner, 2, 3);
+    await admin.project.create({
+      data: {
+        workspaceId: workspace.id,
+        projectNumber: `PROJ-${year}-ABCDEF`,
+        title: 'Legacy imported row',
+        clientName: 'Synthetic client',
+        createdById: owner.id,
+      },
+    });
+
+    const res = await create(owner, workspace.id, 'after a malformed row');
     expect(res.status).toBe(201);
     expect(res.body.projectNumber).toBe(`PROJ-${year}-000004`);
   });
@@ -309,47 +325,5 @@ suite('project number: counter behind live rows (as project_ops_app)', () => {
     expect(new Set(numbers).size).toBe(2);
     expect(numbers).toContain(4);
     expect(numbers).toContain(5);
-  });
-
-  it('the service upsert takes GREATEST on the ON CONFLICT path, as project_ops_app, under the GUC', async () => {
-    // Guard against a silent regression to the old upsert (last = last + 1):
-    // the service source must still carry the GREATEST ON CONFLICT path. The
-    // SQL below is the statement the service issues (same text); running it
-    // here proves the semantics under RLS, the source assertion proves the
-    // service ships it (tests run the checked-out source via ts-jest).
-    const serviceSource = readFileSync(SERVICE_SOURCE, 'utf8');
-    expect(serviceSource).toContain(
-      'DO UPDATE SET "last" = GREATEST("project_number_high_water"."last" + 1',
-    );
-    expect(serviceSource).not.toContain(
-      'DO UPDATE SET "last" = "project_number_high_water"."last" + 1',
-    );
-
-    const { workspace, owner } = await fixture();
-    await plantBehind(workspace.id, owner, 2, 3);
-
-    // The exact SQL the service issues, run on the app role's own transaction
-    // with the workspace GUC pinned (the RLS fence is live under this role).
-    // Under the GUC the live CTE sees only this workspace's rows, so the mark
-    // advances to GREATEST(2 + 1, 3 + 1) = 4.
-    const rows = await withWorkspace<Array<{ last: number }>>(
-      workspace.id,
-      (tx) =>
-        tx.$queryRaw`
-      WITH live (m) AS (
-        SELECT COALESCE(MAX(CAST(SUBSTRING("projectNumber" FROM 13 FOR 6) AS INTEGER)), 0) AS m
-        FROM "projects"
-        WHERE "workspaceId" = ${workspace.id}
-          AND "projectNumber" LIKE 'PROJ-' || ${year} || '-%'
-      )
-      INSERT INTO "project_number_high_water" ("workspaceId", "year", "last")
-      VALUES (${workspace.id}, ${year}, (SELECT m + 1 FROM live))
-      ON CONFLICT ("workspaceId", "year")
-      DO UPDATE SET "last" = GREATEST("project_number_high_water"."last" + 1, (SELECT m + 1 FROM live))
-      RETURNING "last"
-    `,
-    );
-    expect(rows).toHaveLength(1);
-    expect(rows[0].last).toBe(4);
   });
 });
