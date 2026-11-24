@@ -25,6 +25,7 @@ import {
 } from './accounting-ops.port';
 import { CreateBillableDraftDto, BillableGroupBy } from '../dto/create-billable-draft.dto';
 import { buildExternalRef } from './external-ref.util';
+import { CONTACT_READ_SCALAR_SELECT } from '../../contacts/contacts.service';
 import { businessDateForInstant, dateOnlyToUtcDate } from '../../common/time/business-time';
 
 function mapPaymentStatus(aoStatus?: string | null): PaymentStatus {
@@ -542,7 +543,12 @@ export class BillableRollupService {
     }> = [],
   ): Promise<{ name: string; email?: string | null; contactId?: string | null }> {
     if (dto.clientId) {
-      const contact = await tx.contact.findUnique({ where: { id: dto.clientId } });
+      // PO-INVTOK-1: whitelist scalar select keeps the live invitation token
+      // out of the read; this rollup only needs the client's name/email/id.
+      const contact = await tx.contact.findUnique({
+        where: { id: dto.clientId },
+        select: CONTACT_READ_SCALAR_SELECT,
+      });
       if (contact) {
         const name =
           `${contact.firstName} ${contact.lastName}`.trim() || contact.company || 'Client';

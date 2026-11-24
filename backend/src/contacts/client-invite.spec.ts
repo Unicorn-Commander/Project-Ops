@@ -1,6 +1,6 @@
 import { GoneException } from '@nestjs/common';
 import { AuthService } from '../auth/auth.service';
-import { ContactsService } from './contacts.service';
+import { CONTACT_READ_OMIT, CONTACT_READ_SCALAR_SELECT, ContactsService } from './contacts.service';
 import {
   CLIENT_INVITE_EXPIRED_MESSAGE,
   CLIENT_INVITE_TTL_DAYS_DEFAULT,
@@ -129,7 +129,9 @@ describe('ContactsService.inviteToPortal', () => {
     expect(written.invitationToken).toMatch(/^[0-9a-f]{32}$/);
     expect(written.invitationToken).not.toBe('old-token');
     expect(written.invitationSentAt.getTime()).toBeGreaterThanOrEqual(started);
-    expect(result.invitationToken).toBe(written.invitationToken);
+    // PO-INVTOK-1: the API caller never receives the raw token, only the
+    // copy-link URL (the invite UI needs the URL, not the bare credential).
+    expect('invitationToken' in result).toBe(false);
     expect(result.invitationUrl).toBe(
       `https://portal.example/auth/client-signup/${written.invitationToken}`,
     );
@@ -148,6 +150,158 @@ describe('ContactsService.inviteToPortal', () => {
         },
       }),
     );
+  });
+
+  it('returns the copy-link URL but never the raw invitation token (PO-INVTOK-1)', async () => {
+    process.env.FRONTEND_URL = 'https://portal.example';
+    const update = jest.fn(async ({ data }: { data: Record<string, unknown> }) => data);
+    const deleteMany = jest.fn(async () => ({ count: 0 }));
+    const upsert = jest.fn(async () => ({}));
+    const tx = {
+      contact: {
+        findUnique: jest.fn(async () => ({
+          id: 'contact-2',
+          firstName: 'Grace',
+          lastName: 'Hopper',
+          email: 'grace.example@example.com',
+          userId: null,
+          invitationToken: null,
+          invitationSentAt: null,
+        })),
+        update,
+      },
+      membership: { deleteMany, upsert },
+    };
+    const workspaceContext = {
+      runForUser: jest.fn(async (_user: unknown, fn: (client: typeof tx) => Promise<unknown>) =>
+        fn(tx),
+      ),
+    };
+    const emailService = { isConfigured: jest.fn(async () => false) };
+    const svc = new ContactsService(
+      {} as never,
+      workspaceContext as never,
+      emailService as never,
+      {} as never,
+    );
+
+    const result = await svc.inviteToPortal('ws-1', { id: 'staff-2' } as never, 'contact-2');
+
+    expect('invitationToken' in result).toBe(false);
+    expect(result.invitationUrl).toMatch(
+      /^https:\/\/portal\.example\/auth\/client-signup\/[0-9a-f]{32}$/,
+    );
+    // The URL embeds exactly the token written at rest, so the emailed link and
+    // the sender's copy-link stay the same credential.
+    expect(result.invitationUrl).toContain(
+      (update.mock.calls[0][0].data as { invitationToken: string }).invitationToken,
+    );
+  });
+});
+
+describe('CONTACT_READ_SCALAR_SELECT on contact reads (PO-INVTOK-1)', () => {
+  function row(): Record<string, unknown> {
+    return {
+      id: 'c-1',
+      workspaceId: 'ws-1',
+      firstName: 'Ada',
+      lastName: 'Example',
+      email: 'ada.example@example.com',
+      invitationToken: 'live-secret-token',
+      invitationSentAt: new Date('2026-11-01T00:00:00.000Z'),
+      portalAccessEnabled: true,
+      createdById: 'staff-1',
+    };
+  }
+
+  // Emulate Prisma: only the scalar fields named in `select` come back.
+  function project(args: { select?: Record<string, unknown> }): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(args.select ?? {})) {
+      if (val === true) out[key] = row()[key];
+      else out[key] = val;
+    }
+    return out;
+  }
+
+  function makeSvc(tx: Record<string, unknown>) {
+    const workspaceContext = {
+      runForUser: jest.fn(async (_user: unknown, fn: (client: typeof tx) => Promise<unknown>) =>
+        fn(tx),
+      ),
+    };
+    return new ContactsService(
+      {} as never,
+      workspaceContext as never,
+      { isConfigured: jest.fn(async () => false) } as never,
+      {} as never,
+    );
+  }
+
+  it('never selects the token column in findOne/findAll and strips it from the payload', async () => {
+    const findUnique = jest.fn(async (args: { select?: Record<string, unknown> }) => {
+      const out = project(args);
+      out.organization = null;
+      out.createdBy = { id: 'staff-1', email: 'staff-1@example.com' };
+      out._count = { projects: 0 };
+      return out;
+    });
+    const findMany = jest.fn(async (args: { select?: Record<string, unknown> }) => [
+      (() => {
+        const out = project(args);
+        out.organization = null;
+        out.createdBy = { id: 'staff-1', email: 'staff-1@example.com' };
+        out._count = { projects: 0 };
+        return out;
+      })(),
+    ]);
+    const count = jest.fn(async () => 1);
+    const tx = { contact: { findUnique, findMany, count } };
+    const svc = makeSvc(tx as never);
+
+    const one = await svc.findOne('ws-1', { id: 'staff-1' } as never, 'c-1');
+    const many = await svc.findAll('ws-1', { id: 'staff-1' } as never, {
+      skip: 0,
+      take: 50,
+    });
+
+    for (const args of [...findUnique.mock.calls, ...findMany.mock.calls]) {
+      expect(args[0].select).not.toHaveProperty('invitationToken');
+      expect(args[0].select).toMatchObject({ id: true, email: true });
+    }
+
+    expect('invitationToken' in one).toBe(false);
+    expect('invitationToken' in many.data[0]).toBe(false);
+    expect(JSON.stringify({ one, many })).not.toContain('live-secret-token');
+    // The non-secret scalars still arrive, so the UI keeps working.
+    expect(one).toMatchObject({ id: 'c-1', email: 'ada.example@example.com' });
+    expect(many).toMatchObject({ total: 1, skip: 0, take: 50 });
+  });
+
+  it('keeps the token OUT of the stats read query', async () => {
+    const findMany = jest.fn(async (args: { select?: Record<string, unknown> }) => [
+      (() => {
+        const out = project(args);
+        out.projects = [];
+        return out;
+      })(),
+    ]);
+    const svc = makeSvc({ contact: { findMany } } as never);
+
+    const stats = await svc.getContactStats('ws-1', { id: 'staff-1' } as never);
+
+    expect(findMany.mock.calls[0][0].select).not.toHaveProperty('invitationToken');
+    expect(JSON.stringify(stats)).not.toContain('live-secret-token');
+    expect(stats.totalContacts).toBe(1);
+  });
+
+  it('shared constant omits the token and keeps the UI fields', () => {
+    expect(CONTACT_READ_SCALAR_SELECT).not.toHaveProperty('invitationToken');
+    expect(CONTACT_READ_SCALAR_SELECT).not.toHaveProperty('user');
+    expect(CONTACT_READ_OMIT).toEqual({ invitationToken: true });
+    for (const field of ['id', 'firstName', 'lastName', 'email', 'company', 'isActive']) {
+      expect(CONTACT_READ_SCALAR_SELECT).toHaveProperty(field, true);
+    }
   });
 });
 
