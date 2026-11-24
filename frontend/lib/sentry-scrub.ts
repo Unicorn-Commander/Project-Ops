@@ -59,3 +59,15 @@ export function scrubEvent<E extends EventLike>(event: E): E {
   scrubFields(event.tags, ["url", "http.url"]);
   return event;
 }
+
+/**
+ * PO157-R4-P3-1: the three hooks, spread into every runtime's Sentry.init
+ * (instrumentation-client.ts, sentry.server.config.ts,
+ * sentry.edge.config.ts). An old /auth/client-signup/<token> link that
+ * reaches the Next server lands in event.request.url there too.
+ */
+export const sentryScrubHooks = {
+  beforeBreadcrumb: <B extends BreadcrumbLike>(breadcrumb: B): B => scrubBreadcrumb(breadcrumb),
+  beforeSend: <E extends EventLike>(event: E): E => scrubEvent(event),
+  beforeSendTransaction: <E extends EventLike>(event: E): E => scrubEvent(event),
+};
