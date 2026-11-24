@@ -1374,3 +1374,15 @@ model InternalApproval {
   @@index([workspaceId, entity, entityRef, versionHash, sequence], map: "internal_approvals_binding_idx")
   @@map("internal_approvals")
 }
+
+// PO-BF-3: per-account sign-in attempt counter, shared by every replica and
+// kept across restarts. Keyed by a SHA-256 of the normalised email, so an
+// unknown email is counted exactly like a registered one and no address is
+// stored in the clear. Control-plane table (no workspace, no RLS).
+model LoginAttemptWindow {
+  accountKey  String   @id @db.VarChar(64)
+  windowStart DateTime @default(now()) @db.Timestamptz(3)
+  attempts    Int      @default(0)
+
+  @@map("login_attempt_windows")
+}

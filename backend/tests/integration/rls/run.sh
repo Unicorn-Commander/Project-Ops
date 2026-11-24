@@ -43,6 +43,7 @@ MIGRATIONS=(
   "20261124000000_project_number_high_water"  # project-number counter table + grants (db push made the table)
   "20261124120000_project_number_high_water_rls" # RLS fence on the counter (ENABLE + FORCE + workspace_isolation)
   "20261124230000_project_number_high_water_revoke_delete" # counter is never deleted by the app (REVOKE DELETE)
+  "20261125000000_login_attempt_windows"                 # per-account sign-in counter (PO-BF-3)
 )
 
 # --- Teardown trap: always remove the throwaway container ---------------------

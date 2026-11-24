@@ -6,6 +6,7 @@ import {
   NotFoundException,
   BadRequestException,
   HttpException,
+  Optional,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -33,6 +34,7 @@ import { NoWorkspaceAccessException } from './no-workspace-access.exception';
 import { OwnershipReconcileException } from '../common/workspace/ownership-reconcile.exception';
 import { assertClientInviteCurrent } from '../contacts/client-invite';
 import { rekeyIdentity } from './identity-rekey';
+import { LoginAttemptLimiter } from './login-attempt-limiter';
 import {
   isHumanSessionPayload,
   readActorClientId,
@@ -82,6 +84,23 @@ type CachedSsoAccess = {
 };
 
 const ENTITLEMENT_CACHE_TTL_MS = 900_000;
+
+/** PO-BF-1: the one refusal text for every failed password sign-in. */
+export const INVALID_CREDENTIALS_MESSAGE = 'Invalid credentials';
+
+// PO-BF-2: a bcrypt hash of a random value at the same cost the app stores
+// passwords with (10). An attempt with no password hash to check (unknown
+// email, inactive row, SSO-only row) is compared against it, so every refused
+// attempt pays one bcrypt compare and the response time says nothing about
+// whether the email is registered. Built once, on first use.
+let dummyPasswordHash: Promise<string> | undefined;
+function getDummyPasswordHash(): Promise<string> {
+  dummyPasswordHash ??= bcrypt.hash(
+    createHash('sha256').update(String(Math.random())).digest('hex'),
+    10,
+  );
+  return dummyPasswordHash;
+}
 const ENTITLEMENT_CACHE_PRUNE_MS = 60_000;
 
 /** Cache key for a bearer: the map holds digests, never raw tokens. */
@@ -102,6 +121,9 @@ export class AuthService {
     private prisma: PrismaService,
     private emailService: EmailService,
     private membershipService: MembershipService,
+    // Provided by AuthModule. Optional only so unit specs that build the
+    // service by hand keep working; production always injects it.
+    @Optional() private loginAttemptLimiter?: LoginAttemptLimiter,
   ) {
     // Boot-time visibility into the active SSO access list — operator
     // can `docker logs project-ops-backend | grep "SSO access list"` to
@@ -135,20 +157,21 @@ export class AuthService {
   }
 
   async login(loginDto: LoginDto) {
+    // PO-BF-3: per-account ceiling, counted before the lookup so a registered
+    // and an unknown email are limited (and refused) the same way.
+    await this.loginAttemptLimiter?.consume(loginDto.email);
+
     const user = await this.usersService.findByEmail(loginDto.email);
 
-    if (!user || !user.isActive) {
-      throw new UnauthorizedException('Invalid credentials');
-    }
-
-    // Validate password
-    if (!user.password) {
-      throw new UnauthorizedException('Password not set for this account');
-    }
-
-    const isPasswordValid = await bcrypt.compare(loginDto.password, user.password);
-    if (!isPasswordValid) {
-      throw new UnauthorizedException('Invalid credentials');
+    // PO-BF-1/2: unknown email, inactive row and a row with no password (an
+    // SSO-only account) all get the same text, after the same bcrypt work.
+    const usable = !!user && user.isActive && !!user.password;
+    const isPasswordValid = await bcrypt.compare(
+      loginDto.password,
+      usable ? user.password! : await getDummyPasswordHash(),
+    );
+    if (!usable || !isPasswordValid) {
+      throw new UnauthorizedException(INVALID_CREDENTIALS_MESSAGE);
     }
 
     // An SSO-linked row signs in through SSO only. The one exception is an
@@ -162,6 +185,7 @@ export class AuthService {
       throw new UnauthorizedException('This account signs in through single sign-on.');
     }
 
+    await this.loginAttemptLimiter?.reset(loginDto.email);
     await this.usersService.updateLastLogin(user.id);
 
     const payload: JwtPayload = {
