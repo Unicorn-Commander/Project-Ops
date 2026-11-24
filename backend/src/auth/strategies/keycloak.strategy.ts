@@ -31,11 +31,8 @@ export class KeycloakStrategy extends PassportStrategy(Strategy, 'keycloak') {
     // short-lived signed __Host- cookie (see KeycloakStateStore) instead of
     // the built-in session stores. The signing key is derived from
     // JWT_SECRET (the existing app secret) under a domain-separated label.
-    // PO-SSO-1: state + PKCE (S256) against login CSRF. The app runs no
-    // express-session, so the (state, code_verifier) pair lives in a
-    // short-lived signed __Host- cookie (see KeycloakStateStore) instead of
-    // the built-in session stores. The signing key is derived from
-    // JWT_SECRET (the existing app secret) under a domain-separated label.
+    // The store throws here (fail closed) if JWT_SECRET is empty or unset,
+    // because an empty secret would make the HMAC key a public constant.
     const stateStore = new KeycloakStateStore(configService.get<string>('JWT_SECRET') ?? '');
 
     super({
