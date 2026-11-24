@@ -21,7 +21,9 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { WorkspaceSwitcher } from "@/components/workspace-switcher";
 import { WorkspaceLockNotice } from "@/components/workspace-lock-notice";
 import { WorkspaceNamePrompt } from "@/components/workspace-name-prompt";
+import { NoWorkspaceAccess } from "@/components/no-workspace-access";
 import { useWorkspace } from "@/components/workspace-provider";
+import { getNoWorkspaceAccess } from "@/lib/no-workspace-access";
 import { AssistantPanel } from "@/components/assistant-panel";
 import { CommandPalette } from "@/components/command-palette";
 import { NotificationBell } from "@/components/notifications/notification-bell";
@@ -123,7 +125,7 @@ function pageTitleFor(pathname: string | null): string {
 }
 
 export function DashboardLayout({ children }: { children: React.ReactNode }) {
-  const { workspaceLock } = useWorkspace();
+  const { workspaceLock, workspaces } = useWorkspace();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // Refs for the mobile-drawer focus dance: when the drawer opens we move
@@ -462,6 +464,8 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
         <main id="main-content" tabIndex={-1} className="p-4 lg:p-6 focus:outline-none">
           {workspaceLock ? (
             <WorkspaceLockNotice lock={workspaceLock} />
+          ) : getNoWorkspaceAccess() && workspaces.length === 0 ? (
+            <NoWorkspaceAccess />
           ) : (
             <>
               <WorkspaceNamePrompt />

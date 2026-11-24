@@ -2,6 +2,7 @@ import axios from 'axios';
 import { WORKSPACE_HEADER_NAME, getStoredWorkspaceId } from './workspace';
 import { loginRedirectHref } from './login-redirect';
 import { notifyWorkspaceLocked, workspaceLockOf } from './workspace-lock';
+import { isNoWorkspaceAccess, setNoWorkspaceAccess } from './no-workspace-access';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api/v1';
 
@@ -48,6 +49,14 @@ api.interceptors.response.use(
     const lock = workspaceLockOf(error);
     if (lock && typeof window !== 'undefined') {
       notifyWorkspaceLocked(lock);
+    }
+    // A signed-in user with NO workspace membership is refused with 403
+    // `no_workspace_access` on every workspace request. Record that once so
+    // the dashboard can show the single "No workspace yet" screen instead of
+    // a wall of 403s. The flag is in-memory and is cleared by
+    // WorkspaceProvider the moment `/auth/profile` returns a non-empty list.
+    if (typeof window !== 'undefined' && isNoWorkspaceAccess(error)) {
+      setNoWorkspaceAccess();
     }
     if (error.response?.status === 401 && typeof window !== 'undefined') {
       // Handle token refresh or redirect to login

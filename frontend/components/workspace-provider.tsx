@@ -33,6 +33,11 @@ import {
   setStoredWorkspaces,
   type WorkspaceMembership,
 } from "@/lib/workspace";
+import {
+  clearNoWorkspaceAccess,
+  getNoWorkspaceAccess,
+  subscribeNoWorkspaceAccess,
+} from "@/lib/no-workspace-access";
 
 interface WorkspaceContextValue {
   workspaces: WorkspaceMembership[];
@@ -112,6 +117,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setWorkspaces(next);
     setStoredWorkspaces(next);
 
+    // A non-empty workspace list is proof the user now has access; drop the
+    // in-memory "no workspace" flag so the full-page state never outlives a
+    // real membership (e.g. after an invite is accepted on another device).
+    if (next.length > 0) {
+      clearNoWorkspaceAccess();
+    }
+
     const resolved = resolveActiveWorkspaceId(next, getStoredWorkspaceId());
     setActiveWorkspaceId(resolved);
     // A lock recorded before the profile resolved may name a workspace that is
@@ -144,6 +156,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setActiveWorkspaceId(null);
       clearWorkspaceStorage();
       clearWorkspaceLock();
+      clearNoWorkspaceAccess();
       setIsLoading(false);
       return;
     }
@@ -261,6 +274,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     () =>
       workspaces.find((ws) => ws.workspaceId === activeWorkspaceId) ?? null,
     [workspaces, activeWorkspaceId],
+  );
+
+  // Subscribe to the in-memory "no workspace" flag the API response
+  // interceptor sets on a 403 `no_workspace_access` refusal. The flag itself
+  // is the source of truth for the full-page state; the provider only clears
+  // it (see loadWorkspaces) so a user who later gains a workspace never keeps
+  // seeing "No workspace yet". Re-renders on change so the dashboard layout
+  // swaps to the state as soon as the first refusal arrives.
+  useSyncExternalStore(
+    subscribeNoWorkspaceAccess,
+    getNoWorkspaceAccess,
+    () => false,
   );
 
   const value = useMemo<WorkspaceContextValue>(
