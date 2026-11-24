@@ -18,7 +18,7 @@ import { AuthGuard } from '@nestjs/passport';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
-import { ClientSignupDto } from './dto/client-signup.dto';
+import { ClientSignupDto, ClientSignupWithTokenDto } from './dto/client-signup.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Public } from '../common/decorators/public.decorator';
@@ -108,10 +108,35 @@ export class AuthController {
     );
   }
 
-  @Post('client-signup/:token')
+  @Post('client-signup')
   @Public()
   @SkipWorkspaceMembership()
-  @ApiOperation({ summary: 'Client portal signup with invitation token' })
+  @ApiOperation({ summary: 'Client portal signup with invitation token in the body' })
+  @ApiResponse({ status: 201, description: 'Client signup successful, returns JWT token' })
+  @ApiResponse({
+    status: 400,
+    description: 'Invalid request (passwords mismatch, client already signed up)',
+  })
+  @ApiResponse({ status: 404, description: 'Invalid invitation token' })
+  @ApiResponse({ status: 410, description: 'Invitation has expired' })
+  async clientSignupWithBodyToken(@Body() dto: ClientSignupWithTokenDto) {
+    if (selfSignupDisabled((key) => this.configService.get<string>(key))) {
+      throw new NotFoundException();
+    }
+    const { token, ...passwords } = dto;
+    return this.authService.clientSignup(token, passwords);
+  }
+
+  // PO-TOK-URL: the old path form is kept for one release so a client still
+  // running the previous frontend bundle can finish signing up. The request
+  // logger and the Sentry filter redact its token segment. Remove next release.
+  @Post('client-signup/:token')
+  @ApiOperation({
+    summary: 'Deprecated: client portal signup with the token in the path',
+    deprecated: true,
+  })
+  @Public()
+  @SkipWorkspaceMembership()
   @ApiResponse({ status: 201, description: 'Client signup successful, returns JWT token' })
   @ApiResponse({
     status: 400,

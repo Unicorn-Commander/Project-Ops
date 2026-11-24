@@ -10,7 +10,7 @@ import { selfSignupDisabled } from '../common/workspace/feature-flags';
 export function isSelfSignupRequest(method: string | undefined, url: string | undefined): boolean {
   if (!method || method.toUpperCase() !== 'POST' || !url) return false;
   const path = url.split('?')[0];
-  return /\/auth\/register\/?$/.test(path) || /\/auth\/client-signup\/[^/]+\/?$/.test(path);
+  return /\/auth\/register\/?$/.test(path) || /\/auth\/client-signup(\/[^/]+)?\/?$/.test(path);
 }
 
 /**

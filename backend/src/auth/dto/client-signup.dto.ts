@@ -1,4 +1,4 @@
-import { IsString, MinLength } from 'class-validator';
+import { IsNotEmpty, IsString, MinLength } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 export class ClientSignupDto {
@@ -17,4 +17,16 @@ export class ClientSignupDto {
   @IsString()
   @MinLength(8, { message: 'Confirm password must be at least 8 characters long' })
   confirmPassword: string;
+}
+
+/**
+ * PO-TOK-URL: body of POST /auth/client-signup. The invitation token travels
+ * in the body so it never appears in a request URL (proxy access logs, the
+ * request logger, the Sentry http.url tag).
+ */
+export class ClientSignupWithTokenDto extends ClientSignupDto {
+  @ApiProperty({ description: 'Invitation token from the signup link' })
+  @IsString()
+  @IsNotEmpty()
+  token: string;
 }

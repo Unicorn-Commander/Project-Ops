@@ -52,7 +52,10 @@ export default function ClientSignupPage() {
     setIsLoading(true);
 
     try {
-      const response = await api.post(`/auth/client-signup/${token}`, {
+      // The token goes in the body, never the API URL, so it stays out of
+      // server access logs (PO-TOK-URL).
+      const response = await api.post("/auth/client-signup", {
+        token,
         password: data.password,
         confirmPassword: data.confirmPassword,
       });
