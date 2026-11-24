@@ -93,6 +93,14 @@ export function verifyStateCookie(
   return { handle, verifier, exp };
 }
 
+/** PO152-R2-3: shared __Host- cookie attributes (Secure, HttpOnly, SameSite=Lax, Path=/, no Domain). */
+export const STATE_COOKIE_OPTIONS: cookie.CookieSerializeOptions = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'lax',
+  path: '/',
+};
+
 /** Serialize a fresh state cookie (used by the store and by tests). */
 export function makeFreshStateCookie(
   appSecret: string,
@@ -106,13 +114,7 @@ export function makeFreshStateCookie(
     setCookie: cookie.serialize(
       KEYCLOAK_STATE_COOKIE,
       makeCookieValue(key, handle, verifier, exp),
-      {
-        httpOnly: true,
-        secure: true,
-        sameSite: 'lax',
-        path: '/',
-        maxAge: STATE_TTL_SECONDS,
-      },
+      { ...STATE_COOKIE_OPTIONS, maxAge: STATE_TTL_SECONDS },
     ),
     handle,
     verifier,
@@ -128,6 +130,13 @@ export class KeycloakStateStore {
   private nextPruneAt = 0;
 
   constructor(appSecret: string) {
+    if (typeof appSecret !== 'string' || appSecret.length === 0) {
+      // PO152-R2-2: an empty secret would make the derived HMAC key a PUBLIC
+      // CONSTANT (empty-key HMAC-SHA256), so an attacker could forge the
+      // __Host- state cookie and complete the victim's login flow in their own
+      // account (login CSRF). Fail closed at boot instead.
+      throw new Error('JWT_SECRET is required for the Keycloak OIDC state store');
+    }
     this.appSecret = appSecret;
     this.key = deriveStateKey(appSecret);
   }
@@ -151,18 +160,14 @@ export class KeycloakStateStore {
     if (typeof verifier !== 'string' || !/^[A-Za-z0-9_-]{43,64}$/.test(verifier)) {
       return callback(new Error('Missing PKCE code verifier'));
     }
-    const key = deriveStateKey(this.appSecret);
     const handle = base64url(randomBytes(16));
     const exp = Math.floor(Date.now() / 1000) + STATE_TTL_SECONDS;
     const res = req?.res ?? req;
     try {
       res.appendHeader(
         'Set-Cookie',
-        cookie.serialize(KEYCLOAK_STATE_COOKIE, makeCookieValue(key, handle, verifier, exp), {
-          httpOnly: true,
-          secure: true,
-          sameSite: 'lax',
-          path: '/',
+        cookie.serialize(KEYCLOAK_STATE_COOKIE, makeCookieValue(this.key, handle, verifier, exp), {
+          ...STATE_COOKIE_OPTIONS,
           maxAge: STATE_TTL_SECONDS,
         }),
       );
@@ -195,13 +200,7 @@ export class KeycloakStateStore {
       try {
         res.appendHeader(
           'Set-Cookie',
-          cookie.serialize(KEYCLOAK_STATE_COOKIE, '', {
-            httpOnly: true,
-            secure: true,
-            sameSite: 'lax',
-            path: '/',
-            maxAge: 0,
-          }),
+          cookie.serialize(KEYCLOAK_STATE_COOKIE, '', { ...STATE_COOKIE_OPTIONS, maxAge: 0 }),
         );
       } catch {
         // Header already sent or no res: the in-memory nonce still blocks replay.
@@ -212,9 +211,15 @@ export class KeycloakStateStore {
       callback(null, false, { message });
     };
 
+    // PO152-R2-1: this app mounts NO cookie middleware (src/main.ts runs only
+    // helmet, compression, json, urlencoded and the MCP CORS middleware), so
+    // req.cookies is never populated. Parse the RAW Cookie header ourselves;
+    // a request with a cookie but no cookie-parser must still authenticate.
+    const rawHeader =
+      typeof (req as any)?.headers?.cookie === 'string' ? (req as any).headers.cookie : undefined;
     const parsed = verifyStateCookie(
       this.appSecret,
-      (req as any)?.cookies?.[KEYCLOAK_STATE_COOKIE],
+      cookie.parse(rawHeader ?? '')[KEYCLOAK_STATE_COOKIE],
     );
     if (!parsed) {
       refuse('Unable to verify authorization request state.');

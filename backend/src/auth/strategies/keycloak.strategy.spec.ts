@@ -2,7 +2,6 @@ import { ConfigService } from '@nestjs/config';
 import { ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { createHash } from 'crypto';
-import * as cookie from 'cookie';
 import passport from 'passport';
 import { Request } from 'express';
 import { AuthService } from '../auth.service';
@@ -15,9 +14,26 @@ const TOKEN_URL = `${KEYCLOAK_URL}/realms/uchub/protocol/openid-connect/token`;
 
 describe('Keycloak strategy in local mode', () => {
   it('boots without OIDC credentials and refuses redirects/network authentication', () => {
-    const config = new ConfigService({ PROJECT_OPS_AUTH_MODE: 'local' });
+    const config = new ConfigService({ PROJECT_OPS_AUTH_MODE: 'local', JWT_SECRET: SECRET });
     const strategy = new KeycloakStrategy(config, {} as AuthService);
     expect(() => strategy.authenticate({} as Request)).toThrow(ServiceUnavailableException);
+  });
+
+  it('PO152-R2-2: constructing without a JWT_SECRET throws (fail closed)', () => {
+    const keycloakConfig = (jwtSecret: unknown) =>
+      new ConfigService({
+        PROJECT_OPS_AUTH_MODE: 'keycloak',
+        KEYCLOAK_URL,
+        KEYCLOAK_REALM: 'uchub',
+        KEYCLOAK_CLIENT_ID: 'po-backend',
+        KEYCLOAK_CLIENT_SECRET: 'fictional-client-secret',
+        KEYCLOAK_CALLBACK_URL: '/api/v1/auth/keycloak/callback',
+        ...(jwtSecret === undefined ? {} : { JWT_SECRET: jwtSecret }),
+      });
+    expect(() => new KeycloakStrategy(keycloakConfig(undefined), {} as AuthService)).toThrow(
+      /JWT_SECRET/,
+    );
+    expect(() => new KeycloakStrategy(keycloakConfig(''), {} as AuthService)).toThrow(/JWT_SECRET/);
   });
 });
 
@@ -153,10 +169,13 @@ describe('Keycloak strategy SSO state + PKCE (PO-SSO-1)', () => {
       // (already percent-encoded); cookie.parse decodes it back.
       headers.cookie = `${KEYCLOAK_STATE_COOKIE}=${opts.cookieRaw}`;
     }
+    // PO152-R2-1: the request carries ONLY the raw Cookie header, exactly as
+    // the browser sends it. The app mounts no cookie middleware, so there is
+    // no req.cookies for the store to read; it must parse the header itself.
+    // (Round 1 hand-built req.cookies here, which masked the outage: in the
+    // real app req.cookies is never populated, so every callback was refused.)
     const req: any = {
       headers,
-      // Nest's cookie parser fills this before the guard runs.
-      cookies: cookie.parse(headers.cookie ?? ''),
       url: '/api/v1/auth/keycloak/callback',
       connection: { encrypted: true },
       query: {
