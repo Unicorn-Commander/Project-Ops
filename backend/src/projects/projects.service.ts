@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  InternalServerErrorException,
   Logger,
   Optional,
   Inject,
@@ -1688,6 +1689,12 @@ export class ProjectsService {
    * A transaction-scoped advisory lock keyed on the tx's workspace GUC
    * serialises concurrent creates in one workspace until commit, so two
    * parallel creates cannot read the same mark.
+   *
+   * When the GUC is absent the method THROWS (fail closed) instead of falling
+   * back to an unlocked live-row max: that fallback could reissue a number and
+   * would bypass the counter's RLS fence. Callers that mint a number run inside
+   * a workspace tx (withWorkspace sets the GUC), so this only fires on a
+   * mis-calling path that must be loud, not silent.
    */
   private async generateProjectNumber(tx: WorkspaceTxClient): Promise<string> {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('project_number:' || COALESCE(current_setting('app.current_workspace', true), '')))`;
@@ -1709,10 +1716,15 @@ export class ProjectsService {
     const safeLiveMax = Number.isFinite(liveMax) ? liveMax : 0;
 
     if (!workspaceId) {
-      // No GUC (direct-service call outside a workspace tx): fall back to the
-      // live-row max so numbering still works; there is no RLS fence to serve.
-      const sequence = (safeLiveMax + 1).toString().padStart(6, '0');
-      return `${prefix}${sequence}`;
+      // No GUC (a direct-service call outside a workspace tx). Failing closed is
+      // required: an unlocked fallback to the live-row max could reissue a number
+      // a tenant already holds (the exact AUD-PO-1 reissue this exists to prevent)
+      // and would bypass the counter's RLS fence. A caller that must mint a number
+      // runs inside withWorkspace, which sets the GUC (PrismaService:131); a mint
+      // without one is a programming error, so it is loud, not silent.
+      throw new InternalServerErrorException(
+        'generateProjectNumber: no workspace context (app.current_workspace GUC unset)',
+      );
     }
 
     // The mark starts at the live-row max on first mint (workspaces that minted
