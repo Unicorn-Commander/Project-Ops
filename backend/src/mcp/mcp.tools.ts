@@ -34,6 +34,7 @@ import {
 import { effectiveRoleOf, effectiveUserRole } from '../common/workspace/effective-role';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { MinioService } from '../documents/minio.service';
+import type { DocumentsService } from '../documents/documents.service';
 import { Decimal } from '@prisma/client/runtime/library';
 
 // Type-only imports: erased at compile time, so they're safe even when the
@@ -324,6 +325,8 @@ export class ProjectOpsTools {
     // one implementation.
     private readonly projects?: ProjectsService,
     private readonly internalApprovals?: InternalApprovalsService,
+    // PO-MCP-1: delete_document delegates to the REST service method.
+    private readonly documents?: DocumentsService,
   ) {}
 
   private async internalApprovalContext(user: User) {
@@ -3521,9 +3524,19 @@ export class ProjectOpsTools {
       throw new Error("'documentId' is required.");
     }
     const documentId = String(args.documentId).trim();
+    // PO-MCP-1: the delete itself is DocumentsService.remove, the method REST
+    // DELETE /documents/:id calls, so storage-key ownership, the guest refusal
+    // and the AuditService DELETE row cannot drift from REST again. Without
+    // the service there is no delete (fail closed).
+    const documents = this.documents;
+    if (!documents) {
+      throw new Error('Document deletion is not enabled on this server');
+    }
 
-    // Fetch metadata inside the workspace tx (RLS + project visibility).
-    const found = await this.runScoped(user, async (tx, workspaceId) => {
+    const target = await this.runScoped(user, async (tx, workspaceId) => {
+      // Same gate as REST: @Roles(ADMIN, MANAGER) on the EFFECTIVE role in the
+      // active workspace (runScoped re-read the caller just above).
+      this.assertManagerOrAdmin(user, 'delete documents');
       const resolvedId = await this.resolveDocumentId(tx, user, documentId);
       if (!resolvedId) return null;
       const doc = await tx.document.findFirst({
@@ -3531,50 +3544,25 @@ export class ProjectOpsTools {
           id: resolvedId,
           ...this.documentVisibilityWhere(user),
         },
-        select: {
-          id: true,
-          fileName: true,
-          s3Key: true,
-          status: true,
-          fileSize: true,
-          projectId: true,
-          workspaceId: true,
-        },
+        select: { id: true },
       });
-      if (!doc) return null;
-      return { doc, keyOwned: await storageKeyOwned(tx, doc, workspaceId) };
+      return doc ? { id: doc.id, workspaceId } : null;
     });
 
-    if (!found) {
+    if (!target) {
       throw new Error("Document not found or you don't have access");
     }
-    const document = found.doc;
 
-    // All workspaces share one bucket: never delete a key outside this workspace.
-    if (!found.keyOwned) {
-      this.logger.warn(
-        `MCP delete_document: skipped MinIO delete for ${document.id}, storage key outside workspace`,
-      );
-    } else if (document.status === 'UPLOADED' && document.fileSize > 0 && document.s3Key) {
-      try {
-        await this.minio.deleteObject(document.s3Key);
-      } catch (err) {
-        this.logger.warn(
-          `MCP delete_document: MinIO delete failed for ${document.id} (${document.s3Key}): ${(err as Error).message}`,
-        );
-      }
-    }
-
-    await this.runScoped(user, (tx) => tx.document.delete({ where: { id: document.id } }));
+    const deleted = await documents.remove(target.workspaceId, user, target.id);
 
     this.logger.log(
-      `MCP delete_document: user=${user.email} doc=${document.id} file=${document.fileName}`,
+      `MCP delete_document: user=${user.email} doc=${deleted.id} file=${deleted.fileName}`,
     );
     return {
       deleted: true,
-      documentId: document.id,
-      fileName: document.fileName,
-      projectId: document.projectId,
+      documentId: deleted.id,
+      fileName: deleted.fileName,
+      projectId: deleted.projectId,
     };
   }
 

@@ -25,6 +25,7 @@ import {
 import { z } from 'zod';
 import { PrismaService } from '../prisma/prisma.service';
 import { MinioService } from '../documents/minio.service';
+import { DocumentsService } from '../documents/documents.service';
 import { MCP_ID_PREFIX_HINT, ProjectOpsTools, TimeTrackingDeps, Wave2Deps } from './mcp.tools';
 import { AgentActorUser, agentActorToolAllowed } from '../auth/agent-actor.policy';
 import { MCP_TOOL_SCOPE_MAP } from '../auth/pat/pat.constants';
@@ -137,6 +138,8 @@ export class McpService {
     // ProjectsModule so clone_project delegates to the REST service.
     @Optional() private readonly projects?: ProjectsService,
     @Optional() private readonly internalApprovals?: InternalApprovalsService,
+    // PO-MCP-1: delete_document runs DocumentsService.remove (same as REST).
+    @Optional() private readonly documents?: DocumentsService,
   ) {}
 
   /**
@@ -475,6 +478,7 @@ export class McpService {
       this.audit,
       this.projects,
       this.internalApprovals,
+      this.documents,
     );
 
     server.registerTool(
@@ -1278,7 +1282,7 @@ export class McpService {
         title: 'Delete a document',
         description:
           'Permanently delete a document the caller can see (DB row + MinIO object ' +
-          'when uploaded). Required: documentId. CLIENT-role users cannot call this. ' +
+          'when uploaded). Required: documentId. ADMIN or MANAGER only, as on REST. ' +
           'Mirrors REST DELETE /documents/:id. Irreversible - prefer careful use. ' +
           MCP_ID_PREFIX_HINT,
         inputSchema: {
