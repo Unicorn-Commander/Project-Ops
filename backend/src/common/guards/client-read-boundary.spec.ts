@@ -4,12 +4,13 @@ import * as path from 'path';
 import { ExecutionContext, RequestMethod } from '@nestjs/common';
 import { GUARDS_METADATA, METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { Reflector } from '@nestjs/core';
-import { UserRole } from '@prisma/client';
+import { MembershipStatus, UserRole } from '@prisma/client';
 import { ROLES_KEY } from '../decorators/roles.decorator';
 import { RolesGuard } from './roles.guard';
 import { CapacityService } from '../../capacity/capacity.service';
 import { DocumentsService } from '../../documents/documents.service';
 import { ProjectsService } from '../../projects/projects.service';
+import { MembershipService } from '../../common/workspace/membership.service';
 import { QuotePanelService } from '../../customer-ops/quote-panel.service';
 
 /**
@@ -289,25 +290,124 @@ const QUOTE_META = (id: string, number: string, withCache: boolean) => ({
     : {}),
 });
 
-const FULL_SUMMARY = {
-  customer_ops_quote_id: 'co_quote_a',
-  number: 'Q-100',
-  version: 2,
-  title: 'Portal build',
-  status: 'accepted',
-  totals: {
-    currency: 'USD',
-    one_time_total_cents: 10000,
-    milestone_total_cents: 20000,
-    recurring_monthly_cents: 500,
-    one_time_plus_milestones_cents: 30000,
-    hourly_rate_cents: 12500,
-  },
-  share_url: 'https://co.example/share/Q-100',
-  valid_until: '2026-12-31',
-  accepted_at: '2026-11-01',
-  internal_notes: 'staff-only negotiation notes',
-};
+/**
+ * The fake Prisma returns rows that satisfy the WHERE the service actually
+ * built, exactly as the real database would: `satisfiesDocumentWhere`
+ * evaluates every clause of `clientWhere` against a row, and
+ * `satisfiesProjectWhere` evaluates the project visibility filter
+ * (id + createdById / contact.userId / members). A service regression that
+ * drops a clause (isClientVisible, status, the contact fence, the client
+ * visibility OR) makes the fake hand back a row that satisfies the broken
+ * WHERE, and the assertions on the returned rows fail.
+ */
+function satisfiesDocumentWhere(where: any, row: any): boolean {
+  if (!where || !Array.isArray(where.AND)) return false;
+  const clauses = where.AND;
+  const eq = (a: unknown, b: unknown) => a === b;
+  for (const clause of clauses) {
+    if (clause === null || typeof clause !== 'object') continue;
+    if ('workspaceId' in clause && !eq(row.workspaceId, clause.workspaceId)) return false;
+    if ('isClientVisible' in clause && !eq(row.isClientVisible, clause.isClientVisible))
+      return false;
+    if ('status' in clause && !eq(row.status, clause.status)) return false;
+    if (clause.project && !row.project) return false;
+    if (clause.project) {
+      if (
+        'workspaceId' in clause.project &&
+        !eq(row.project.workspaceId, clause.project.workspaceId)
+      )
+        return false;
+      const contact = clause.project.contact;
+      if (contact) {
+        const c = row.project.contact ?? {};
+        if ('userId' in contact && !eq(c.userId, contact.userId)) return false;
+        if ('workspaceId' in contact && !eq(c.workspaceId, contact.workspaceId)) return false;
+        if ('isActive' in contact && !eq(c.isActive, contact.isActive)) return false;
+        if (
+          'portalAccessEnabled' in contact &&
+          !eq(c.portalAccessEnabled, contact.portalAccessEnabled)
+        )
+          return false;
+      }
+    }
+    if (Array.isArray(clause.OR)) {
+      const hit = clause.OR.some((c: any) => {
+        if ('createdById' in c) return eq(row.createdById, c.createdById);
+        if (c.contact && 'userId' in c.contact) return eq(row.contact?.userId, c.contact.userId);
+        if (c.members && 'some' in c.members)
+          return (row.members ?? []).some((m: any) => eq(m.userKey, c.members.some.userKey));
+        return false;
+      });
+      if (!hit) return false;
+    }
+  }
+  return true;
+}
+
+function projectMatches(args: any, row: any): boolean {
+  const where = args?.where;
+  if (where?.AND) {
+    for (const clause of where.AND) {
+      if (clause === null || typeof clause !== 'object') continue;
+      if ('id' in clause && clause.id !== row.id) return false;
+      if (Array.isArray(clause.OR)) {
+        const hit = clause.OR.some((c: any) => {
+          if ('createdById' in c) return c.createdById === row.createdById;
+          if (c.contact && 'userId' in c.contact) return row.contact?.userId === c.contact.userId;
+          if (c.members && 'some' in c.members)
+            return (row.members ?? []).some((m: any) => m.userKey === c.members.some.userKey);
+          return false;
+        });
+        if (!hit) return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * The stored row the fence is evaluated against (the database side): for
+ * proj_a the contact IS CLIENT_A, so `contact.userId` carries the client id
+ * the WHERE clause filters on.
+ */
+function storedProjectRow(id: string, row: any): any {
+  return id === 'proj_a'
+    ? {
+        ...row,
+        contact: {
+          id: 'contact_a',
+          userId: 'client_a',
+          firstName: 'Client',
+          lastName: 'A',
+          email: 'client_a@example.com',
+          phone: null,
+          company: 'Client A Inc',
+        },
+      }
+    : { ...row, contact: null };
+}
+
+/**
+ * The row the service hands back: the Prisma `include` SELECTs a contact
+ * shape WITHOUT userId (id/firstName/lastName/email/phone/company), so the
+ * returned row is the stored row with that selected contact shape.
+ */
+function projectRowFor(id: string, row: any): any {
+  const stored = storedProjectRow(id, row);
+  return {
+    ...stored,
+    contact: stored.contact
+      ? {
+          id: stored.contact.id,
+          firstName: stored.contact.firstName,
+          lastName: stored.contact.lastName,
+          email: stored.contact.email,
+          phone: stored.contact.phone,
+          company: stored.contact.company,
+        }
+      : null,
+  };
+}
 
 function txThatReturns(rows: unknown) {
   return {
@@ -332,80 +432,191 @@ function fakeWorkspaceContext(): any {
   };
 }
 
-function fakeMembershipFor(client: any): any {
-  return {
-    projectCaller: jest.fn().mockResolvedValue({
-      id: client.id,
-      role: UserRole.CLIENT,
-      userKey: client.id,
-      workspaceRole: null,
-      workspaceActive: true,
-    }),
-  };
+/**
+ * The real MembershipService with a fake membership row, the way the
+ * application wires it: ProjectsService.projectCaller resolves through
+ * resolveProjectCaller([this.membership, this.workspaceContext]), which
+ * prefers a source that carries `projectCaller` (the real service) over the
+ * bare context double. `workspaceRole` null = the suite role map's portal
+ * membership (a read-all CLIENT under tenancy: canReadAllProjects is false
+ * for a non-STAFF, so the client relation fence applies).
+ */
+function fakeMembershipFor(client: any, workspaceRole: any = null): any {
+  const membership = new MembershipService(
+    {
+      membership: {
+        findUnique: jest.fn(async () => ({
+          role: workspaceRole,
+          status: MembershipStatus.ACTIVE,
+          workspace: { status: 'active' },
+        })),
+      },
+    } as any,
+    {
+      get: (k: string) => (k === 'PROJECT_OPS_TENANCY_ENABLED' ? 'true' : undefined),
+    } as any,
+  );
+  void client;
+  return membership;
 }
 
-function fakePrismaForCapacity(client: any): any {
+/**
+ * PO159-R2-5: BOTH clients are seeded as ACTIVE members of the workspace.
+ * getMyCapacity resolves members by membership.userKey (keycloakId or local
+ * id), so key each client's membership by its local id.
+ */
+function fakePrismaForCapacity(clients: Array<{ id: string; weeklyCapacityHours: number }>): any {
   return {
     membership: {
-      findMany: jest
-        .fn()
-        .mockResolvedValue([
-          { userKey: client.id, status: 'ACTIVE', createdAt: new Date('2026-01-01') },
-        ]),
+      findMany: jest.fn().mockResolvedValue(
+        clients.map((c, i) => ({
+          userKey: c.id,
+          status: MembershipStatus.ACTIVE,
+          createdAt: new Date(`2026-01-0${i + 1}`),
+        })),
+      ),
     },
     user: {
-      findMany: jest.fn().mockResolvedValue([
-        {
-          id: client.id,
+      findMany: jest.fn().mockResolvedValue(
+        clients.map((c, i) => ({
+          id: c.id,
           keycloakId: null,
-          email: `${client.id}@example.com`,
+          email: `${c.id}@example.com`,
           firstName: 'Client',
-          lastName: client.id.slice(-1).toUpperCase(),
-          weeklyCapacityHours: 40,
-        },
-      ]),
+          lastName: `C${i + 1}`,
+          weeklyCapacityHours: c.weeklyCapacityHours,
+        })),
+      ),
     },
   };
 }
 
-function fakeOps(allowed: Set<string>) {
+/**
+ * The fake Customer-Ops port: the quoteId->summary table stands in for the
+ * server-side entitlement check (a client may only be entitled to the quote
+ * of its own project), and every call is recorded with the project it was
+ * asked for. A service regression that fetches the live summary for a
+ * project the client is not entitled to is caught by `lastCall` + the
+ * cached-fallback assertions.
+ */
+function fakeOps(allowed: Set<string>, summaries: Record<string, any>) {
+  const calls: Array<{ quoteId: string; projectOpsProjectId: string }> = [];
   return {
+    calls,
     isConfigured: () => true,
     getQuoteSummary: jest
       .fn()
-      .mockImplementation(async ({ quoteId }: { quoteId: string }) =>
-        allowed.has(quoteId)
-          ? { ok: true, summary: FULL_SUMMARY }
-          : { ok: false, reason: 'FORBIDDEN', message: 'denied by Customer-Ops' },
-      ),
+      .mockImplementation(async (args: { quoteId: string; projectOpsProjectId: string }) => {
+        calls.push({ quoteId: args.quoteId, projectOpsProjectId: args.projectOpsProjectId });
+        return allowed.has(args.quoteId)
+          ? { ok: true, summary: summaries[args.quoteId] }
+          : { ok: false, reason: 'FORBIDDEN', message: 'denied by Customer-Ops' };
+      }),
   };
 }
 
+const OWN_PROJECT_ROW = {
+  id: 'proj_a',
+  projectNumber: 'P-00001',
+  title: 'Portal build',
+  status: 'IN_PROGRESS',
+  description: 'A portal for client A',
+  clientName: 'Client A Inc',
+  createdById: 'creator_a',
+  createdBy: { id: 'creator_a', email: 'creator_a@example.com' },
+  contact: null,
+  metadata: QUOTE_META('co_quote_a', 'Q-100', false),
+  budgetHours: null,
+  budgetAmount: null,
+  documents: [],
+  comments: [],
+  _count: { documents: 0, comments: 0 },
+};
+
 describe('PO-158-P3-3: CLIENT scoped allow-list entries are scoped to the caller', () => {
   it("DocumentsService: a CLIENT lists only its own contact's client-visible docs", async () => {
-    const docsA = { id: 'doc_a', projectId: 'proj_a', fileName: 'a.pdf', isClientVisible: true };
-    const docsB = { id: 'doc_b', projectId: 'proj_b', fileName: 'b.pdf', isClientVisible: true };
-    const tx = txThatReturns(docsA);
-    tx.document.findMany.mockImplementation(async (args: any) => {
-      // the WHERE must scope to this client's contact — a query without the
-      // contact fence would be the "another client's docs" leak
-      const contact = args?.where?.AND?.find(
-        (w: any) => w && w.project && w.project.contact && w.project.contact.userId,
-      );
-      expect(contact?.project?.contact?.userId).toBe(CLIENT_A.id);
-      return args?.where?.AND?.some(
-        (w: any) => w && w.project && w.project.contact && w.project.contact.userId === CLIENT_A.id,
-      )
-        ? [docsA]
-        : [docsB];
-    });
+    const visibleA = {
+      id: 'doc_a',
+      workspaceId: WS,
+      projectId: 'proj_a',
+      fileName: 'a.pdf',
+      fileSize: 10,
+      mimeType: 'application/pdf',
+      status: 'UPLOADED',
+      isClientVisible: true,
+      description: null,
+      uploadedAt: new Date('2026-11-01'),
+      project: {
+        workspaceId: WS,
+        contact: {
+          userId: CLIENT_A.id,
+          workspaceId: WS,
+          isActive: true,
+          portalAccessEnabled: true,
+        },
+      },
+    };
+    const visibleB = {
+      ...visibleA,
+      id: 'doc_b',
+      fileName: 'b.pdf',
+      project: {
+        workspaceId: WS,
+        contact: {
+          userId: CLIENT_B.id,
+          workspaceId: WS,
+          isActive: true,
+          portalAccessEnabled: true,
+        },
+      },
+    };
+    const hiddenA = {
+      ...visibleA,
+      id: 'doc_a_hidden',
+      fileName: 'a-draft.pdf',
+      isClientVisible: false,
+    };
+    const pendingA = {
+      ...visibleA,
+      id: 'doc_a_pending',
+      fileName: 'a-pending.pdf',
+      status: 'PENDING',
+    };
+    const rows = [visibleA, visibleB, hiddenA, pendingA];
+    const tx = txThatReturns(rows);
+    // The fake Prisma behaves like the real one: it returns the rows that
+    // satisfy the WHERE the service built. A clientWhere missing
+    // isClientVisible / status / the contact fence widens the set.
+    tx.document.findMany.mockImplementation(async (args: any) =>
+      rows.filter((r) => satisfiesDocumentWhere(args.where, r)),
+    );
+    tx.document.count.mockImplementation(
+      async (args: any) => rows.filter((r) => satisfiesDocumentWhere(args.where, r)).length,
+    );
     const svc = new DocumentsService({} as any, {} as any, {} as any, fakeWorkspaceContext());
     (svc as any).workspaceContext.runForUser.mockImplementation(async (_u, fn) => fn(tx));
 
     const res = await svc.findAll(WS, CLIENT_A);
     expect(res.documents.map((d: any) => d.id)).toEqual(['doc_a']);
+    expect(res.total).toBe(1);
     // the client-facing projection never carries internal fields
     expect(res.documents[0]).not.toHaveProperty('isClientVisible');
+
+    // The WHERE the service actually built (documents.service.ts clientWhere):
+    // isClientVisible: true, the UPLOADED status filter and the contact fence
+    // on the caller's own contact.
+    const clause = tx.document.findMany.mock.calls[0][0].where.AND.find(
+      (w: any) => w && 'isClientVisible' in w,
+    );
+    expect(clause).toBeDefined();
+    expect(clause.isClientVisible).toBe(true);
+    expect(clause.status).toBe('UPLOADED');
+    expect(clause.project.contact).toEqual({
+      userId: CLIENT_A.id,
+      workspaceId: WS,
+      isActive: true,
+      portalAccessEnabled: true,
+    });
   });
 
   it('ProjectsService: a CLIENT cannot read a project it did not create and is not the contact of', async () => {
@@ -417,44 +628,127 @@ describe('PO-158-P3-3: CLIENT scoped allow-list entries are scoped to the caller
       undefined,
       fakeMembershipFor(CLIENT_A),
     );
+    // The fake returns only rows that satisfy the visibility WHERE the
+    // service built (id + the client relation OR).
+    const other = {
+      ...OWN_PROJECT_ROW,
+      id: 'proj_b',
+      projectNumber: 'P-00002',
+      title: 'Another project',
+    };
     const tx = txThatReturns(null);
+    tx.project.findFirst.mockImplementation(async (args: any) =>
+      projectMatches(args, storedProjectRow('proj_b', other))
+        ? projectRowFor('proj_b', other)
+        : null,
+    );
     (svc as any).workspaceContext.runForUser.mockImplementation(async (_u, fn) => fn(tx));
     await expect(svc.findOne(WS, CLIENT_A, 'proj_b')).rejects.toThrow(/not found/i);
     expect(tx.project.findFirst).toHaveBeenCalledTimes(1);
     // the visibility WHERE must fence CLIENT_A: createdById / contact.userId / members
-    const where = tx.project.findFirst.mock.calls[0][0].where;
-    const clauses = where.AND[1];
+    const clauses = tx.project.findFirst.mock.calls[0][0].where.AND[1];
     const fence = JSON.stringify(clauses);
     expect(fence).toContain('client_a');
   });
 
-  it('ProjectsService: a CLIENT reads its own (contact) project', async () => {
+  it('ProjectsService: a CLIENT reads its own (contact) project, masked', async () => {
     const svc = new ProjectsService(
       {} as any,
       {} as any,
       fakeWorkspaceContext(),
       {} as any,
       undefined,
+      // The same portal membership as the negative test above: the client
+      // relation fence (createdById / contact.userId / members) applies, and
+      // proj_a is returned because CLIENT_A is its contact.
       fakeMembershipFor(CLIENT_A),
     );
-    const ownProject = {
-      id: 'proj_a',
-      metadata: null,
-      contact: null,
-      _count: { documents: 0, comments: 0 },
-    };
-    const tx = txThatReturns(ownProject);
-    tx.project.findFirst.mockImplementation(async (args: any) => {
-      const fence = JSON.stringify(args.where);
-      if (fence.includes('client_a')) return ownProject;
-      return null;
-    });
+    // proj_a's contact IS CLIENT_A, so the client relation fence matches.
+    const row = OWN_PROJECT_ROW;
+    const tx = txThatReturns(row);
+    tx.project.findFirst.mockImplementation(async (args: any) =>
+      projectMatches(args, storedProjectRow('proj_a', row)) ? projectRowFor('proj_a', row) : null,
+    );
     (svc as any).workspaceContext.runForUser.mockImplementation(async (_u, fn) => fn(tx));
-    await expect(svc.findOne(WS, CLIENT_A, 'proj_a')).resolves.toMatchObject({ id: 'proj_a' });
+    // The service returns withProjectQuote(project, user): the exact row it
+    // read, minus the client-masked project fields (budgetHours / budgetAmount
+    // and friends), plus the client-masked quote: the number, version and
+    // share_url only (internal notes / valid_until / rates never cross the
+    // boundary).
+    const found: any = await svc.findOne(WS, CLIENT_A, 'proj_a');
+    expect(found).toEqual({
+      id: 'proj_a',
+      projectNumber: 'P-00001',
+      title: 'Portal build',
+      status: 'IN_PROGRESS',
+      description: 'A portal for client A',
+      clientName: 'Client A Inc',
+      createdById: 'creator_a',
+      createdBy: { id: 'creator_a', email: 'creator_a@example.com' },
+      contact: {
+        id: 'contact_a',
+        firstName: 'Client',
+        lastName: 'A',
+        email: 'client_a@example.com',
+        phone: null,
+        company: 'Client A Inc',
+      },
+      // schedule_ids is a staff-only panel field (QuotePanelService) and is
+      // dropped from the client projection here.
+      metadata: {
+        quote: {
+          number: 'Q-100',
+          version: 2,
+          share_url: 'https://co.example/share/co_quote_a',
+        },
+      },
+      quote: {
+        number: 'Q-100',
+        version: 2,
+        share_url: 'https://co.example/share/co_quote_a',
+      },
+      documents: [],
+      comments: [],
+      _count: { documents: 0, comments: 0 },
+    });
   });
 
   it("QuotePanelService: a CLIENT gets the masked quote of its own project, never another project's", async () => {
-    const ops = fakeOps(new Set(['co_quote_a']));
+    const ownSummary = {
+      customer_ops_quote_id: 'co_quote_a',
+      number: 'Q-100',
+      version: 2,
+      title: 'Portal build',
+      status: 'accepted',
+      totals: {
+        currency: 'USD',
+        one_time_total_cents: 10000,
+        milestone_total_cents: 20000,
+        recurring_monthly_cents: 500,
+        one_time_plus_milestones_cents: 30000,
+        hourly_rate_cents: 12500,
+      },
+      share_url: 'https://co.example/share/Q-100',
+      valid_until: '2026-12-31',
+      accepted_at: '2026-11-01',
+      internal_notes: 'staff-only negotiation notes',
+    };
+    const otherSummary = {
+      ...ownSummary,
+      customer_ops_quote_id: 'co_quote_b',
+      number: 'Q-200',
+      share_url: 'https://co.example/share/Q-200',
+      internal_notes: 'staff-only notes for client B',
+    };
+    // Customer-Ops is the entitlement boundary: only the quote of the
+    // client's own project is entitled. The fake records every call with the
+    // project id it was asked for, so a regression that fetches the live
+    // summary for another project is visible in `calls` AND in the degraded
+    // panel (only the cached summary is client-entitled).
+    const ops = fakeOps(new Set(['co_quote_a']), {
+      co_quote_a: ownSummary,
+      co_quote_b: otherSummary,
+    });
     const svc = new QuotePanelService(ops as any);
 
     const own = await svc.buildPanel(
@@ -462,19 +756,25 @@ describe('PO-158-P3-3: CLIENT scoped allow-list entries are scoped to the caller
       'client',
       { workspaceId: WS },
     );
+    expect(ops.calls).toEqual([{ quoteId: 'co_quote_a', projectOpsProjectId: 'proj_a' }]);
     expect(own.linked).toBe(true);
     expect(own.source).toBe('customer-ops');
+    expect(own.degraded).toBeNull();
     // whitelist by construction: internal fields are dropped, not blocked
-    expect(own.quote).toEqual(
-      expect.objectContaining({
-        number: 'Q-100',
-        status: 'accepted',
-        share_url: 'https://co.example/share/Q-100',
-      }),
-    );
-    expect(own.quote).not.toHaveProperty('internal_notes');
-    expect(own.quote).not.toHaveProperty('valid_until');
-    expect(own.quote).not.toHaveProperty('hourly_rate_cents');
+    expect(own.quote).toEqual({
+      number: 'Q-100',
+      version: 2,
+      title: 'Portal build',
+      status: 'accepted',
+      totals: {
+        currency: 'USD',
+        one_time_total_cents: 10000,
+        milestone_total_cents: 20000,
+        recurring_monthly_cents: 500,
+        one_time_plus_milestones_cents: 30000,
+      },
+      share_url: 'https://co.example/share/Q-100',
+    });
     expect(own).not.toHaveProperty('schedule_ids');
     expect(own).not.toHaveProperty('configured');
 
@@ -486,47 +786,78 @@ describe('PO-158-P3-3: CLIENT scoped allow-list entries are scoped to the caller
       'client',
       { workspaceId: WS },
     );
+    expect(ops.calls).toEqual([
+      { quoteId: 'co_quote_a', projectOpsProjectId: 'proj_a' },
+      { quoteId: 'co_quote_b', projectOpsProjectId: 'proj_b' },
+    ]);
     expect(other.linked).toBe(true);
     expect(other.source).toBe('cached');
     expect(other.degraded?.reason).toBe('FORBIDDEN');
+    // the cached summary, not the live one: no Q-200 live data, no internal notes
     expect(other.quote).toEqual(
       expect.objectContaining({
+        number: 'Q-200',
         title: 'Portal build',
         status: 'accepted',
       }),
     );
-    expect(other.quote).not.toEqual(expect.objectContaining({ number: 'Q-100' }));
-    expect(other.quote).not.toHaveProperty('internal_notes');
+    expect(other.quote).not.toEqual(
+      expect.objectContaining({ share_url: 'https://co.example/share/Q-200' }),
+    );
+    expect(JSON.stringify(other)).not.toContain('staff-only');
   });
 
   it("CapacityService: /capacity/me returns the caller's own row, and not another client's", async () => {
-    const svc = new CapacityService(fakePrismaForCapacity(CLIENT_A) as any, fakeWorkspaceContext());
-    (svc as any).workspaceContext.runForUser.mockImplementation(
+    // PO159-R2-5: BOTH clients are seeded as active members, so B's call is
+    // not refused for lack of membership; the row fence is the point under
+    // test.
+    const prisma = fakePrismaForCapacity([
+      { id: CLIENT_A.id, weeklyCapacityHours: 40 },
+      { id: CLIENT_B.id, weeklyCapacityHours: 20 },
+    ]);
+    const svcA = new CapacityService(prisma as any, fakeWorkspaceContext());
+    const aLoads = [
+      { assignedToId: CLIENT_A.id, _sum: { estimatedHours: 10 }, _count: { _all: 3 } },
+    ];
+    const aLoadsUnestimated = [{ assignedToId: CLIENT_A.id, _count: { _all: 3 } }];
+    (svcA as any).workspaceContext.runForUser.mockImplementation(
       async (_u: any, fn: (tx: any) => Promise<unknown>, _ws: string) =>
         fn({
           task: {
             groupBy: jest
               .fn()
-              .mockResolvedValue([
-                { assignedToId: CLIENT_A.id, _sum: { estimatedHours: 10 }, _count: { _all: 3 } },
-              ]),
+              .mockImplementation(async (args: any) =>
+                args.estimatedHours === null ? aLoadsUnestimated : aLoads,
+              ),
           },
         }),
     );
 
-    const mine = await svc.getMyCapacity(WS, CLIENT_A, '2026-11-16', '2026-11-22');
+    const mine = await svcA.getMyCapacity(WS, CLIENT_A, '2026-11-16', '2026-11-22');
     expect(mine.users.map((u: any) => u.userId)).toEqual([CLIENT_A.id]);
-    expect(mine.users[0]).toMatchObject({ committedHours: 10, taskCount: 3 });
+    expect(mine.users[0]).toMatchObject({ committedHours: 10, taskCount: 3, unestimatedCount: 3 });
+    expect(mine.totals).toMatchObject({ committedHours: 10, taskCount: 3, unestimatedCount: 3 });
 
-    // CLIENT_B is not a member of the workspace: the service refuses before
-    // returning any row, so B can neither read A's numbers nor probe A's id
-    const svcB = new CapacityService(
-      fakePrismaForCapacity(CLIENT_A) as any,
-      fakeWorkspaceContext(),
+    // CLIENT_B is a member too: the service must still return ONLY B's row.
+    const svcB = new CapacityService(prisma as any, fakeWorkspaceContext());
+    (svcB as any).workspaceContext.runForUser.mockImplementation(
+      async (_u: any, fn: (tx: any) => Promise<unknown>, _ws: string) =>
+        fn({
+          task: {
+            groupBy: jest.fn().mockResolvedValue([]),
+          },
+        }),
     );
-    await expect(svcB.getMyCapacity(WS, CLIENT_B, '2026-11-16', '2026-11-22')).rejects.toThrow(
-      /not an active member/i,
-    );
-    expect((svcB as any).workspaceContext.runForUser.mock.calls[0]?.[2]).not.toEqual(CLIENT_B.id);
+    const theirs = await svcB.getMyCapacity(WS, CLIENT_B, '2026-11-16', '2026-11-22');
+    expect(theirs.users.map((u: any) => u.userId)).toEqual([CLIENT_B.id]);
+    // B's row is B's: zero load (A's 10h / 3 tasks must not appear), B's
+    // pro-rated capacity from B's 20h/week budget.
+    expect(theirs.users[0]).toMatchObject({
+      committedHours: 0,
+      taskCount: 0,
+      unestimatedCount: 0,
+      utilizationPct: 0,
+      capacityHours: 20,
+    });
   });
 });
