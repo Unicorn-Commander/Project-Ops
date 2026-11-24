@@ -69,15 +69,27 @@ export class LoginAttemptLimiter {
    * to LOGIN_ACCOUNT_PRUNE_BATCH rows whose window has passed. An expired row
    * counts for nothing, so this never changes a decision. SKIP LOCKED keeps
    * concurrent failures from waiting on each other's prune.
+   *
+   * PO157-R4-P2-1: the batch is picked in a MATERIALIZED CTE, which runs
+   * exactly once, then joined on the primary key. The old
+   * `"accountKey" IN (SELECT ... LIMIT ... FOR UPDATE SKIP LOCKED)` could be
+   * planned as a nested-loop semi join that re-ran the locking subquery for
+   * every outer row; each re-run skips the rows this statement has already
+   * deleted, so one call could delete far more than the batch and take
+   * seconds on the pre-auth path. A CTE (not = ANY(ARRAY(...))) because it
+   * keeps the lock-and-limit step a separate plan node the join cannot
+   * re-scan, and the delete still walks the primary key index.
    */
   async recordFailure(email: string, clientIp: string): Promise<void> {
     const key = loginAccountKey(email, clientIp);
     await this.prisma.$executeRaw`
-      DELETE FROM "login_attempt_windows" WHERE "accountKey" IN (
+      WITH "doomed" AS MATERIALIZED (
         SELECT "accountKey" FROM "login_attempt_windows"
         WHERE "windowStart" <= now() - make_interval(secs => ${LOGIN_ACCOUNT_WINDOW_SECONDS})
         LIMIT ${LOGIN_ACCOUNT_PRUNE_BATCH}
-        FOR UPDATE SKIP LOCKED)`;
+        FOR UPDATE SKIP LOCKED)
+      DELETE FROM "login_attempt_windows" w USING "doomed" d
+      WHERE w."accountKey" = d."accountKey"`;
     await this.prisma.$executeRaw`
       INSERT INTO "login_attempt_windows" ("accountKey", "windowStart", "attempts")
       VALUES (${key}, now(), 1)

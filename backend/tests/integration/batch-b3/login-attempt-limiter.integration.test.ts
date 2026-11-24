@@ -8,6 +8,7 @@ import {
   LOGIN_ACCOUNT_LIMIT_MESSAGE,
   LOGIN_ACCOUNT_MAX_ATTEMPTS,
   LOGIN_ACCOUNT_PRUNE_BATCH,
+  LOGIN_ACCOUNT_WINDOW_SECONDS,
   LoginAttemptLimiter,
   loginAccountKey,
 } from '../../../src/auth/login-attempt-limiter';
@@ -23,6 +24,8 @@ const PASSWORD = 'Example-Password-1';
 
 const IP_A = '203.0.113.10';
 const IP_B = '198.51.100.20';
+/** Seeded prune rows: not real hashes, so they never collide with a key. */
+const BATCH_PREFIX = 'prune-batch-spec-';
 
 /**
  * PO-BF-1..3 on real PostgreSQL as the non-bypass application role: the
@@ -92,10 +95,13 @@ suite('PO-BF per-account sign-in limit, real PostgreSQL', () => {
   });
 
   afterAll(async () => {
-    const keys = ['ada', 'sso', 'nobody', 'stale', 'fresh', 'pruner'].flatMap((n) =>
+    const keys = ['ada', 'sso', 'nobody', 'stale', 'fresh', 'pruner', 'batch'].flatMap((n) =>
       [IP_A, IP_B].map((ip) => loginAccountKey(`${n}${DOMAIN}`, ip)),
     );
     await admin?.loginAttemptWindow.deleteMany({ where: { accountKey: { in: keys } } });
+    await admin?.loginAttemptWindow.deleteMany({
+      where: { accountKey: { startsWith: BATCH_PREFIX } },
+    });
     await admin?.user.deleteMany({ where: { email: { endsWith: DOMAIN, mode: 'insensitive' } } });
     await prisma?.$disconnect();
     await admin?.$disconnect();
@@ -182,7 +188,7 @@ suite('PO-BF per-account sign-in limit, real PostgreSQL', () => {
     ).rejects.toThrow(UnauthorizedException);
   });
 
-  it('a failed sign-in prunes expired rows and keeps live ones (bounded)', async () => {
+  it('a failed sign-in deletes an expired row and keeps a live one', async () => {
     expect(LOGIN_ACCOUNT_PRUNE_BATCH).toBe(500);
     const stale = loginAccountKey(`stale${DOMAIN}`, IP_A);
     const fresh = loginAccountKey(`fresh${DOMAIN}`, IP_A);
@@ -200,5 +206,61 @@ suite('PO-BF per-account sign-in limit, real PostgreSQL', () => {
       [fresh, loginAccountKey(`pruner${DOMAIN}`, IP_A)].sort(),
     );
     expect(left.find((r) => r.accountKey === fresh)?.attempts).toBe(2);
+  });
+
+  it('one failed sign-in deletes exactly LOGIN_ACCOUNT_PRUNE_BATCH expired rows, keeps live ones', async () => {
+    // PO157-R4-P2-1: the old IN (SELECT ... LIMIT 500 FOR UPDATE SKIP LOCKED)
+    // could re-run the subquery per outer row and delete well past 500.
+    const old = new Date(Date.now() - 60 * 60 * 1000);
+    const pad = (i: number) => String(i).padStart(5, '0');
+    await admin.loginAttemptWindow.createMany({
+      data: Array.from({ length: 1200 }, (_, i) => ({
+        accountKey: `${BATCH_PREFIX}expired-${pad(i)}`,
+        windowStart: old,
+        attempts: 1,
+      })),
+    });
+    await admin.loginAttemptWindow.createMany({
+      data: Array.from({ length: 50 }, (_, i) => ({
+        accountKey: `${BATCH_PREFIX}live-${pad(i)}`,
+        windowStart: new Date(),
+        attempts: 4,
+      })),
+    });
+    const cutoff = () => new Date(Date.now() - LOGIN_ACCOUNT_WINDOW_SECONDS * 1000);
+    const expiredBefore = await admin.loginAttemptWindow.count({
+      where: { windowStart: { lte: cutoff() } },
+    });
+    expect(expiredBefore).toBeGreaterThanOrEqual(1200);
+
+    // Force the join shape the review measured (nested loop, inner side
+    // re-scanned, no hash/merge/material), so this does not depend on the
+    // planner's mood. The settings are LOCAL to this one transaction;
+    // force_custom_plan stops a generic plan cached on this pooled
+    // connection by the earlier tests from ignoring them.
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe('SET LOCAL plan_cache_mode = force_custom_plan');
+      for (const knob of ['hashjoin', 'mergejoin', 'hashagg', 'sort', 'material']) {
+        await tx.$executeRawUnsafe(`SET LOCAL enable_${knob} = off`);
+      }
+      await new LoginAttemptLimiter(tx as unknown as PrismaService).recordFailure(
+        `batch${DOMAIN}`,
+        IP_A,
+      );
+    });
+
+    const expiredAfter = await admin.loginAttemptWindow.count({
+      where: { windowStart: { lte: cutoff() } },
+    });
+    expect(expiredBefore - expiredAfter).toBe(LOGIN_ACCOUNT_PRUNE_BATCH);
+    const live = await admin.loginAttemptWindow.findMany({
+      where: { accountKey: { startsWith: `${BATCH_PREFIX}live-` } },
+    });
+    expect(live).toHaveLength(50);
+    expect(live.every((r) => r.attempts === 4)).toBe(true);
+    const own = await admin.loginAttemptWindow.findUnique({
+      where: { accountKey: loginAccountKey(`batch${DOMAIN}`, IP_A) },
+    });
+    expect(own?.attempts).toBe(1);
   });
 });
