@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import * as Minio from 'minio';
 import * as crypto from 'crypto';
 import { redactError } from '../common/logging/redact-error';
+import { isInlineType } from './document-keys';
 
 /** HMAC-SHA256 helper (same algorithm the presigner uses). */
 function hmacSha256Hex(secret: string, data: string): string {
@@ -231,12 +232,23 @@ export class MinioService implements OnModuleInit {
     contentType?: string,
   ): Promise<string> {
     try {
+      // PO-147-F2: never let a caller-supplied type become the response Content-Type.
+      // Only an allowlisted inline type or the octet-stream fallback is accepted;
+      // anything else degrades to octet-stream so the object is a download, not a render.
+      const rawType = typeof contentType === 'string' ? contentType.trim() : '';
+      if (rawType && !isInlineType(rawType)) {
+        this.logger.warn(
+          `Rejected non-allowlisted presign GET content type: ${redactError(rawType)}`,
+        );
+      }
+      const safeType = rawType && isInlineType(rawType) ? rawType : 'application/octet-stream';
+      // PWR-78: the same [^\x20-\x7e]|["\\] sanitiser as dispositionFileName
+      // (document-keys.ts). Kept inline here so the object-name fallback is
+      // preserved; reconciling the two copies is a follow-up, not part of this fix.
       const name =
-        String(fileName ?? '').replace(/[^\x20-\x7e]|["\\]/g, '_') ||
-        objectName.split('/').pop() ||
-        'download';
-      const safeType =
-        (typeof contentType === 'string' && contentType) || 'application/octet-stream';
+        (typeof fileName === 'string' && fileName)
+          ? fileName.replace(/[^\x20-\x7e]|["\\]/g, '_')
+          : objectName.split('/').pop() || 'download';
       const respHeaders: Record<string, string> = {
         'response-content-disposition': `attachment; filename="${name}"`,
         'response-content-type': safeType,
