@@ -9,6 +9,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- **The Next image optimizer is no longer an open proxy (PO-IMG-1).**
+  `images.remotePatterns` allowed `https://**`, so anyone could make the
+  frontend server fetch any https URL through `/_next/image` (blind SSRF).
+  Every `next/image` source in the app is a local static file, so no remote
+  host is allowed now; `/_next/image?url=https://...` answers 400.
 - **A customer workspace owner can no longer rewrite the global account of a
   shared user.** Every Ops-Center org OWNER is a global `UserRole.ADMIN` after
   JIT sign-in, and `PATCH /users/:id` wrote `PartialType(CreateUserDto)` into

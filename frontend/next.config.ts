@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 import { withSentryConfig } from "@sentry/nextjs";
 import { clientSignupHeaders } from "./lib/client-signup-token";
+import { imagesConfig } from "./lib/images-config";
 
 const nextConfig: NextConfig = {
   output: 'standalone',
@@ -9,14 +10,7 @@ const nextConfig: NextConfig = {
   async headers() {
     return clientSignupHeaders();
   },
-  images: {
-    remotePatterns: [
-      {
-        protocol: 'https',
-        hostname: '**',
-      },
-    ],
-  },
+  images: imagesConfig,
 };
 
 // withSentryConfig wires up the Sentry webpack plugin (source-map upload
