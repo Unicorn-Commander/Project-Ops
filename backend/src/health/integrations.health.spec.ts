@@ -87,3 +87,39 @@ describe('IntegrationsHealthService: public body never leaks secrets (H1)', () =
     spy.mockRestore();
   });
 });
+
+describe('IntegrationsHealthService: anonymous body names no config, host or bucket (F86)', () => {
+  it('nothing configured: no variable name, no host, no bucket name', async () => {
+    const { service } = makeService({ KEYCLOAK_URL: '', BRIGADE_URL: '' });
+    const body = JSON.stringify(await service.check());
+    expect(body).not.toMatch(/BRIGADE|MINIO|UC_REGISTRY|KEYCLOAK_|unset|project-ops-documents/);
+  });
+
+  it('configured but unreachable: only fixed words, no host or error text', async () => {
+    const { service } = makeService({
+      KEYCLOAK_URL: 'http://kc.internal.example.com:8080',
+      KEYCLOAK_REALM: 'ops',
+      BRIGADE_URL: 'http://brigade.internal.example.com',
+      BRIGADE_API_KEY: 'k',
+      UC_REGISTRY_URL: 'http://registry.internal.example.com',
+    });
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(
+        new Error('getaddrinfo ENOTFOUND kc.internal.example.com 10.20.30.40'),
+      ) as any;
+    try {
+      const report = await service.check();
+      const body = JSON.stringify(report);
+      expect(body).not.toMatch(/internal\.example|10\.20|ENOTFOUND|getaddrinfo/);
+      for (const name of ['keycloak', 'brigade', 'registry'] as const) {
+        expect(report.integrations[name]).toMatchObject({
+          status: 'down',
+          detail: 'connect_failed',
+        });
+      }
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});

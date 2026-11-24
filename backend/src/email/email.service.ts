@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
+import { redactError } from '../common/logging/redact-error';
 import { EMAIL_OPS_PORT, EmailOpsPort } from '../email-ops/email-ops.port';
 import type { EmailOpsMode } from '../email-ops/email-ops.port';
 import * as nodemailer from 'nodemailer';
@@ -30,6 +31,18 @@ import {
   getNotificationEmailHtml,
   getNotificationEmailText,
 } from './templates/notification.template';
+
+export type SmtpFailureClass = 'auth_failed' | 'timeout' | 'connect_failed' | 'rejected';
+
+/** Map an SMTP send failure to a fixed word (nodemailer `code` first). */
+export function smtpFailureClass(error: unknown): SmtpFailureClass {
+  const code = String((error as { code?: unknown } | null)?.code ?? '');
+  const text = error instanceof Error ? error.message : '';
+  if (code === 'EAUTH') return 'auth_failed';
+  if (code === 'ETIMEDOUT' || /timeout|timed out/i.test(text)) return 'timeout';
+  if (code === 'EENVELOPE' || code === 'EMESSAGE') return 'rejected';
+  return 'connect_failed';
+}
 
 @Injectable()
 export class EmailService {
@@ -269,9 +282,12 @@ export class EmailService {
         message: `Test email sent successfully to ${to}`,
       };
     } catch (error) {
-      this.logger.error(`Failed to send test email to ${to}`, error);
+      // F86: the SMTP library's text (server banner, host, IP, account name)
+      // stays in the log. The caller gets a fixed class word only.
+      const reason = smtpFailureClass(error);
+      this.logger.error(`Failed to send test email (${reason}): ${redactError(error)}`);
       throw new BadRequestException(
-        `Failed to send test email: ${error.message}. Please check your SMTP settings.`,
+        `Failed to send test email (${reason}). Please check your SMTP settings.`,
       );
     }
   }
