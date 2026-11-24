@@ -7,6 +7,7 @@ import { AuthService } from '../../../src/auth/auth.service';
 import {
   LOGIN_ACCOUNT_LIMIT_MESSAGE,
   LOGIN_ACCOUNT_MAX_ATTEMPTS,
+  LOGIN_ACCOUNT_PRUNE_BATCH,
   LoginAttemptLimiter,
   loginAccountKey,
 } from '../../../src/auth/login-attempt-limiter';
@@ -91,7 +92,7 @@ suite('PO-BF per-account sign-in limit, real PostgreSQL', () => {
   });
 
   afterAll(async () => {
-    const keys = ['ada', 'sso', 'nobody'].flatMap((n) =>
+    const keys = ['ada', 'sso', 'nobody', 'stale', 'fresh', 'pruner'].flatMap((n) =>
       [IP_A, IP_B].map((ip) => loginAccountKey(`${n}${DOMAIN}`, ip)),
     );
     await admin?.loginAttemptWindow.deleteMany({ where: { accountKey: { in: keys } } });
@@ -179,5 +180,25 @@ suite('PO-BF per-account sign-in limit, real PostgreSQL', () => {
     await expect(
       auth.login({ email: `ada${DOMAIN}`, password: 'Wrong-Password-1' }, IP_A),
     ).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('a failed sign-in prunes expired rows and keeps live ones (bounded)', async () => {
+    expect(LOGIN_ACCOUNT_PRUNE_BATCH).toBe(500);
+    const stale = loginAccountKey(`stale${DOMAIN}`, IP_A);
+    const fresh = loginAccountKey(`fresh${DOMAIN}`, IP_A);
+    await admin.loginAttemptWindow.createMany({
+      data: [
+        { accountKey: stale, windowStart: new Date(Date.now() - 60 * 60 * 1000), attempts: 3 },
+        { accountKey: fresh, windowStart: new Date(), attempts: 2 },
+      ],
+    });
+    await new LoginAttemptLimiter(prisma).recordFailure(`pruner${DOMAIN}`, IP_A);
+    const left = await admin.loginAttemptWindow.findMany({
+      where: { accountKey: { in: [stale, fresh, loginAccountKey(`pruner${DOMAIN}`, IP_A)] } },
+    });
+    expect(left.map((r) => r.accountKey).sort()).toEqual(
+      [fresh, loginAccountKey(`pruner${DOMAIN}`, IP_A)].sort(),
+    );
+    expect(left.find((r) => r.accountKey === fresh)?.attempts).toBe(2);
   });
 });

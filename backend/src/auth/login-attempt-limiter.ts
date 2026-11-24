@@ -8,6 +8,8 @@ export const LOGIN_ACCOUNT_MAX_ATTEMPTS = 10;
 export const LOGIN_ACCOUNT_WINDOW_SECONDS = 15 * 60;
 /** One text for every account, registered or not (no existence oracle). */
 export const LOGIN_ACCOUNT_LIMIT_MESSAGE = 'Too many sign-in attempts. Try again later.';
+/** Most expired rows one failed sign-in deletes (keeps the write bounded). */
+export const LOGIN_ACCOUNT_PRUNE_BATCH = 500;
 
 /**
  * SHA-256 hex of the trimmed, lower-cased email and the client IP. The
@@ -54,9 +56,22 @@ export class LoginAttemptLimiter {
     }
   }
 
-  /** Count one failed sign-in (one atomic upsert; an old window starts over). */
+  /**
+   * Count one failed sign-in (one atomic upsert; an old window starts over).
+   *
+   * PO157-R3-P3-1: there is one row per (email, IP) pair, so first delete up
+   * to LOGIN_ACCOUNT_PRUNE_BATCH rows whose window has passed. An expired row
+   * counts for nothing, so this never changes a decision. SKIP LOCKED keeps
+   * concurrent failures from waiting on each other's prune.
+   */
   async recordFailure(email: string, clientIp: string): Promise<void> {
     const key = loginAccountKey(email, clientIp);
+    await this.prisma.$executeRaw`
+      DELETE FROM "login_attempt_windows" WHERE "accountKey" IN (
+        SELECT "accountKey" FROM "login_attempt_windows"
+        WHERE "windowStart" <= now() - make_interval(secs => ${LOGIN_ACCOUNT_WINDOW_SECONDS})
+        LIMIT ${LOGIN_ACCOUNT_PRUNE_BATCH}
+        FOR UPDATE SKIP LOCKED)`;
     await this.prisma.$executeRaw`
       INSERT INTO "login_attempt_windows" ("accountKey", "windowStart", "attempts")
       VALUES (${key}, now(), 1)
