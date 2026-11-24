@@ -128,6 +128,7 @@ jobs:
             "20261115180000_project_members"
             "20261124000000_project_number_high_water"
             "20261124120000_project_number_high_water_rls"
+            "20261124230000_project_number_high_water_revoke_delete"
           )
           for m in "${MIGRATIONS[@]}"; do
             file="prisma/migrations/${m}/migration.sql"

@@ -42,6 +42,7 @@ MIGRATIONS=(
   "20261115180000_project_members"            # project_members RLS + grants (guarded; db push made the table)
   "20261124000000_project_number_high_water"  # project-number counter table + grants (db push made the table)
   "20261124120000_project_number_high_water_rls" # RLS fence on the counter (ENABLE + FORCE + workspace_isolation)
+  "20261124230000_project_number_high_water_revoke_delete" # counter is never deleted by the app (REVOKE DELETE)
 )
 
 # --- Teardown trap: always remove the throwaway container ---------------------
