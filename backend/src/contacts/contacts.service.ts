@@ -34,7 +34,47 @@ import { Decimal } from '@prisma/client/runtime/library';
  * Additive + inert while PROJECT_OPS_TENANCY_ENABLED is off (membership
  * resolution is a no-op and withWorkspace runs under the BYPASSRLS owner
  * connection, preserving today's behavior).
+ *
+ * PO-INVTOK-1: `CONTACT_READ_SCALAR_SELECT` keeps the live client-portal
+ * invitation token OUT of every Contact read. A plaintext `invitationToken`
+ * on a Contact row is a live credential: the client-portal invite UI renders a
+ * copy-link, and any workspace member reading a pending contact could otherwise
+ * take that invite and sign in as the client. Prisma forbids combining
+ * `omit` with `include`/`select` on one args object, so the shared constant is
+ * the whitelist of scalar fields a read may return; it deliberately excludes
+ * `invitationToken` (the only token/secret column on the Contact model).
+ * Every service read that returns a Contact row to an API caller must spread
+ * it into its `select` (including the read-backs of `update` and the soft
+ * `remove`): they are reads to the caller even though they run after a write,
+ * and only the write args themselves (`data:`) may carry the token.
+ * inviteToPortal hands back `{ invitationUrl }` only (no raw token) so the
+ * sender's copy-link UI keeps working while the credential never crosses the
+ * API boundary.
  */
+export const CONTACT_READ_SCALAR_SELECT = {
+  id: true,
+  workspaceId: true,
+  firstName: true,
+  lastName: true,
+  email: true,
+  phone: true,
+  company: true,
+  address: true,
+  city: true,
+  state: true,
+  zipCode: true,
+  taxId: true,
+  notes: true,
+  isActive: true,
+  organizationId: true,
+  userId: true,
+  portalAccessEnabled: true,
+  invitationSentAt: true,
+  createdById: true,
+  createdAt: true,
+  updatedAt: true,
+} as const;
+
 @Injectable()
 export class ContactsService {
   private readonly logger = new Logger(ContactsService.name);
@@ -54,7 +94,9 @@ export class ContactsService {
   private async findOneInTx(tx: WorkspaceTxClient, id: string) {
     const contact = await tx.contact.findUnique({
       where: { id },
-      include: {
+      // PO-INVTOK-1: whitelist scalar select excludes invitationToken.
+      select: {
+        ...CONTACT_READ_SCALAR_SELECT,
         organization: true,
         createdBy: {
           select: {
@@ -179,7 +221,9 @@ export class ContactsService {
             where,
             skip,
             take,
-            include: {
+            // PO-INVTOK-1: whitelist scalar select excludes invitationToken.
+            select: {
+              ...CONTACT_READ_SCALAR_SELECT,
               organization: {
                 select: {
                   id: true,
@@ -247,7 +291,10 @@ export class ContactsService {
         const contact = await tx.contact.update({
           where: { id },
           data: updateContactDto,
-          include: {
+          // PO153-R2-1: the read-back is a read for the caller (PATCH
+          // /contacts/:id): whitelist scalar select excludes invitationToken.
+          select: {
+            ...CONTACT_READ_SCALAR_SELECT,
             organization: {
               select: {
                 id: true,
@@ -294,10 +341,13 @@ export class ContactsService {
         // Check if contact exists (workspace-scoped via tx).
         const contact = await this.findOneInTx(tx, id);
 
-        // Soft delete - just set isActive to false
+        // Soft delete - just set isActive to false. PO153-R2-2: the read-back
+        // is a read for the caller (DELETE /contacts/:id): whitelist scalar
+        // select excludes invitationToken.
         const deletedContact = await tx.contact.update({
           where: { id },
           data: { isActive: false },
+          select: { ...CONTACT_READ_SCALAR_SELECT },
         });
 
         // Audit logging (workspace-scoped per Phase 2 A1).
@@ -452,7 +502,9 @@ export class ContactsService {
         // Get top 5 contacts by total billing amount
         const allContacts = await tx.contact.findMany({
           where: { isActive: true },
-          include: {
+          // PO-INVTOK-1: whitelist scalar select excludes invitationToken.
+          select: {
+            ...CONTACT_READ_SCALAR_SELECT,
             projects: {
               select: {
                 billingAmount: true,
@@ -510,7 +562,6 @@ export class ContactsService {
     user: User,
     contactId: string,
   ): Promise<{
-    invitationToken: string;
     invitationUrl: string;
     emailSent: boolean;
     emailMessage?: string;
@@ -619,8 +670,10 @@ export class ContactsService {
       emailMessage = 'Failed to send email';
     }
 
+    // PO-INVTOK-1: the raw token never crosses the API boundary. The copy-link
+    // UI needs the URL only, and the URL already embeds the token server-side
+    // (the mail flow sends the same URL to the client).
     return {
-      invitationToken,
       invitationUrl,
       emailSent,
       emailMessage,

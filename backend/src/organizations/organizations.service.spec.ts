@@ -1,3 +1,4 @@
+import { CONTACT_READ_SCALAR_SELECT } from '../contacts/contacts.service';
 import { OrganizationsService } from './organizations.service';
 
 /**
@@ -36,7 +37,7 @@ function makeService(queryRawImpl: (sql: any) => Promise<any[]>) {
 
   const prisma = {} as any;
   const svc = new OrganizationsService(prisma as any, workspaceContext as any);
-  return { svc, tx, workspaceContext };
+  return { svc, tx, workspaceContext, findUnique: tx.organization.findUnique };
 }
 
 const orgRow = (over: Partial<RawRow>): RawRow => ({
@@ -165,6 +166,51 @@ describe('OrganizationsService — hierarchy (N+1 fix)', () => {
       expect(tx.$queryRaw).not.toHaveBeenCalled();
       const findManyCalls = tx.project.findMany.mock.calls as any[];
       expect(findManyCalls[0][0].where.organizationId.in).toEqual(['root']);
+    });
+  });
+
+  describe('getContacts (PO153-R2-3)', () => {
+    it('never returns the invitation token on GET /organizations/:id/contacts', async () => {
+      const contactRow = {
+        id: 'c1',
+        firstName: 'Ada',
+        lastName: 'Example',
+        email: 'ada@example.com',
+        invitationToken: 'live-secret-token',
+        user: null,
+      };
+      // Emulate Prisma: the nested `contacts` rows only carry the fields named
+      // in `include.contacts.select` (a bare row would make the test vacuous).
+      const projectContact = (select: Record<string, unknown>) => {
+        const contact: RawRow = {};
+        for (const [key, val] of Object.entries(select)) {
+          contact[key] = val === true ? contactRow[key] : null;
+        }
+        return contact;
+      };
+      const findUnique = jest.fn(
+        async (args: { include?: { contacts?: { select?: Record<string, unknown> } } }) => {
+          const select = args.include?.contacts?.select ?? {};
+          return { id: 'org-1', name: 'Org', contacts: [projectContact(select)] };
+        },
+      );
+      const tx = { organization: { findUnique } };
+      const workspaceContext = {
+        runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
+      };
+      const svc = new OrganizationsService({} as any, workspaceContext as any);
+
+      const result = await svc.getContacts('ws1', user, 'org-1');
+
+      const contactsArgs = (findUnique.mock.calls as any[])[0][0].include.contacts;
+      expect(contactsArgs.select).not.toHaveProperty('invitationToken');
+      expect(contactsArgs).not.toHaveProperty('include');
+      expect(result[0]).toMatchObject({ id: 'c1', email: 'ada@example.com' });
+      expect(result[0].user).toBeNull();
+      const expectedKeys = [...Object.keys(CONTACT_READ_SCALAR_SELECT), 'user'].sort();
+      expect(Object.keys(result[0]).sort()).toEqual(expectedKeys);
+      expect('invitationToken' in result[0]).toBe(false);
+      expect(JSON.stringify(result)).not.toContain('live-secret-token');
     });
   });
 });

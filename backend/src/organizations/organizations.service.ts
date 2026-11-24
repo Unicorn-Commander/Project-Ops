@@ -4,6 +4,7 @@ import { WorkspaceContextService } from '../common/workspace/workspace-context.s
 import { CreateOrganizationDto } from './dto/create-organization.dto';
 import { UpdateOrganizationDto } from './dto/update-organization.dto';
 import { Organization, Prisma, User, UserRole } from '@prisma/client';
+import { CONTACT_READ_SCALAR_SELECT } from '../contacts/contacts.service';
 
 /**
  * Hard cap on hierarchy recursion depth. Org trees are shallow in practice
@@ -464,7 +465,11 @@ export class OrganizationsService {
           where: { id },
           include: {
             contacts: {
-              include: {
+              // PO153-R2-3: GET /organizations/:id/contacts is a Contact read
+              // for any workspace member: whitelist scalar select excludes
+              // invitationToken.
+              select: {
+                ...CONTACT_READ_SCALAR_SELECT,
                 user: {
                   select: {
                     id: true,
