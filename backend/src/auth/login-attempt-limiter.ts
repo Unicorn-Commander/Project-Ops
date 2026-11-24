@@ -39,6 +39,12 @@ export function loginAccountKey(email: string, clientIp: string): string {
  * pick its own key with a forged header (PO157-R3-P2-1).
  *
  * Registered and unknown emails take the same path and get the same 429.
+ *
+ * PO157-R3-P3-2, by design: once an (email, IP) pair is blocked, the RIGHT
+ * password from that IP is refused too until the window passes, because the
+ * check runs before the password. Users behind one shared NAT address share
+ * that pair, so failures by one can block another's sign-in for that email
+ * from that address for up to 15 minutes. Other IPs are unaffected.
  */
 @Injectable()
 export class LoginAttemptLimiter {
