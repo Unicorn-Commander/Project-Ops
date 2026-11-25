@@ -35,6 +35,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import { Prisma, TaskPriority, User } from '@prisma/client';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
@@ -481,7 +482,7 @@ export class TriageService {
    * (workspaceId, sourceType, sourceActionItemId). Three phases: a short RLS
    * read tx (project rows, already-ingested and in-batch repeat items), the
    * embed/rerank/LLM phase with NO transaction or pool connection held, then a
-   * short RLS write tx that re-checks the idempotency key before each create.
+   * short RLS write tx that inserts with skipDuplicates (ON CONFLICT DO NOTHING).
    */
   async ingestCandidates(
     workspaceId: string,
@@ -494,7 +495,7 @@ export class TriageService {
     if (items?.length > MAX_INGEST_ITEMS) {
       throw new BadRequestException(`items must contain at most ${MAX_INGEST_ITEMS} entries`);
     }
-    if (items?.some((it) => (it?.text?.length ?? 0) > MAX_ITEM_TEXT_CHARS)) {
+    if (items?.some((it) => typeof it?.text !== 'string' || it.text.length > MAX_ITEM_TEXT_CHARS)) {
       throw new BadRequestException(`item text must be at most ${MAX_ITEM_TEXT_CHARS} characters`);
     }
     if (!items?.length) {
@@ -527,7 +528,7 @@ export class TriageService {
         const it = items[i];
         if (!it.sourceActionItemId) continue;
         // A repeat inside the batch counts as skipped, as it did before the split.
-        const key = `${it.sourceType ?? 'MANUAL'}|${it.sourceActionItemId}`;
+        const key = JSON.stringify([it.sourceType ?? 'MANUAL', it.sourceActionItemId]);
         if (seen.has(key)) {
           existing.add(i);
           continue;
@@ -650,21 +651,18 @@ export class TriageService {
       const created: any[] = [];
       let skipped = plan.skipped;
       for (const data of plan.staged) {
-        // Re-check: a concurrent retry may have landed since the read phase.
-        if (data.sourceActionItemId) {
-          const found = await tx.triageProposal.findFirst({
-            where: {
-              sourceType: data.sourceType,
-              sourceActionItemId: data.sourceActionItemId,
-            },
-            select: { id: true },
-          });
-          if (found) {
-            skipped++;
-            continue;
-          }
+        // ON CONFLICT DO NOTHING: a concurrent retry may have landed since the
+        // read phase; a unique violation would abort the whole tx, so skip instead.
+        const id = randomUUID();
+        const { count } = await tx.triageProposal.createMany({
+          data: [{ ...data, id }],
+          skipDuplicates: true,
+        });
+        if (count === 0) {
+          skipped++;
+          continue;
         }
-        created.push(await tx.triageProposal.create({ data }));
+        created.push(await tx.triageProposal.findUnique({ where: { id } }));
       }
       this.logger.log(
         `triage: ingest finish created=${created.length} deduped=${plan.deduped} skipped=${skipped}`,

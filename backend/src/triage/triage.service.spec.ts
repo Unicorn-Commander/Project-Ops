@@ -16,8 +16,8 @@ describe('TriageService ingest resilience', () => {
       },
       triageProposal: {
         findFirst: jest.fn().mockResolvedValue(null),
-        create: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
-        findUnique: jest.fn(),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUnique: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
         update: jest.fn(),
         findMany: jest.fn(),
       },
@@ -66,7 +66,7 @@ describe('TriageService ingest resilience', () => {
     const result = await service.ingestCandidates('ws-1', user, [{ text: 'Do thing' }]);
 
     expect(result.created).toBe(1);
-    expect(tx.triageProposal.create).toHaveBeenCalledTimes(1);
+    expect(tx.triageProposal.createMany).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining('triage: embeddings degraded host=http://embed.test:8080'),
     );
@@ -83,7 +83,7 @@ describe('TriageService ingest resilience', () => {
     const result = await service.ingestCandidates('ws-1', user, [{ text: 'Do thing' }]);
 
     expect(result.created).toBe(1);
-    expect(tx.triageProposal.create).toHaveBeenCalledTimes(1);
+    expect(tx.triageProposal.createMany).toHaveBeenCalledTimes(1);
     expect(warn).not.toHaveBeenCalled();
   });
 });
@@ -97,7 +97,8 @@ describe('TriageService ingest transaction scope (PO-DOS-1a)', () => {
       project: { findMany: jest.fn().mockResolvedValue([]) },
       triageProposal: {
         findFirst: jest.fn().mockResolvedValue(null),
-        create: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUnique: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
       },
     } as any;
     const runForUser = jest.fn(async (_u: any, cb: any, _ws: any, opts?: any) => {
@@ -150,7 +151,7 @@ describe('TriageService ingest transaction scope (PO-DOS-1a)', () => {
     const items = Array.from({ length: 50 }, (_, i) => ({ text: `item ${i}` }));
     const result = await service.ingestCandidates('ws-1', user, items);
     expect(result.created).toBe(50);
-    expect(tx.triageProposal.create).toHaveBeenCalledTimes(50);
+    expect(tx.triageProposal.createMany).toHaveBeenCalledTimes(50);
     expect(insideTx.length).toBeGreaterThan(100);
     expect(insideTx.every((v) => v === false)).toBe(true);
   });
@@ -173,11 +174,11 @@ describe('TriageService ingest transaction scope (PO-DOS-1a)', () => {
       tx.triageProposal.findFirst.mockImplementation(async ({ where }: any) =>
         stored.has(`${where.sourceType}|${where.sourceActionItemId}`) ? { id: 'x' } : null,
       );
-      tx.triageProposal.create.mockImplementation(async ({ data }: any) => {
-        const k = `${data.sourceType}|${data.sourceActionItemId}`;
-        if (data.sourceActionItemId && stored.has(k)) throw new Error('P2002');
+      tx.triageProposal.createMany.mockImplementation(async ({ data }: any) => {
+        const k = `${data[0].sourceType}|${data[0].sourceActionItemId}`;
+        if (data[0].sourceActionItemId && stored.has(k)) return { count: 0 };
         stored.add(k);
-        return { id: k };
+        return { count: 1 };
       });
       const items = [
         { text: 'one', sourceActionItemId: 'ai-1' },
@@ -191,15 +192,37 @@ describe('TriageService ingest transaction scope (PO-DOS-1a)', () => {
     }
   });
 
-  it('skips an item a concurrent retry landed between the read and write phases', async () => {
+  it('skips an item whose key exists at insert time; the others still land', async () => {
     const { service, tx } = setup();
-    let calls = 0;
-    tx.triageProposal.findFirst.mockImplementation(async () => (++calls > 1 ? { id: 'x' } : null));
+    tx.triageProposal.createMany.mockImplementation(async ({ data }: any) => ({
+      count: data[0].sourceActionItemId === 'ai-1' ? 0 : 1,
+    }));
     const r = await service.ingestCandidates('ws-1', user, [
       { text: 'one', sourceActionItemId: 'ai-1' },
+      { text: 'two', sourceActionItemId: 'ai-2' },
+      { text: 'three' },
     ]);
-    expect([r.created, r.skipped]).toEqual([0, 1]);
-    expect(tx.triageProposal.create).not.toHaveBeenCalled();
+    expect([r.created, r.skipped]).toEqual([2, 1]);
+  });
+
+  it('rejects non-string text with a 400 before any embed call', async () => {
+    for (const text of [['a'], { a: 1 }, 42]) {
+      const { service, runForUser, insideTx } = setup();
+      await expect(
+        service.ingestCandidates('ws-1', user, [{ text } as any]),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(runForUser).not.toHaveBeenCalled();
+      expect(insideTx).toHaveLength(0);
+    }
+  });
+
+  it('does not collide dedupe keys that differ only around the separator', async () => {
+    const { service } = setup();
+    const r = await service.ingestCandidates('ws-1', user, [
+      { text: 'a', sourceType: 'A|B' as any, sourceActionItemId: 'C' },
+      { text: 'b', sourceType: 'A' as any, sourceActionItemId: 'B|C' },
+    ]);
+    expect([r.created, r.skipped]).toEqual([2, 0]);
   });
 });
 
@@ -221,7 +244,8 @@ describe('TriageService org gateway routing', () => {
       },
       triageProposal: {
         findFirst: jest.fn().mockResolvedValue(null),
-        create: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUnique: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
       },
     } as any;
     const workspaceContext = {
@@ -281,7 +305,7 @@ describe('TriageService org gateway routing', () => {
       const result = await service.ingestCandidates('ws-1', user, [{ text: 'Do thing' }]);
 
       expect(result.created).toBe(1);
-      expect(tx.triageProposal.create).toHaveBeenCalledTimes(1);
+      expect(tx.triageProposal.createMany).toHaveBeenCalledTimes(1);
       expect(provider.getKey).toHaveBeenCalledWith('ws-1');
       expect(fetchMock).toHaveBeenCalledTimes(4);
 
@@ -333,7 +357,7 @@ describe('TriageService org gateway routing', () => {
         error: expect.stringContaining('gateway'),
         run: { status: 'FAILED', error: expect.stringContaining('gateway') },
       });
-      expect(tx.triageProposal.create).not.toHaveBeenCalled();
+      expect(tx.triageProposal.createMany).not.toHaveBeenCalled();
       expect(
         fetchMock.mock.calls.every(([input]) =>
           String(input).startsWith('https://gateway.fictional.example/v1/'),
