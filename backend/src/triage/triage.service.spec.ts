@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { TriageService } from './triage.service';
 import { TriageAction, TriageReasonPreset } from './dto/triage-proposals.dto';
 
@@ -15,8 +16,8 @@ describe('TriageService ingest resilience', () => {
       },
       triageProposal: {
         findFirst: jest.fn().mockResolvedValue(null),
-        create: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
-        findUnique: jest.fn(),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUnique: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
         update: jest.fn(),
         findMany: jest.fn(),
       },
@@ -65,7 +66,7 @@ describe('TriageService ingest resilience', () => {
     const result = await service.ingestCandidates('ws-1', user, [{ text: 'Do thing' }]);
 
     expect(result.created).toBe(1);
-    expect(tx.triageProposal.create).toHaveBeenCalledTimes(1);
+    expect(tx.triageProposal.createMany).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining('triage: embeddings degraded host=http://embed.test:8080'),
     );
@@ -82,8 +83,146 @@ describe('TriageService ingest resilience', () => {
     const result = await service.ingestCandidates('ws-1', user, [{ text: 'Do thing' }]);
 
     expect(result.created).toBe(1);
-    expect(tx.triageProposal.create).toHaveBeenCalledTimes(1);
+    expect(tx.triageProposal.createMany).toHaveBeenCalledTimes(1);
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('TriageService ingest transaction scope (PO-DOS-1a)', () => {
+  const user = { id: 'user-1' } as any;
+
+  function setup() {
+    let open = 0;
+    const tx = {
+      project: { findMany: jest.fn().mockResolvedValue([]) },
+      triageProposal: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUnique: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
+      },
+    } as any;
+    const runForUser = jest.fn(async (_u: any, cb: any, _ws: any, opts?: any) => {
+      expect(opts).toBeUndefined();
+      open++;
+      try {
+        return await cb(tx);
+      } finally {
+        open--;
+      }
+    });
+    const workspaceContext = { assertCanWrite: jest.fn(), runForUser } as any;
+    const config = { get: jest.fn((_k: string, fb?: unknown) => fb) } as any;
+    const service = new TriageService(
+      config,
+      {} as any,
+      workspaceContext,
+      {} as any,
+      {} as any,
+      undefined,
+    );
+    const insideTx: boolean[] = [];
+    jest.spyOn(service as any, 'embed').mockImplementation(async (t: any) => {
+      insideTx.push(open > 0);
+      return t.map(() => [1, 0]);
+    });
+    jest.spyOn(service as any, 'rerank').mockImplementation(async () => {
+      insideTx.push(open > 0);
+      return [];
+    });
+    jest.spyOn(service as any, 'qwenDecide').mockImplementation(async () => {
+      insideTx.push(open > 0);
+      return { keep: true, project: 'NONE', title: 'Do thing', pri: 'MEDIUM' };
+    });
+    return { service, tx, insideTx, runForUser };
+  }
+
+  it('refuses more than 50 items with a 400 before any work', async () => {
+    const { service, runForUser, insideTx } = setup();
+    const items = Array.from({ length: 51 }, (_, i) => ({ text: `item ${i}` }));
+    await expect(service.ingestCandidates('ws-1', user, items)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(runForUser).not.toHaveBeenCalled();
+    expect(insideTx).toHaveLength(0);
+  });
+
+  it('runs embed/rerank/LLM outside the transaction and still lands a normal batch', async () => {
+    const { service, tx, insideTx } = setup();
+    const items = Array.from({ length: 50 }, (_, i) => ({ text: `item ${i}` }));
+    const result = await service.ingestCandidates('ws-1', user, items);
+    expect(result.created).toBe(50);
+    expect(tx.triageProposal.createMany).toHaveBeenCalledTimes(50);
+    expect(insideTx.length).toBeGreaterThan(100);
+    expect(insideTx.every((v) => v === false)).toBe(true);
+  });
+
+  it('refuses an item over 4000 chars with a 400 before any embed/LLM call', async () => {
+    const { service, runForUser, insideTx } = setup();
+    await expect(
+      service.ingestCandidates('ws-1', user, [{ text: 'x'.repeat(4001) }]),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(runForUser).not.toHaveBeenCalled();
+    expect(insideTx).toHaveLength(0);
+  });
+
+  it('skips a repeated sourceActionItemId within a batch and on retry', async () => {
+    for (const useOrgRoute of [false, true]) {
+      const { service, tx } = setup();
+      Object.defineProperty(service, 'useOrgRoute', { get: () => useOrgRoute });
+      if (useOrgRoute) (service as any).orgRouteContext = () => undefined;
+      const stored = new Set<string>();
+      tx.triageProposal.findFirst.mockImplementation(async ({ where }: any) =>
+        stored.has(`${where.sourceType}|${where.sourceActionItemId}`) ? { id: 'x' } : null,
+      );
+      tx.triageProposal.createMany.mockImplementation(async ({ data }: any) => {
+        const k = `${data[0].sourceType}|${data[0].sourceActionItemId}`;
+        if (data[0].sourceActionItemId && stored.has(k)) return { count: 0 };
+        stored.add(k);
+        return { count: 1 };
+      });
+      const items = [
+        { text: 'one', sourceActionItemId: 'ai-1' },
+        { text: 'two', sourceActionItemId: 'ai-2' },
+        { text: 'three', sourceActionItemId: 'ai-1' },
+      ];
+      const first = await service.ingestCandidates('ws-1', user, items);
+      expect([first.created, first.skipped]).toEqual([2, 1]);
+      const retry = await service.ingestCandidates('ws-1', user, items);
+      expect([retry.created, retry.skipped]).toEqual([0, 3]);
+    }
+  });
+
+  it('skips an item whose key exists at insert time; the others still land', async () => {
+    const { service, tx } = setup();
+    tx.triageProposal.createMany.mockImplementation(async ({ data }: any) => ({
+      count: data[0].sourceActionItemId === 'ai-1' ? 0 : 1,
+    }));
+    const r = await service.ingestCandidates('ws-1', user, [
+      { text: 'one', sourceActionItemId: 'ai-1' },
+      { text: 'two', sourceActionItemId: 'ai-2' },
+      { text: 'three' },
+    ]);
+    expect([r.created, r.skipped]).toEqual([2, 1]);
+  });
+
+  it('rejects non-string text with a 400 before any embed call', async () => {
+    for (const text of [['a'], { a: 1 }, 42]) {
+      const { service, runForUser, insideTx } = setup();
+      await expect(
+        service.ingestCandidates('ws-1', user, [{ text } as any]),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(runForUser).not.toHaveBeenCalled();
+      expect(insideTx).toHaveLength(0);
+    }
+  });
+
+  it('does not collide dedupe keys that differ only around the separator', async () => {
+    const { service } = setup();
+    const r = await service.ingestCandidates('ws-1', user, [
+      { text: 'a', sourceType: 'A|B' as any, sourceActionItemId: 'C' },
+      { text: 'b', sourceType: 'A' as any, sourceActionItemId: 'B|C' },
+    ]);
+    expect([r.created, r.skipped]).toEqual([2, 0]);
   });
 });
 
@@ -105,7 +244,8 @@ describe('TriageService org gateway routing', () => {
       },
       triageProposal: {
         findFirst: jest.fn().mockResolvedValue(null),
-        create: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUnique: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
       },
     } as any;
     const workspaceContext = {
@@ -165,7 +305,7 @@ describe('TriageService org gateway routing', () => {
       const result = await service.ingestCandidates('ws-1', user, [{ text: 'Do thing' }]);
 
       expect(result.created).toBe(1);
-      expect(tx.triageProposal.create).toHaveBeenCalledTimes(1);
+      expect(tx.triageProposal.createMany).toHaveBeenCalledTimes(1);
       expect(provider.getKey).toHaveBeenCalledWith('ws-1');
       expect(fetchMock).toHaveBeenCalledTimes(4);
 
@@ -217,7 +357,7 @@ describe('TriageService org gateway routing', () => {
         error: expect.stringContaining('gateway'),
         run: { status: 'FAILED', error: expect.stringContaining('gateway') },
       });
-      expect(tx.triageProposal.create).not.toHaveBeenCalled();
+      expect(tx.triageProposal.createMany).not.toHaveBeenCalled();
       expect(
         fetchMock.mock.calls.every(([input]) =>
           String(input).startsWith('https://gateway.fictional.example/v1/'),
