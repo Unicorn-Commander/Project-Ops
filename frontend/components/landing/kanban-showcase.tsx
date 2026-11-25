@@ -46,11 +46,11 @@ const COLUMNS: Column[] = [
       },
       {
         number: "P-00009",
-        title: "Migrate Project-Ops to GFL instance",
-        client: "Brightwater Labs",
+        title: "Move the client portal to single sign-on",
+        client: "Magic Unicorn",
         priority: "HIGH",
         due: "May 8",
-        assignee: { initials: "SK", name: "Shafen" },
+        assignee: { initials: "RF", name: "Russ" },
       },
     ],
   },
@@ -72,7 +72,7 @@ const COLUMNS: Column[] = [
         client: "Magic Unicorn",
         priority: "MEDIUM",
         due: "May 6",
-        assignee: { initials: "SK", name: "Shafen" },
+        assignee: { initials: "RF", name: "Russ" },
       },
       {
         number: "P-00007",
@@ -100,7 +100,7 @@ const COLUMNS: Column[] = [
 
 const AVATAR_TONES: Record<string, string> = {
   AS: "bg-violet-500/20 text-violet-700 dark:text-violet-300",
-  SK: "bg-amber-500/20  text-amber-700  dark:text-amber-300",
+  RF: "bg-amber-500/20  text-amber-700  dark:text-amber-300",
 };
 
 export function KanbanShowcase() {
