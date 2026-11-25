@@ -10,6 +10,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
+import { clampLimit } from '../common/pagination/clamp';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { UsersService, toSafeUser } from './users.service';
@@ -144,7 +145,8 @@ export class UsersController {
   ) {
     // Parse pagination parameters
     const pageNum = page ? parseInt(page, 10) : 1;
-    const limitNum = limit ? parseInt(limit, 10) : 10;
+    // Cap 1000: the users page and kanban fetch limit=500/1000 for assignee pickers.
+    const limitNum = clampLimit(limit ? parseInt(limit, 10) : undefined, 10, 1000);
     const skip = (pageNum - 1) * limitNum;
 
     // Parse role parameter - support both single role and comma-separated roles

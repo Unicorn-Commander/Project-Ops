@@ -7,6 +7,7 @@ import {
   ParseIntPipe,
   DefaultValuePipe,
 } from '@nestjs/common';
+import { clampLimit } from '../common/pagination/clamp';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { AuditService } from './audit.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -52,7 +53,8 @@ export class AuditController {
     @Query('userId') userId?: string,
     @Query('projectId') projectId?: string,
   ) {
-    const skip = (page - 1) * limit;
+    const safeLimit = clampLimit(limit, 50);
+    const skip = (Math.max(page, 1) - 1) * safeLimit;
     const where: any = {};
 
     if (action) where.action = action;
@@ -62,7 +64,7 @@ export class AuditController {
 
     const { logs, total } = await this.auditService.findAll(workspaceId, user, {
       skip,
-      take: limit,
+      take: safeLimit,
       where,
       orderBy: { timestamp: 'desc' },
     });
@@ -72,8 +74,8 @@ export class AuditController {
       meta: {
         total,
         page,
-        limit,
-        totalPages: Math.ceil(total / limit),
+        limit: safeLimit,
+        totalPages: Math.ceil(total / safeLimit),
       },
     };
   }
