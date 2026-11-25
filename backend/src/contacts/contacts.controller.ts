@@ -11,7 +11,7 @@ import {
   ParseIntPipe,
   DefaultValuePipe,
 } from '@nestjs/common';
-import { clampLimit } from '../common/pagination/clamp';
+import { clampLimit, clampOffset } from '../common/pagination/clamp';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { ContactsService } from './contacts.service';
 import { CreateContactDto } from './dto/create-contact.dto';
@@ -68,7 +68,7 @@ export class ContactsController {
     const isActiveBoolean = isActive === 'true' ? true : isActive === 'false' ? false : undefined;
 
     return this.contactsService.findAll(workspaceId, user, {
-      skip,
+      skip: clampOffset(skip),
       take: clampLimit(take, 50),
       search,
       isActive: isActiveBoolean,
@@ -139,7 +139,7 @@ export class ContactsController {
     @Query('take', new DefaultValuePipe(50), ParseIntPipe) take?: number,
   ) {
     return this.contactsService.findContactProjects(workspaceId, user, id, {
-      skip,
+      skip: clampOffset(skip),
       take: clampLimit(take, 50),
     });
   }
