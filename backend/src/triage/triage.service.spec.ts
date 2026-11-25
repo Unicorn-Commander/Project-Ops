@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { TriageService } from './triage.service';
 import { TriageAction, TriageReasonPreset } from './dto/triage-proposals.dto';
 
@@ -84,6 +85,74 @@ describe('TriageService ingest resilience', () => {
     expect(result.created).toBe(1);
     expect(tx.triageProposal.create).toHaveBeenCalledTimes(1);
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('TriageService ingest transaction scope (PO-DOS-1a)', () => {
+  const user = { id: 'user-1' } as any;
+
+  function setup() {
+    let open = 0;
+    const tx = {
+      project: { findMany: jest.fn().mockResolvedValue([]) },
+      triageProposal: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
+      },
+    } as any;
+    const runForUser = jest.fn(async (_u: any, cb: any, _ws: any, opts?: any) => {
+      expect(opts).toBeUndefined();
+      open++;
+      try {
+        return await cb(tx);
+      } finally {
+        open--;
+      }
+    });
+    const workspaceContext = { assertCanWrite: jest.fn(), runForUser } as any;
+    const config = { get: jest.fn((_k: string, fb?: unknown) => fb) } as any;
+    const service = new TriageService(
+      config,
+      {} as any,
+      workspaceContext,
+      {} as any,
+      {} as any,
+      undefined,
+    );
+    const insideTx: boolean[] = [];
+    jest.spyOn(service as any, 'embed').mockImplementation(async (t: any) => {
+      insideTx.push(open > 0);
+      return t.map(() => [1, 0]);
+    });
+    jest.spyOn(service as any, 'rerank').mockImplementation(async () => {
+      insideTx.push(open > 0);
+      return [];
+    });
+    jest.spyOn(service as any, 'qwenDecide').mockImplementation(async () => {
+      insideTx.push(open > 0);
+      return { keep: true, project: 'NONE', title: 'Do thing', pri: 'MEDIUM' };
+    });
+    return { service, tx, insideTx, runForUser };
+  }
+
+  it('refuses more than 50 items with a 400 before any work', async () => {
+    const { service, runForUser, insideTx } = setup();
+    const items = Array.from({ length: 51 }, (_, i) => ({ text: `item ${i}` }));
+    await expect(service.ingestCandidates('ws-1', user, items)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(runForUser).not.toHaveBeenCalled();
+    expect(insideTx).toHaveLength(0);
+  });
+
+  it('runs embed/rerank/LLM outside the transaction and still lands a normal batch', async () => {
+    const { service, tx, insideTx } = setup();
+    const items = Array.from({ length: 50 }, (_, i) => ({ text: `item ${i}` }));
+    const result = await service.ingestCandidates('ws-1', user, items);
+    expect(result.created).toBe(50);
+    expect(tx.triageProposal.create).toHaveBeenCalledTimes(50);
+    expect(insideTx.length).toBeGreaterThan(100);
+    expect(insideTx.every((v) => v === false)).toBe(true);
   });
 });
 

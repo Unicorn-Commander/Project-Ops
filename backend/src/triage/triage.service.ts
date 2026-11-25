@@ -94,6 +94,9 @@ export type TriageListOptions = {
   offset?: number;
 };
 
+/** Max candidate items per ingest call (PO-DOS-1a): each costs an embed + rerank + LLM pass. */
+export const MAX_INGEST_ITEMS = 50;
+
 type ProjIndexEntry = {
   id: string;
   number: string;
@@ -425,23 +428,17 @@ export class TriageService {
    * so it must never be shared across workspaces. Reads run through the passed
    * `tx` so the project rows are RLS-scoped to the active workspace.
    */
-  private async getProjectIndex(
-    tx: WorkspaceTxClient,
+  private cachedProjectIndex(workspaceId: string): ProjIndexEntry[] | null {
+    const cached = this.projIndexByWorkspace.get(workspaceId);
+    if (cached && Date.now() - cached.at < TriageService.INDEX_TTL_MS) return cached.entries;
+    return null;
+  }
+
+  private async buildProjectIndex(
     workspaceId: string,
+    rows: Array<{ id: string; projectNumber: string; title: string; description: string | null }>,
     embed: (texts: string[]) => Promise<number[][]> = (texts) => this.embed(texts),
   ): Promise<ProjIndexEntry[]> {
-    const cached = this.projIndexByWorkspace.get(workspaceId);
-    if (cached && Date.now() - cached.at < TriageService.INDEX_TTL_MS) {
-      return cached.entries;
-    }
-    const rows = await tx.project.findMany({
-      select: {
-        id: true,
-        projectNumber: true,
-        title: true,
-        description: true,
-      },
-    });
     const texts = rows.map(
       (r) =>
         `${r.projectNumber}: ${r.title}. ${(r.description ?? '')
@@ -489,6 +486,9 @@ export class TriageService {
   ) {
     if (!opts?.federationActor) await this.workspaceContext.assertCanWrite(user, workspaceId);
     this.logger.log(`triage: ingest start count=${items?.length ?? 0}`);
+    if (items?.length > MAX_INGEST_ITEMS) {
+      throw new BadRequestException(`items must contain at most ${MAX_INGEST_ITEMS} entries`);
+    }
     if (!items?.length) {
       this.logger.log('triage: ingest finish created=0 deduped=0 skipped=0');
       return { created: 0, skipped: 0, proposals: [] as any[] };
@@ -503,7 +503,33 @@ export class TriageService {
       }
     }
 
-    const ingest = async (tx: WorkspaceTxClient) => {
+    // PO-DOS-1a: the tx is only for DB work. Embed + rerank + LLM calls run
+    // between two short transactions so a slow model never pins a pool
+    // connection (read phase -> model phase -> write phase).
+    const read = async (tx: WorkspaceTxClient) => {
+      const cached = this.cachedProjectIndex(workspaceId);
+      const rows = cached
+        ? null
+        : await tx.project.findMany({
+            select: { id: true, projectNumber: true, title: true, description: true },
+          });
+      const existing = new Set<number>();
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (!it.sourceActionItemId) continue;
+        const found = await tx.triageProposal.findFirst({
+          where: {
+            sourceType: it.sourceType ?? 'MANUAL',
+            sourceActionItemId: it.sourceActionItemId,
+          },
+          select: { id: true },
+        });
+        if (found) existing.add(i);
+      }
+      return { cached, rows, existing };
+    };
+
+    const decide = async (state: Awaited<ReturnType<typeof read>>) => {
       let embeddingDegraded = false;
       const safeEmbed = async (texts: string[]) => {
         try {
@@ -520,27 +546,18 @@ export class TriageService {
         }
       };
 
-      const index = await this.getProjectIndex(tx, workspaceId, safeEmbed);
+      const index =
+        state.cached ?? (await this.buildProjectIndex(workspaceId, state.rows ?? [], safeEmbed));
       const itemVecs = await safeEmbed(items.map((it) => it.text));
-      const created: any[] = [];
-      const stagedProposalData: any[] = [];
+      const staged: any[] = [];
       let skipped = 0;
       let deduped = 0;
 
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
-        if (it.sourceActionItemId) {
-          const existing = await tx.triageProposal.findFirst({
-            where: {
-              sourceType: it.sourceType ?? 'MANUAL',
-              sourceActionItemId: it.sourceActionItemId,
-            },
-            select: { id: true },
-          });
-          if (existing) {
-            skipped++;
-            continue;
-          }
+        if (state.existing.has(i)) {
+          skipped++;
+          continue;
         }
 
         const vec = itemVecs[i] ?? [];
@@ -608,28 +625,20 @@ export class TriageService {
           status: 'PENDING_REVIEW' as const,
           createdById: user.id,
         };
-        if (this.useOrgRoute) {
-          // Stage every proposal until all gateway calls succeed. The real
-          // transaction also rolls back, but staging makes the failure rule
-          // explicit for callers that exercise this service with a fake tx.
-          stagedProposalData.push(data);
-        } else {
-          const proposal = await tx.triageProposal.create({ data });
-          created.push(proposal);
-        }
+        staged.push(data);
       }
+      return { staged, skipped, deduped };
+    };
 
-      if (this.useOrgRoute) {
-        for (const data of stagedProposalData) {
-          const proposal = await tx.triageProposal.create({ data });
-          created.push(proposal);
-        }
+    const write = async (tx: WorkspaceTxClient, plan: Awaited<ReturnType<typeof decide>>) => {
+      const created: any[] = [];
+      for (const data of plan.staged) {
+        created.push(await tx.triageProposal.create({ data }));
       }
-
       this.logger.log(
-        `triage: ingest finish created=${created.length} deduped=${deduped} skipped=${skipped}`,
+        `triage: ingest finish created=${created.length} deduped=${plan.deduped} skipped=${plan.skipped}`,
       );
-      return { created: created.length, skipped, proposals: created };
+      return { created: created.length, skipped: plan.skipped, proposals: created };
     };
 
     // A trusted federation actor (e.g. Meeting-Ops via a Brigade exchange) is
@@ -638,17 +647,14 @@ export class TriageService {
     // performs. Every human keeps the full runForUser (D5) path. `user.id` for
     // the actor is the synthetic `federation:<app>` id (stamped on
     // createdById + app.uc_uid for attribution).
-    // Triage runs an embed + rerank + LLM (qwenDecide) pass PER item; on the
-    // local GPU that exceeds Prisma's 5s default interactive-transaction
-    // timeout (the proposal writes happen at the END of the pass, so the whole
-    // pass must fit inside the tx window). Give the ingest a generous window so
-    // the TriageProposal rows commit instead of hitting "transaction already
-    // closed". All other workspace transactions keep the tight 5s default.
-    const txOpts = { maxWait: 20000, timeout: 300000 };
+    const run = <T>(fn: (tx: WorkspaceTxClient) => Promise<T>) =>
+      opts?.federationActor
+        ? this.workspaceContext.runInWorkspace(workspaceId, user.id, fn)
+        : this.workspaceContext.runForUser(user, fn, workspaceId);
     try {
-      return await (opts?.federationActor
-        ? this.workspaceContext.runInWorkspace(workspaceId, user.id, ingest, txOpts)
-        : this.workspaceContext.runForUser(user, ingest, workspaceId, txOpts));
+      const state = await run(read);
+      const plan = await decide(state);
+      return await run((tx) => write(tx, plan));
     } catch (error) {
       if (this.useOrgRoute && error instanceof OrgGatewayError) {
         return this.failedOrgRouteRun(error);

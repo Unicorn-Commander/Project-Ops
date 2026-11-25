@@ -1076,13 +1076,15 @@ export class McpService {
           'created until a human approves. Idempotent on (sourceType, ' +
           'sourceActionItemId). CLIENT-role users cannot call this.',
         inputSchema: {
-          items: z.array(
-            z.object({
-              text: z.string(),
-              owner: z.string().optional(),
-              sourceActionItemId: z.string().optional(),
-            }),
-          ),
+          items: z
+            .array(
+              z.object({
+                text: z.string(),
+                owner: z.string().optional(),
+                sourceActionItemId: z.string().optional(),
+              }),
+            )
+            .max(50),
           sourceType: z.string().optional(),
         },
       },
