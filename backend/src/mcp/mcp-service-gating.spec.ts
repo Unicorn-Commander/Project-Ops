@@ -521,4 +521,19 @@ describe('McpService tool gating (RBAC + workspace)', () => {
     expect(body.error).toBe('scope_denied');
     expect(body.required_scope).toBe('write:time');
   });
+
+  it('submit_candidate_action_items schema rejects 51 items and over-long item text (PO-DOS-1a)', async () => {
+    const svc = makeService('ws-1');
+    await svc.createServerForUser(adminUser(), null, null, null);
+    const schema = z.object(registeredSchemas.get('submit_candidate_action_items').inputSchema);
+    const item = (text: string) => ({ text });
+    expect(
+      schema.safeParse({ items: Array.from({ length: 50 }, (_, i) => item(`t${i}`)) }).success,
+    ).toBe(true);
+    expect(
+      schema.safeParse({ items: Array.from({ length: 51 }, (_, i) => item(`t${i}`)) }).success,
+    ).toBe(false);
+    expect(schema.safeParse({ items: [item('x'.repeat(4000))] }).success).toBe(true);
+    expect(schema.safeParse({ items: [item('x'.repeat(4001))] }).success).toBe(false);
+  });
 });

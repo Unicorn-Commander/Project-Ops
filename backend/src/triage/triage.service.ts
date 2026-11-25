@@ -96,6 +96,8 @@ export type TriageListOptions = {
 
 /** Max candidate items per ingest call (PO-DOS-1a): each costs an embed + rerank + LLM pass. */
 export const MAX_INGEST_ITEMS = 50;
+/** Max chars of text per candidate item (PO-DOS-1a), checked before any embed/LLM call. */
+export const MAX_ITEM_TEXT_CHARS = 4000;
 
 type ProjIndexEntry = {
   id: string;
@@ -423,10 +425,11 @@ export class TriageService {
 
   // ---------- cached project embedding index (per workspace) ----------
   /**
-   * Build/return the project embedding index for the ACTIVE workspace. The cache
-   * key is `workspaceId` (R5): the index is the candidate set we route against,
-   * so it must never be shared across workspaces. Reads run through the passed
-   * `tx` so the project rows are RLS-scoped to the active workspace.
+   * Cached project embedding index for the ACTIVE workspace, or null when absent
+   * or expired. The cache key is `workspaceId` (R5): the index is the candidate
+   * set we route against, so it must never be shared across workspaces. On a
+   * miss, the caller loads the project rows through an RLS-scoped tx and
+   * `buildProjectIndex` embeds them outside any tx.
    */
   private cachedProjectIndex(workspaceId: string): ProjIndexEntry[] | null {
     const cached = this.projIndexByWorkspace.get(workspaceId);
@@ -475,8 +478,10 @@ export class TriageService {
   /**
    * Ingest candidate action items -> create TriageProposal rows.
    * Propose-only: no tasks/projects are created here. Idempotent on
-   * (workspaceId, sourceType, sourceActionItemId). Everything runs inside the
-   * acting user's workspace RLS transaction.
+   * (workspaceId, sourceType, sourceActionItemId). Three phases: a short RLS
+   * read tx (project rows, already-ingested and in-batch repeat items), the
+   * embed/rerank/LLM phase with NO transaction or pool connection held, then a
+   * short RLS write tx that re-checks the idempotency key before each create.
    */
   async ingestCandidates(
     workspaceId: string,
@@ -488,6 +493,9 @@ export class TriageService {
     this.logger.log(`triage: ingest start count=${items?.length ?? 0}`);
     if (items?.length > MAX_INGEST_ITEMS) {
       throw new BadRequestException(`items must contain at most ${MAX_INGEST_ITEMS} entries`);
+    }
+    if (items?.some((it) => (it?.text?.length ?? 0) > MAX_ITEM_TEXT_CHARS)) {
+      throw new BadRequestException(`item text must be at most ${MAX_ITEM_TEXT_CHARS} characters`);
     }
     if (!items?.length) {
       this.logger.log('triage: ingest finish created=0 deduped=0 skipped=0');
@@ -514,9 +522,17 @@ export class TriageService {
             select: { id: true, projectNumber: true, title: true, description: true },
           });
       const existing = new Set<number>();
+      const seen = new Set<string>();
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
         if (!it.sourceActionItemId) continue;
+        // A repeat inside the batch counts as skipped, as it did before the split.
+        const key = `${it.sourceType ?? 'MANUAL'}|${it.sourceActionItemId}`;
+        if (seen.has(key)) {
+          existing.add(i);
+          continue;
+        }
+        seen.add(key);
         const found = await tx.triageProposal.findFirst({
           where: {
             sourceType: it.sourceType ?? 'MANUAL',
@@ -632,13 +648,28 @@ export class TriageService {
 
     const write = async (tx: WorkspaceTxClient, plan: Awaited<ReturnType<typeof decide>>) => {
       const created: any[] = [];
+      let skipped = plan.skipped;
       for (const data of plan.staged) {
+        // Re-check: a concurrent retry may have landed since the read phase.
+        if (data.sourceActionItemId) {
+          const found = await tx.triageProposal.findFirst({
+            where: {
+              sourceType: data.sourceType,
+              sourceActionItemId: data.sourceActionItemId,
+            },
+            select: { id: true },
+          });
+          if (found) {
+            skipped++;
+            continue;
+          }
+        }
         created.push(await tx.triageProposal.create({ data }));
       }
       this.logger.log(
-        `triage: ingest finish created=${created.length} deduped=${plan.deduped} skipped=${plan.skipped}`,
+        `triage: ingest finish created=${created.length} deduped=${plan.deduped} skipped=${skipped}`,
       );
-      return { created: created.length, skipped: plan.skipped, proposals: created };
+      return { created: created.length, skipped, proposals: created };
     };
 
     // A trusted federation actor (e.g. Meeting-Ops via a Brigade exchange) is

@@ -154,6 +154,53 @@ describe('TriageService ingest transaction scope (PO-DOS-1a)', () => {
     expect(insideTx.length).toBeGreaterThan(100);
     expect(insideTx.every((v) => v === false)).toBe(true);
   });
+
+  it('refuses an item over 4000 chars with a 400 before any embed/LLM call', async () => {
+    const { service, runForUser, insideTx } = setup();
+    await expect(
+      service.ingestCandidates('ws-1', user, [{ text: 'x'.repeat(4001) }]),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(runForUser).not.toHaveBeenCalled();
+    expect(insideTx).toHaveLength(0);
+  });
+
+  it('skips a repeated sourceActionItemId within a batch and on retry', async () => {
+    for (const useOrgRoute of [false, true]) {
+      const { service, tx } = setup();
+      Object.defineProperty(service, 'useOrgRoute', { get: () => useOrgRoute });
+      if (useOrgRoute) (service as any).orgRouteContext = () => undefined;
+      const stored = new Set<string>();
+      tx.triageProposal.findFirst.mockImplementation(async ({ where }: any) =>
+        stored.has(`${where.sourceType}|${where.sourceActionItemId}`) ? { id: 'x' } : null,
+      );
+      tx.triageProposal.create.mockImplementation(async ({ data }: any) => {
+        const k = `${data.sourceType}|${data.sourceActionItemId}`;
+        if (data.sourceActionItemId && stored.has(k)) throw new Error('P2002');
+        stored.add(k);
+        return { id: k };
+      });
+      const items = [
+        { text: 'one', sourceActionItemId: 'ai-1' },
+        { text: 'two', sourceActionItemId: 'ai-2' },
+        { text: 'three', sourceActionItemId: 'ai-1' },
+      ];
+      const first = await service.ingestCandidates('ws-1', user, items);
+      expect([first.created, first.skipped]).toEqual([2, 1]);
+      const retry = await service.ingestCandidates('ws-1', user, items);
+      expect([retry.created, retry.skipped]).toEqual([0, 3]);
+    }
+  });
+
+  it('skips an item a concurrent retry landed between the read and write phases', async () => {
+    const { service, tx } = setup();
+    let calls = 0;
+    tx.triageProposal.findFirst.mockImplementation(async () => (++calls > 1 ? { id: 'x' } : null));
+    const r = await service.ingestCandidates('ws-1', user, [
+      { text: 'one', sourceActionItemId: 'ai-1' },
+    ]);
+    expect([r.created, r.skipped]).toEqual([0, 1]);
+    expect(tx.triageProposal.create).not.toHaveBeenCalled();
+  });
 });
 
 describe('TriageService org gateway routing', () => {

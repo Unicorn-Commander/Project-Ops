@@ -1079,7 +1079,7 @@ export class McpService {
           items: z
             .array(
               z.object({
-                text: z.string(),
+                text: z.string().max(4000),
                 owner: z.string().optional(),
                 sourceActionItemId: z.string().optional(),
               }),
