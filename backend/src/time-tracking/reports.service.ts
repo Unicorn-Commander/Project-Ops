@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma, User, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
@@ -13,6 +13,9 @@ export interface Period {
 function hours(seconds: number | null | undefined): number {
   return Math.round(((seconds || 0) / 3600) * 100) / 100;
 }
+
+/** PO-DOS-1c: hard row cap for the CSV export (it is built fully in memory). */
+export const MAX_EXPORT_ROWS = 50_000;
 
 @Injectable()
 export class ReportsService {
@@ -161,6 +164,7 @@ export class ReportsService {
         tx.timeEntry.findMany({
           where,
           orderBy: { startedAt: 'asc' },
+          take: MAX_EXPORT_ROWS + 1,
           include: {
             user: { select: { firstName: true, lastName: true, email: true } },
             project: { select: { projectNumber: true, title: true } },
@@ -169,6 +173,11 @@ export class ReportsService {
         }),
       workspaceId,
     );
+    if (entries.length > MAX_EXPORT_ROWS) {
+      throw new BadRequestException(
+        `Export exceeds ${MAX_EXPORT_ROWS} rows; narrow the from/to window or filter by project.`,
+      );
+    }
 
     const headers = [
       'Date',
