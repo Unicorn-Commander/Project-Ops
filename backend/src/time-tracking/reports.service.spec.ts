@@ -1,34 +1,34 @@
 import { BadRequestException } from '@nestjs/common';
 import { ReportsService, MAX_EXPORT_ROWS } from './reports.service';
 
-/** PO-DOS-1c: the CSV export is row-capped. */
+/** PO-DOS-1c: the CSV export is row-capped. CSV-PO-1 (F121): csvCell. */
+const user = { id: 'u1', role: 'ADMIN' } as any;
+
+function make(rowCount: number) {
+  const row = {
+    startedAt: new Date('2026-01-02T00:00:00Z'),
+    user: { firstName: 'Ada', lastName: 'Example', email: 'ada@example.com' },
+    userId: 'u1',
+    project: { projectNumber: 'P-1', title: 'T' },
+    projectId: 'p1',
+    task: null,
+    description: 'work',
+    roundingAppliedSeconds: 3600,
+    durationSeconds: 3600,
+    billable: true,
+    billRateApplied: null,
+    billableAmount: null,
+    currency: 'USD',
+    approvalStatus: 'APPROVED',
+    billed: false,
+    invoiceRef: null,
+  };
+  const findMany = jest.fn().mockResolvedValue(Array.from({ length: rowCount }, () => row));
+  const ctx = { runForUser: (_u: any, cb: any) => cb({ timeEntry: { findMany } }) } as any;
+  return { svc: new ReportsService({} as any, ctx), findMany };
+}
+
 describe('ReportsService.exportCsv cap', () => {
-  const user = { id: 'u1', role: 'ADMIN' } as any;
-
-  function make(rowCount: number) {
-    const row = {
-      startedAt: new Date('2026-01-02T00:00:00Z'),
-      user: { firstName: 'Ada', lastName: 'Example', email: 'ada@example.com' },
-      userId: 'u1',
-      project: { projectNumber: 'P-1', title: 'T' },
-      projectId: 'p1',
-      task: null,
-      description: 'work',
-      roundingAppliedSeconds: 3600,
-      durationSeconds: 3600,
-      billable: true,
-      billRateApplied: null,
-      billableAmount: null,
-      currency: 'USD',
-      approvalStatus: 'APPROVED',
-      billed: false,
-      invoiceRef: null,
-    };
-    const findMany = jest.fn().mockResolvedValue(Array.from({ length: rowCount }, () => row));
-    const ctx = { runForUser: (_u: any, cb: any) => cb({ timeEntry: { findMany } }) } as any;
-    return { svc: new ReportsService({} as any, ctx), findMany };
-  }
-
   it('queries with a bounded take and exports a normal result', async () => {
     const { svc, findMany } = make(2);
     const csv = await svc.exportCsv('ws-1', user, {});
@@ -39,5 +39,39 @@ describe('ReportsService.exportCsv cap', () => {
   it('refuses with a clear 400 when the result exceeds the cap', async () => {
     const { svc } = make(MAX_EXPORT_ROWS + 1);
     await expect(svc.exportCsv('ws-1', user, {})).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+/** CSV-PO-1 (F121): csvCell must neutralize formula-injection prefixes. */
+describe('ReportsService.csvCell (CSV-PO-1)', () => {
+  function csvCell(svc: ReportsService, value: string) {
+    return (svc as any).csvCell(value);
+  }
+
+  it('prefixes formula-like cells with a single quote before any quoting', () => {
+    const { svc } = make(0);
+    // Quote rules run on the prefixed value: '=HYPERLINK("...") starts with a
+    // single quote (satisfies the task's '"'=' or '= prefix check) and the
+    // original double quotes force quoting + doubling.
+    const out = csvCell(svc, '=HYPERLINK("http://x")');
+    expect(out.startsWith(`"'=`)).toBe(true);
+    expect(out).toBe(`"'=HYPERLINK(""http://x"")"`);
+    // A formula with no double quotes keeps the bare ' prefix, no quoting.
+    expect(csvCell(svc, '=A1+B1')).toBe(`'=A1+B1`);
+  });
+
+  it('quotes cells containing a carriage return', () => {
+    const { svc } = make(0);
+    expect(csvCell(svc, 'a\rb')).toBe('"a\rb"');
+  });
+
+  it('leaves plain cells unchanged', () => {
+    const { svc } = make(0);
+    expect(csvCell(svc, 'plain')).toBe('plain');
+  });
+
+  it('prefixes a leading minus (accepted trade-off)', () => {
+    const { svc } = make(0);
+    expect(csvCell(svc, '-5')).toBe(`'-5`);
   });
 });
