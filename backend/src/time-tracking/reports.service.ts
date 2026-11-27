@@ -203,10 +203,13 @@ export class ReportsService {
         e.project ? e.project.projectNumber : e.projectId,
         e.task?.title ?? '',
         e.description ?? '',
-        hours(e.roundingAppliedSeconds ?? e.durationSeconds).toString(),
+        // CSV-PO-3 (F121): pass the financials as numbers so the CSV keeps
+        // them numeric (null -> empty cell); csvCell skips the prefix for
+        // numbers and quotes only if needed.
+        hours(e.roundingAppliedSeconds ?? e.durationSeconds),
         e.billable ? 'yes' : 'no',
-        isClient ? '' : (decToNum(e.billRateApplied) ?? '').toString(),
-        (decToNum(e.billableAmount) ?? '').toString(),
+        isClient ? '' : decToNum(e.billRateApplied),
+        decToNum(e.billableAmount),
         e.currency,
         e.approvalStatus,
         e.billed ? 'yes' : 'no',
@@ -217,9 +220,19 @@ export class ReportsService {
     return lines.join('\n');
   }
 
-  private csvCell(value: string): string {
-    const s = String(value ?? '');
-    if (/[",\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  private csvCell(value: string | number | bigint | null | undefined): string {
+    if (value === null || value === undefined) return '';
+    // CSV-PO-3 (F121): numbers (and bigints) must stay numbers in the CSV —
+    // credits, adjustments and hour totals would otherwise break spreadsheet
+    // sums, so they skip the formula-injection prefix entirely.
+    if (typeof value === 'number' || typeof value === 'bigint') {
+      const s = String(value);
+      if (/[",\n\r]/.test(s)) return `"${s}"`;
+      return s;
+    }
+    let s = String(value);
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
     return s;
   }
 }
