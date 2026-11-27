@@ -44,7 +44,7 @@ describe('ReportsService.exportCsv cap', () => {
 
 /** CSV-PO-1 (F121): csvCell must neutralize formula-injection prefixes. */
 describe('ReportsService.csvCell (CSV-PO-1)', () => {
-  function csvCell(svc: ReportsService, value: string) {
+  function csvCell(svc: ReportsService, value: string | number | null) {
     return (svc as any).csvCell(value);
   }
 
@@ -70,8 +70,19 @@ describe('ReportsService.csvCell (CSV-PO-1)', () => {
     expect(csvCell(svc, 'plain')).toBe('plain');
   });
 
-  it('prefixes a leading minus (accepted trade-off)', () => {
+  // CSV-PO-3 (F121): numbers must stay numbers in the CSV — credits and
+  // hour totals (-12.5) must not be exported as prefixed text, which would
+  // break spreadsheet sums. Only strings get the formula prefix.
+  it('exports a negative number as a number (no prefix)', () => {
+    const { svc } = make(0);
+    expect(csvCell(svc, -5)).toBe('-5');
+    expect(csvCell(svc, -12.5)).toBe('-12.5');
+    expect(csvCell(svc, 1000)).toBe('1000');
+  });
+
+  it('still prefixes a STRING with a leading minus (formula guard)', () => {
     const { svc } = make(0);
     expect(csvCell(svc, '-5')).toBe(`'-5`);
+    expect(csvCell(svc, '=1+1')).toBe(`'=1+1`);
   });
 });

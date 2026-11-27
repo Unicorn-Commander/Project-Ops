@@ -25,6 +25,16 @@ test("leaves a plain cell unchanged", () => {
   equal(cell("plain"), "plain");
 });
 
-test("prefixes a leading minus (accepted trade-off)", () => {
+// CSV-PO-3 (F121): numbers must stay numbers in the CSV — credits and
+// hour totals (-12.5) must not be exported as quoted/prefixed text, which
+// would break spreadsheet sums. Only strings get the formula prefix.
+test("exports a negative number as a number (no prefix)", () => {
+  equal(cell(-5), "-5");
+  equal(cell(-12.5), "-12.5");
+  equal(cell(1000), "1000");
+});
+
+test("still prefixes a STRING with a leading minus (formula guard)", () => {
   equal(cell("-5"), `'-5`);
+  equal(cell("=1+1"), "'=1+1");
 });

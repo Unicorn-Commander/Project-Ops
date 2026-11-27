@@ -14,6 +14,15 @@
 
 function escapeCell(value: unknown): string {
   if (value === null || value === undefined) return "";
+  // CSV-PO-3 (F121): numbers (and bigints) must stay numbers in the CSV —
+  // credits, adjustments and hour totals would otherwise break spreadsheet
+  // sums, so they skip the formula-injection prefix entirely.
+  if (typeof value === "number" || typeof value === "bigint") {
+    const s = String(value);
+    return s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")
+      ? `"${s}"`
+      : s;
+  }
   let s = String(value);
   // CSV-PO-2 (F121): neutralize formula-injection prefixes before quoting.
   if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
