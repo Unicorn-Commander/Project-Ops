@@ -1399,6 +1399,88 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     expect(await admin.user.count({ where: { keycloakId: subject } })).toBe(0);
     expect((await membershipRow(subject, f.ws.id)).status).toBe('REVOKED');
   });
+
+  it.each([
+    [
+      'provisioning DELETE',
+      true,
+      (f: { owner: User; ws: { id: string } }, who: User) =>
+        provisioningService().removeMember(f.ws.id, who.keycloakId!),
+    ],
+    [
+      'provisioning DELETE, no membership row yet',
+      false,
+      (f: { owner: User; ws: { id: string } }, who: User) =>
+        provisioningService().removeMember(f.ws.id, who.keycloakId!),
+    ],
+    [
+      'owner removes the member',
+      true,
+      (f: { owner: User; ws: { id: string } }, who: User) =>
+        workspacesService().removeMember(f.owner, f.ws.id, who.keycloakId!),
+    ],
+    [
+      'user delete',
+      true,
+      (f: { owner: User; ws: { id: string } }, who: User) =>
+        new UsersService(prisma).removeInWorkspace(f.ws.id, who.id),
+    ],
+  ])(
+    'POREM-N1 lock order (%s): an accept forced to overlap the removal of the same person ends REVOKED with no deadlock and no 500',
+    async (_route, seated, remove) => {
+      const f = await fixture();
+      await admin.workspace.update({ where: { id: f.ws.id }, data: { orgId: randomUUID() } });
+      const address = email();
+      // Invited first, then (when `seated`) given a seat through another door:
+      // a live member who still holds a pending invitation to the workspace.
+      const issued = await post(f.owner, `/workspaces/${f.ws.id}/invitations`, {
+        email: address,
+        role: 'ADMIN',
+      });
+      expect(issued.status).toBe(201);
+      const who = await person(address, randomUUID());
+      if (seated)
+        await admin.membership.create({
+          data: {
+            userKey: who.keycloakId!,
+            workspaceId: f.ws.id,
+            role: 'MEMBER',
+            status: 'ACTIVE',
+          },
+        });
+      // Force the overlap. The accept is stopped at the workspace row (its
+      // FOR SHARE waits on this lock; a foreign-key check does not), then the
+      // removal runs into whatever the accept already holds.
+      const release = await holdLock(
+        (tx) => tx.$queryRaw`SELECT id FROM workspaces WHERE id=${f.ws.id} FOR NO KEY UPDATE`,
+      );
+      const accepting = post(who, '/workspace-invitations/accept', {
+        token: issued.body.token,
+      }).then((r) => r);
+      let removal!: Promise<'done' | Error>;
+      try {
+        await lockWaiters(1);
+        removal = settled(remove(f, who));
+        // Either the removal finishes (nothing of the accept's is in its way)
+        // or it queues behind the accept: both are the overlap.
+        await lockWaiters(2, removal);
+      } finally {
+        await release();
+      }
+      const outcome = await removal;
+      const answer = await accepting;
+      // A deadlock (40P01) surfaces as a rejected removal or a 500 accept.
+      expect(outcome).toBe('done');
+      expect(answer.status).toBe(400);
+      const row = await membershipRow(who.keycloakId!, f.ws.id);
+      expect(row.status).toBe('REVOKED');
+      expect(row.revokedAt).not.toBeNull();
+      expect(
+        (await admin.workspaceInvitation.findUniqueOrThrow({ where: { id: issued.body.id } }))
+          .status,
+      ).toBe('revoked');
+    },
+  );
   (process.env.INVITATION_BROWSER_URL ? it : it.skip)(
     'actual owner and invitee browser UI uses body-only capability and real guarded routes',
     async () => {
