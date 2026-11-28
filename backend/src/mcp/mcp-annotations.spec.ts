@@ -1,5 +1,5 @@
 /**
- * F3-PO: MCP tool annotations.
+ * F3-PO-3: MCP tool annotations.
  *
  * McpService's registerTool wrapper merges scope-derived annotations into
  * every tool config so MCP clients (web ChatGPT / Claude) can decide which
@@ -7,10 +7,14 @@
  * The mapping lives in the pure mcpAnnotationsFor(name, scope)
  * (mcp-annotations.ts): it takes the tool's EFFECTIVE scope — the same
  * `MCP_TOOL_SCOPE_MAP[name] ?? MCP_TOOL_SCOPE_OVERRIDES[name]` the gate in
- * mcp.service.ts uses — and is unit-testable without an MCP server. The
- * second test builds a real McpService (SDK McpServer stubbed via
- * test-compat/mcp.ts) and checks every registered schema carries the
- * annotations derived from its effective scope (zero missing).
+ * mcp.service.ts uses — and is unit-testable without an MCP server. A
+ * non-read-only tool is destructive unless it only ADDS (ADDITIVE_WRITE_TOOLS);
+ * tools that themselves send to a party outside the workspace get
+ * openWorldHint (OPEN_WORLD_TOOLS). The full-surface test builds a real
+ * McpService (SDK McpServer stubbed via test-compat/mcp.ts) and asserts, for
+ * EVERY registered tool, the exact hint triple derived from its effective
+ * scope, and that every name in both exported sets is a registered tool
+ * (a typo in a set fails the suite).
  */
 
 const registered = new Map<string, (args: any) => Promise<any> | any>();
@@ -20,7 +24,7 @@ import { Logger } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { setMcpToolRegistration } from '../test-compat/mcp';
 import { McpService } from './mcp.service';
-import { mcpAnnotationsFor } from './mcp-annotations';
+import { ADDITIVE_WRITE_TOOLS, mcpAnnotationsFor, OPEN_WORLD_TOOLS } from './mcp-annotations';
 import { MCP_TOOL_SCOPE_MAP } from '../auth/pat/pat.constants';
 
 setMcpToolRegistration((name, schema, handler) => {
@@ -43,7 +47,7 @@ const effectiveScopeOf = (tool: string) =>
   MCP_TOOL_SCOPE_MAP[tool] ?? MCP_TOOL_SCOPE_OVERRIDES[tool];
 
 describe('mcpAnnotationsFor (pure mapping, takes the effective scope)', () => {
-  it('a read tool is readOnly and never destructive', () => {
+  it('a read tool is readOnly and never destructive or open-world', () => {
     expect(mcpAnnotationsFor('get_project', 'read:projects')).toEqual({
       readOnlyHint: true,
       destructiveHint: false,
@@ -69,7 +73,7 @@ describe('mcpAnnotationsFor (pure mapping, takes the effective scope)', () => {
     });
   });
 
-  it('a non-deleting write tool is not readOnly and not destructive', () => {
+  it('an additive write tool is not readOnly and not destructive', () => {
     expect(mcpAnnotationsFor('create_task', 'write:tasks')).toEqual({
       readOnlyHint: false,
       openWorldHint: false,
@@ -77,7 +81,7 @@ describe('mcpAnnotationsFor (pure mapping, takes the effective scope)', () => {
     });
   });
 
-  it('an override-only write tool is a non-destructive write', () => {
+  it('an override-only additive write tool is a non-destructive write', () => {
     expect(mcpAnnotationsFor('clone_project', 'write:projects')).toEqual({
       readOnlyHint: false,
       openWorldHint: false,
@@ -91,15 +95,37 @@ describe('mcpAnnotationsFor (pure mapping, takes the effective scope)', () => {
   });
 
   it.each([
-    ['delete_task', 'write:tasks'],
-    ['remove_member', 'write:organizations'],
-    ['delete_document', 'write:documents'],
-    ['delete_automation', 'write:automations'],
-  ])('a deleting write tool %s is destructive', (tool, scope) => {
+    ['update_task', 'write:tasks'],
+    ['update_project_status', 'write:projects'],
+    ['archive_project', 'write:projects'],
+    ['update_time_entry', 'write:time'],
+    ['start_timer', 'write:time'],
+    ['stop_timer', 'write:time'],
+    ['submit_timesheet', 'write:time'],
+    ['approve_time', 'write:time'],
+    ['rule_triage_proposals', 'write:tasks'],
+    ['update_member_role', 'write:organizations'],
+    ['set_automation_enabled', 'write:automations'],
+    ['remove_task_dependency', 'write:tasks'],
+    ['update_task_comment', 'write:tasks'],
+  ])('a non-additive write tool %s is destructive by default', (tool, scope) => {
     expect(mcpAnnotationsFor(tool, scope)).toEqual({
       readOnlyHint: false,
-      openWorldHint: false,
       destructiveHint: true,
+      openWorldHint: false,
+    });
+  });
+
+  it('an open-world write tool gets openWorldHint without losing its destructive flag', () => {
+    expect(mcpAnnotationsFor('issue_invoice', 'write:billing')).toEqual({
+      readOnlyHint: false,
+      destructiveHint: true,
+      openWorldHint: true,
+    });
+    expect(mcpAnnotationsFor('add_task_comment', 'write:tasks')).toEqual({
+      readOnlyHint: false,
+      destructiveHint: true,
+      openWorldHint: true,
     });
   });
 
@@ -154,7 +180,7 @@ describe('McpService registration carries the annotations', () => {
     delete process.env.TIME_TRACKING_ENABLED;
   });
 
-  it('every registered tool is annotated from its effective scope (zero missing)', async () => {
+  it('every registered tool carries the exact hint triple for its effective scope', async () => {
     const svc = makeService();
     await svc.createServerForUser(adminUser(), null, null, null);
 
@@ -169,51 +195,71 @@ describe('McpService registration carries the annotations', () => {
     // source of truth), so every tool is annotated — zero missing.
     expect(unscoped).toEqual([]);
 
-    const total = registered.size;
-    const readOnly = [...registered.keys()].filter((n) => effectiveScopeOf(n)?.startsWith('read:'));
-    const write = [...registered.keys()].filter((n) => effectiveScopeOf(n)?.startsWith('write:'));
+    // Both exported sets must name only registered tools (fail on a typo).
+    const unregisteredInSets = [...ADDITIVE_WRITE_TOOLS, ...OPEN_WORLD_TOOLS].filter(
+      (name) => !registered.has(name),
+    );
+    expect(unregisteredInSets).toEqual([]);
+
+    const names = [...registered.keys()];
+    const total = names.length;
+    const readOnly = names.filter((n) => effectiveScopeOf(n)?.startsWith('read:'));
+    const write = names.filter((n) => effectiveScopeOf(n)?.startsWith('write:'));
+    const additiveWrite = write.filter((n) => ADDITIVE_WRITE_TOOLS.has(n));
+    const destructiveWrite = write.filter((n) => !ADDITIVE_WRITE_TOOLS.has(n));
+    const openWorld = names.filter((n) => OPEN_WORLD_TOOLS.has(n));
     console.log(
-      `annotations: total=${total} read=${readOnly.length} write=${write.length} missing=${unscoped.length}`,
+      `annotations: total=${total} read=${readOnly.length} ` +
+        `additiveWrite=${additiveWrite.length} destructiveWrite=${destructiveWrite.length} ` +
+        `openWorld=${openWorld.length} missing=${unscoped.length}`,
     );
     expect(readOnly.length + write.length + unscoped.length).toBe(total);
+    expect(additiveWrite.length + destructiveWrite.length).toBe(write.length);
 
-    for (const name of registered.keys()) {
+    for (const name of names) {
       const annotations = (registeredSchemas.get(name) as any)?.annotations;
       const scope = effectiveScopeOf(name);
       expect({ tool: name, annotations }).toEqual(
         expect.objectContaining({ annotations: expect.any(Object) }),
       );
       if (scope.startsWith('read:')) {
-        expect(annotations).toMatchObject({
+        expect(annotations).toEqual({
           readOnlyHint: true,
           destructiveHint: false,
           openWorldHint: false,
         });
       } else if (scope.startsWith('write:')) {
-        expect(annotations).toMatchObject({ readOnlyHint: false, openWorldHint: false });
-        expect(annotations.destructiveHint).toBe(
-          name.startsWith('delete_') || name.startsWith('remove_'),
-        );
+        expect(annotations).toEqual({
+          readOnlyHint: false,
+          destructiveHint: !ADDITIVE_WRITE_TOOLS.has(name),
+          openWorldHint: OPEN_WORLD_TOOLS.has(name),
+        });
       } else {
         throw new Error(`unrecognized effective scope for ${name}: ${scope}`);
       }
     }
 
-    expect(registeredSchemas.get('get_project').annotations).toMatchObject({
-      readOnlyHint: true,
-      destructiveHint: false,
+    // Named cases (the ones the review called out).
+    expect(registeredSchemas.get('update_task').annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      openWorldHint: false,
+    });
+    expect(registeredSchemas.get('archive_project').annotations).toMatchObject({
+      destructiveHint: true,
     });
     expect(registeredSchemas.get('create_task').annotations).toMatchObject({
       readOnlyHint: false,
       destructiveHint: false,
     });
-    expect(registeredSchemas.get('delete_task').annotations).toMatchObject({
+    expect(registeredSchemas.get('add_task_comment').annotations).toMatchObject({
+      openWorldHint: true,
+    });
+    expect(registeredSchemas.get('issue_invoice').annotations).toMatchObject({
+      openWorldHint: true,
       destructiveHint: true,
     });
-    expect(registeredSchemas.get('remove_member').annotations).toMatchObject({
-      destructiveHint: true,
-    });
-    // The override-only tools are now annotated from their effective scope.
+    // The override-only tools are annotated from their effective scope.
     expect(registeredSchemas.get('get_project_open_tasks').annotations).toMatchObject({
       readOnlyHint: true,
       destructiveHint: false,
