@@ -525,6 +525,13 @@ export class UsersService {
       // POREM-R4-1/R4-2: the fence moves FORWARD on every removal (no
       // `status <> 'REVOKED'` filter; GREATEST ignores a NULL stamp), and the
       // zone-less column is stamped with the UTC clock.
+      // POREM-N1: lock the row in its own statement first, so the stamp is
+      // read AFTER any lock wait (an UPDATE that waits on a holder that only
+      // locked the row keeps the clock value it read BEFORE the wait; see
+      // endWorkspaceMembership). Same order as accept: membership row, then
+      // the invitation rows.
+      await tx.$queryRaw`SELECT "userKey" FROM memberships
+        WHERE "userKey" = ${userKey} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
       await tx.$executeRaw`UPDATE memberships
         SET status = 'REVOKED', "isDefault" = false,
             "revokedAt" = GREATEST("revokedAt", (clock_timestamp() AT TIME ZONE 'UTC'))

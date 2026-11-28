@@ -29,7 +29,7 @@ import { Test } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
-import { PrismaClient, User, UserRole, WorkspaceRole } from '@prisma/client';
+import { Prisma, PrismaClient, User, UserRole, WorkspaceRole } from '@prisma/client';
 import request from 'supertest';
 import { PrismaService } from '../../../src/prisma/prisma.service';
 import { UsersService } from '../../../src/users/users.service';
@@ -42,6 +42,7 @@ import { MembershipService } from '../../../src/common/workspace/membership.serv
 import { WorkspaceMembershipGuard } from '../../../src/common/workspace/workspace-membership.guard';
 import { WorkspaceInvitationsController } from '../../../src/workspaces/workspace-invitations.controller';
 import { WorkspaceInvitationsService } from '../../../src/workspaces/workspace-invitations.service';
+import { ProvisioningService } from '../../../src/provisioning/provisioning.service';
 
 const adminUrl = process.env.INVITATION_ADMIN_DATABASE_URL;
 const appUrl = process.env.INVITATION_APP_DATABASE_URL;
@@ -1205,6 +1206,199 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       await new Promise<void>((resolve) => app.getHttpServer().close(() => resolve()));
     }
   }, 15000);
+  // ───────────────────────────────────────────────────────────────────────
+  // POREM-N1: real row locks, two real connections (the app role and the
+  // superuser pool). Nothing below is a mock: the services, the statements,
+  // the lock waits and the clock are the real ones.
+  // ───────────────────────────────────────────────────────────────────────
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  /**
+   * Resolves once PostgreSQL reports `n` sessions of this database waiting on
+   * a lock or, when `orOnce` is given, as soon as that work has settled
+   * (it finished instead of queueing). Never keeps polling after it returns.
+   */
+  async function lockWaiters(n: number, orOnce?: Promise<unknown>) {
+    let over = false;
+    const stop = () => (over = true);
+    void orOnce?.then(stop, stop);
+    for (let i = 0; i < 500 && !over; i++) {
+      const rows = await admin.$queryRaw<
+        Array<{ waiting: number }>
+      >`SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+      if (rows[0].waiting >= n) return;
+      await pause(10);
+    }
+    if (!over) throw new Error(`expected ${n} session(s) waiting on a lock`);
+  }
+  /** Take a lock from the SECOND connection and keep it until the returned function is called. */
+  async function holdLock(lock: (tx: Prisma.TransactionClient) => Promise<unknown>) {
+    let held!: () => void;
+    let release!: () => void;
+    const locked = new Promise<void>((resolve) => (held = resolve));
+    const unlock = new Promise<void>((resolve) => (release = resolve));
+    const holder = admin.$transaction(
+      async (tx) => {
+        await lock(tx);
+        held();
+        await unlock;
+      },
+      { timeout: 20000 },
+    );
+    await locked;
+    return async () => {
+      release();
+      await holder;
+    };
+  }
+  const settled = (work: Promise<unknown>) =>
+    work.then(
+      () => 'done' as const,
+      (error) => error as Error,
+    );
+  const membershipRow = (userKey: string, workspaceId: string) =>
+    admin.membership.findUniqueOrThrow({
+      where: { userKey_workspaceId: { userKey, workspaceId } },
+    });
+  const person = (address: string, keycloakId: string) =>
+    admin.user.create({
+      data: {
+        email: address,
+        username: address,
+        firstName: 'Removed',
+        lastName: 'Fixture',
+        keycloakId,
+        role: UserRole.STAFF,
+      },
+    });
+  const provisioningService = () => new ProvisioningService(prisma, { log: jest.fn() } as any);
+  const workspacesService = () =>
+    new WorkspacesService(prisma, config, membership, {} as any, { log: jest.fn() } as any);
+
+  it.each([
+    [
+      'provisioning DELETE',
+      (f: { owner: User; ws: { id: string } }, subject: string) =>
+        provisioningService().removeMember(f.ws.id, subject),
+    ],
+    [
+      'owner removes the member',
+      (f: { owner: User; ws: { id: string } }, subject: string) =>
+        workspacesService().removeMember(f.owner, f.ws.id, subject),
+    ],
+  ])(
+    'POREM-N1 (%s): a removal that waited on the membership row lock is stamped AFTER the wait, so an invitation issued during the wait cannot bring the person back',
+    async (_route, remove) => {
+      const f = await fixture();
+      await admin.workspace.update({ where: { id: f.ws.id }, data: { orgId: randomUUID() } });
+      // Seated by Ops-Center, never signed in: a membership keyed by the IdP
+      // subject and NO User row, so the removal cannot revoke an invitation by
+      // email. The revokedAt fence is the only thing that protects this row.
+      const subject = randomUUID();
+      const address = email();
+      await admin.membership.create({
+        data: { userKey: subject, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+      });
+      // The holder only LOCKS the row (the FOR SHARE that invitation create()
+      // takes on an inviter's own row); it never modifies it.
+      const release = await holdLock(
+        (tx) =>
+          tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "userKey"=${subject} AND "workspaceId"=${f.ws.id} FOR SHARE`,
+      );
+      const removal = settled(remove(f, subject));
+      let issuing!: Promise<request.Response>;
+      try {
+        await lockWaiters(1);
+        await pause(40);
+        issuing = post(f.owner, `/workspaces/${f.ws.id}/invitations`, {
+          email: address,
+          role: 'ADMIN',
+        }).then((r) => r);
+        // The owner route holds the owner rows, so create() queues behind the
+        // removal (its createdAt is still its own start, inside the wait); the
+        // provisioning route lets it commit at once.
+        await lockWaiters(2, issuing);
+        await pause(40);
+      } finally {
+        await release();
+      }
+      const outcome = await removal;
+      const issued = await issuing;
+      expect(outcome).toBe('done');
+      expect(issued.status).toBe(201);
+      const row = await membershipRow(subject, f.ws.id);
+      const stored = await admin.workspaceInvitation.findUniqueOrThrow({
+        where: { id: issued.body.id },
+      });
+      expect(row.status).toBe('REVOKED');
+      expect(stored.status).toBe('pending');
+      // The fence itself: the removal finished after this invitation was
+      // issued, so its stamp has to be the later of the two.
+      expect(row.revokedAt!.getTime()).toBeGreaterThan(stored.createdAt.getTime());
+      // End to end. The subject's first sign-in is refused at the invitation gate,
+      await expect(
+        auth.validateKeycloakUser(subject, { email: address, email_verified: true }),
+      ).rejects.toThrow();
+      // and with an account from another door the accept is refused, the row
+      // stays REVOKED and the stale invitation is committed as revoked.
+      const removed = await person(address, subject);
+      expect(
+        (await post(removed, '/workspace-invitations/accept', { token: issued.body.token })).status,
+      ).toBe(403);
+      expect((await membershipRow(subject, f.ws.id)).status).toBe('REVOKED');
+      expect(
+        (await admin.workspaceInvitation.findUniqueOrThrow({ where: { id: issued.body.id } }))
+          .status,
+      ).toBe('revoked');
+    },
+  );
+
+  it('POREM-N1 (user delete): the tombstone left by a user delete is stamped after the lock wait as well', async () => {
+    const f = await fixture();
+    const target = await person(email(), randomUUID());
+    const subject = target.keycloakId!;
+    await admin.membership.create({
+      data: { userKey: subject, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+    });
+    const release = await holdLock(
+      (tx) =>
+        tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "userKey"=${subject} AND "workspaceId"=${f.ws.id} FOR SHARE`,
+    );
+    const removal = settled(new UsersService(prisma).removeInWorkspace(f.ws.id, target.id));
+    // An invitation to ANOTHER address of the same person: the delete's
+    // revoke-by-email cannot reach it, only the fence can.
+    const other = email();
+    let issuing!: Promise<request.Response>;
+    try {
+      await lockWaiters(1);
+      await pause(40);
+      issuing = post(f.owner, `/workspaces/${f.ws.id}/invitations`, {
+        email: other,
+        role: 'ADMIN',
+      }).then((r) => r);
+      // create() queues behind the delete (which holds the owner rows); its
+      // createdAt is its own start, inside the wait.
+      await lockWaiters(2);
+      await pause(40);
+    } finally {
+      await release();
+    }
+    const outcome = await removal;
+    const issued = await issuing;
+    expect(outcome).toBe('done');
+    expect(issued.status).toBe(201);
+    const row = await membershipRow(subject, f.ws.id);
+    const stored = await admin.workspaceInvitation.findUniqueOrThrow({
+      where: { id: issued.body.id },
+    });
+    expect(row.status).toBe('REVOKED');
+    expect(row.revokedAt!.getTime()).toBeGreaterThan(stored.createdAt.getTime());
+    // The same subject coming back under the other address is refused.
+    await expect(
+      auth.validateKeycloakUser(subject, { email: other, email_verified: true }),
+    ).rejects.toThrow();
+    expect(await admin.user.count({ where: { keycloakId: subject } })).toBe(0);
+    expect((await membershipRow(subject, f.ws.id)).status).toBe('REVOKED');
+  });
   (process.env.INVITATION_BROWSER_URL ? it : it.skip)(
     'actual owner and invitee browser UI uses body-only capability and real guarded routes',
     async () => {

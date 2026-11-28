@@ -332,6 +332,10 @@ function memoryPrisma() {
       }
       return count;
     },
+    // POREM-N1: the removal locks the membership row before it stamps. A row
+    // lock is a no-op in this fake; the real-lock proof (two connections on
+    // PostgreSQL) is in tests/integration/invitations.
+    $queryRaw: async () => [],
     $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(db),
   };
   return db;

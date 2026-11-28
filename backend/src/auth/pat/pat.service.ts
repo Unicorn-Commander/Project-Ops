@@ -344,6 +344,18 @@ export async function endWorkspaceMembership(
   // with `clock_timestamp() AT TIME ZONE 'UTC'` — a plain `clock_timestamp()`
   // is a timestamptz that PostgreSQL would render in the SESSION zone, and the
   // fence would fail open by the offset on a non-UTC server.
+  //
+  // POREM-N1: the row lock is taken FIRST, in a statement of its own, so the
+  // stamp below is read AFTER any lock wait. PostgreSQL computes an UPDATE's
+  // SET list before it waits on a row lock and, when the holder only LOCKED
+  // the row (FOR SHARE or FOR UPDATE, no write: invitation create() on the
+  // inviter's own row, the last-owner guard on another member), does not
+  // compute it again. The UPDATE alone would then stamp the instant BEFORE
+  // the wait, and an invitation committed during the wait would be newer than
+  // the fence and bring the person back (measured). Lock order, here and in
+  // invitation accept: the membership row, then the invitation rows.
+  await tx.$queryRaw`SELECT "userKey" FROM memberships
+    WHERE "userKey" = ${userKey} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
   const priorLive = await tx.membership.count({
     where: { userKey, workspaceId, status: { not: MembershipStatus.REVOKED } },
   });

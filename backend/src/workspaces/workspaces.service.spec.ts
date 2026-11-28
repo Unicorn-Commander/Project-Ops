@@ -916,9 +916,9 @@ describe('WorkspacesService', () => {
   });
 
   describe('every path that can remove a usable owner locks, counts and writes in one transaction', () => {
-    const lockedThenWrote = (prisma: any, write: jest.Mock) => {
+    const lockedThenWrote = (prisma: any, write: jest.Mock, locks = 1) => {
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(locks);
       expect(prisma.user.count).toHaveBeenCalledTimes(1);
       expect(write).toHaveBeenCalledTimes(1);
       const [lock] = prisma.$queryRaw.mock.invocationCallOrder;
@@ -960,8 +960,19 @@ describe('WorkspacesService', () => {
     it('remove', async () => {
       const { svc, prisma } = make({ membershipByKey: twoOwners(), ownerCount: 2 });
       await svc.removeMember(owner, WS, 'kc-owner2');
-      // POREM-R3-1: the removal write is the raw tombstone UPDATE.
-      lockedThenWrote(prisma, (prisma as any).$executeRaw);
+      // POREM-R3-1: the removal write is the raw tombstone UPDATE. POREM-N1:
+      // a second lock statement, on the removed member's own row, comes
+      // after the owner-row lock and BEFORE the stamp (a stamp computed
+      // before a lock wait is older than what was committed during the wait).
+      lockedThenWrote(prisma, (prisma as any).$executeRaw, 2);
+      const locks = (prisma as any).$queryRaw as jest.Mock;
+      const [ownerLock, rowLock] = locks.mock.invocationCallOrder;
+      const [stamp] = (prisma as any).$executeRaw.mock.invocationCallOrder;
+      expect(ownerLock).toBeLessThan(rowLock);
+      expect(rowLock).toBeLessThan(stamp);
+      expect(String(locks.mock.calls[1][0])).toMatch(
+        /FROM memberships[\s\S]*"userKey" =[\s\S]*FOR UPDATE/,
+      );
     });
 
     it('the sole usable owner is refused on every one of them, with no write', async () => {
