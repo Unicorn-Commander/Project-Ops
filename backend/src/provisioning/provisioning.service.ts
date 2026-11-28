@@ -227,7 +227,7 @@ export class ProvisioningService {
       if (!reactivateRevoked) return null;
       const { count } = await this.prisma.membership.updateMany({
         where: { userKey, workspaceId, status: MembershipStatus.REVOKED },
-        data: { role: WorkspaceRole.OWNER, status: MembershipStatus.ACTIVE },
+        data: { role: WorkspaceRole.OWNER, status: MembershipStatus.ACTIVE, revokedAt: null },
       });
       return count === 1 ? 'reactivated' : null;
     }

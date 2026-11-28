@@ -516,10 +516,13 @@ export class UsersService {
         }
         throw error;
       }
-      await tx.membership.updateMany({
-        where: { userKey, workspaceId },
-        data: { status: MembershipStatus.REVOKED, isDefault: false },
-      });
+      // POREM-R3-1: the tombstone stamps `revokedAt` with the DATABASE clock in
+      // the same statement, so nothing issued before this moment (an old
+      // invitation, a replayed provisioning command) can bring the row back.
+      await tx.$executeRaw`UPDATE memberships
+        SET status = 'REVOKED', "isDefault" = false, "revokedAt" = clock_timestamp()
+        WHERE "userKey" = ${userKey} AND "workspaceId" = ${workspaceId}
+          AND status <> 'REVOKED'`;
       if (email) {
         await tx.workspaceInvitation.updateMany({
           where: { workspaceId, email, status: 'pending' },

@@ -601,9 +601,11 @@ export class WorkspacesService {
    * still being REVOKED, so a concurrent change can never be overwritten.
    */
   private async reactivateRevoked(userKey: string, workspaceId: string, role: WorkspaceRole) {
+    // POREM-R3-1: an explicit add clears `revokedAt` in the same statement —
+    // the row is no longer a tombstone, so a later removal starts fresh.
     const { count } = await this.prisma.membership.updateMany({
       where: { userKey, workspaceId, status: MembershipStatus.REVOKED },
-      data: { role, status: MembershipStatus.ACTIVE },
+      data: { role, status: MembershipStatus.ACTIVE, revokedAt: null },
     });
     if (count !== 1) {
       throw new ConflictException(

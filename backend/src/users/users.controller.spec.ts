@@ -32,7 +32,14 @@ const OP = 'ws-operator';
 const A = 'ws-a';
 const B = 'ws-b';
 
-type MRow = { userKey: string; workspaceId: string; role: WorkspaceRole; status: MembershipStatus };
+type MRow = {
+  userKey: string;
+  workspaceId: string;
+  role: WorkspaceRole;
+  status: MembershipStatus;
+  isDefault?: boolean;
+  revokedAt?: Date | null;
+};
 
 function user(id: string, extra: Partial<User> = {}): User {
   return {
@@ -157,6 +164,27 @@ function fakePrisma(users: User[], memberships: MRow[], invitations: any[] = [])
     // The last-owner paths run inside one transaction behind a row lock.
     $transaction: jest.fn(async (fn: any) => fn(prisma)),
     $queryRaw: jest.fn(async () => []),
+    // POREM-R3-1: removeInWorkspace tombstones with a raw UPDATE that stamps
+    // revokedAt with the database clock; emulate it on the in-memory rows.
+    $executeRaw: jest.fn(async (strings: any, ...values: any[]) => {
+      const sql = String.raw({ raw: strings });
+      if (!sql.includes('UPDATE memberships') || !sql.includes("'REVOKED'")) return 0;
+      const [userKey, workspaceId] = values;
+      let count = 0;
+      for (const row of memberships) {
+        if (
+          row.userKey === userKey &&
+          row.workspaceId === workspaceId &&
+          row.status !== MembershipStatus.REVOKED
+        ) {
+          row.status = MembershipStatus.REVOKED;
+          row.isDefault = false;
+          row.revokedAt = new Date();
+          count += 1;
+        }
+      }
+      return count;
+    }),
     // findPublicOne reads inside the workspace GUC transaction.
     withWorkspace: jest.fn(async (_ws: string, _uid: string | null, fn: any) => fn(prisma)),
   };
@@ -417,6 +445,9 @@ describe('UsersController: owner of workspace A', () => {
     const aliceRow = t.memberships.find((x) => x.userKey === 'kc-alice');
     expect(aliceRow).toBeDefined();
     expect(aliceRow!.status).toBe(MembershipStatus.REVOKED);
+    // POREM-R3-1: the tombstone carries the moment it was revoked, so nothing
+    // issued before that moment can bring the row back.
+    expect(aliceRow!.revokedAt).toBeInstanceOf(Date);
   });
 
   it('deleting an A-only member revokes their pending invitation for the workspace', async () => {

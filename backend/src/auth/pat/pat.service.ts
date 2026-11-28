@@ -323,10 +323,15 @@ export async function endWorkspaceMembership(
   userKey: string,
   workspaceId: string,
 ): Promise<EndMembershipResult> {
-  const removed = await tx.membership.updateMany({
-    where: { userKey, workspaceId },
-    data: { status: MembershipStatus.REVOKED, isDefault: false },
-  });
+  // POREM-R3-1: the tombstone stamps `revokedAt` with the DATABASE clock in the
+  // same statement — the ordering every later reinstatement is checked
+  // against. A row already REVOKED is left exactly as it is (its revokedAt
+  // stands; a repeat removal changes nothing).
+  const removedCount = await tx.$executeRaw`UPDATE memberships
+    SET status = 'REVOKED', "isDefault" = false, "revokedAt" = clock_timestamp()
+    WHERE "userKey" = ${userKey} AND "workspaceId" = ${workspaceId}
+      AND status <> 'REVOKED'`;
+  const removed = { count: removedCount };
   const hasOtherActiveMembership = tenancyEnabled()
     ? Boolean(
         await tx.membership.findFirst({ where: { userKey, status: MembershipStatus.ACTIVE } }),

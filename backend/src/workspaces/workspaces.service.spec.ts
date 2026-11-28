@@ -170,6 +170,27 @@ describe('WorkspacesService', () => {
       // The last-owner paths run inside one transaction behind a row lock.
       $transaction: jest.fn((fn: any) => fn(prisma)),
       $queryRaw: jest.fn(async () => []),
+      // POREM-R3-1: endWorkspaceMembership tombstones with a raw UPDATE that
+      // stamps revokedAt with the database clock; emulate it on the rows.
+      $executeRaw: jest.fn(async (strings: any, ...values: any[]) => {
+        const sql = String.raw({ raw: strings });
+        if (!sql.includes('UPDATE memberships') || !sql.includes("'REVOKED'")) return 0;
+        const [userKey, workspaceId] = values;
+        let count = 0;
+        for (const row of Object.values(membershipByKey) as any[]) {
+          if (
+            row.userKey === userKey &&
+            row.workspaceId === workspaceId &&
+            row.status !== MembershipStatus.REVOKED
+          ) {
+            row.status = MembershipStatus.REVOKED;
+            row.isDefault = false;
+            row.revokedAt = new Date();
+            count += 1;
+          }
+        }
+        return count;
+      }),
       ...prismaOverrides,
     } as unknown as PrismaService;
 
@@ -572,7 +593,8 @@ describe('WorkspacesService', () => {
       expect(res).toEqual({ kind: 'pending', status: 'pending' });
       expect((prisma.membership as any).updateMany).toHaveBeenCalledWith({
         where: { userKey: 'kc-member', workspaceId: WS, status: MembershipStatus.REVOKED },
-        data: { role: WorkspaceRole.VIEWER, status: MembershipStatus.ACTIVE },
+        // POREM-R3-1: the explicit add clears revokedAt in the same statement.
+        data: { role: WorkspaceRole.VIEWER, status: MembershipStatus.ACTIVE, revokedAt: null },
       });
       expect((prisma.membership as any).upsert).not.toHaveBeenCalled();
       expect((prisma.membership as any).create).not.toHaveBeenCalled();
@@ -771,15 +793,16 @@ describe('WorkspacesService', () => {
       expect(res.tokensRevoked).toBe(0);
       // REM-1: the row is NOT deleted — it becomes a REVOKED tombstone and
       // stops being the user's default, so no sign-in path can re-grant it.
+      // POREM-R3-1: the tombstone write is one raw statement that also stamps
+      // revokedAt with the database clock.
       expect((prisma.membership as any).deleteMany).not.toHaveBeenCalled();
-      expect((prisma.membership as any).updateMany).toHaveBeenCalledWith({
-        where: { userKey: 'kc-member', workspaceId: WS },
-        data: { status: MembershipStatus.REVOKED, isDefault: false },
-      });
-      // The row itself: still present, REVOKED, no longer the default.
+      expect((prisma as any).$executeRaw).toHaveBeenCalled();
+      // The row itself: still present, REVOKED, no longer the default, with
+      // the moment of removal recorded.
       expect(membershipByKey['kc-member']).toMatchObject({
         status: MembershipStatus.REVOKED,
         isDefault: false,
+        revokedAt: expect.any(Date),
       });
     });
 
@@ -812,9 +835,11 @@ describe('WorkspacesService', () => {
         svc.addMember(owner, WS, { email: 'member@example.com', role: WorkspaceRole.MANAGER }),
       ).resolves.toBeDefined();
 
+      // POREM-R3-1: the explicit add clears revokedAt in the same statement.
       expect(membershipByKey['kc-member']).toMatchObject({
         status: MembershipStatus.ACTIVE,
         role: WorkspaceRole.MANAGER,
+        revokedAt: null,
       });
     });
 
@@ -880,10 +905,7 @@ describe('WorkspacesService', () => {
       // A revoked invite is a tombstone too: the token can never resolve again
       // (clientSignup reads invite rows with status ACTIVE only).
       expect((prisma.membership as any).deleteMany).not.toHaveBeenCalled();
-      expect((prisma.membership as any).updateMany).toHaveBeenCalledWith({
-        where: { userKey: 'invite:tok', workspaceId: WS },
-        data: { status: MembershipStatus.REVOKED, isDefault: false },
-      });
+      expect((prisma as any).$executeRaw).toHaveBeenCalled();
     });
   });
 
@@ -932,7 +954,8 @@ describe('WorkspacesService', () => {
     it('remove', async () => {
       const { svc, prisma } = make({ membershipByKey: twoOwners(), ownerCount: 2 });
       await svc.removeMember(owner, WS, 'kc-owner2');
-      lockedThenWrote(prisma, (prisma.membership as any).updateMany);
+      // POREM-R3-1: the removal write is the raw tombstone UPDATE.
+      lockedThenWrote(prisma, (prisma as any).$executeRaw);
     });
 
     it('the sole usable owner is refused on every one of them, with no write', async () => {

@@ -161,7 +161,7 @@ export class WorkspaceInvitationsService {
       // already revoked if it predated the removal (PO-REMOVE-2B).
       await tx.membership.updateMany({
         where: { userKey, workspaceId: ws.id, status: MembershipStatus.REVOKED },
-        data: { role: invite.role, status: MembershipStatus.ACTIVE },
+        data: { role: invite.role, status: MembershipStatus.ACTIVE, revokedAt: null },
       });
       const joined = await tx.membership.findUniqueOrThrow({
         where: { userKey_workspaceId: { userKey, workspaceId: ws.id } },

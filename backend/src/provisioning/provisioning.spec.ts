@@ -44,6 +44,7 @@ interface MemberRow {
   role: string;
   status: string;
   isDefault?: boolean;
+  revokedAt?: Date | null;
 }
 
 interface MemberWhere {
@@ -51,6 +52,7 @@ interface MemberWhere {
   workspaceId?: string;
   status?: string | { not: string };
   role?: string | { not: string };
+  revokedAt?: Date | { lt: Date };
 }
 
 function matchesMember(m: MemberRow, where: MemberWhere): boolean {
@@ -60,6 +62,14 @@ function matchesMember(m: MemberRow, where: MemberWhere): boolean {
   if (typeof where.status === 'object' && m.status === where.status.not) return false;
   if (typeof where.role === 'string' && m.role !== where.role) return false;
   if (typeof where.role === 'object' && m.role === where.role.not) return false;
+  // POREM-R3-2: the conditional REVOKED -> ACTIVE flip filters on the row's
+  // revoked instant. SQL `NULL < x` is never true: a tombstone with no stamp
+  // matches nothing, exactly as the fake models it.
+  if (where.revokedAt instanceof Date) {
+    if (!(m.revokedAt instanceof Date) || m.revokedAt >= where.revokedAt) return false;
+  } else if (where.revokedAt?.lt !== undefined) {
+    if (!(m.revokedAt instanceof Date) || m.revokedAt >= where.revokedAt.lt) return false;
+  }
   return true;
 }
 
@@ -259,6 +269,28 @@ function memoryPrisma() {
         }
         return { count };
       },
+    },
+    // POREM-R3-1/R3-2: endWorkspaceMembership tombstones with one raw UPDATE
+    // that stamps revokedAt with the database clock (or, when the DELETE
+    // carries an eventAt, with the later of the event and the clock).
+    $executeRaw: async (strings: any, ...values: any[]) => {
+      const sql = String.raw({ raw: strings });
+      if (!sql.includes('UPDATE memberships') || !sql.includes("'REVOKED'")) return 0;
+      const [userKey, workspaceId, eventAt] =
+        values.length >= 3
+          ? [values[1], values[2], values[0] as Date | undefined]
+          : [values[0], values[1], undefined];
+      let count = 0;
+      for (const m of members) {
+        if (m.userKey === userKey && m.workspaceId === workspaceId && m.status !== 'REVOKED') {
+          m.status = 'REVOKED';
+          m.isDefault = false;
+          const now = new Date();
+          m.revokedAt = eventAt && eventAt > now ? eventAt : now;
+          count += 1;
+        }
+      }
+      return count;
     },
     $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(db),
   };
@@ -813,7 +845,13 @@ describe('provisioning workspaces API', () => {
 
         await addMember(id, DANA_SUBJECT).expect(200);
         expect(db.members).toEqual([
-          { userKey: DANA_SUBJECT, workspaceId: id, role: 'OWNER', status: 'ACTIVE' },
+          {
+            userKey: DANA_SUBJECT,
+            workspaceId: id,
+            role: 'OWNER',
+            status: 'ACTIVE',
+            revokedAt: null,
+          },
         ]);
         expect(auditRows).toHaveLength(1);
         expect(auditRows[0].details).toMatchObject({
