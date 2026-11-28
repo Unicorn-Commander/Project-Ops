@@ -109,6 +109,10 @@ export async function fetchOidcUserInfo(
     res = await doFetch(endpoint, {
       method: 'GET',
       headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+      // A fixed, config-derived trusted endpoint must never redirect: an
+      // unexpected 3xx would either drop the bearer or move the request off
+      // the trusted issuer, so fail it (non-ok -> null) instead of following.
+      redirect: 'error',
       signal: controller.signal,
     });
   } catch {

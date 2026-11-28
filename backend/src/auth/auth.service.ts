@@ -135,12 +135,14 @@ export function keycloakIdForIssuer(
     issuer !== primaryIssuer &&
     configuredIssuers?.split(',').some((trusted) => trusted.trim() === issuer);
   if (!additionalOidcIssuer) return keycloakId;
-  // A sub that is ALREADY namespaced is never re-namespaced: it is the stored
-  // key of a secondary-issuer row (a second call with the same issuer and sub
-  // must hit the same row, not mint a doubled key); the pre-refusal below
-  // rejects it ONLY when issuers are configured, which is exactly the case
-  // where the stored row exists.
-  if (keycloakId.startsWith('oidc:')) return keycloakId;
+  // An ADDITIONAL trusted issuer ALWAYS namespaces, exactly as main did: even
+  // a sub that itself starts with `oidc:` (a raw sub from the IdP is the only
+  // input here — the stored-key shape is minted by this helper, not received)
+  // gets wrapped, so `oidc:<b64url(iss)>:<b64url("oidc:...")>` is the stored
+  // key and a second token with the same issuer and sub resolves to the SAME
+  // row. The `oidc:`-prefixed refusal for the PRIMARY issuer lives in
+  // `validateKeycloakUser`, not here: a pre-namespaced sub arriving for the
+  // primary realm is a malformed or cross-app subject and is refused.
   return `oidc:${Buffer.from(issuer).toString('base64url')}:${Buffer.from(keycloakId).toString('base64url')}`;
 }
 
@@ -310,17 +312,19 @@ export class AuthService {
       !!issuer &&
       issuer !== primaryIssuer &&
       configuredIssuers?.split(',').some((trusted) => trusted.trim() === issuer);
-    const wasNamespaced = keycloakId.startsWith('oidc:');
-    keycloakId = keycloakIdForIssuer(keycloakId, issuer, primaryIssuer, configuredIssuers);
-    // A token whose sub is ALREADY namespaced (oidc:...) cannot be re-minted:
+    // Main's exact namespacing + refusal structure: an ADDITIONAL trusted
+    // issuer ALWAYS namespaces (early return) — even a raw sub that itself
+    // starts with `oidc:` (it is stored as `oidc:<b64(iss)>:<b64("oidc:...")>`,
+    // and a steady-state token for that row is re-minted to the SAME key, so it
+    // hits the same row). Only a NON-additional-issuer subject that arrives
+    // already namespaced (oidc:...) is refused when issuers are configured:
     // with issuers configured that shape is the stored key of a secondary-
-    // issuer row (steady state resolves by the same namespaced key, so it
-    // never reaches here); without issuers configured it is a malformed or
-    // cross-app subject and is refused, exactly as before this refactor.
-    // (A FRESH raw-sub token for a secondary issuer is namespaced by the
-    // helper above and is NOT refused: the `wasNamespaced` check keeps the
-    // pre-refusal scoped to tokens that arrive pre-namespaced.)
-    if (configuredIssuers !== undefined && wasNamespaced) {
+    // issuer row (a steady-state token for it carries the matching additional
+    // issuer and takes the early return above, never this refusal); otherwise
+    // it is a malformed or cross-app subject and is refused, exactly as on main.
+    if (issuer && additionalOidcIssuer) {
+      keycloakId = `oidc:${Buffer.from(issuer).toString('base64url')}:${Buffer.from(keycloakId).toString('base64url')}`;
+    } else if (configuredIssuers !== undefined && keycloakId.startsWith('oidc:')) {
       throw new UnauthorizedException('Invalid subject for primary identity');
     }
     const email = profile.email;
@@ -904,13 +908,19 @@ export class AuthService {
             info = await fetchOidcUserInfo(issuer, accessToken);
             // Lifetime: the bearer's own `exp`, capped at 900 s. Never longer
             // than the token (a renewed token re-fetches) and never unbounded.
+            // A token with no `exp` (or an already-past one) leaves a ttl <= 0:
+            // do not insert at all — a zero/never-live entry would only evict
+            // a live one without ever being served (the hit test is
+            // `expiresAt > now`).
             const expSec = typeof payload.exp === 'number' ? payload.exp : 0;
             const ttlMs = Math.min(expSec * 1000 - now, USERINFO_CACHE_MAX_TTL_MS);
-            this.userInfoCache.set(cacheKey, {
-              expiresAt: now + Math.max(0, ttlMs),
-              result: info,
-            });
-            this.evictOldestUserInfoEntries(this.userInfoCacheSizeCap());
+            if (ttlMs > 0) {
+              this.userInfoCache.set(cacheKey, {
+                expiresAt: now + ttlMs,
+                result: info,
+              });
+              this.evictOldestUserInfoEntries(this.userInfoCacheSizeCap());
+            }
           }
           if (info && info.sub === payload.sub) {
             if (info.email) {

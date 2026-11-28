@@ -27,6 +27,12 @@ import { userinfoEndpointForIssuer } from './userinfo';
  * PO-CONN-2d: a first fetch per bearer (token digest, never the token) is
  * cached until the token's own exp (cap 900 s, 5,000 entries), INCLUDING
  * negative results, so a valid token costs exactly one fetch.
+ *
+ * PO-CONN-3: restores main's issuer-namespacing behaviour — an ADDITIONAL
+ * trusted issuer ALWAYS namespaces (even a raw sub that itself starts with
+ * `oidc:`), while a pre-namespaced sub arriving for the PRIMARY issuer is
+ * refused; a userinfo result whose computed cache ttl <= 0 (no or past exp)
+ * is never inserted into the per-bearer cache.
  */
 describe('AuthService no-email connector sign-in (PO-CONN-1, PO-CONN-2a..2d)', () => {
   const ISSUER = 'https://auth.fictional.example/realms/uchub';
@@ -412,6 +418,89 @@ describe('AuthService no-email connector sign-in (PO-CONN-1, PO-CONN-2a..2d)', (
     ).resolves.toMatchObject({ id: 'linked-secondary-id' });
     expect(usersService.findByKeycloakId).toHaveBeenCalledWith(namespacedKey);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  // PO-CONN-3 / P2-1: an ADDITIONAL trusted issuer ALWAYS namespaces — even a
+  // raw sub that itself starts with `oidc:` (main wrapped it; the head's early
+  // return used to leave it unchanged and then refuse it). The row is stored
+  // under the double-wrapped key, and a steady-state token with the same
+  // issuer and sub resolves to exactly that row.
+  it('an additional-issuer oidc:-prefixed raw sub is accepted and namespaced (PO-CONN-3 P2-1)', async () => {
+    process.env.OIDC_TRUSTED_ISSUERS = `${ISSUER},${SECONDARY_ISSUER}`;
+    const secondaryOidcSub = 'oidc:cross-app-raw-sub';
+    const namespacedKey = `oidc:${Buffer.from(SECONDARY_ISSUER).toString(
+      'base64url',
+    )}:${Buffer.from(secondaryOidcSub).toString('base64url')}`;
+    const existing = {
+      id: 'linked-secondary-oidc-id',
+      email: EMAIL,
+      username: EMAIL,
+      role: UserRole.STAFF,
+      isActive: true,
+      keycloakId: namespacedKey,
+      tokenVersion: 0,
+    } as User;
+    fetchSpy.mockResolvedValue(
+      userinfoResponse({ sub: secondaryOidcSub, email: EMAIL, email_verified: true }),
+    );
+    const { auth, usersService } = makeService({ [namespacedKey]: existing });
+
+    await expect(
+      auth.validateJwtPayload(
+        {
+          ...connectorPayload,
+          iss: SECONDARY_ISSUER,
+          sub: secondaryOidcSub,
+          sid: 'fictional-sid-3',
+          azp: 'uchub-connector',
+          uc_uid: secondaryOidcSub,
+        },
+        'fictional-access-token',
+      ),
+    ).resolves.toMatchObject({ id: 'linked-secondary-oidc-id' });
+    // The SAME namespaced key the row was stored under:
+    expect(usersService.findByKeycloakId).toHaveBeenCalledWith(namespacedKey);
+  });
+
+  // PO-CONN-3 / P2-1 (refusal side): a pre-namespaced (oidc:...) sub arriving
+  // for the PRIMARY issuer with issuers configured is a malformed or cross-app
+  // subject and is refused — main's refusal, kept exactly. (The userinfo fetch
+  // is attempted first, before validateKeycloakUser runs; the point is that the
+  // refused subject still gets NO user.)
+  it('a primary-issuer oidc:-prefixed sub is refused (PO-CONN-3 P2-1)', async () => {
+    fetchSpy.mockResolvedValue(
+      userinfoResponse({ sub: 'oidc:stolen-sub', email: EMAIL, email_verified: true }),
+    );
+    const { auth, usersService } = makeService({});
+    await expect(
+      auth.validateJwtPayload(
+        { ...connectorPayload, sub: 'oidc:stolen-sub', uc_uid: 'oidc:stolen-sub' },
+        'fictional-access-token',
+      ),
+    ).rejects.toThrow('Invalid subject for primary identity');
+    expect(usersService.create).not.toHaveBeenCalled();
+  });
+
+  // PO-CONN-3 / P3-1: a userinfo result for a token with no `exp` (computed
+  // ttl <= 0) is used for THIS request but never inserted into the per-bearer
+  // cache: a zero/never-live entry would only evict a live one without ever
+  // being served.
+  it('does not insert a cache entry when the token has no exp (ttl <= 0) (PO-CONN-3 P3-1)', async () => {
+    fetchSpy.mockResolvedValue(userinfoResponse({ sub: SUB, email: EMAIL, email_verified: true }));
+    const { auth } = makeService({});
+    const token = 'fictional-access-token-p31';
+
+    await auth.validateJwtPayload({ ...connectorPayload, exp: undefined }, token);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect((auth as any).cachedUserInfoFor(token)).toBeUndefined();
+    expect((auth as any).userInfoCache.size).toBe(0);
+
+    // Second request with the same bearer: no cached entry to reuse, so the
+    // (already-allowed) result is re-fetched — one fetch per REQUEST for a
+    // token that cannot be cached, by design.
+    await auth.validateJwtPayload({ ...connectorPayload, exp: undefined }, token);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect((auth as any).cachedUserInfoFor(token)).toBeUndefined();
   });
 
   // PO-CONN-2d: the first fetch per bearer (positive OR negative) is cached
