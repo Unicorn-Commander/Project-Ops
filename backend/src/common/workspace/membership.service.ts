@@ -385,10 +385,21 @@ export class MembershipService {
    * If `user` is on the SSO allow-list but has no membership yet, seed one into
    * the bootstrap workspace at the role mapped from their access-list role.
    * Idempotent. Only runs when tenancy is enabled.
+   *
+   * PO-REMOVE-3: a user with a REVOKED row in the bootstrap workspace was
+   * REMOVED from it — the allow-list must not silently re-seed them on the
+   * next request. Only an explicit add (PO-REMOVE-4) brings them back.
    */
   async ensureSeededMembership(user: User): Promise<void> {
     if (!this.enabled) return;
     const userKey = MembershipService.membershipKey(user);
+
+    // A removal tombstone in the bootstrap workspace outranks the allow-list:
+    // no re-seed, whatever else the user's rows look like.
+    const revokedHere = await this.prisma.membership.findFirst({
+      where: { userKey, workspaceId: this.bootstrapWorkspaceId, status: MembershipStatus.REVOKED },
+    });
+    if (revokedHere) return;
 
     const existing = await this.prisma.membership.findFirst({ where: { userKey } });
     if (existing) return;
