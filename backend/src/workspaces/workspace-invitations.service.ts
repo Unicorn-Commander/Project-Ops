@@ -176,9 +176,16 @@ export class WorkspaceInvitationsService {
         where: { userKey_workspaceId: { userKey, workspaceId: ws.id } },
       });
       if (joined.status === MembershipStatus.REVOKED && count === 0) {
-        // The invitation predates the removal: refuse it and mark it revoked
-        // (outside this transaction, so the refusal itself persists).
-        return { staleInvitation: true as const, inviteId: invite.id as string };
+        // The invitation predates the removal: refuse it. POREM-R4-9: mark it
+        // revoked INSIDE this transaction, conditional on it still being
+        // pending, so the revoke commits with the refusal decision (a crash
+        // cannot leave it pending, and a concurrent accept cannot be
+        // overwritten by an unconditional write).
+        await tx.workspaceInvitation.updateMany({
+          where: { id: invite.id, status: 'pending' },
+          data: { status: 'revoked' },
+        });
+        return { staleInvitation: true as const };
       }
       if (joined.status !== MembershipStatus.ACTIVE)
         throw new ForbiddenException('Membership is suspended or revoked.');
@@ -200,10 +207,6 @@ export class WorkspaceInvitationsService {
       };
     });
     if (outcome.staleInvitation) {
-      await this.prisma.workspaceInvitation.update({
-        where: { id: outcome.inviteId },
-        data: { status: 'revoked' },
-      });
       throw new ForbiddenException('Membership is suspended or revoked.');
     }
     return outcome.result;

@@ -132,7 +132,16 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
           invitations.push(row);
           return row;
         },
-        updateMany: async () => ({ count: 0 }),
+        updateMany: async ({ where, data }: any) => {
+          let count = 0;
+          for (const row of invitations) {
+            if (where.id !== undefined && row.id !== where.id) continue;
+            if (where.status !== undefined && row.status !== where.status) continue;
+            Object.assign(row, data);
+            count += 1;
+          }
+          return { count };
+        },
         update: async ({ where, data }: any) => {
           const row = invitations.find((i) => i.id === where.id);
           Object.assign(row, data);
@@ -141,8 +150,9 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
         },
       },
     };
-    // POREM-R3-3: the stale-invitation refusal marks the invitation revoked
-    // OUTSIDE the rolled-back transaction, so the fake exposes the write on
+    // POREM-R4-9: the stale-invitation refusal marks the invitation revoked
+    // INSIDE the transaction (conditional on pending), committed before the
+    // refusal is thrown, so the fake exposes the write on
     // the service-level client too.
     const prisma = {
       $transaction: async (fn: any) => fn(tx),
