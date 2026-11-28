@@ -254,7 +254,10 @@ export class UsersService {
     const userKey = user.keycloakId ?? user.id;
     await this.prisma.membership.upsert({
       where: { userKey_workspaceId: { userKey, workspaceId } },
-      update: { status: MembershipStatus.ACTIVE },
+      // POREM-R4-5: an operator create that reactivates a tombstone is an
+      // explicit add, so it clears `revokedAt` in the same statement — an
+      // ACTIVE row must never carry a stale fence.
+      update: { status: MembershipStatus.ACTIVE, revokedAt: null },
       create: {
         userKey,
         workspaceId,
