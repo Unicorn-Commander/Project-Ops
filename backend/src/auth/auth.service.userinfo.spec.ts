@@ -7,17 +7,33 @@ import { __resetAccessListCacheForTests, resolveUserAccess } from './access-list
 import { userinfoEndpointForIssuer } from './userinfo';
 
 /**
- * PO-CONN-1: a web AI connector (a Claude-shaped public client) signs in with a
- * valid uchub token whose claims carry NO email (exp/iat/auth_time/jti/iss/
- * aud/sub/typ/azp/sid/scope/uc_uid). The JIT and the email link need an email,
- * so validateJwtPayload must recover the standard claims from the IdP's own
- * userinfo endpoint (trusted issuer only, sub verified, 3 s timeout) and then
- * continue through validateKeycloakUser UNCHANGED.
+ * PO-CONN-1 + PO-CONN-2a..2d: a web AI connector (a Claude-shaped public
+ * client) signs in with a valid uchub token whose claims carry NO email
+ * (exp/iat/auth_time/jti/iss/aud/sub/typ/azp/sid/scope/uc_uid). The JIT and
+ * the email link need an email, so validateJwtPayload must recover the
+ * standard claims from the IdP's own userinfo endpoint (trusted issuer only,
+ * sub verified, 3 s timeout) and then continue through validateKeycloakUser
+ * UNCHANGED.
+ *
+ * PO-CONN-2a: a token carrying act / client_id is a machine or delegated
+ * credential — it NEVER triggers the fetch and its email_verified can never
+ * drive an identity link (an unbound local user must not be linked from it).
+ * PO-CONN-2b: EVERY test mocks global fetch and the suite fails if the real
+ * fetch is ever reached (no test may hit the network).
+ * PO-CONN-2c: the already-linked check looks up the issuer-NAMESPACED
+ * keycloakId (oidc:<b64url(iss)>:<b64url(sub)> for secondary issuers), the
+ * same key validateKeycloakUser stores — a linked secondary-issuer user pays
+ * no userinfo call.
+ * PO-CONN-2d: a first fetch per bearer (token digest, never the token) is
+ * cached until the token's own exp (cap 900 s, 5,000 entries), INCLUDING
+ * negative results, so a valid token costs exactly one fetch.
  */
-describe('AuthService no-email connector sign-in (PO-CONN-1)', () => {
+describe('AuthService no-email connector sign-in (PO-CONN-1, PO-CONN-2a..2d)', () => {
   const ISSUER = 'https://auth.fictional.example/realms/uchub';
   const USERINFO_URL = userinfoEndpointForIssuer(ISSUER);
   const UNTRUSTED_ISSUER = 'https://rogue.fictional.example/realms/uchub';
+  const SECONDARY_ISSUER = 'https://sso.fictional.example/realms/uchub';
+  const SECONDARY_SUB = '2e4d8b3f-0000-7000-8000-0000000000c2';
   const SUB = '1f3c9a2e-0000-7000-8000-0000000000c1';
   const EMAIL = 'connector-person@fictional.example';
 
@@ -77,15 +93,26 @@ describe('AuthService no-email connector sign-in (PO-CONN-1)', () => {
   const originalKeycloakUrl = process.env.KEYCLOAK_URL;
   const originalKeycloakRealm = process.env.KEYCLOAK_REALM;
 
+  // PO-CONN-2b: the real network fetch is replaced with a hard-failing
+  // stand-in for the WHOLE suite; each test then mocks the spy itself. If a
+  // test forgets to mock, the call throws the sentinel above and the test
+  // fails loudly instead of hitting the wire.
+  let fetchSpy: jest.SpyInstance;
+
   beforeEach(() => {
     __resetAccessListCacheForTests();
     process.env.PROJECT_OPS_ACCESS_LIST = `${EMAIL}:STAFF`;
     process.env.OIDC_TRUSTED_ISSUERS = ISSUER;
     process.env.KEYCLOAK_URL = 'https://auth.fictional.example';
     process.env.KEYCLOAK_REALM = 'uchub';
+    fetchSpy = jest.spyOn(global, 'fetch');
+    fetchSpy.mockImplementation((() => {
+      throw new Error('REAL FETCH REACHED IN TEST — mock global.fetch in this test');
+    }) as unknown as typeof fetch);
   });
 
   afterEach(() => {
+    fetchSpy.mockRestore();
     jest.restoreAllMocks();
     __resetAccessListCacheForTests();
     if (originalAccessList === undefined) delete process.env.PROJECT_OPS_ACCESS_LIST;
@@ -102,7 +129,7 @@ describe('AuthService no-email connector sign-in (PO-CONN-1)', () => {
     // Sanity: the email the IdP will return is ENTITLED by the same gate.
     expect(resolveUserAccess(EMAIL)).toMatchObject({ allowed: true, role: UserRole.STAFF });
 
-    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(
+    fetchSpy.mockResolvedValue(
       userinfoResponse({
         sub: SUB,
         email: EMAIL,
@@ -119,8 +146,8 @@ describe('AuthService no-email connector sign-in (PO-CONN-1)', () => {
     expect(access.keycloakId).toBe(SUB);
     expect(access.role).toBe(UserRole.STAFF);
     expect(usersService.findByKeycloakId).toHaveBeenCalledWith(SUB);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith(
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith(
       USERINFO_URL,
       expect.objectContaining({
         method: 'GET',
@@ -132,6 +159,13 @@ describe('AuthService no-email connector sign-in (PO-CONN-1)', () => {
   it('keeps the unchanged gate: an unentitled no-email connector gets NoWorkspaceAccessException (test 2)', async () => {
     process.env.PROJECT_OPS_ACCESS_LIST = 'other@fictional.example:STAFF';
     __resetAccessListCacheForTests();
+    fetchSpy.mockResolvedValue(
+      userinfoResponse({
+        sub: SUB,
+        email: 'non-entitled@fictional.example',
+        email_verified: true,
+      }),
+    );
     const { auth, usersService } = makeService({});
     const error = await auth
       .validateJwtPayload({ ...connectorPayload }, 'fictional-access-token')
@@ -142,6 +176,8 @@ describe('AuthService no-email connector sign-in (PO-CONN-1)', () => {
 
     expect(error).toBeInstanceOf(NoWorkspaceAccessException);
     expect((error as NoWorkspaceAccessException).getStatus()).toBe(403);
+    // The connector-shaped bearer did cost its one userinfo fetch.
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(usersService.create).not.toHaveBeenCalled();
   });
 
@@ -149,7 +185,7 @@ describe('AuthService no-email connector sign-in (PO-CONN-1)', () => {
     // The IdP answers for a DIFFERENT subject than the token claims: that is a
     // forged/misrouted token and must be refused exactly as today (no email,
     // no sub-as-email -> the gate denies), with no user created.
-    jest.spyOn(global, 'fetch').mockResolvedValue(
+    fetchSpy.mockResolvedValue(
       userinfoResponse({
         sub: 'aaaa-bbbb-cccc',
         email: 'other@fictional.example',
@@ -169,7 +205,7 @@ describe('AuthService no-email connector sign-in (PO-CONN-1)', () => {
   });
 
   it('behaves as today when the userinfo endpoint errors (test 4)', async () => {
-    jest.spyOn(global, 'fetch').mockRejectedValue(new Error('ECONNRESET'));
+    fetchSpy.mockRejectedValue(new Error('ECONNRESET'));
     const { auth, usersService } = makeService({});
     const error = await auth
       .validateJwtPayload({ ...connectorPayload }, 'fictional-access-token')
@@ -192,9 +228,7 @@ describe('AuthService no-email connector sign-in (PO-CONN-1)', () => {
       keycloakId: SUB,
       tokenVersion: 0,
     } as User;
-    const fetchMock = jest
-      .spyOn(global, 'fetch')
-      .mockResolvedValue(userinfoResponse({ sub: SUB, email: EMAIL, email_verified: true }));
+    fetchSpy.mockResolvedValue(userinfoResponse({ sub: SUB, email: EMAIL, email_verified: true }));
     const { auth } = makeService({ [SUB]: existing });
 
     await expect(
@@ -202,13 +236,11 @@ describe('AuthService no-email connector sign-in (PO-CONN-1)', () => {
     ).resolves.toMatchObject({
       id: 'linked-local-id',
     });
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('never fetches userinfo for a token whose iss is not trusted (test 6)', async () => {
-    const fetchMock = jest
-      .spyOn(global, 'fetch')
-      .mockResolvedValue(userinfoResponse({ sub: SUB, email: EMAIL, email_verified: true }));
+    fetchSpy.mockResolvedValue(userinfoResponse({ sub: SUB, email: EMAIL, email_verified: true }));
     const { auth } = makeService({});
     const error = await auth
       .validateJwtPayload({ ...connectorPayload, iss: UNTRUSTED_ISSUER }, 'fictional-access-token')
@@ -217,16 +249,14 @@ describe('AuthService no-email connector sign-in (PO-CONN-1)', () => {
         (caught) => caught,
       );
 
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
     // Not a trusted realm token for us: the sub-as-email fallback cannot apply
     // (the sub is an opaque id, no local user), so it is refused as today.
     expect(error).toBeInstanceOf(UnauthorizedException);
   });
 
   it('never fetches userinfo for a federation/machine token (client credentials, azp markers) (test 7)', async () => {
-    const fetchMock = jest
-      .spyOn(global, 'fetch')
-      .mockResolvedValue(userinfoResponse({ sub: SUB, email: EMAIL, email_verified: true }));
+    fetchSpy.mockResolvedValue(userinfoResponse({ sub: SUB, email: EMAIL, email_verified: true }));
     const { auth } = makeService({});
     const principal = (await auth.validateJwtPayload(
       {
@@ -239,21 +269,19 @@ describe('AuthService no-email connector sign-in (PO-CONN-1)', () => {
       'fictional-access-token',
     )) as any;
 
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
     expect(principal.__isFederationActor).toBe(true);
     expect(principal.id).toBe('federation:uchub-connector');
   });
 
-  it('never fetches userinfo for a non-human session, even when the sub is email-shaped', async () => {
+  it('never fetches userinfo for a non-human session, even when the sub is email-shaped (test 8)', async () => {
     // A realm token with a non-human session shape (no sid/session_state, no
     // email claim) whose sub happens to be email-shaped: the sub-as-email
     // fallback still governs (and is refused by the gate, as today), but the
     // PO-CONN-1 fetch is for HUMAN sessions only — nothing is fetched.
     process.env.PROJECT_OPS_ACCESS_LIST = 'other@fictional.example:STAFF';
     __resetAccessListCacheForTests();
-    const fetchMock = jest
-      .spyOn(global, 'fetch')
-      .mockResolvedValue(userinfoResponse({ sub: SUB, email: EMAIL, email_verified: true }));
+    fetchSpy.mockResolvedValue(userinfoResponse({ sub: SUB, email: EMAIL, email_verified: true }));
     const { auth } = makeService({});
     await expect(
       auth.validateJwtPayload(
@@ -261,6 +289,200 @@ describe('AuthService no-email connector sign-in (PO-CONN-1)', () => {
         'fictional-access-token',
       ),
     ).rejects.toBeInstanceOf(NoWorkspaceAccessException);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  // PO-CONN-2a: a token with act.client_id / client_id never fetches, and its
+  // email_verified can never link an unbound local user.
+  it('a sid + act.client_id + email_verified token never fetches and does not link an unbound user (PO-CONN-2a)', async () => {
+    process.env.OIDC_TRUSTED_ISSUERS = `${ISSUER},${SECONDARY_ISSUER}`;
+    const unbound = {
+      id: 'unbound-local-id',
+      email: EMAIL,
+      username: 'connector-person',
+      role: UserRole.STAFF,
+      isActive: true,
+      keycloakId: null,
+      password: 'hashed-not-real',
+      localLoginAllowed: false,
+      tokenVersion: 0,
+    } as unknown as User;
+    fetchSpy.mockResolvedValue(userinfoResponse({ sub: SUB, email: EMAIL, email_verified: true }));
+    const { auth, usersService } = makeService({});
+    // Seed the unbound row so the email-link path WOULD find it if it ran —
+    // the point is to prove it never does (no link, no rekey, no create).
+    const prisma = (auth as any).prisma as {
+      user: { findMany: jest.Mock };
+    };
+    prisma.user.findMany.mockResolvedValue([unbound]);
+
+    const error = await auth
+      .validateJwtPayload(
+        {
+          ...connectorPayload,
+          act: { sub: 'on-behalf-actor', client_id: 'uchub-connector' },
+        },
+        'fictional-access-token',
+      )
+      .then(
+        () => null,
+        (caught) => caught,
+      );
+
+    expect(error).toBeInstanceOf(NoWorkspaceAccessException);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    // The unbound row must stay unlinked (no keycloakId, no rekey, no create).
+    expect(prisma.user.findMany).not.toHaveBeenCalled();
+    expect(usersService.create).not.toHaveBeenCalled();
+  });
+
+  it('a sid + client_id + email_verified token never fetches and does not link an unbound user (PO-CONN-2a)', async () => {
+    const unbound = {
+      id: 'unbound-local-id-2',
+      email: EMAIL,
+      username: 'connector-person',
+      role: UserRole.STAFF,
+      isActive: true,
+      keycloakId: null,
+      password: 'hashed-not-real',
+      localLoginAllowed: false,
+      tokenVersion: 0,
+    } as unknown as User;
+    fetchSpy.mockResolvedValue(userinfoResponse({ sub: SUB, email: EMAIL, email_verified: true }));
+    const { auth, usersService } = makeService({});
+    const prisma = (auth as any).prisma as {
+      user: { findMany: jest.Mock };
+    };
+    prisma.user.findMany.mockResolvedValue([unbound]);
+
+    const error = await auth
+      .validateJwtPayload(
+        { ...connectorPayload, client_id: 'uchub-connector' },
+        'fictional-access-token',
+      )
+      .then(
+        () => null,
+        (caught) => caught,
+      );
+
+    expect(error).toBeInstanceOf(NoWorkspaceAccessException);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(prisma.user.findMany).not.toHaveBeenCalled();
+    expect(usersService.create).not.toHaveBeenCalled();
+  });
+
+  // PO-CONN-2c: the already-linked check must look up the SAME key
+  // validateKeycloakUser stores (keycloakIdForIssuer). ISSUERS CONFIGURED,
+  // secondary issuer: the row is stored under
+  // oidc:<b64url(iss)>:<b64url(sub)> (validateKeycloakUser namespaces a fresh
+  // raw-sub token for a secondary issuer). The check must compute the SAME key
+  // — a raw-sub lookup would miss the stored row and fall through to the
+  // fetch, re-paying the IdP call for an already-linked user on every request.
+  it('a linked secondary-issuer user makes no userinfo call (PO-CONN-2c)', async () => {
+    process.env.OIDC_TRUSTED_ISSUERS = `${ISSUER},${SECONDARY_ISSUER}`;
+    const namespacedKey = `oidc:${Buffer.from(SECONDARY_ISSUER).toString(
+      'base64url',
+    )}:${Buffer.from(SECONDARY_SUB).toString('base64url')}`;
+    const existing = {
+      id: 'linked-secondary-id',
+      email: EMAIL,
+      username: EMAIL,
+      role: UserRole.STAFF,
+      isActive: true,
+      keycloakId: namespacedKey,
+      tokenVersion: 0,
+    } as User;
+    fetchSpy.mockResolvedValue(
+      userinfoResponse({ sub: SECONDARY_SUB, email: EMAIL, email_verified: true }),
+    );
+    const { auth, usersService } = makeService({ [namespacedKey]: existing });
+
+    await expect(
+      auth.validateJwtPayload(
+        {
+          ...connectorPayload,
+          iss: SECONDARY_ISSUER,
+          sub: SECONDARY_SUB,
+          sid: 'fictional-sid-2',
+          azp: 'uchub-connector',
+          uc_uid: SECONDARY_SUB,
+        },
+        'fictional-access-token',
+      ),
+    ).resolves.toMatchObject({ id: 'linked-secondary-id' });
+    expect(usersService.findByKeycloakId).toHaveBeenCalledWith(namespacedKey);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  // PO-CONN-2d: the first fetch per bearer (positive OR negative) is cached
+  // until the token's own exp, so a second request with the same token pays
+  // nothing.
+  it('caches a positive userinfo result per bearer until the token exp (PO-CONN-2d)', async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const exp = nowSec + 300;
+    fetchSpy.mockResolvedValue(userinfoResponse({ sub: SUB, email: EMAIL, email_verified: true }));
+    const { auth } = makeService({});
+    const token = 'fictional-access-token-2d';
+    const payload = { ...connectorPayload, exp };
+
+    await auth.validateJwtPayload(payload, token);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect((auth as any).cachedUserInfoFor(token)).toBeDefined();
+    expect((auth as any).cachedUserInfoFor(token).result?.email).toBe(EMAIL);
+
+    // Same bearer again: cache hit, NO second fetch.
+    await auth.validateJwtPayload(payload, token);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds the per-bearer userinfo cache (5,000 entries, oldest evicted) (PO-CONN-2d)', async () => {
+    // The map is bounded: one entry per distinct bearer, evicting the oldest
+    // once the cap is passed. The production cap is 5,000 (asserted via the
+    // service's own constant); to exercise the eviction path in a bounded
+    // test time, the cap getter is driven to 3 for this test only.
+    fetchSpy.mockResolvedValue(userinfoResponse({ sub: SUB, email: EMAIL, email_verified: true }));
+    const { auth } = makeService({});
+    const nowSec = Math.floor(Date.now() / 1000);
+    // The production cap, straight from the service:
+    expect((auth as any).userInfoCacheSizeCap()).toBe(5_000);
+    // Drive the cap getter to 3 so the eviction path runs in a small loop:
+    Object.defineProperty(auth, 'userInfoCacheSizeCap', {
+      value: () => 3,
+      configurable: true,
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await auth.validateJwtPayload(
+        { ...connectorPayload, exp: nowSec + 300, jti: `jti-${i}` },
+        `fictional-token-${i}`,
+      );
+    }
+    // One slot past the cap of 3: the oldest (first) entry was evicted, and
+    // the newest is still present.
+    expect((auth as any).userInfoCache.size).toBe(3);
+    expect((auth as any).cachedUserInfoFor('fictional-token-3')?.result?.email).toBe(EMAIL);
+    expect((auth as any).cachedUserInfoFor('fictional-token-0')).toBeUndefined();
+  });
+
+  it('caches a NEGATIVE (null) userinfo result per bearer, one fetch total (PO-CONN-2d)', async () => {
+    // A non-200 answer is a negative result: it is cached exactly like a
+    // positive one, so an unentitled valid token pays ONE fetch per token, not
+    // per request.
+    fetchSpy.mockResolvedValue(userinfoResponse(null, 500));
+    const { auth } = makeService({});
+    const token = 'fictional-access-token-2d-negative';
+
+    await expect(auth.validateJwtPayload({ ...connectorPayload }, token)).rejects.toBeInstanceOf(
+      NoWorkspaceAccessException,
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const cached = (auth as any).cachedUserInfoFor(token);
+    expect(cached).toBeDefined();
+    expect(cached.result).toBeNull();
+
+    // Second request with the same bearer: the cached null is reused, no fetch.
+    await expect(auth.validateJwtPayload({ ...connectorPayload }, token)).rejects.toBeInstanceOf(
+      NoWorkspaceAccessException,
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 });

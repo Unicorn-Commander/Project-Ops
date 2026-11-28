@@ -67,6 +67,8 @@ describe('OIDC issuer user isolation', () => {
     expect(a.keycloakId).toBe('same-sub');
     expect(b.keycloakId).toMatch(/^oidc:/);
     expect(b.username).toBe('b@example.com');
+    // Steady state: a token from the SAME issuer and sub must hit the SAME
+    // row, not mint a doubled key.
     expect(
       await auth.validateKeycloakUser('same-sub', { email: 'b@example.com' }, undefined, secondary),
     ).toBe(b);
@@ -79,6 +81,8 @@ describe('OIDC issuer user isolation', () => {
       undefined,
       primary,
     );
+    // A fresh secondary-issuer token for an ALREADY-LINKED email is refused:
+    // the email belongs to a different (primary) identity key.
     await expect(
       auth.validateKeycloakUser(
         'same-sub',
@@ -87,5 +91,24 @@ describe('OIDC issuer user isolation', () => {
         secondary,
       ),
     ).rejects.toThrow(UnauthorizedException);
+    // A fresh secondary-issuer token for an UNLINKED email JIT-provisions a
+    // new row under the namespaced key — the connected state that must never
+    // be linked to the primary row.
+    const fresh = await auth.validateKeycloakUser(
+      'other-sub',
+      { email: 'fresh@example.com', email_verified: true },
+      undefined,
+      secondary,
+    );
+    expect(fresh.keycloakId).toMatch(/^oidc:/);
+    // Steady state: the same token again hits the same namespaced row.
+    expect(
+      await auth.validateKeycloakUser(
+        'other-sub',
+        { email: 'fresh@example.com' },
+        undefined,
+        secondary,
+      ),
+    ).toBe(fresh);
   });
 });

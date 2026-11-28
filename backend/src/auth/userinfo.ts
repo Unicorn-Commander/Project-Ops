@@ -25,6 +25,23 @@
 export const USERINFO_TIMEOUT_MS = 3_000;
 
 /**
+ * The standard profile claims the IdP userinfo endpoint returns (the
+ * `sub`/`email`/`email_verified`/`given_name`/`family_name`/
+ * `preferred_username` of the bearer). The resolved value is null on any
+ * fetch failure (transport error, timeout, non-200, non-JSON body, or a body
+ * without a `sub`) — the caller then behaves exactly as it does today for a
+ * no-email token.
+ */
+export type OidcUserInfoResult = {
+  sub: string;
+  email: string | null;
+  emailVerified: boolean;
+  givenName: string | null;
+  familyName: string | null;
+  preferredUsername: string | null;
+} | null;
+
+/**
  * The userinfo endpoint for a VERIFIED issuer. The issuer shape depends on
  * how it was configured:
  *  - primary Keycloak realm: `<KEYCLOAK_URL>/realms/<realm>` -> the endpoint
@@ -81,14 +98,7 @@ export async function fetchOidcUserInfo(
   issuer: string,
   accessToken: string,
   opts?: { timeoutMs?: number; fetchImpl?: typeof fetch },
-): Promise<{
-  sub: string;
-  email: string | null;
-  emailVerified: boolean;
-  givenName: string | null;
-  familyName: string | null;
-  preferredUsername: string | null;
-} | null> {
+): Promise<OidcUserInfoResult> {
   const endpoint = userinfoEndpointForIssuer(issuer);
   if (!/^https:/i.test(endpoint)) return null;
   const doFetch = opts?.fetchImpl ?? fetch;
