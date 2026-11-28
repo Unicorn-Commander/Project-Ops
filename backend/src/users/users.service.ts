@@ -484,17 +484,27 @@ export class UsersService {
   }
 
   /**
-   * Delete a user AND their membership row in the caller's workspace.
+   * Delete a user AND tombstone their membership row in the caller's workspace.
    *
    * `memberships` is keyed by (userKey, workspaceId) and has no FK to `users`
    * (userKey is the uchub sub, not a local id), so deleting the user alone
    * would strand the membership — and a later user with the same keycloakId
-   * would silently inherit it. Both go, together.
+   * would silently inherit it.
+   *
+   * PO-REMOVE-2C: the membership is NOT deleted, it becomes a REVOKED tombstone
+   * (keyed by keycloakId, which survives the user delete). Deleting the row
+   * made this admin removal undoable: an SSO person whose org is entitled would
+   * JIT-recreate both the user and an ACTIVE membership on their next sign-in.
+   * The tombstone makes every sign-in / JIT path refuse to re-grant access, so
+   * this is a real removal — the same way the members-surface removal is. A
+   * pending invitation for that email in this workspace is revoked too, so an
+   * old link is not a way back either.
    */
   async removeInWorkspace(workspaceId: string, id: string): Promise<User> {
     const target = await this.assertInWorkspace(workspaceId, id);
     const userKey = MembershipService.membershipKey(target);
-    // Last-owner check and the two deletes in ONE transaction, behind the
+    const email = target.email?.trim().toLowerCase();
+    // Last-owner check and the two writes in ONE transaction, behind the
     // owner-row lock, so two owners cannot delete each other at once.
     const user = await guardLastOwner(this.prisma, workspaceId, userKey, 'delete', async (tx) => {
       let deleted: User;
@@ -506,10 +516,19 @@ export class UsersService {
         }
         throw error;
       }
-      await tx.membership.deleteMany({ where: { userKey, workspaceId } });
+      await tx.membership.updateMany({
+        where: { userKey, workspaceId },
+        data: { status: MembershipStatus.REVOKED, isDefault: false },
+      });
+      if (email) {
+        await tx.workspaceInvitation.updateMany({
+          where: { workspaceId, email, status: 'pending' },
+          data: { status: 'revoked' },
+        });
+      }
       return deleted;
     });
-    this.logger.log(`Deleted user ${user.email} and membership in workspace ${workspaceId}`);
+    this.logger.log(`Deleted user ${user.email}; membership tombstone in workspace ${workspaceId}`);
     return user;
   }
 

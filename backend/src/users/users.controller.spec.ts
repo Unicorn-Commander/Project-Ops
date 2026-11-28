@@ -51,7 +51,7 @@ function user(id: string, extra: Partial<User> = {}): User {
 }
 
 /** Minimal in-memory Prisma: just the query shapes UsersService issues. */
-function fakePrisma(users: User[], memberships: MRow[]) {
+function fakePrisma(users: User[], memberships: MRow[], invitations: any[] = []) {
   const matchIn = (v: string | null, cond: any) =>
     cond?.in ? cond.in.includes(v) : cond === undefined ? true : v === cond;
   const userMatches = (u: User, w: any): boolean => {
@@ -121,9 +121,37 @@ function fakePrisma(users: User[], memberships: MRow[]) {
         }
         return { count: before - memberships.length };
       }),
+      // PO-REMOVE-2C: removeInWorkspace tombstones (REVOKED) instead of delete.
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        let count = 0;
+        for (const m of memberships) {
+          if (mMatches(m, where)) {
+            Object.assign(m, data);
+            count += 1;
+          }
+        }
+        return { count };
+      }),
       upsert: jest.fn(async ({ create }: any) => {
         memberships.push(create);
         return create;
+      }),
+    },
+    // PO-REMOVE-2B/2C: removal revokes the removed person's pending invitations.
+    workspaceInvitation: {
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        let count = 0;
+        for (const inv of invitations) {
+          if (
+            inv.workspaceId === where.workspaceId &&
+            inv.email === where.email &&
+            (where.status === undefined || inv.status === where.status)
+          ) {
+            Object.assign(inv, data);
+            count += 1;
+          }
+        }
+        return { count };
       }),
     },
     // The last-owner paths run inside one transaction behind a row lock.
@@ -161,7 +189,8 @@ function build() {
     m('kc-oper', OP, WorkspaceRole.OWNER),
     m('kc-opOnly', OP),
   ];
-  const prisma = fakePrisma(users, memberships);
+  const invitations: any[] = [];
+  const prisma = fakePrisma(users, memberships, invitations);
   const service = new UsersService(prisma as any);
   const authService = {
     resetUserPassword: jest.fn(async () => ({ message: 'ok' })),
@@ -171,7 +200,17 @@ function build() {
   const controller = new UsersController(service, authService as any, config);
   const operator = new OperatorUsersController(service);
   const byId = (id: string) => users.find((u) => u.id === id);
-  return { users, memberships, prisma, service, controller, operator, authService, byId };
+  return {
+    users,
+    memberships,
+    invitations,
+    prisma,
+    service,
+    controller,
+    operator,
+    authService,
+    byId,
+  };
 }
 
 const ownerA = user('ownerA');
@@ -372,7 +411,24 @@ describe('UsersController: owner of workspace A', () => {
     expect(t.byId('alice')!.isActive).toBe(true);
     await t.controller.remove(A, 'alice');
     expect(t.byId('alice')).toBeUndefined();
-    expect(t.memberships.some((x) => x.userKey === 'kc-alice')).toBe(false);
+    // PO-REMOVE-2C: the user row is gone but the membership is a REVOKED
+    // tombstone (keyed by keycloakId, which survives the delete), so a later
+    // entitled sign-in cannot silently re-grant access.
+    const aliceRow = t.memberships.find((x) => x.userKey === 'kc-alice');
+    expect(aliceRow).toBeDefined();
+    expect(aliceRow!.status).toBe(MembershipStatus.REVOKED);
+  });
+
+  it('deleting an A-only member revokes their pending invitation for the workspace', async () => {
+    const t = build();
+    t.invitations.push({
+      id: 'inv-alice',
+      workspaceId: A,
+      email: 'alice@example.com',
+      status: 'pending',
+    });
+    await t.controller.remove(A, 'alice');
+    expect(t.invitations.find((i) => i.id === 'inv-alice')!.status).toBe('revoked');
   });
 
   it('can rename themselves even though they are shared elsewhere', async () => {
