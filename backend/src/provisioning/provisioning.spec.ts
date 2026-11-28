@@ -49,14 +49,15 @@ interface MemberRow {
 interface MemberWhere {
   userKey: string;
   workspaceId?: string;
-  status?: string;
+  status?: string | { not: string };
   role?: string | { not: string };
 }
 
 function matchesMember(m: MemberRow, where: MemberWhere): boolean {
   if (m.userKey !== where.userKey) return false;
   if (where.workspaceId !== undefined && m.workspaceId !== where.workspaceId) return false;
-  if (where.status !== undefined && m.status !== where.status) return false;
+  if (typeof where.status === 'string' && m.status !== where.status) return false;
+  if (typeof where.status === 'object' && m.status === where.status.not) return false;
   if (typeof where.role === 'string' && m.role !== where.role) return false;
   if (typeof where.role === 'object' && m.role === where.role.not) return false;
   return true;
@@ -735,18 +736,45 @@ describe('provisioning workspaces API', () => {
       expect(danaRow(id)).toMatchObject({ role: 'OWNER' });
     });
 
-    it('never reactivates or promotes a SUSPENDED or REVOKED membership', async () => {
+    it('never reactivates or promotes a SUSPENDED membership', async () => {
       const id = await provision({ ...contractBody, owner: {} });
-      for (const status of ['SUSPENDED', 'REVOKED']) {
-        for (const role of ['MEMBER', 'OWNER']) {
-          db.members.splice(0, db.members.length);
-          auditRows.splice(0, auditRows.length);
-          db.members.push({ userKey: DANA_SUBJECT, workspaceId: id, role, status });
+      for (const role of ['MEMBER', 'OWNER']) {
+        db.members.splice(0, db.members.length);
+        auditRows.splice(0, auditRows.length);
+        db.members.push({ userKey: DANA_SUBJECT, workspaceId: id, role, status: 'SUSPENDED' });
 
-          await post(contractBody).expect(200);
-          expect(db.members).toEqual([{ userKey: DANA_SUBJECT, workspaceId: id, role, status }]);
-          expect(auditRows).toHaveLength(0);
-        }
+        await post(contractBody).expect(200);
+        expect(db.members).toEqual([
+          { userKey: DANA_SUBJECT, workspaceId: id, role, status: 'SUSPENDED' },
+        ]);
+        expect(auditRows).toHaveLength(0);
+      }
+    });
+
+    it('PO-REMOVE-4: a provisioning add flips a REVOKED membership back to ACTIVE OWNER', async () => {
+      // Ops-Center provisioning add is the sanctioned way back for a removed
+      // person: the tombstone becomes ACTIVE at OWNER, audited as a write from
+      // REVOKED. A replay afterwards changes nothing (the row is ACTIVE now).
+      const id = await provision({ ...contractBody, owner: {} });
+      for (const role of ['MEMBER', 'OWNER']) {
+        db.members.splice(0, db.members.length);
+        auditRows.splice(0, auditRows.length);
+        db.members.push({ userKey: DANA_SUBJECT, workspaceId: id, role, status: 'REVOKED' });
+
+        await post(contractBody).expect(200);
+        expect(db.members).toEqual([
+          { userKey: DANA_SUBJECT, workspaceId: id, role: 'OWNER', status: 'ACTIVE' },
+        ]);
+        expect(auditRows).toHaveLength(1);
+        expect(auditRows[0].details).toMatchObject({
+          actor: 'ops-center-provisioning',
+          from: 'REVOKED',
+          to: 'OWNER',
+        });
+
+        await post(contractBody).expect(200);
+        expect(db.members).toHaveLength(1);
+        expect(auditRows).toHaveLength(1);
       }
     });
 

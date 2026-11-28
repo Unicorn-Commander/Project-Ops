@@ -117,25 +117,28 @@ export class ProvisioningService {
   }
 
   /**
-   * Create the FIRST owner membership for `subject` in the workspace. This
-   * is the only write provisioning makes to a membership, and it only ever
-   * creates: when ANY membership row already exists for the subject in the
-   * workspace (any role, any status) nothing is changed, no audit row is
-   * written and the call is logged as "owner exists as member".
+   * Create the FIRST owner membership for `subject` in the workspace, or
+   * reinstate the OWNER role Ops-Center is (re)assigning when the row is a
+   * REVOKED tombstone. These are the only writes provisioning makes to a
+   * membership: it creates, and — since PO-REMOVE-4 — it reactivates ONLY a
+   * REVOKED row, at OWNER, because a provisioning add for a subject IS the
+   * explicit Ops-Center way back for a removed person.
    *
-   * Why create-only: the provisioning body carries no ownership revision, so
-   * a delayed or retried POST cannot be told apart from a fresh one. If it
-   * could raise an existing row, a stale command would hand OWNER back to
-   * someone Ops-Center has since demoted at sign-in. Promoting an EXISTING
-   * member to owner is an in-app owner action or an operator action
-   * (/operator, InstanceOperatorGuard), never this route. A follow-up adds a
-   * monotonic ownership revision from Ops-Center.
+   * Why not raise any other existing row: the provisioning body carries no
+   * ownership revision, so a delayed or retried POST cannot be told apart
+   * from a fresh one. If it could raise an ACTIVE or SUSPENDED row, a stale
+   * command would hand OWNER back to someone Ops-Center has since demoted or
+   * paused at sign-in. A REVOKED row is different: only a removal writes it,
+   * and this route writing it back is the sanctioned undo. Promoting an
+   * EXISTING ACTIVE member to owner stays an in-app owner action or an
+   * operator action (/operator, InstanceOperatorGuard), never this route.
    *
    *  - No membership: create it ACTIVE as OWNER (the person's first
    *    workspace becomes their default, as at sign-in). Their user row is
    *    created just in time when they sign in; the key is the IdP subject.
-   *  - Any membership row, ACTIVE or not, OWNER or not: left exactly as it
-   *    is. No promotion, no reactivation, no audit row.
+   *  - REVOKED membership: flip it back to ACTIVE at OWNER (audited).
+   *  - ACTIVE or SUSPENDED membership, any role: left exactly as it is. No
+   *    promotion, no reactivation, no audit row.
    *
    * No other member is demoted: co-owners are allowed, and the previous
    * owner's demotion is Ops-Center's to send through the entitlement.
@@ -146,8 +149,8 @@ export class ProvisioningService {
     const userKey = subject?.trim();
     if (!userKey) return;
 
-    const created = await this.createOwnerMembership(workspaceId, userKey);
-    if (!created) {
+    const outcome = await this.writeOwnerMembership(workspaceId, userKey);
+    if (!outcome) {
       this.logger.log(
         `Provisioning owner exists as member: not promoted by provisioning (workspace ${workspaceId})`,
       );
@@ -158,23 +161,46 @@ export class ProvisioningService {
       action: 'CREATE',
       resource: 'Membership',
       resourceId: userKey,
-      details: { actor: 'ops-center-provisioning', from: null, to: WorkspaceRole.OWNER },
+      details: {
+        actor: 'ops-center-provisioning',
+        from: outcome === 'reactivated' ? MembershipStatus.REVOKED : null,
+        to: WorkspaceRole.OWNER,
+      },
     });
-    this.logger.log(`Provisioning created the OWNER membership on workspace ${workspaceId}`);
+    this.logger.log(
+      outcome === 'reactivated'
+        ? `Provisioning reactivated the removed OWNER membership on workspace ${workspaceId}`
+        : `Provisioning created the OWNER membership on workspace ${workspaceId}`,
+    );
   }
 
   /**
-   * Insert the OWNER row only when none exists. The existence check and the
-   * insert are not one statement, so a sign-in or a concurrent provisioning
-   * call can create the row in between; the unique violation that follows
-   * is treated the same as a pre-existing row (nothing changed).
+   * Insert the OWNER row when none exists, or flip a REVOKED row back to
+   * ACTIVE OWNER. The existence check and the write are not one statement, so
+   * a sign-in or a concurrent provisioning call can create the row in between;
+   * the unique violation that follows is treated the same as a pre-existing
+   * row (nothing changed). Returns what the write did, or null for no write.
    */
-  private async createOwnerMembership(workspaceId: string, userKey: string): Promise<boolean> {
+  private async writeOwnerMembership(
+    workspaceId: string,
+    userKey: string,
+  ): Promise<'created' | 'reactivated' | null> {
     const current = await this.prisma.membership.findUnique({
       where: { userKey_workspaceId: { userKey, workspaceId } },
     });
-    if (current) return false;
-    const hasAny = await this.prisma.membership.findFirst({ where: { userKey } });
+    if (current?.status === MembershipStatus.REVOKED) {
+      // Conditional on REVOKED: a concurrent explicit add that already
+      // reinstated the row wins and this write changes nothing.
+      const { count } = await this.prisma.membership.updateMany({
+        where: { userKey, workspaceId, status: MembershipStatus.REVOKED },
+        data: { role: WorkspaceRole.OWNER, status: MembershipStatus.ACTIVE },
+      });
+      return count === 1 ? 'reactivated' : null;
+    }
+    if (current) return null;
+    const hasAny = await this.prisma.membership.findFirst({
+      where: { userKey, status: { not: MembershipStatus.REVOKED } },
+    });
     try {
       await this.prisma.membership.create({
         data: {
@@ -185,10 +211,10 @@ export class ProvisioningService {
           isDefault: !hasAny,
         },
       });
-      return true;
+      return 'created';
     } catch (err) {
       if (!isUniqueViolation(err)) throw err;
-      return false;
+      return null;
     }
   }
 

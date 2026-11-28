@@ -733,6 +733,28 @@ describe('WorkspacesService', () => {
       await expect(svc.removeMember(owner, WS, 'kc-member')).rejects.toThrow(NotFoundException);
     });
 
+    it('PO-REMOVE-4: remove then re-add by an admin flips the tombstone back to ACTIVE', async () => {
+      const { svc, membershipByKey } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+        },
+        ownerCount: 2,
+        userByEmail: { 'member@example.com': { id: 'u-member', keycloakId: 'kc-member' } },
+      });
+      await svc.removeMember(owner, WS, 'kc-member');
+      expect(membershipByKey['kc-member'].status).toBe(MembershipStatus.REVOKED);
+
+      await expect(
+        svc.addMember(owner, WS, { email: 'member@example.com', role: WorkspaceRole.MANAGER }),
+      ).resolves.toBeDefined();
+
+      expect(membershipByKey['kc-member']).toMatchObject({
+        status: MembershipStatus.ACTIVE,
+        role: WorkspaceRole.MANAGER,
+      });
+    });
+
     it("revokes the removed member's tokens for this workspace in the same transaction", async () => {
       const memberUser = { id: 'u-member', keycloakId: 'kc-member' };
       const { svc, prisma, audit } = make({

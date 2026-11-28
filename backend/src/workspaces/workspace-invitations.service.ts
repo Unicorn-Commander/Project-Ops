@@ -49,17 +49,21 @@ export class WorkspaceInvitationsService {
       const existingUser = await tx.user.findFirst({
         where: { email: { equals: normalized, mode: 'insensitive' } },
       });
-      if (
-        existingUser &&
-        (await tx.membership.findUnique({
-          where: {
-            userKey_workspaceId: {
-              workspaceId,
-              userKey: MembershipService.membershipKey(existingUser),
+      const existingMembership = existingUser
+        ? await tx.membership.findUnique({
+            where: {
+              userKey_workspaceId: {
+                workspaceId,
+                userKey: MembershipService.membershipKey(existingUser),
+              },
             },
-          },
-        }))
-      )
+          })
+        : null;
+      // A REVOKED tombstone is NOT a membership for invitation purposes: a
+      // removed person may be re-invited (PO-REMOVE-4), and accepting flips
+      // the row back to ACTIVE. ACTIVE and SUSPENDED rows still conflict —
+      // those are managed explicitly, not re-invited over.
+      if (existingUser && existingMembership && existingMembership.status !== MembershipStatus.REVOKED)
         throw new ConflictException('This user already has a membership; manage it explicitly.');
       await tx.workspaceInvitation.updateMany({
         where: {
@@ -138,10 +142,26 @@ export class WorkspaceInvitationsService {
       if (!ws || ws.status !== 'active') throw new ForbiddenException('Workspace is not active.');
       const userKey = MembershipService.membershipKey(user);
       // A concurrent grant may win the insert; never overwrite its role or status.
-      await tx.$executeRaw`INSERT INTO memberships ("userKey", "workspaceId", role, status, "isDefault", "createdAt")
-        VALUES (${userKey}, ${ws.id}, ${invite.role}::"WorkspaceRole", 'ACTIVE'::"MembershipStatus", false, NOW())
-        ON CONFLICT ("userKey", "workspaceId") DO NOTHING`;
+      await tx.membership.upsert({
+        where: { userKey_workspaceId: { userKey, workspaceId: ws.id } },
+        update: {},
+        create: {
+          userKey,
+          workspaceId: ws.id,
+          role: invite.role,
+          status: MembershipStatus.ACTIVE,
+          isDefault: false,
+        },
+      });
       await tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "workspaceId"=${ws.id} AND "userKey"=${userKey} FOR UPDATE`;
+      // PO-REMOVE-4: accepting an invitation is an explicit way back for a
+      // REMOVED person — flip the REVOKED tombstone to ACTIVE at the invited
+      // role. Conditional on REVOKED, so an ACTIVE row keeps its existing
+      // role and a SUSPENDED row stays refused below.
+      await tx.membership.updateMany({
+        where: { userKey, workspaceId: ws.id, status: MembershipStatus.REVOKED },
+        data: { role: invite.role, status: MembershipStatus.ACTIVE },
+      });
       const joined = await tx.membership.findUniqueOrThrow({
         where: { userKey_workspaceId: { userKey, workspaceId: ws.id } },
       });
