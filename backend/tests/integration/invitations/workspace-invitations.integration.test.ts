@@ -1482,6 +1482,47 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     },
   );
 
+  it.each([
+    ['role', 400],
+    ['workspace', 400],
+    ['email', 403],
+  ] as const)(
+    'POREM-N1 lock order: the LOCKED read of the invitation decides; one whose %s changed after the first, unlocked read is refused and nothing is written',
+    async (field, refusal) => {
+      // No route edits these columns; a direct write stands in for one, so the
+      // re-check under the lock is pinned and not just assumed.
+      const f = await proposal();
+      const elsewhere = await fixture();
+      const user = await login(f.invited);
+      // The accept has read the invitation and is stopped at the workspace row.
+      const release = await holdLock(
+        (tx) => tx.$queryRaw`SELECT id FROM workspaces WHERE id=${f.ws.id} FOR NO KEY UPDATE`,
+      );
+      const accepting = post(user, '/workspace-invitations/accept', {
+        token: f.invite.token,
+      }).then((r) => r);
+      try {
+        await lockWaiters(1);
+        await admin.workspaceInvitation.update({
+          where: { id: f.invite.id },
+          data:
+            field === 'role'
+              ? { role: 'ADMIN' }
+              : field === 'workspace'
+                ? { workspaceId: elsewhere.ws.id }
+                : { email: email() },
+        });
+      } finally {
+        await release();
+      }
+      expect((await accepting).status).toBe(refusal);
+      expect(await admin.membership.count({ where: { userKey: user.keycloakId! } })).toBe(0);
+      expect(
+        (await admin.workspaceInvitation.findUniqueOrThrow({ where: { id: f.invite.id } })).status,
+      ).toBe('pending');
+    },
+  );
+
   it('POREM-FU-B: a stale newer invitation to one workspace does not shut the person out of another workspace that invited them (real DELETE, real sign-in)', async () => {
     const stale = await fixture();
     const good = await fixture();
