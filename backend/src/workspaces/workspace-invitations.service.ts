@@ -134,7 +134,7 @@ export class WorkspaceInvitationsService {
     if (!(user as any).__verifiedEmail)
       throw new ForbiddenException('Sign in through SSO with a verified email to accept.');
     const tokenHash = hash(token);
-    return this.prisma.$transaction(async (tx) => {
+    const outcome = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM workspace_invitations WHERE "tokenHash"=${tokenHash} FOR UPDATE`;
       const invite = await tx.workspaceInvitation.findUnique({ where: { tokenHash } });
       if (!invite || invite.status !== 'pending' || invite.expiresAt <= new Date())
@@ -155,17 +155,31 @@ export class WorkspaceInvitationsService {
       await tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "workspaceId"=${ws.id} AND "userKey"=${userKey} FOR UPDATE`;
       // PO-REMOVE-4: accepting an invitation is an explicit way back for a
       // REMOVED person — flip the REVOKED tombstone to ACTIVE at the invited
-      // role. Conditional on REVOKED, so an ACTIVE row keeps its existing
-      // role and a SUSPENDED row stays refused below. A REVOKED row only
-      // reaches here for an invitation still pending, which removal has
-      // already revoked if it predated the removal (PO-REMOVE-2B).
-      await tx.membership.updateMany({
-        where: { userKey, workspaceId: ws.id, status: MembershipStatus.REVOKED },
+      // role. POREM-R3-3: only for an invitation ISSUED AFTER the removal —
+      // the conditional UPDATE also requires `invitation.createdAt >
+      // membership.revokedAt` in its WHERE (same statement, same transaction),
+      // so an invitation that predates the tombstone can never reinstate the
+      // removed person, even when no User row existed at removal time (the
+      // removal could not revoke an email it did not know). Conditional on
+      // REVOKED, so an ACTIVE row keeps its existing role and a SUSPENDED row
+      // stays refused below.
+      const { count } = await tx.membership.updateMany({
+        where: {
+          userKey,
+          workspaceId: ws.id,
+          status: MembershipStatus.REVOKED,
+          revokedAt: { lt: invite.createdAt },
+        },
         data: { role: invite.role, status: MembershipStatus.ACTIVE, revokedAt: null },
       });
       const joined = await tx.membership.findUniqueOrThrow({
         where: { userKey_workspaceId: { userKey, workspaceId: ws.id } },
       });
+      if (joined.status === MembershipStatus.REVOKED && count === 0) {
+        // The invitation predates the removal: refuse it and mark it revoked
+        // (outside this transaction, so the refusal itself persists).
+        return { staleInvitation: true as const, inviteId: invite.id as string };
+      }
       if (joined.status !== MembershipStatus.ACTIVE)
         throw new ForbiddenException('Membership is suspended or revoked.');
       if (invite.expiresAt <= new Date())
@@ -175,12 +189,23 @@ export class WorkspaceInvitationsService {
         data: { status: 'accepted', acceptedByKey: userKey, acceptedAt: new Date() },
       });
       return {
-        workspaceId: ws.id,
-        displayName: ws.displayName,
-        slug: ws.slug,
-        role: joined.role,
-        isDefault: joined.isDefault,
+        staleInvitation: false as const,
+        result: {
+          workspaceId: ws.id,
+          displayName: ws.displayName,
+          slug: ws.slug,
+          role: joined.role,
+          isDefault: joined.isDefault,
+        },
       };
     });
+    if (outcome.staleInvitation) {
+      await this.prisma.workspaceInvitation.update({
+        where: { id: outcome.inviteId },
+        data: { status: 'revoked' },
+      });
+      throw new ForbiddenException('Membership is suspended or revoked.');
+    }
+    return outcome.result;
   }
 }

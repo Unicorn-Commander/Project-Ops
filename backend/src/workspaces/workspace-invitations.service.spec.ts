@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { User, WorkspaceRole } from '@prisma/client';
+import { MembershipService } from '../common/workspace/membership.service';
 import { WorkspaceInvitationsService } from './workspace-invitations.service';
 
 /**
@@ -32,6 +33,7 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
     role: string;
     status: string;
     isDefault: boolean;
+    revokedAt?: Date | null;
   }
 
   function make(opts: { members?: MemberRow[]; invitation?: any | null }) {
@@ -55,8 +57,9 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
         return 1;
       },
       workspace: {
+        // Any id answers active (the POREM-R3-3 flow test uses a second id).
         findUnique: async ({ where }: any) =>
-          where.id === WS ? { id: WS, slug: 'ws', displayName: 'WS', status: 'active' } : null,
+          where.id ? { id: where.id, slug: 'ws', displayName: 'WS', status: 'active' } : null,
       },
       membership: {
         findUnique: async ({ where }: any) =>
@@ -74,12 +77,23 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
           if (!row) throw new Error('not found');
           return row;
         },
-        upsert: async ({ where, create }: any) => {
+        // Where-aware enough for the sign-in path (POREM-R3-3 flow test):
+        // userKey, optional workspaceId, status value or { not }.
+        findFirst: async ({ where }: any) =>
+          members.find(
+            (m) =>
+              m.userKey === where.userKey &&
+              (where.workspaceId === undefined || m.workspaceId === where.workspaceId) &&
+              (typeof where.status === 'object'
+                ? m.status !== where.status.not
+                : where.status === undefined || m.status === where.status),
+          ) ?? null,
+        upsert: async ({ where, update, create }: any) => {
           const k = where.userKey_workspaceId;
           const found = members.find(
             (m) => m.userKey === k.userKey && m.workspaceId === k.workspaceId,
           );
-          if (found) return found;
+          if (found) return Object.assign(found, update);
           const row: MemberRow = { ...create };
           members.push(row);
           return row;
@@ -89,7 +103,12 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
             (m) =>
               m.userKey === where.userKey &&
               m.workspaceId === where.workspaceId &&
-              (where.status === undefined || m.status === where.status),
+              (where.status === undefined || m.status === where.status) &&
+              (where.role === undefined || m.role === where.role) &&
+              // POREM-R3-3: the conditional flip filters on the row's revoked
+              // instant; SQL NULL never satisfies `< x`, the fake models that.
+              (where.revokedAt?.lt === undefined ||
+                (m.revokedAt instanceof Date && m.revokedAt < where.revokedAt.lt)),
           );
           hits.forEach((m) => Object.assign(m, data));
           return { count: hits.length };
@@ -122,8 +141,18 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
         },
       },
     };
-    const prisma = { $transaction: async (fn: any) => fn(tx) } as any;
-    return { svc: new WorkspaceInvitationsService(prisma), members, invitations, audit };
+    // POREM-R3-3: the stale-invitation refusal marks the invitation revoked
+    // OUTSIDE the rolled-back transaction, so the fake exposes the write on
+    // the service-level client too.
+    const prisma = {
+      $transaction: async (fn: any) => fn(tx),
+      workspaceInvitation: tx.workspaceInvitation,
+      // The POREM-R3-3 flow test runs the REAL MembershipService (sign-in)
+      // against the same in-memory tables.
+      workspace: tx.workspace,
+      membership: tx.membership,
+    } as any;
+    return { svc: new WorkspaceInvitationsService(prisma), prisma, members, invitations, audit };
   }
 
   const ownerRow = (): MemberRow => ({
@@ -133,14 +162,22 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
     status: 'ACTIVE',
     isDefault: true,
   });
-  const danaRow = (status: string): MemberRow => ({
+  // A REVOKED tombstone carries its revokedAt (POREM-R3-1); the default
+  // invitation below is issued AFTER it, which is the sanctioned way back.
+  const danaRow = (status: string, revokedAt?: Date | null): MemberRow => ({
     userKey: 'kc-dana',
     workspaceId: WS,
     role: 'MEMBER',
     status,
     isDefault: false,
+    revokedAt:
+      status === 'REVOKED'
+        ? revokedAt === undefined
+          ? new Date(Date.now() - 60_000)
+          : revokedAt
+        : null,
   });
-  const pendingInvite = (token: string, role = WorkspaceRole.MANAGER) => ({
+  const pendingInvite = (token: string, role = WorkspaceRole.MANAGER, createdAt?: Date) => ({
     id: 'inv-1',
     workspaceId: WS,
     email: 'dana@example.com',
@@ -148,6 +185,7 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
     tokenHash: hash(token),
     status: 'pending',
     expiresAt: new Date(Date.now() + 60_000),
+    createdAt: createdAt ?? new Date(),
   });
 
   describe('create: issuing an invitation', () => {
@@ -226,6 +264,126 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
 
       await expect(svc.accept(invitee, token)).rejects.toThrow(BadRequestException);
       expect(members.find((m) => m.userKey === 'kc-dana')).toMatchObject({ status: 'REVOKED' });
+    });
+
+    it('POREM-R3-3: an invitation issued BEFORE the removal is refused and marked revoked', async () => {
+      // The ordering rule inside the UPDATE's WHERE: the invitation must be
+      // created after the tombstone's revokedAt. An older link — still pending
+      // because removal could not reach it — cannot reinstate the removed
+      // person; the accept is refused and the invitation is revoked.
+      const token = 'fictional-invite-token-5';
+      const removedAt = new Date();
+      const { svc, members, invitations } = make({
+        members: [danaRow('REVOKED', removedAt)],
+        invitation: pendingInvite(token, WorkspaceRole.MANAGER, new Date(Date.now() - 600_000)),
+      });
+
+      await expect(svc.accept(invitee, token)).rejects.toThrow(ForbiddenException);
+      expect(members.find((m) => m.userKey === 'kc-dana')).toMatchObject({
+        status: 'REVOKED',
+        role: 'MEMBER',
+      });
+      expect(invitations[0]).toMatchObject({ status: 'revoked' });
+    });
+
+    it('POREM-R3-3: an invitation created AFTER the removal flips the tombstone to ACTIVE', async () => {
+      const token = 'fictional-invite-token-6';
+      const removedAt = new Date(Date.now() - 600_000);
+      const { svc, members } = make({
+        members: [danaRow('REVOKED', removedAt)],
+        invitation: pendingInvite(token, WorkspaceRole.MANAGER, new Date()),
+      });
+
+      await expect(svc.accept(invitee, token)).resolves.toMatchObject({
+        role: WorkspaceRole.MANAGER,
+      });
+      expect(members.find((m) => m.userKey === 'kc-dana')).toMatchObject({
+        status: 'ACTIVE',
+        role: WorkspaceRole.MANAGER,
+        revokedAt: null,
+      });
+    });
+  });
+
+  /**
+   * POREM-R3-3 full flow: the removed person had NO User row when the removal
+   * happened (a provisioning-created owner membership), so removal could not
+   * revoke their pending invitation by email. The ordering rule must still
+   * hold: sign-in does not create an ACTIVE row, and the old invitation stays
+   * refused.
+   */
+  describe('POREM-R3-3: removal with no User row at removal time', () => {
+    const W = '0f0f0f0f-0000-4000-8000-000000000001';
+
+    function flowHarness(removedAt: Date, invitationCreatedAt: Date) {
+      return make({
+        members: [
+          {
+            userKey: 'idp-sub-dana',
+            workspaceId: W,
+            role: 'OWNER',
+            status: 'REVOKED',
+            isDefault: false,
+            revokedAt: removedAt,
+          },
+        ],
+        invitation: {
+          id: 'inv-flow',
+          workspaceId: W,
+          email: 'dana@fictional.example',
+          role: WorkspaceRole.MEMBER,
+          tokenHash: createHash('sha256').update('flow-token').digest('hex'),
+          status: 'pending',
+          expiresAt: new Date(Date.now() + 60_000),
+          createdAt: invitationCreatedAt,
+        },
+      });
+    }
+
+    it('sign-in with the entitled org does not create an ACTIVE row, and the old invitation stays refused', async () => {
+      const removedAt = new Date(Date.now() - 600_000);
+      const { svc, members, invitations } = flowHarness(removedAt, new Date(Date.now() - 900_000));
+      const membership = new MembershipService((svc as any).prisma, {
+        get: (k: string) => (k === 'PROJECT_OPS_TENANCY_ENABLED' ? 'true' : undefined),
+      } as any);
+      const dana = {
+        id: 'u-dana-flow',
+        email: 'dana@fictional.example',
+        keycloakId: 'idp-sub-dana',
+        __verifiedEmail: true,
+      } as unknown as User;
+
+      // First SSO sign-in after the removal, org still entitled: the REVOKED
+      // row stays REVOKED (the upsert's update writes nothing).
+      await membership.ensureEntitledWorkspace(dana, W, WorkspaceRole.MEMBER, null);
+      const row = members.find((m) => m.userKey === 'idp-sub-dana');
+      expect(row).toMatchObject({ status: 'REVOKED' });
+
+      // Accepting the invitation issued before the removal: refused, revoked.
+      await expect(svc.accept(dana, 'flow-token')).rejects.toThrow(ForbiddenException);
+      expect(members.find((m) => m.userKey === 'idp-sub-dana')).toMatchObject({
+        status: 'REVOKED',
+      });
+      expect(invitations[0]).toMatchObject({ status: 'revoked' });
+    });
+
+    it('an invitation created after the removal reinstates the removed owner', async () => {
+      const removedAt = new Date(Date.now() - 600_000);
+      const { svc, members } = flowHarness(removedAt, new Date());
+      const dana = {
+        id: 'u-dana-flow',
+        email: 'dana@fictional.example',
+        keycloakId: 'idp-sub-dana',
+        __verifiedEmail: true,
+      } as unknown as User;
+      await expect(svc.accept(dana, 'flow-token')).resolves.toMatchObject({
+        workspaceId: W,
+        role: WorkspaceRole.MEMBER,
+      });
+      expect(members.find((m) => m.userKey === 'idp-sub-dana')).toMatchObject({
+        status: 'ACTIVE',
+        revokedAt: null,
+      });
     });
   });
 });
