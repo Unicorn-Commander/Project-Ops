@@ -76,11 +76,13 @@ function memoryPrisma() {
   const members: MemberRow[] = [];
   const users: User[] = [];
   const tokens: PersonalAccessToken[] = [];
+  const invitations: Array<Record<string, unknown>> = [];
   const db = {
     rows,
     members,
     users,
     tokens,
+    invitations,
     workspace: {
       findUnique: async ({ where }: { where: { orgId?: string; id?: string; slug?: string } }) => {
         if (where.orgId) return rows.find((row) => row.orgId === where.orgId) ?? null;
@@ -240,6 +242,24 @@ function memoryPrisma() {
         return { count: hits.length };
       },
     },
+    // PO-REMOVE-2B: removal revokes that person's pending invitations for the
+    // workspace, so a link issued before the removal can no longer be accepted.
+    workspaceInvitation: {
+      updateMany: async ({ where, data }: { where: any; data: { status: string } }) => {
+        let count = 0;
+        for (const inv of invitations) {
+          if (
+            inv.workspaceId === where.workspaceId &&
+            inv.email === where.email &&
+            inv.status === where.status
+          ) {
+            Object.assign(inv, data);
+            count += 1;
+          }
+        }
+        return { count };
+      },
+    },
     $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(db),
   };
   return db;
@@ -333,6 +353,7 @@ describe('provisioning workspaces API', () => {
     db.members.splice(0, db.members.length);
     db.users.splice(0, db.users.length);
     db.tokens.splice(0, db.tokens.length);
+    db.invitations.splice(0, db.invitations.length);
     auditRows.splice(0, auditRows.length);
     for (const key of Object.keys(env)) delete env[key];
     env.PROVISIONING_ENABLED = 'true';
@@ -1176,6 +1197,30 @@ describe('provisioning workspaces API', () => {
       // Even with the membership row back to ACTIVE, the revoked token stays dead.
       db.members[0].status = 'ACTIVE';
       expect((await probe()).status).toBe(401);
+    });
+
+    it('PO-REMOVE-2B: removal revokes the pending invitation of the removed person', async () => {
+      // A link issued before the removal must not be a way back: removing the
+      // person revokes their still-pending invitation, so accepting the old
+      // token can no longer flip the fresh tombstone to ACTIVE.
+      const { id } = await setUpDana();
+      db.invitations.push({
+        id: 'inv-dana',
+        workspaceId: id,
+        email: 'dana@example.com',
+        status: 'pending',
+      });
+      db.invitations.push({
+        id: 'inv-other',
+        workspaceId: OTHER_WORKSPACE,
+        email: 'dana@example.com',
+        status: 'pending',
+      });
+
+      await remove(id, DANA_SUBJECT).expect(204);
+      expect(db.invitations.find((i) => i.id === 'inv-dana')?.status).toBe('revoked');
+      // Another workspace's invitation is not this workspace's to revoke.
+      expect(db.invitations.find((i) => i.id === 'inv-other')?.status).toBe('pending');
     });
 
     it('also revokes a legacy token bound to no workspace', async () => {

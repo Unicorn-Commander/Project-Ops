@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { User, WorkspaceRole } from '@prisma/client';
 import { WorkspaceInvitationsService } from './workspace-invitations.service';
@@ -203,6 +203,18 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
 
       await expect(svc.accept(invitee, token)).rejects.toThrow(ForbiddenException);
       expect(members.find((m) => m.userKey === 'kc-dana')).toMatchObject({ status: 'SUSPENDED' });
+    });
+
+    it('PO-REMOVE-2B: a revoked invitation (issued before a removal) cannot reactivate a tombstone', async () => {
+      // Removal revokes any still-pending invitation for that email, so the
+      // only invitation that can flip a REVOKED row back is one issued AFTER
+      // the removal. A revoked link is refused and the tombstone stays REVOKED.
+      const token = 'fictional-invite-token-4';
+      const invite = { ...pendingInvite(token), status: 'revoked' };
+      const { svc, members } = make({ members: [danaRow('REVOKED')], invitation: invite });
+
+      await expect(svc.accept(invitee, token)).rejects.toThrow(BadRequestException);
+      expect(members.find((m) => m.userKey === 'kc-dana')).toMatchObject({ status: 'REVOKED' });
     });
   });
 });

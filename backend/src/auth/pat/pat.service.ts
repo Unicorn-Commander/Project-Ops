@@ -303,6 +303,15 @@ export interface EndMembershipResult {
  * explicit add (workspace admin, invitation acceptance, or Ops-Center
  * provisioning), which flips the row back to ACTIVE.
  *
+ * PO-REMOVE-2B: an invitation that was still pending when the person was
+ * removed is revoked too. Otherwise a link issued BEFORE the removal (and
+ * never consumed — the person may have joined by addMember, entitled sign-in
+ * or provisioning) would still be live, and accepting it would flip the fresh
+ * tombstone back to ACTIVE without any admin having re-invited them after the
+ * removal. Revoking pending invitations here means the only invitation that
+ * can reactivate the row is one issued after the removal — the intended way
+ * back.
+ *
  * `userKey` is the membership key (User.keycloakId, the identity-provider
  * subject, or User.id for a person with no subject; see
  * MembershipService.membershipKey). Tokens are revoked even if an older
@@ -325,8 +334,20 @@ export async function endWorkspaceMembership(
     : false;
   const user = await tx.user.findFirst({
     where: { OR: [{ keycloakId: userKey }, { id: userKey, keycloakId: null }] },
-    select: { id: true },
+    select: { id: true, email: true },
   });
+  // A pending invitation for this person's email in THIS workspace is no
+  // longer a way back: revoke it so only a post-removal re-invite can accept.
+  if (user?.email) {
+    await tx.workspaceInvitation.updateMany({
+      where: {
+        workspaceId,
+        email: user.email.trim().toLowerCase(),
+        status: 'pending',
+      },
+      data: { status: 'revoked' },
+    });
+  }
   let tokensRevoked = 0;
   if (user) {
     const revoked = await tx.personalAccessToken.updateMany({

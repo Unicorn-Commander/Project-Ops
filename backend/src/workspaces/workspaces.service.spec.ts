@@ -51,6 +51,7 @@ describe('WorkspacesService', () => {
     workspace?: any;
     ownerCount?: number;
     userByEmail?: Record<string, any>;
+    invitations?: any[];
     prismaOverrides?: any;
   }) {
     const {
@@ -64,6 +65,7 @@ describe('WorkspacesService', () => {
       },
       ownerCount = 1,
       userByEmail = {},
+      invitations = [],
       prismaOverrides = {},
     } = opts;
 
@@ -128,6 +130,24 @@ describe('WorkspacesService', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
         groupBy: jest.fn().mockResolvedValue([]),
       },
+      // PO-REMOVE-2B: removal revokes the removed person's pending invitations
+      // for the workspace (stateful so a test can assert the tombstone stuck).
+      workspaceInvitation: {
+        updateMany: jest.fn(({ where, data }: any) => {
+          let count = 0;
+          for (const inv of invitations) {
+            if (
+              inv.workspaceId === where.workspaceId &&
+              inv.email === where.email &&
+              (where.status === undefined || inv.status === where.status)
+            ) {
+              Object.assign(inv, data);
+              count += 1;
+            }
+          }
+          return Promise.resolve({ count });
+        }),
+      },
       workspace: {
         findUnique: jest.fn().mockResolvedValue(workspace),
         findMany: jest.fn().mockResolvedValue([]),
@@ -166,7 +186,7 @@ describe('WorkspacesService', () => {
     const audit = { log: jest.fn().mockResolvedValue(null) } as unknown as AuditService;
 
     const svc = new WorkspacesService(prisma, config, membershipService, registry, audit);
-    return { svc, prisma, registry, audit, membershipByKey };
+    return { svc, prisma, registry, audit, membershipByKey, invitations };
   }
 
   // An Ops-Center org OWNER is no longer a global UserRole.ADMIN at sign-in
@@ -823,6 +843,29 @@ describe('WorkspacesService', () => {
       expect((audit as any).log).toHaveBeenCalledWith(
         expect.objectContaining({ details: expect.objectContaining({ tokensRevoked: 2 }) }),
       );
+    });
+
+    it('PO-REMOVE-2B: removal revokes the removed member pending invitation for this workspace', async () => {
+      const { svc, prisma, invitations } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+        },
+        invitations: [
+          { id: 'inv-member', workspaceId: WS, email: 'member@example.com', status: 'pending' },
+          { id: 'inv-other', workspaceId: 'ws-2', email: 'member@example.com', status: 'pending' },
+        ],
+      });
+      (prisma.user as any).findFirst = jest.fn().mockResolvedValue({
+        id: 'u-member',
+        email: 'member@example.com',
+        keycloakId: 'kc-member',
+      });
+
+      await svc.removeMember(owner, WS, 'kc-member');
+
+      expect(invitations.find((i) => i.id === 'inv-member')?.status).toBe('revoked');
+      expect(invitations.find((i) => i.id === 'inv-other')?.status).toBe('pending');
     });
 
     it('removes a pending invite', async () => {
