@@ -342,18 +342,44 @@ export class ProvisioningService {
 
   /**
    * End `subject`'s membership of the workspace and revoke their personal
-   * access tokens that could reach it, in one transaction. An unknown subject
-   * or a repeat call changes nothing. Throws 404 for an unknown workspace.
-   * `eventAt` (POREM-R3-2, optional): when Ops-Center names the instant it
-   * decided the removal, the tombstone stamps revokedAt with the later of the
-   * event and the database clock, so a later ADD is ordered against the
-   * decision, not against transport delay.
+   * access tokens that could reach it, in one transaction. A repeat call moves
+   * the fence forward (POREM-R4-1); an unknown subject now still leaves a
+   * tombstone (POREM-R4-6). Throws 404 for an unknown workspace. `eventAt`
+   * (POREM-R3-2, optional): when Ops-Center names the instant it decided the
+   * removal, the tombstone stamps revokedAt with the LATER of the event and the
+   * database clock — the fence only moves forward, so an event earlier than the
+   * clock cannot lower it.
    */
   async removeMember(workspaceId: string, subject: string, eventAt?: Date): Promise<void> {
     const workspace = await this.getById(workspaceId);
-    await this.prisma.$transaction((tx) =>
-      endWorkspaceMembership(tx, subject, workspace.id, eventAt),
-    );
+    const userKey = subject?.trim();
+    if (!userKey) return;
+    await this.prisma.$transaction(async (tx) => {
+      // POREM-R4-6: a removal of a subject with NO membership row still leaves
+      // a REVOKED tombstone (lowest role, not default, stamped), so a later
+      // replay of an OLDER ADD — which would otherwise find no row and create
+      // ACTIVE OWNER — is refused with 409. ON CONFLICT falls through to the
+      // normal removal below, which moves revokedAt forward (POREM-R4-1).
+      if (eventAt) {
+        await tx.$executeRaw`INSERT INTO memberships
+            ("userKey", "workspaceId", role, status, "isDefault", "revokedAt", "createdAt")
+          VALUES (${userKey}, ${workspace.id}, 'GUEST'::"WorkspaceRole",
+            'REVOKED'::"MembershipStatus", false,
+            GREATEST((clock_timestamp() AT TIME ZONE 'UTC'),
+              (${eventAt}::timestamptz AT TIME ZONE 'UTC')),
+            (clock_timestamp() AT TIME ZONE 'UTC'))
+          ON CONFLICT ("userKey", "workspaceId") DO NOTHING`;
+      } else {
+        await tx.$executeRaw`INSERT INTO memberships
+            ("userKey", "workspaceId", role, status, "isDefault", "revokedAt", "createdAt")
+          VALUES (${userKey}, ${workspace.id}, 'GUEST'::"WorkspaceRole",
+            'REVOKED'::"MembershipStatus", false,
+            (clock_timestamp() AT TIME ZONE 'UTC'),
+            (clock_timestamp() AT TIME ZONE 'UTC'))
+          ON CONFLICT ("userKey", "workspaceId") DO NOTHING`;
+      }
+      await endWorkspaceMembership(tx, userKey, workspace.id, eventAt);
+    });
   }
 
   private async slugAvailableFor(slug: string, workspaceId: string): Promise<boolean> {
