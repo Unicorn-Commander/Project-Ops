@@ -5,6 +5,7 @@ import { MembershipService } from '../common/workspace/membership.service';
 import { OwnershipReconcileException } from '../common/workspace/ownership-reconcile.exception';
 import { NoWorkspaceAccessException } from './no-workspace-access.exception';
 import { __resetAccessListCacheForTests } from './access-list';
+import { userinfoEndpointForIssuer } from './userinfo';
 
 const REALM_ISSUER = 'https://auth.fictional.example/realms/fictional';
 const ENTITLEMENTS_URL = 'https://ops.fictional.example/api/v1/entitlements';
@@ -538,5 +539,196 @@ describe('AuthService bearer entitlement path', () => {
       expect(prisma.membership.updateMany).not.toHaveBeenCalled();
       expect(roleOf()).toBe(WorkspaceRole.OWNER);
     });
+  });
+});
+
+/**
+ * PO-REMOVE-2: a removed member stays removed. Removal tombstones the
+ * membership as REVOKED (PO-REMOVE-1); the Ops-Center org entitlement still
+ * entitles the person, so EVERY sign-in path — the browser callback
+ * (validateKeycloakUser) and the MCP bearer path (validateJwtPayload,
+ * including the PO-CONN-1 userinfo fallback for a no-email connector token) —
+ * must leave the REVOKED row REVOKED and create no ACTIVE row for THAT
+ * workspace. Their other workspaces are unaffected.
+ */
+describe('PO-REMOVE-2: sign-in never undoes a removal', () => {
+  const REMOVED_BEARER = ['fictional', 'removed', 'bearer'].join('-');
+  const OTHER_WS = '01924a3c-0000-7000-8000-000000000999';
+  const payload = {
+    iss: REALM_ISSUER,
+    sub: 'fictional-keycloak-sub',
+    email: 'owner@fictional.example',
+    email_verified: true,
+    preferred_username: 'fictional-owner',
+  };
+
+  /** AuthService over a REAL MembershipService and an in-memory membership table. */
+  function harness(overrides: Record<string, string | undefined> = {}) {
+    const existing = {
+      id: 'fictional-local-user',
+      email: 'owner@fictional.example',
+      username: 'fictional-owner',
+      firstName: 'Fictional',
+      lastName: 'Owner',
+      keycloakId: 'fictional-keycloak-sub',
+      role: UserRole.STAFF,
+      isActive: true,
+    } as User;
+    const rows: Array<{
+      userKey: string;
+      workspaceId: string;
+      role: WorkspaceRole;
+      status: string;
+      isDefault: boolean;
+    }> = [];
+    const find = (userKey: string, workspaceId: string) =>
+      rows.find((r) => r.userKey === userKey && r.workspaceId === workspaceId) ?? null;
+    const prisma = {
+      user: { findMany: jest.fn().mockResolvedValue([]) },
+      workspace: {
+        findUnique: jest.fn(async ({ where }: any) => ({
+          id: where.id,
+          slug: 'org',
+          displayName: 'Fictional Acme Studio',
+        })),
+      },
+      membership: {
+        findFirst: jest.fn(
+          async ({ where }: any) => rows.find((r) => r.userKey === where.userKey) ?? null,
+        ),
+        upsert: jest.fn(async ({ where, create }: any) => {
+          const { userKey, workspaceId } = where.userKey_workspaceId;
+          if (!find(userKey, workspaceId)) rows.push({ ...create });
+          return find(userKey, workspaceId);
+        }),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          let count = 0;
+          for (const r of rows) {
+            if (
+              r.userKey === where.userKey &&
+              r.workspaceId === where.workspaceId &&
+              r.role === where.role
+            ) {
+              Object.assign(r, data);
+              count++;
+            }
+          }
+          return { count };
+        }),
+      },
+    };
+    const users = {
+      findByKeycloakId: jest.fn().mockResolvedValue(existing),
+      create: jest.fn().mockResolvedValue(existing),
+    };
+    const cfg = config(overrides);
+    const membership = new MembershipService(prisma as any, cfg);
+    const auth = new AuthService(users as any, {} as any, cfg, prisma as any, {} as any, membership);
+    return { auth, prisma, rows, users };
+  }
+
+  const entitledBody = {
+    org_id: ORG_ID,
+    org_name: 'Fictional Acme Studio',
+    tier: 'managed',
+    role: 'member',
+    entitlements: ['project_ops_access'],
+  };
+
+  beforeEach(() => {
+    __resetAccessListCacheForTests();
+    delete process.env.PROJECT_OPS_ACCESS_LIST;
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    __resetAccessListCacheForTests();
+    delete process.env.PROJECT_OPS_ACCESS_LIST;
+  });
+
+  it('validateKeycloakUser with an entitled org leaves the REVOKED row REVOKED and creates no ACTIVE row', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(entitlementResponse(entitledBody));
+    const { auth, rows } = harness();
+    rows.push({
+      userKey: 'fictional-keycloak-sub',
+      workspaceId: ORG_ID,
+      role: WorkspaceRole.MEMBER,
+      status: 'REVOKED',
+      isDefault: false,
+    });
+    rows.push({
+      userKey: 'fictional-keycloak-sub',
+      workspaceId: OTHER_WS,
+      role: WorkspaceRole.MEMBER,
+      status: 'ACTIVE',
+      isDefault: true,
+    });
+
+    await auth.validateKeycloakUser(
+      'fictional-keycloak-sub',
+      { email: 'owner@fictional.example', email_verified: true },
+      REMOVED_BEARER,
+    );
+
+    const removed = rows.filter((r) => r.workspaceId === ORG_ID);
+    expect(removed).toHaveLength(1);
+    expect(removed[0]).toMatchObject({ status: 'REVOKED' });
+    // Their other workspace is unaffected.
+    expect(rows.find((r) => r.workspaceId === OTHER_WS)).toMatchObject({ status: 'ACTIVE' });
+  });
+
+  it('the MCP bearer path with the PO-CONN-1 userinfo fallback leaves the REVOKED row REVOKED', async () => {
+    const userinfoUrl = userinfoEndpointForIssuer(REALM_ISSUER);
+    jest.spyOn(global, 'fetch').mockImplementation((async (url: any) => {
+      if (String(url) === userinfoUrl) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            sub: 'fictional-keycloak-sub',
+            email: 'owner@fictional.example',
+            email_verified: true,
+          }),
+        } as Response;
+      }
+      return entitlementResponse(entitledBody);
+    }) as unknown as typeof fetch);
+    // A connector-shaped human session: NO email claim; the email comes back
+    // only from the (stubbed) IdP userinfo endpoint.
+    const connectorPayload = {
+      iss: REALM_ISSUER,
+      aud: ['uchub-connector', 'account'],
+      sub: 'fictional-keycloak-sub',
+      typ: 'Bearer',
+      azp: 'uchub-connector',
+      sid: 'fictional-sid-remove-2',
+      scope: 'openid mcp offline_access',
+      uc_uid: 'fictional-keycloak-sub',
+      exp: 9999999999,
+      iat: 1764267060,
+      auth_time: 1764267060,
+      jti: 'fictional-jti-remove-2',
+    };
+    const { auth, rows, users } = harness({
+      KEYCLOAK_URL: 'https://auth.fictional.example',
+      KEYCLOAK_REALM: 'fictional',
+    });
+    // Not yet linked by sub: the userinfo fallback must run (and it does —
+    // the fetch mock above is what answers it).
+    users.findByKeycloakId.mockResolvedValue(null);
+    rows.push({
+      userKey: 'fictional-keycloak-sub',
+      workspaceId: ORG_ID,
+      role: WorkspaceRole.MEMBER,
+      status: 'REVOKED',
+      isDefault: false,
+    });
+
+    const user = await auth.validateJwtPayload(connectorPayload, REMOVED_BEARER);
+
+    expect(user).toBeDefined();
+    const removed = rows.filter((r) => r.workspaceId === ORG_ID);
+    expect(removed).toHaveLength(1);
+    expect(removed[0]).toMatchObject({ status: 'REVOKED' });
   });
 });

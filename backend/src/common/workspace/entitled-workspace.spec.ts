@@ -266,6 +266,30 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
       }
     });
 
+    it('PO-REMOVE-2: a REVOKED membership is never recreated or reactivated at sign-in', async () => {
+      // Removal tombstones the row (PO-REMOVE-1). The Ops-Center org still
+      // entitles the user — sign-in must treat them as having NO access to
+      // THIS workspace: no new row, no reactivation, even when the entitlement
+      // now says OWNER.
+      const prisma = fakePrisma();
+      const svc = make(ENV_ON, prisma);
+      await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
+      Object.assign(membershipOf(prisma, 'kc-customer-sub'), {
+        role: WorkspaceRole.MEMBER,
+        status: MembershipStatus.REVOKED,
+        isDefault: false,
+      });
+
+      const id = await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
+
+      expect(id).toBe(CUSTOMER_ORG);
+      expect(prisma._memberships).toHaveLength(1);
+      expect(membershipOf(prisma, 'kc-customer-sub')).toMatchObject({
+        role: WorkspaceRole.MEMBER,
+        status: MembershipStatus.REVOKED,
+      });
+    });
+
     it('leaves an in-app MANAGER, ADMIN, VIEWER or GUEST grant alone when the entitlement says member', async () => {
       for (const granted of [
         WorkspaceRole.MANAGER,

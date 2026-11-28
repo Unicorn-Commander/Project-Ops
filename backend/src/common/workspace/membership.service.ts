@@ -543,6 +543,12 @@ export class MembershipService {
     // The user's FIRST workspace becomes their default; a user who already
     // belongs somewhere keeps their existing default.
     const hasAny = await this.prisma.membership.findFirst({ where: { userKey } });
+    // PO-REMOVE-2: a REVOKED tombstone (a removal) is never created over or
+    // reactivated here. `update` writes nothing, so an existing REVOKED (or
+    // SUSPENDED) row keeps its status whatever the entitlement says; `create`
+    // only fires when NO row exists, which removal guarantees is not the case
+    // for a removed member. The entitled org therefore can never undo a
+    // removal at web or MCP sign-in; only an explicit add can (PO-REMOVE-4).
     const current = await this.prisma.membership.upsert({
       where: { userKey_workspaceId: { userKey, workspaceId: workspace.id } },
       // Authentication may create a missing membership, but only an explicit
