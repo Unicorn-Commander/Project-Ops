@@ -65,7 +65,9 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
         },
         upsert: async ({ where, create }: any) => {
           const k = where.userKey_workspaceId;
-          const found = members.find((m) => m.userKey === k.userKey && m.workspaceId === k.workspaceId);
+          const found = members.find(
+            (m) => m.userKey === k.userKey && m.workspaceId === k.workspaceId,
+          );
           if (found) return found;
           const row: MemberRow = { ...create };
           members.push(row);
@@ -92,8 +94,9 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
         findUnique: async ({ where }: any) =>
           invitations.find((i) => i.tokenHash === where.tokenHash) ?? null,
         findFirst: async ({ where }: any) =>
-          invitations.find((i) => i.workspaceId === where.workspaceId && i.status === where.status) ??
-          null,
+          invitations.find(
+            (i) => i.workspaceId === where.workspaceId && i.status === where.status,
+          ) ?? null,
         create: async ({ data }: any) => {
           const row = { id: `inv-${invitations.length + 1}`, ...data };
           invitations.push(row);

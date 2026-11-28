@@ -1117,7 +1117,11 @@ describe('provisioning workspaces API', () => {
       // REM-1: the row is a REVOKED tombstone, not a deletion — the removal
       // survives every later sign-in that the org entitlement would re-grant.
       expect(db.members).toHaveLength(1);
-      expect(db.members[0]).toMatchObject({ userKey: DANA_SUBJECT, workspaceId: id, status: 'REVOKED' });
+      expect(db.members[0]).toMatchObject({
+        userKey: DANA_SUBJECT,
+        workspaceId: id,
+        status: 'REVOKED',
+      });
       // A token bound to a different workspace is not this workspace's to revoke.
       expect(db.tokens.find((t) => t.id === elsewhere.id)?.revokedAt).toBeNull();
       // Even with the membership row back to ACTIVE, the revoked token stays dead.

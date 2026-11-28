@@ -63,7 +63,11 @@ export class WorkspaceInvitationsService {
       // removed person may be re-invited (PO-REMOVE-4), and accepting flips
       // the row back to ACTIVE. ACTIVE and SUSPENDED rows still conflict —
       // those are managed explicitly, not re-invited over.
-      if (existingUser && existingMembership && existingMembership.status !== MembershipStatus.REVOKED)
+      if (
+        existingUser &&
+        existingMembership &&
+        existingMembership.status !== MembershipStatus.REVOKED
+      )
         throw new ConflictException('This user already has a membership; manage it explicitly.');
       await tx.workspaceInvitation.updateMany({
         where: {

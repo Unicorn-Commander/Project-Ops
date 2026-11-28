@@ -554,13 +554,6 @@ describe('AuthService bearer entitlement path', () => {
 describe('PO-REMOVE-2: sign-in never undoes a removal', () => {
   const REMOVED_BEARER = ['fictional', 'removed', 'bearer'].join('-');
   const OTHER_WS = '01924a3c-0000-7000-8000-000000000999';
-  const payload = {
-    iss: REALM_ISSUER,
-    sub: 'fictional-keycloak-sub',
-    email: 'owner@fictional.example',
-    email_verified: true,
-    preferred_username: 'fictional-owner',
-  };
 
   /** AuthService over a REAL MembershipService and an in-memory membership table. */
   function harness(overrides: Record<string, string | undefined> = {}) {
@@ -623,7 +616,14 @@ describe('PO-REMOVE-2: sign-in never undoes a removal', () => {
     };
     const cfg = config(overrides);
     const membership = new MembershipService(prisma as any, cfg);
-    const auth = new AuthService(users as any, {} as any, cfg, prisma as any, {} as any, membership);
+    const auth = new AuthService(
+      users as any,
+      {} as any,
+      cfg,
+      prisma as any,
+      {} as any,
+      membership,
+    );
     return { auth, prisma, rows, users };
   }
 
