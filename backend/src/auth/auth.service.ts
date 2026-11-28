@@ -40,6 +40,7 @@ import {
   readActorClientId,
   readTokenScopes,
 } from '../common/workspace/federation-token';
+import { fetchOidcUserInfo, trustedIssuerSet } from './userinfo';
 
 export interface JwtPayload {
   sub: string;
@@ -751,17 +752,61 @@ export class AuthService {
       // emit email) and harmless for the long-term opaque-sub Brigade
       // model (Brigade will emit email separately in that case).
       const subLooksLikeEmail = typeof payload.sub === 'string' && payload.sub.includes('@');
+      let email = payload.email ?? (subLooksLikeEmail ? payload.sub : undefined);
+      let emailVerified =
+        isKeycloakRealmToken &&
+        !payload.act &&
+        !payload.client_id &&
+        !payload.clientId &&
+        payload.email_verified === true;
+      let preferredUsername = payload.preferred_username;
+      let givenName = payload.given_name;
+      let familyName = payload.family_name;
+
+      // PO-CONN-1: a web AI connector (a Claude-shaped public client) signs in
+      // with a valid uchub token whose claims carry NO email. Without one, the
+      // JIT and the email link in validateKeycloakUser cannot run and the MCP
+      // door answers 403 no_workspace_access. For a HUMAN realm session with no
+      // email claim, recover the standard claims from the IdP's OWN userinfo
+      // endpoint (a trusted, config-derived issuer — never a URL from the token
+      // or a header), require userinfo.sub === payload.sub, and continue through
+      // validateKeycloakUser UNCHANGED: the same access gate, entitlements and
+      // verified-email link rule apply, so nothing wider than a web sign-up gets.
+      // Steady state pays nothing: the fetch is skipped when the sub already
+      // resolves by keycloakId (the first thing validateKeycloakUser does).
+      // On any failure the profile stays empty and the gate behaves as today.
+      if (
+        isKeycloakRealmToken &&
+        !email &&
+        typeof payload.sub === 'string' &&
+        isHumanSessionPayload(payload) &&
+        accessToken &&
+        trustedIssuerSet(this.configService).has(issuer)
+      ) {
+        const alreadyLinked = await this.usersService
+          .findByKeycloakId(payload.sub)
+          .then((u) => !!u)
+          .catch(() => false);
+        if (!alreadyLinked) {
+          const info = await fetchOidcUserInfo(issuer, accessToken);
+          if (info && info.sub === payload.sub) {
+            if (info.email) {
+              email = info.email;
+              emailVerified = info.emailVerified;
+            }
+            givenName ??= info.givenName ?? undefined;
+            familyName ??= info.familyName ?? undefined;
+            preferredUsername ??= info.preferredUsername ?? undefined;
+          }
+        }
+      }
+
       const profile = {
-        email: payload.email ?? (subLooksLikeEmail ? payload.sub : undefined),
-        email_verified:
-          isKeycloakRealmToken &&
-          !payload.act &&
-          !payload.client_id &&
-          !payload.clientId &&
-          payload.email_verified === true,
-        preferred_username: payload.preferred_username,
-        given_name: payload.given_name,
-        family_name: payload.family_name,
+        email,
+        email_verified: emailVerified,
+        preferred_username: preferredUsername,
+        given_name: givenName,
+        family_name: familyName,
         organization: payload.organization,
         org_name: payload.org_name,
         display_name: payload.display_name,
