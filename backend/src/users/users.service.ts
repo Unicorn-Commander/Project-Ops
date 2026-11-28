@@ -519,10 +519,13 @@ export class UsersService {
       // POREM-R3-1: the tombstone stamps `revokedAt` with the DATABASE clock in
       // the same statement, so nothing issued before this moment (an old
       // invitation, a replayed provisioning command) can bring the row back.
+      // POREM-R4-1/R4-2: the fence moves FORWARD on every removal (no
+      // `status <> 'REVOKED'` filter; GREATEST ignores a NULL stamp), and the
+      // zone-less column is stamped with the UTC clock.
       await tx.$executeRaw`UPDATE memberships
-        SET status = 'REVOKED', "isDefault" = false, "revokedAt" = clock_timestamp()
-        WHERE "userKey" = ${userKey} AND "workspaceId" = ${workspaceId}
-          AND status <> 'REVOKED'`;
+        SET status = 'REVOKED', "isDefault" = false,
+            "revokedAt" = GREATEST("revokedAt", (clock_timestamp() AT TIME ZONE 'UTC'))
+        WHERE "userKey" = ${userKey} AND "workspaceId" = ${workspaceId}`;
       if (email) {
         await tx.workspaceInvitation.updateMany({
           where: { workspaceId, email, status: 'pending' },

@@ -327,20 +327,40 @@ export async function endWorkspaceMembership(
   // POREM-R3-1: the tombstone stamps `revokedAt` with the DATABASE clock in the
   // same statement — the ordering every later reinstatement is checked
   // against. POREM-R3-2: when the caller names the instant the removal was
-  // decided, the stamp is the LATER of the event and the clock. A row already
-  // REVOKED is left exactly as it is (its revokedAt stands; a repeat removal
-  // changes nothing).
-  const removedCount = eventAt
-    ? await tx.$executeRaw`UPDATE memberships
-        SET status = 'REVOKED', "isDefault" = false,
-            "revokedAt" = GREATEST(clock_timestamp(), ${eventAt}::timestamptz)
-        WHERE "userKey" = ${userKey} AND "workspaceId" = ${workspaceId}
-          AND status <> 'REVOKED'`
-    : await tx.$executeRaw`UPDATE memberships
-        SET status = 'REVOKED', "isDefault" = false, "revokedAt" = clock_timestamp()
-        WHERE "userKey" = ${userKey} AND "workspaceId" = ${workspaceId}
-          AND status <> 'REVOKED'`;
-  const removed = { count: removedCount };
+  // decided, the stamp is the LATER of the event and the clock.
+  //
+  // POREM-R4-1: EVERY removal moves the fence FORWARD, including a repeat
+  // removal of an already-REVOKED row. The rule is "nothing issued before the
+  // removal may bring it back", and the LAST removal is the one that counts —
+  // so the stamp is `GREATEST("revokedAt", <utc clock>[, <eventAt>])` with NO
+  // `status <> 'REVOKED'` filter (GREATEST ignores a NULL revokedAt, so a row
+  // written by an older image is cured by the next removal). Otherwise a
+  // REMOVE, a queued ADD decided in between, and a second REMOVE would let the
+  // stale ADD through (measured on PostgreSQL). `membershipRemoved` still
+  // reports whether THIS call transitioned a live row, counted from the prior
+  // non-REVOKED rows before the write.
+  //
+  // POREM-R4-2: the columns are zone-less TIMESTAMP(3), so the clock is read
+  // with `clock_timestamp() AT TIME ZONE 'UTC'` — a plain `clock_timestamp()`
+  // is a timestamptz that PostgreSQL would render in the SESSION zone, and the
+  // fence would fail open by the offset on a non-UTC server.
+  const priorLive = await tx.membership.count({
+    where: { userKey, workspaceId, status: { not: MembershipStatus.REVOKED } },
+  });
+  if (eventAt) {
+    await tx.$executeRaw`UPDATE memberships
+      SET status = 'REVOKED', "isDefault" = false,
+          "revokedAt" = GREATEST("revokedAt",
+            (clock_timestamp() AT TIME ZONE 'UTC'),
+            (${eventAt}::timestamptz AT TIME ZONE 'UTC'))
+      WHERE "userKey" = ${userKey} AND "workspaceId" = ${workspaceId}`;
+  } else {
+    await tx.$executeRaw`UPDATE memberships
+      SET status = 'REVOKED', "isDefault" = false,
+          "revokedAt" = GREATEST("revokedAt", (clock_timestamp() AT TIME ZONE 'UTC'))
+      WHERE "userKey" = ${userKey} AND "workspaceId" = ${workspaceId}`;
+  }
+  const removed = { count: priorLive };
   const hasOtherActiveMembership = tenancyEnabled()
     ? Boolean(
         await tx.membership.findFirst({ where: { userKey, status: MembershipStatus.ACTIVE } }),

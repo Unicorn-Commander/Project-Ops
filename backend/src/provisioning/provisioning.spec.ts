@@ -29,6 +29,11 @@ const LEGACY_ORG = '44444444-4444-4444-8444-444444444444';
 const OTHER_ORG = '55555555-5555-4555-8555-555555555555';
 const DANA_SUBJECT = 'idp-subject-dana';
 
+// POREM-R4-1: the fence tests need a controllable database clock so a "queued
+// ADD decided between two removals" is deterministic. The raw-SQL fake reads
+// this for its `clock_timestamp()`; null means "real now".
+let fakeNow: Date | null = null;
+
 interface Row {
   id: string;
   orgId: string | null;
@@ -152,6 +157,8 @@ function memoryPrisma() {
         members.find((m) => matchesMember(m, where)) ?? null,
       findMany: async ({ where }: { where: MemberWhere }) =>
         members.filter((m) => matchesMember(m, where)),
+      count: async ({ where }: { where: MemberWhere }) =>
+        members.filter((m) => matchesMember(m, where)).length,
       create: async ({ data }: { data: MemberRow }) => {
         if (members.some((m) => m.userKey === data.userKey && m.workspaceId === data.workspaceId)) {
           throw uniqueError();
@@ -270,25 +277,58 @@ function memoryPrisma() {
         return { count };
       },
     },
-    // POREM-R3-1/R3-2: endWorkspaceMembership tombstones with one raw UPDATE
-    // that stamps revokedAt with the database clock (or, when the DELETE
-    // carries an eventAt, with the later of the event and the clock).
+    // POREM-R3-1/R3-2/R4-1/R4-6: endWorkspaceMembership tombstones with raw SQL
+    // and removeMember inserts a tombstone for a subject with no row. The fake
+    // reads the SHAPE of the statement (does it stamp? with GREATEST? skip
+    // already-REVOKED rows?) so a fence/stamp test FAILS if the production SQL
+    // drops the stamp, the GREATEST, or re-adds the status filter (POREM-R4-7).
     $executeRaw: async (strings: any, ...values: any[]) => {
       const sql = String.raw({ raw: strings });
-      if (!sql.includes('UPDATE memberships') || !sql.includes("'REVOKED'")) return 0;
+      if (!sql.includes("'REVOKED'")) return 0;
+      const stamps = /"revokedAt"\s*=/.test(sql);
+      const usesGreatest = /GREATEST\s*\(/i.test(sql);
+      const skipsRevoked = /status\s*<>\s*'REVOKED'/i.test(sql);
+      const now = fakeNow ?? new Date();
+      const maxOf = (dates: Date[]) => new Date(Math.max(...dates.map((d) => d.getTime())));
+      if (sql.includes('INSERT INTO memberships')) {
+        // POREM-R4-6: removal of a subject with no row inserts a REVOKED
+        // tombstone (lowest role, not default, stamped); ON CONFLICT does
+        // nothing and the caller's UPDATE then moves the fence.
+        const [userKey, workspaceId, eventAt] =
+          values.length >= 3
+            ? [values[0] as string, values[1] as string, values[2] as Date]
+            : [values[0] as string, values[1] as string, undefined];
+        if (members.some((m) => m.userKey === userKey && m.workspaceId === workspaceId)) return 0;
+        const cands = [now, ...(eventAt ? [eventAt] : [])];
+        members.push({
+          userKey,
+          workspaceId,
+          role: 'GUEST',
+          status: 'REVOKED',
+          isDefault: false,
+          revokedAt: stamps ? (usesGreatest ? maxOf(cands) : now) : null,
+        });
+        return 1;
+      }
       const [userKey, workspaceId, eventAt] =
         values.length >= 3
-          ? [values[1], values[2], values[0] as Date | undefined]
-          : [values[0], values[1], undefined];
+          ? [values[1] as string, values[2] as string, values[0] as Date]
+          : [values[0] as string, values[1] as string, undefined];
       let count = 0;
       for (const m of members) {
-        if (m.userKey === userKey && m.workspaceId === workspaceId && m.status !== 'REVOKED') {
-          m.status = 'REVOKED';
-          m.isDefault = false;
-          const now = new Date();
-          m.revokedAt = eventAt && eventAt > now ? eventAt : now;
-          count += 1;
+        if (m.userKey !== userKey || m.workspaceId !== workspaceId) continue;
+        if (skipsRevoked && m.status === 'REVOKED') continue;
+        m.status = 'REVOKED';
+        m.isDefault = false;
+        if (stamps) {
+          const cands = [
+            now,
+            ...(eventAt ? [eventAt] : []),
+            ...(usesGreatest && m.revokedAt ? [m.revokedAt] : []),
+          ];
+          m.revokedAt = usesGreatest ? maxOf(cands) : now;
         }
+        count += 1;
       }
       return count;
     },
@@ -381,6 +421,7 @@ describe('provisioning workspaces API', () => {
   });
 
   beforeEach(() => {
+    fakeNow = null;
     db.rows.splice(0, db.rows.length);
     db.members.splice(0, db.members.length);
     db.users.splice(0, db.users.length);
@@ -1265,6 +1306,13 @@ describe('provisioning workspaces API', () => {
       request(server())
         .delete(`/api/v1/provisioning/workspaces/${id}/members/${encodeURIComponent(subject)}`)
         .set(auth());
+    const danaRow = (id: string) =>
+      db.members.find((m) => m.userKey === DANA_SUBJECT && m.workspaceId === id);
+    const addMember = (id: string, subject: string, eventAt?: string) =>
+      request(server())
+        .post(`/api/v1/provisioning/workspaces/${id}/members/${encodeURIComponent(subject)}`)
+        .set(auth())
+        .send({ eventAt: eventAt ?? new Date().toISOString() });
 
     it('revokes bound and unbound tokens without a membership row when tenancy is off', async () => {
       const { id, dana, here, elsewhere } = await setUpDana();
@@ -1458,12 +1506,32 @@ describe('provisioning workspaces API', () => {
       });
     });
 
-    it('answers 204 and changes nothing for an unknown subject', async () => {
+    it('POREM-R4-6: a removal of an unknown subject leaves a stamped REVOKED tombstone', async () => {
+      // A DELETE that finds no row is still a removal: it tombstones, so a
+      // later replay of an OLDER ADD (which would otherwise find no row and
+      // create ACTIVE OWNER) is refused with 409.
       const { id } = await setUpDana();
-      const before = JSON.stringify({ members: db.members, tokens: db.tokens });
       const response = await remove(id, 'idp-subject-nobody');
       expect(response.status).toBe(204);
-      expect(JSON.stringify({ members: db.members, tokens: db.tokens })).toBe(before);
+      const tomb = db.members.find(
+        (m) => m.userKey === 'idp-subject-nobody' && m.workspaceId === id,
+      );
+      expect(tomb).toMatchObject({ role: 'GUEST', status: 'REVOKED', isDefault: false });
+      expect(tomb?.revokedAt).toBeInstanceOf(Date);
+      // A subject with no user row owns no token here, so none is revoked.
+      expect(db.tokens.every((t) => t.revokedAt === null)).toBe(true);
+    });
+
+    it('POREM-R4-6: a tombstone from a rowless removal refuses a later older ADD', async () => {
+      const { id } = await setUpDana();
+      await remove(id, 'idp-subject-nobody').expect(204);
+      const older = new Date(Date.now() - 60_000).toISOString();
+      const res = await addMember(id, 'idp-subject-nobody', older);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('stale_membership_event');
+      expect(
+        db.members.find((m) => m.userKey === 'idp-subject-nobody' && m.workspaceId === id),
+      ).toMatchObject({ status: 'REVOKED' });
     });
 
     it('answers 404 for an unknown workspace', async () => {
@@ -1474,13 +1542,92 @@ describe('provisioning workspaces API', () => {
       expect(db.tokens.every((t) => t.revokedAt === null)).toBe(true);
     });
 
-    it('changes nothing the second time', async () => {
+    it('POREM-R4-1: REMOVE, ADD decided, REMOVE, delayed ADD -> 409 (the last removal is the fence)', async () => {
+      // The rule is "nothing issued before the removal may bring it back", and
+      // the LAST removal is the one that counts. A repeat removal of an already
+      // REVOKED row MUST move revokedAt forward, or a queued ADD decided
+      // between the two removals reinstates the member (measured on PostgreSQL).
+      const { id } = await setUpDana();
+      const base = Date.now();
+      const t1 = new Date(base - 60_000);
+      const tMid = new Date(base - 30_000); // an ADD decided between the removals
+      const t2 = new Date(base - 10_000);
+
+      fakeNow = t1;
+      await remove(id, DANA_SUBJECT).expect(204); // removal #1
+      expect(danaRow(id)?.revokedAt?.getTime()).toBe(t1.getTime());
+
+      fakeNow = t2;
+      await remove(id, DANA_SUBJECT).expect(204); // removal #2 (repeat) moves the fence
+      expect(danaRow(id)?.revokedAt?.getTime()).toBe(t2.getTime());
+
+      // The queued ADD decided at tMid (< t2) is refused and the row stays put.
+      const stale = await addMember(id, DANA_SUBJECT, tMid.toISOString());
+      expect(stale.status).toBe(409);
+      expect(stale.body.code).toBe('stale_membership_event');
+      expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
+
+      // The sanctioned way back: an ADD decided after the LAST removal.
+      await addMember(id, DANA_SUBJECT, new Date(base + 1_000).toISOString()).expect(200);
+      expect(danaRow(id)).toMatchObject({ status: 'ACTIVE', revokedAt: null });
+    });
+
+    it('POREM-R4-4: a NULL-stamped tombstone is cured by a repeat removal, then a newer ADD works', async () => {
+      // An older image can leave REVOKED with revokedAt NULL. A repeat DELETE
+      // stamps it (GREATEST ignores NULL), and only then can a newer ADD land.
+      const { id } = await setUpDana();
+      db.members.splice(0, db.members.length);
+      db.members.push({
+        userKey: DANA_SUBJECT,
+        workspaceId: id,
+        role: 'OWNER',
+        status: 'REVOKED',
+        revokedAt: null,
+      });
+      const base = Date.now();
+      const stamp = new Date(base - 5_000);
+      fakeNow = stamp;
+      await remove(id, DANA_SUBJECT).expect(204);
+      expect(danaRow(id)?.revokedAt?.getTime()).toBe(stamp.getTime());
+      // A newer ADD (after the fresh stamp) reinstates.
+      await addMember(id, DANA_SUBJECT, new Date(base + 1_000).toISOString()).expect(200);
+      expect(danaRow(id)).toMatchObject({ status: 'ACTIVE', revokedAt: null });
+    });
+
+    it('POREM-R4-1: a repeat removal never lowers a fence stamped ahead (GREATEST)', async () => {
+      // A DELETE stamped with a future eventAt sets the fence ahead of the wall
+      // clock. A later repeat removal WITHOUT an event must not pull it back
+      // (GREATEST keeps the later value), or a queued ADD decided in between
+      // would slip through.
+      const { id } = await setUpDana();
+      const base = Date.now();
+      fakeNow = new Date(base);
+      await request(server())
+        .delete(`/api/v1/provisioning/workspaces/${id}/members/${DANA_SUBJECT}`)
+        .set(auth())
+        .send({ eventAt: new Date(base + 60_000).toISOString() })
+        .expect(204);
+      expect(danaRow(id)?.revokedAt?.getTime()).toBe(base + 60_000);
+
+      fakeNow = new Date(base + 1_000); // wall clock still behind the fence
+      await remove(id, DANA_SUBJECT).expect(204);
+      expect(danaRow(id)?.revokedAt?.getTime()).toBe(base + 60_000);
+
+      // An ADD decided between the clock and the fence is refused.
+      const res = await addMember(id, DANA_SUBJECT, new Date(base + 30_000).toISOString());
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('stale_membership_event');
+    });
+
+    it('POREM-R4-1: a repeat removal still answers 204 and leaves tokens as they were', async () => {
       const { id } = await setUpDana();
       await remove(id, DANA_SUBJECT).expect(204);
-      const after = JSON.stringify({ members: db.members, tokens: db.tokens });
+      const after = db.tokens.map((t) => t.revokedAt?.getTime() ?? null);
+      fakeNow = new Date(Date.now() + 1_000);
       const again = await remove(id, DANA_SUBJECT);
       expect(again.status).toBe(204);
-      expect(JSON.stringify({ members: db.members, tokens: db.tokens })).toBe(after);
+      expect(db.tokens.map((t) => t.revokedAt?.getTime() ?? null)).toEqual(after);
+      expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
     });
   });
 });

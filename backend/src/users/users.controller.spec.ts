@@ -164,24 +164,32 @@ function fakePrisma(users: User[], memberships: MRow[], invitations: any[] = [])
     // The last-owner paths run inside one transaction behind a row lock.
     $transaction: jest.fn(async (fn: any) => fn(prisma)),
     $queryRaw: jest.fn(async () => []),
-    // POREM-R3-1: removeInWorkspace tombstones with a raw UPDATE that stamps
-    // revokedAt with the database clock; emulate it on the in-memory rows.
+    // POREM-R3-1/R4-1/R4-2: removeInWorkspace tombstones with a raw UPDATE that
+    // stamps revokedAt with the UTC database clock and moves the fence FORWARD
+    // (no status filter, GREATEST). The fake reads the statement SHAPE so a
+    // stamp/fence test fails if the production SQL drops the stamp, the
+    // GREATEST, or re-adds the status filter (POREM-R4-7).
     $executeRaw: jest.fn(async (strings: any, ...values: any[]) => {
       const sql = String.raw({ raw: strings });
       if (!sql.includes('UPDATE memberships') || !sql.includes("'REVOKED'")) return 0;
+      const stamps = /"revokedAt"\s*=/.test(sql);
+      const usesGreatest = /GREATEST\s*\(/i.test(sql);
+      const skipsRevoked = /status\s*<>\s*'REVOKED'/i.test(sql);
       const [userKey, workspaceId] = values;
+      const now = new Date();
       let count = 0;
       for (const row of memberships) {
-        if (
-          row.userKey === userKey &&
-          row.workspaceId === workspaceId &&
-          row.status !== MembershipStatus.REVOKED
-        ) {
-          row.status = MembershipStatus.REVOKED;
-          row.isDefault = false;
-          row.revokedAt = new Date();
-          count += 1;
+        if (row.userKey !== userKey || row.workspaceId !== workspaceId) continue;
+        if (skipsRevoked && row.status === MembershipStatus.REVOKED) continue;
+        row.status = MembershipStatus.REVOKED;
+        row.isDefault = false;
+        if (stamps) {
+          row.revokedAt =
+            usesGreatest && row.revokedAt && (row.revokedAt as Date) > now
+              ? (row.revokedAt as Date)
+              : now;
         }
+        count += 1;
       }
       return count;
     }),
