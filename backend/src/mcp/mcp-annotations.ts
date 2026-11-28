@@ -23,6 +23,9 @@ export interface McpToolAnnotations {
  *   - record_internal_approval: append-only — InternalApprovalsService.record
  *     creates an immutable APPROVE/REJECT/DEFER row; different version hashes
  *     never supersede each other.
+ *   - add_task_comment: `taskComment.create` on a new id (mcp.tools.ts
+ *     addTaskComment) + the `task.comment.created` emit for @mention fan-out;
+ *     it never updates or deletes a comment or the task.
  *   - upload_document: `document.create` + a MinIO object under a freshly
  *     generated server-chosen key (newDocumentKey); never rewrites an
  *     existing object or row.
@@ -49,6 +52,7 @@ export const ADDITIVE_WRITE_TOOLS: ReadonlySet<string> = new Set<string>([
   'create_organization',
   'create_automation',
   'create_custom_field',
+  'add_task_comment',
   'add_task_dependency',
   'log_time',
   'clone_project',

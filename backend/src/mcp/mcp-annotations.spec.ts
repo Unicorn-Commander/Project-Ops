@@ -130,9 +130,16 @@ describe('mcpAnnotationsFor (pure mapping, takes the effective scope)', () => {
       destructiveHint: true,
       openWorldHint: true,
     });
+  });
+
+  it('add_task_comment is an additive open-world write (insert + event only)', () => {
+    // F3-PO-5: addTaskComment (mcp.tools.ts) creates ONE taskComment row and
+    // emits task.comment.created for the @mention fan-out; it never updates
+    // or deletes user data, so destructiveHint is false. The email fan-out
+    // still makes it open-world.
     expect(mcpAnnotationsFor('add_task_comment', 'write:tasks')).toEqual({
       readOnlyHint: false,
-      destructiveHint: true,
+      destructiveHint: false,
       openWorldHint: true,
     });
   });
@@ -260,7 +267,12 @@ describe('McpService registration carries the annotations', () => {
       readOnlyHint: false,
       destructiveHint: false,
     });
+    // F3-PO-5: add_task_comment only inserts a comment row + emits the
+    // notification event, so it is additive (destructiveHint false) while
+    // still open-world (@mention emails).
     expect(registeredSchemas.get('add_task_comment').annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
       openWorldHint: true,
     });
     expect(registeredSchemas.get('issue_invoice').annotations).toMatchObject({
