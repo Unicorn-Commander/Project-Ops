@@ -69,9 +69,11 @@ import { ProvisionedWorkspace, ProvisioningService } from './provisioning.servic
  *
  * DELETE /api/v1/provisioning/workspaces/{workspace_id}/members/{subject}
  * { "eventAt"?: ISO-8601-UTC } (optional; the tombstone stamps revokedAt with
- * the later of the event and the database clock; same future bound → 400)
+ * the LATER of the event and the database clock — the fence only moves
+ * forward; same future bound → 400)
  * → 204; ends the membership (a REVOKED tombstone) and revokes that person's
- * PATs for the workspace
+ * PATs for the workspace. A subject with no row still gets a tombstone, so a
+ * later replay of an older ADD is refused (409).
  *
  * Earlier org_id forms, unchanged:
  * GET /api/v1/provisioning/workspaces?org_id=
@@ -224,7 +226,7 @@ const MAX_EVENT_FUTURE_MS = 5 * 60_000;
  * in the future (400), and returns undefined for an absent optional event.
  */
 function parseEventAt(value: string | undefined, required: boolean): Date | undefined {
-  if (value === undefined) {
+  if (value === undefined || value === null) {
     if (required) throw new BadRequestException('eventAt is required.');
     return undefined;
   }

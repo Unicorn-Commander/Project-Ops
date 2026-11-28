@@ -122,6 +122,15 @@ export class ProvisionedMemberParams extends ProvisionedWorkspaceParams {
 }
 
 /**
+ * POREM-R4-12: an event instant must be a full ISO 8601 timestamp WITH a zone
+ * (a trailing `Z` or a `±HH:MM` offset). A bare date or a no-offset string is
+ * ambiguous (read in the server's local zone) and a number coerces through the
+ * implicit-conversion pipe, so both are refused with 400.
+ */
+export const EVENT_AT_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/**
  * Body for POST /api/v1/provisioning/workspaces/{workspace_id}/members/{subject}
  * (POREM-R3-2). `eventAt` is the instant Ops-Center DECIDED the add (ISO 8601
  * UTC). It orders the add against a removal: a REVOKED membership is only
@@ -134,16 +143,22 @@ export class AddProvisionedMemberDto {
     description: 'ISO 8601 UTC instant Ops-Center decided the add',
     example: '2026-11-28T12:00:00Z',
   })
+  @IsString()
   @IsISO8601({ strict: true })
+  @Matches(EVENT_AT_PATTERN, {
+    message: 'eventAt must be an ISO 8601 instant with a Z or a ±HH:MM offset',
+  })
   eventAt!: string;
 }
 
 /**
  * Body for DELETE /api/v1/provisioning/workspaces/{workspace_id}/members/{subject}
  * (POREM-R3-2). `eventAt` is optional: when present the tombstone stamps
- * revokedAt with the later of the event and the database clock, so a removal
- * Ops-Center decided earlier still orders correctly against a later ADD. The
- * same future bound applies (more than 5 minutes ahead is refused, 400).
+ * revokedAt with the LATER of the event and the database clock (POREM-R4-1:
+ * the fence only moves forward, so an event earlier than the clock does not
+ * lower it — it only lets Ops-Center push the fence later than the wall clock
+ * when its decision predates transport). The same future bound applies (more
+ * than 5 minutes ahead is refused, 400).
  */
 export class RemoveProvisionedMemberDto {
   @ApiPropertyOptional({
@@ -151,7 +166,11 @@ export class RemoveProvisionedMemberDto {
     example: '2026-11-28T12:00:00Z',
   })
   @IsOptional()
+  @IsString()
   @IsISO8601({ strict: true })
+  @Matches(EVENT_AT_PATTERN, {
+    message: 'eventAt must be an ISO 8601 instant with a Z or a ±HH:MM offset',
+  })
   eventAt?: string;
 }
 
