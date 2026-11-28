@@ -200,6 +200,16 @@ describe('DashboardService.getOverview: effective role', () => {
     }
     expect(tx.membership.findMany).not.toHaveBeenCalled();
   });
+
+  it('PO-REMOVE-5: the seat count queries ACTIVE members only (a REVOKED tombstone is not a seat)', async () => {
+    const { svc, tx } = makeOverviewService();
+
+    await svc.getOverview('ws1', ownerStaff);
+
+    expect(tx.membership.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ status: 'ACTIVE' }) }),
+    );
+  });
 });
 
 describe('DashboardService — CLIENT-role masking on full-row project summaries', () => {

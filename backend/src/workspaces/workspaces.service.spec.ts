@@ -73,7 +73,27 @@ describe('WorkspacesService', () => {
           const key = where.userKey_workspaceId.userKey;
           return Promise.resolve(membershipByKey[key] ?? null);
         }),
-        findMany: jest.fn().mockResolvedValue(Object.values(membershipByKey)),
+        // Where-aware so listMembers tests can pin the status filter:
+        // supports workspaceId (value or {not}), userKey {in}, and status
+        // (value or {not}).
+        findMany: jest.fn(({ where }: any = {}) =>
+          Promise.resolve(
+            (Object.values(membershipByKey) as any[]).filter((row) => {
+              if (typeof where?.workspaceId === 'string' && row.workspaceId !== where.workspaceId)
+                return false;
+              if (
+                where?.workspaceId?.not !== undefined &&
+                row.workspaceId === where.workspaceId.not
+              )
+                return false;
+              if (where?.userKey?.in !== undefined && !where.userKey.in.includes(row.userKey))
+                return false;
+              if (typeof where?.status === 'string' && row.status !== where.status) return false;
+              if (where?.status?.not !== undefined && row.status === where.status.not) return false;
+              return true;
+            }),
+          ),
+        ),
         findFirst: jest.fn().mockResolvedValue(null),
         count: jest.fn().mockResolvedValue(ownerCount),
         upsert: jest.fn(({ create }: any) => Promise.resolve(create)),
@@ -304,6 +324,29 @@ describe('WorkspacesService', () => {
     it('404s when the workspace does not exist', async () => {
       const { svc } = make({ workspace: null });
       await expect(svc.listMembers(owner, WS)).rejects.toThrow(NotFoundException);
+    });
+
+    it('PO-REMOVE-5: a REVOKED tombstone is not a member and never listed', async () => {
+      const { svc, prisma } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+          'kc-gone': membershipRow(WorkspaceRole.MEMBER, 'kc-gone', MembershipStatus.REVOKED),
+          'kc-paused': membershipRow(WorkspaceRole.MEMBER, 'kc-paused', MembershipStatus.SUSPENDED),
+        },
+      });
+      const rows = await svc.listMembers(owner, WS);
+      const keys = rows.map((r) => r.userKey);
+      expect(keys).toContain('kc-member');
+      // SUSPENDED members stay listed (they are resumed from this list).
+      expect(keys).toContain('kc-paused');
+      expect(keys).not.toContain('kc-gone');
+      // The query itself excludes REVOKED, not just the projection.
+      expect((prisma.membership as any).findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { workspaceId: WS, status: { not: MembershipStatus.REVOKED } },
+        }),
+      );
     });
 
     it('lists members and token counts for an owner', async () => {

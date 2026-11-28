@@ -552,8 +552,12 @@ export class MembershipService {
     }
 
     // The user's FIRST workspace becomes their default; a user who already
-    // belongs somewhere keeps their existing default.
-    const hasAny = await this.prisma.membership.findFirst({ where: { userKey } });
+    // belongs somewhere keeps their existing default. PO-REMOVE-5: a REVOKED
+    // tombstone is not "somewhere they belong" — it must not suppress the
+    // default flag of a genuinely new membership elsewhere.
+    const hasAny = await this.prisma.membership.findFirst({
+      where: { userKey, status: { not: MembershipStatus.REVOKED } },
+    });
     // PO-REMOVE-2: a REVOKED tombstone (a removal) is never created over or
     // reactivated here. `update` writes nothing, so an existing REVOKED (or
     // SUSPENDED) row keeps its status whatever the entitlement says; `create`

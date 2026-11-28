@@ -336,8 +336,11 @@ export class WorkspacesService {
     const callerMembership = await this.requireMember(user, workspaceId);
     const showTokenCounts = callerMembership.role === WorkspaceRole.OWNER;
 
+    // PO-REMOVE-5: a REVOKED tombstone is NOT a member — the list answers
+    // "who are the members", so it excludes revoked rows (pending invites and
+    // SUSPENDED members stay: they are still managed from here).
     const memberships = await this.prisma.membership.findMany({
-      where: { workspaceId },
+      where: { workspaceId, status: { not: MembershipStatus.REVOKED } },
       orderBy: { createdAt: 'asc' },
     });
 
