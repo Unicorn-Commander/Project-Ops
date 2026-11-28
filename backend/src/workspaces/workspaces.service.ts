@@ -679,10 +679,12 @@ export class WorkspacesService {
   // ─────────────────────────────────────────────────────────────────────────
 
   /**
-   * Remove a member (hard-delete the membership row). OWNER only. Blocks
-   * removing the last active OWNER. Pending `invite:<token>` rows can always be
-   * removed (revoking an outstanding invite). Workspace-bound tokens are
-   * revoked; legacy unbound tokens follow the shared tenancy-aware rule.
+   * Remove a member (tombstone the membership row as REVOKED; the row stays so
+   * no sign-in path can silently re-grant access). OWNER only. Blocks removing
+   * the last active OWNER. Pending `invite:<token>` rows can always be removed
+   * (revoking an outstanding invite). Workspace-bound tokens are revoked;
+   * legacy unbound tokens follow the shared tenancy-aware rule. A row already
+   * REVOKED answers 404, exactly as a deleted row did before the tombstone.
    */
   async removeMember(user: User, workspaceId: string, targetUserKey: string) {
     await this.requireRole(user, workspaceId, WorkspaceRole.OWNER);
@@ -690,7 +692,7 @@ export class WorkspacesService {
     const target = await this.prisma.membership.findUnique({
       where: { userKey_workspaceId: { userKey: targetUserKey, workspaceId } },
     });
-    if (!target) {
+    if (!target || target.status === MembershipStatus.REVOKED) {
       throw new NotFoundException('Member not found in this workspace');
     }
 

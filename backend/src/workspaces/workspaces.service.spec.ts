@@ -82,7 +82,20 @@ describe('WorkspacesService', () => {
         ),
         delete: jest.fn().mockResolvedValue({}),
         deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        // Stateful so removal tests can assert the REVOKED tombstone itself:
+        // the rows in `membershipByKey` are the table.
+        updateMany: jest.fn(({ where, data }: any) => {
+          let count = 0;
+          for (const row of Object.values(membershipByKey) as any[]) {
+            if (where.userKey !== undefined && row.userKey !== where.userKey) continue;
+            if (where.workspaceId !== undefined && row.workspaceId !== where.workspaceId) continue;
+            if (where.status !== undefined && row.status !== where.status) continue;
+            if (where.role !== undefined && row.role !== where.role) continue;
+            Object.assign(row, data);
+            count += 1;
+          }
+          return Promise.resolve({ count });
+        }),
         findUniqueOrThrow: jest.fn(({ where }: any) =>
           Promise.resolve({
             ...membershipByKey[where.userKey_workspaceId.userKey],
@@ -133,7 +146,7 @@ describe('WorkspacesService', () => {
     const audit = { log: jest.fn().mockResolvedValue(null) } as unknown as AuditService;
 
     const svc = new WorkspacesService(prisma, config, membershipService, registry, audit);
-    return { svc, prisma, registry, audit };
+    return { svc, prisma, registry, audit, membershipByKey };
   }
 
   // An Ops-Center org OWNER is no longer a global UserRole.ADMIN at sign-in
@@ -683,19 +696,41 @@ describe('WorkspacesService', () => {
       await expect(svc.removeMember(owner, WS, 'kc-owner')).rejects.toThrow(BadRequestException);
     });
 
-    it('removes a regular member', async () => {
-      const { svc, prisma } = make({
+    it('removes a regular member: the row stays as a REVOKED tombstone, never deleted', async () => {
+      const { svc, prisma, membershipByKey } = make({
         membershipByKey: {
           'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
-          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+          'kc-member': { ...membershipRow(WorkspaceRole.MEMBER, 'kc-member'), isDefault: true },
         },
       });
       const res = await svc.removeMember(owner, WS, 'kc-member');
       expect(res.removed).toBe(true);
       expect(res.tokensRevoked).toBe(0);
-      expect((prisma.membership as any).deleteMany).toHaveBeenCalledWith({
+      // REM-1: the row is NOT deleted — it becomes a REVOKED tombstone and
+      // stops being the user's default, so no sign-in path can re-grant it.
+      expect((prisma.membership as any).deleteMany).not.toHaveBeenCalled();
+      expect((prisma.membership as any).updateMany).toHaveBeenCalledWith({
         where: { userKey: 'kc-member', workspaceId: WS },
+        data: { status: MembershipStatus.REVOKED, isDefault: false },
       });
+      // The row itself: still present, REVOKED, no longer the default.
+      expect(membershipByKey['kc-member']).toMatchObject({
+        status: MembershipStatus.REVOKED,
+        isDefault: false,
+      });
+    });
+
+    it('a second removal of the same member answers 404, as a deleted row did', async () => {
+      const { svc } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+        },
+      });
+      await expect(svc.removeMember(owner, WS, 'kc-member')).resolves.toBeDefined();
+      // The tombstone row is still returned by findUnique; removal must still
+      // refuse it so the HTTP answer for a repeat call is unchanged (404).
+      await expect(svc.removeMember(owner, WS, 'kc-member')).rejects.toThrow(NotFoundException);
     });
 
     it("revokes the removed member's tokens for this workspace in the same transaction", async () => {
@@ -734,7 +769,13 @@ describe('WorkspacesService', () => {
       });
       const res = await svc.removeMember(owner, WS, 'invite:tok');
       expect(res.removed).toBe(true);
-      expect((prisma.membership as any).deleteMany).toHaveBeenCalled();
+      // A revoked invite is a tombstone too: the token can never resolve again
+      // (clientSignup reads invite rows with status ACTIVE only).
+      expect((prisma.membership as any).deleteMany).not.toHaveBeenCalled();
+      expect((prisma.membership as any).updateMany).toHaveBeenCalledWith({
+        where: { userKey: 'invite:tok', workspaceId: WS },
+        data: { status: MembershipStatus.REVOKED, isDefault: false },
+      });
     });
   });
 
@@ -783,7 +824,7 @@ describe('WorkspacesService', () => {
     it('remove', async () => {
       const { svc, prisma } = make({ membershipByKey: twoOwners(), ownerCount: 2 });
       await svc.removeMember(owner, WS, 'kc-owner2');
-      lockedThenWrote(prisma, (prisma.membership as any).deleteMany);
+      lockedThenWrote(prisma, (prisma.membership as any).updateMany);
     });
 
     it('the sole usable owner is refused on every one of them, with no write', async () => {

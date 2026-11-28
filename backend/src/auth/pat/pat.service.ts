@@ -295,6 +295,14 @@ export interface EndMembershipResult {
  * are revoked only when no other active membership remains or tenancy is off.
  * Tokens bound to another workspace keep working.
  *
+ * The membership row is NOT deleted: it becomes a REVOKED tombstone (and stops
+ * being the user's default). The tombstone is what makes a removal stick —
+ * every sign-in / JIT path that could re-grant access refuses to create or
+ * reactivate a membership while a REVOKED row exists, so an Ops-Center org
+ * entitlement alone can never undo a removal. The intended way back is an
+ * explicit add (workspace admin, invitation acceptance, or Ops-Center
+ * provisioning), which flips the row back to ACTIVE.
+ *
  * `userKey` is the membership key (User.keycloakId, the identity-provider
  * subject, or User.id for a person with no subject; see
  * MembershipService.membershipKey). Tokens are revoked even if an older
@@ -306,7 +314,10 @@ export async function endWorkspaceMembership(
   userKey: string,
   workspaceId: string,
 ): Promise<EndMembershipResult> {
-  const removed = await tx.membership.deleteMany({ where: { userKey, workspaceId } });
+  const removed = await tx.membership.updateMany({
+    where: { userKey, workspaceId },
+    data: { status: MembershipStatus.REVOKED, isDefault: false },
+  });
   const hasOtherActiveMembership = tenancyEnabled()
     ? Boolean(
         await tx.membership.findFirst({ where: { userKey, status: MembershipStatus.ACTIVE } }),
