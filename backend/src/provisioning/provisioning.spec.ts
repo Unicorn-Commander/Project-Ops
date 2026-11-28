@@ -921,6 +921,35 @@ describe('provisioning workspaces API', () => {
       expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
     });
 
+    it('POREM-R3-4: the add-member route refuses a user JWT and a PAT (service token only)', async () => {
+      // Controller level: the route is the Ops-Center contract surface. A
+      // user-shaped bearer (Keycloak issuer, user audience) and a personal
+      // access token are not service tokens; both answer 401 and nothing is
+      // written, so a removed person cannot reinstate themselves with their
+      // own credentials.
+      const id = await provision({ ...contractBody, owner: {} });
+      const dana = addDana();
+      const pat = await pats.create(dana, { name: 'Dana laptop', workspaceId: id });
+      const base = `/api/v1/provisioning/workspaces/${id}/members/${DANA_SUBJECT}`;
+      const body = { eventAt: new Date().toISOString() };
+
+      const userJwt = sign(
+        { issuer: 'https://auth.fictional.example/realms/master', audience: 'account' },
+        { sub: DANA_SUBJECT },
+      );
+      const asUser = await request(server()).post(base).set(auth(userJwt)).send(body);
+      expect(asUser.status).toBe(401);
+
+      const asPat = await request(server())
+        .post(base)
+        .set('Authorization', `Bearer ${pat.plaintext}`)
+        .send(body);
+      expect(asPat.status).toBe(401);
+
+      expect(danaRow(id)).toBeUndefined();
+      expect(db.members).toHaveLength(0);
+    });
+
     it('POREM-R3-2: the ADD refuses a missing, malformed or far-future eventAt with 400', async () => {
       const id = await provision({ ...contractBody, owner: {} });
       const base = `/api/v1/provisioning/workspaces/${id}/members/${DANA_SUBJECT}`;
