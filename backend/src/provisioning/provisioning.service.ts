@@ -117,39 +117,69 @@ export class ProvisioningService {
   }
 
   /**
-   * Create the FIRST owner membership for `subject` in the workspace, or
-   * reinstate the OWNER role Ops-Center is (re)assigning when the row is a
-   * REVOKED tombstone. These are the only writes provisioning makes to a
-   * membership: it creates, and — since PO-REMOVE-4 — it reactivates ONLY a
-   * REVOKED row, at OWNER, because a provisioning add for a subject IS the
-   * explicit Ops-Center way back for a removed person.
+   * Create the FIRST owner membership for `subject` in the workspace, as part
+   * of the idempotent workspace create-or-update (POST /provisioning/workspaces).
    *
-   * Why not raise any other existing row: the provisioning body carries no
-   * ownership revision, so a delayed or retried POST cannot be told apart
-   * from a fresh one. If it could raise an ACTIVE or SUSPENDED row, a stale
-   * command would hand OWNER back to someone Ops-Center has since demoted or
-   * paused at sign-in. A REVOKED row is different: only a removal writes it,
-   * and this route writing it back is the sanctioned undo. Promoting an
-   * EXISTING ACTIVE member to owner stays an in-app owner action or an
-   * operator action (/operator, InstanceOperatorGuard), never this route.
+   * This route NEVER reactivates a REVOKED tombstone (PO-REMOVE-2A / HIGH-1):
+   * the POST body carries no ownership revision and its Idempotency-Key is the
+   * fixed `<org_id>:project-ops`, so a delayed or retried POST — or any routine
+   * sync that still names the subject as owner — cannot be told apart from a
+   * fresh create. If it raised a REVOKED row, a stale command would hand OWNER
+   * back to someone a removal (in-app or via DELETE .../members/:subject) has
+   * since taken away. So this route only CREATES when no row exists and leaves
+   * every existing row — ACTIVE, SUSPENDED or REVOKED — exactly as it is.
    *
-   *  - No membership: create it ACTIVE as OWNER (the person's first
-   *    workspace becomes their default, as at sign-in). Their user row is
-   *    created just in time when they sign in; the key is the IdP subject.
-   *  - REVOKED membership: flip it back to ACTIVE at OWNER (audited).
-   *  - ACTIVE or SUSPENDED membership, any role: left exactly as it is. No
-   *    promotion, no reactivation, no audit row.
+   * The sanctioned Ops-Center way back for a removed person is the explicit,
+   * ordered add-member route (`addMember` below), not this upsert. Promoting an
+   * EXISTING ACTIVE member to owner stays an in-app owner action or an operator
+   * action (/operator, InstanceOperatorGuard), never this route.
    *
-   * No other member is demoted: co-owners are allowed, and the previous
-   * owner's demotion is Ops-Center's to send through the entitlement.
-   * The audit row is attributed to no user: the actor is the Ops-Center
-   * service, which has no user row here.
+   * No other member is demoted: co-owners are allowed, and the previous owner's
+   * demotion is Ops-Center's to send through the entitlement. The audit row is
+   * attributed to no user: the actor is the Ops-Center service, which has no
+   * user row here.
    */
   async setOwner(workspaceId: string, subject: string | undefined): Promise<void> {
     const userKey = subject?.trim();
     if (!userKey) return;
+    await this.applyOwnerMembership(workspaceId, userKey, false);
+  }
 
-    const outcome = await this.writeOwnerMembership(workspaceId, userKey);
+  /**
+   * The explicit, ordered Ops-Center way back for a removed person: re-add
+   * `subject` to the workspace as OWNER. Unlike the workspace upsert, this is a
+   * single-subject command that means "grant this person access now", so it is
+   * allowed to flip a REVOKED tombstone back to ACTIVE at OWNER (audited).
+   *
+   *  - No membership: create it ACTIVE as OWNER (their first workspace becomes
+   *    their default, as at sign-in). Their user row is created just in time
+   *    when they sign in; the key is the IdP subject.
+   *  - REVOKED membership: flip it back to ACTIVE at OWNER (audited).
+   *  - ACTIVE or SUSPENDED membership, any role: left exactly as it is. No
+   *    promotion, no reactivation, no audit row.
+   *
+   * Throws 404 for an unknown workspace (only org-bound workspaces are
+   * addressable, so the control plane cannot reach the operator workspace).
+   */
+  async addMember(workspaceId: string, subject: string): Promise<void> {
+    const workspace = await this.getById(workspaceId);
+    const userKey = subject?.trim();
+    if (!userKey) return;
+    await this.applyOwnerMembership(workspace.id, userKey, true);
+  }
+
+  /**
+   * Shared write behind `setOwner` (reactivateRevoked = false) and `addMember`
+   * (true): create the OWNER row when none exists, and — only when
+   * `reactivateRevoked` — flip a REVOKED tombstone back to ACTIVE OWNER. Any
+   * other existing row is left untouched. Returns the outcome for logging.
+   */
+  private async applyOwnerMembership(
+    workspaceId: string,
+    userKey: string,
+    reactivateRevoked: boolean,
+  ): Promise<void> {
+    const outcome = await this.writeOwnerMembership(workspaceId, userKey, reactivateRevoked);
     if (!outcome) {
       this.logger.log(
         `Provisioning owner exists as member: not promoted by provisioning (workspace ${workspaceId})`,
@@ -175,22 +205,26 @@ export class ProvisioningService {
   }
 
   /**
-   * Insert the OWNER row when none exists, or flip a REVOKED row back to
-   * ACTIVE OWNER. The existence check and the write are not one statement, so
-   * a sign-in or a concurrent provisioning call can create the row in between;
-   * the unique violation that follows is treated the same as a pre-existing
-   * row (nothing changed). Returns what the write did, or null for no write.
+   * Insert the OWNER row when none exists; flip a REVOKED row back to ACTIVE
+   * OWNER only when `reactivateRevoked` (the explicit add-member route). The
+   * existence check and the write are not one statement, so a sign-in or a
+   * concurrent provisioning call can create the row in between; the unique
+   * violation that follows is treated the same as a pre-existing row (nothing
+   * changed). Returns what the write did, or null for no write.
    */
   private async writeOwnerMembership(
     workspaceId: string,
     userKey: string,
+    reactivateRevoked: boolean,
   ): Promise<'created' | 'reactivated' | null> {
     const current = await this.prisma.membership.findUnique({
       where: { userKey_workspaceId: { userKey, workspaceId } },
     });
     if (current?.status === MembershipStatus.REVOKED) {
-      // Conditional on REVOKED: a concurrent explicit add that already
-      // reinstated the row wins and this write changes nothing.
+      // The workspace upsert never undoes a removal (HIGH-1); only the explicit
+      // add-member route may, and even then conditionally on REVOKED so a
+      // concurrent explicit add that already reinstated the row wins.
+      if (!reactivateRevoked) return null;
       const { count } = await this.prisma.membership.updateMany({
         where: { userKey, workspaceId, status: MembershipStatus.REVOKED },
         data: { role: WorkspaceRole.OWNER, status: MembershipStatus.ACTIVE },

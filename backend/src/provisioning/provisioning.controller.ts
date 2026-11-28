@@ -44,8 +44,9 @@ import { ProvisionedWorkspace, ProvisioningService } from './provisioning.servic
  *   "owner"?: { "subject"?: string, "email"?: string }, "timezone"?, "workspace_id"?, "status"? }
  * Unknown create fields are ignored. owner.subject names the workspace owner:
  * when that subject has NO membership in the workspace one is created ACTIVE
- * as OWNER. Any existing membership row (any role, any status) is left as it
- * is: provisioning never promotes, so a delayed or retried POST cannot undo
+ * as OWNER. Any existing membership row (any role, any status — including a
+ * REVOKED tombstone) is left as it is: this create-or-update never promotes
+ * and never reactivates, so a delayed or retried POST cannot undo a removal or
  * a demotion. Promoting an existing member is an in-app owner action or an
  * operator action. owner.email is accepted but never stored.
  * A supplied Idempotency-Key must equal "<org_id>:project-ops".
@@ -55,8 +56,14 @@ import { ProvisionedWorkspace, ProvisioningService } from './provisioning.servic
  * PATCH /api/v1/provisioning/workspaces/{workspace_id} { "state" }
  * → 200 with the workspace
  *
+ * POST /api/v1/provisioning/workspaces/{workspace_id}/members/{subject}
+ * → 204; the explicit, ordered way back for a removed person: creates the
+ * OWNER membership when none exists, or flips a REVOKED tombstone back to
+ * ACTIVE OWNER. An ACTIVE or SUSPENDED row is left as it is.
+ *
  * DELETE /api/v1/provisioning/workspaces/{workspace_id}/members/{subject}
- * → 204; ends the membership and revokes that person's PATs for the workspace
+ * → 204; ends the membership (a REVOKED tombstone) and revokes that person's
+ * PATs for the workspace
  *
  * Earlier org_id forms, unchanged:
  * GET /api/v1/provisioning/workspaces?org_id=
@@ -142,6 +149,18 @@ export class ProvisioningController {
     @Body() dto: PatchProvisionedWorkspaceStateDto,
   ) {
     return toWire(await this.provisioning.setState(params.workspaceId, dto.state));
+  }
+
+  @Post(':workspaceId/members/:subject')
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Explicitly (re-)add a person to a workspace as OWNER; the sanctioned way back for a removed member',
+  })
+  @ApiResponse({ status: 200, description: 'Added, reactivated, or already a member' })
+  @ApiResponse({ status: 404, description: 'Unknown workspace or provisioning disabled' })
+  async addMember(@Param() params: ProvisionedMemberParams): Promise<void> {
+    await this.provisioning.addMember(params.workspaceId, params.subject);
   }
 
   @Delete(':workspaceId/members/:subject')

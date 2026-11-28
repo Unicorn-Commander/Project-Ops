@@ -636,6 +636,14 @@ describe('provisioning workspaces API', () => {
         .set(auth())
         .set('Idempotency-Key', `${ORG}:project-ops`)
         .send(body);
+    const addMember = (id: string, subject: string) =>
+      request(server())
+        .post(`/api/v1/provisioning/workspaces/${id}/members/${encodeURIComponent(subject)}`)
+        .set(auth());
+    const remove = (id: string, subject: string) =>
+      request(server())
+        .delete(`/api/v1/provisioning/workspaces/${id}/members/${encodeURIComponent(subject)}`)
+        .set(auth());
 
     it('leaves an existing ACTIVE MEMBER a MEMBER: no write, no audit row', async () => {
       const id = await provision({ ...contractBody, owner: {} });
@@ -751,17 +759,38 @@ describe('provisioning workspaces API', () => {
       }
     });
 
-    it('PO-REMOVE-4: a provisioning add flips a REVOKED membership back to ACTIVE OWNER', async () => {
-      // Ops-Center provisioning add is the sanctioned way back for a removed
-      // person: the tombstone becomes ACTIVE at OWNER, audited as a write from
-      // REVOKED. A replay afterwards changes nothing (the row is ACTIVE now).
+    it('PO-REMOVE-2A: a replayed/delayed workspace POST leaves a REVOKED row REVOKED', async () => {
+      // HIGH-1: the workspace upsert is the idempotent create-or-update; its
+      // body has no ownership revision and its Idempotency-Key is fixed, so a
+      // retried or routine POST that still names the removed subject as owner
+      // must NOT undo a removal. DELETE writes the tombstone; the same POST
+      // replayed afterwards leaves it REVOKED and writes no audit row.
+      const id = await provision(contractBody);
+      addDana();
+      expect(danaRow(id)).toMatchObject({ role: 'OWNER', status: 'ACTIVE' });
+      await remove(id, DANA_SUBJECT).expect(204);
+      expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
+      const auditAfterRemoval = auditRows.length;
+
+      // A fresh service token (the guard rejects a replayed jti, not a retried
+      // command): the POST still names Dana as owner.
+      await post(contractBody).expect(200);
+      expect(danaRow(id)).toMatchObject({ role: 'OWNER', status: 'REVOKED' });
+      expect(db.members).toHaveLength(1);
+      expect(auditRows).toHaveLength(auditAfterRemoval);
+    });
+
+    it('PO-REMOVE-4: the explicit add-member route flips a REVOKED membership back to ACTIVE OWNER', async () => {
+      // The sanctioned Ops-Center way back is the dedicated, ordered add-member
+      // route, not the workspace upsert: it flips the tombstone to ACTIVE at
+      // OWNER, audited as a write from REVOKED. A second add changes nothing.
       const id = await provision({ ...contractBody, owner: {} });
       for (const role of ['MEMBER', 'OWNER']) {
         db.members.splice(0, db.members.length);
         auditRows.splice(0, auditRows.length);
         db.members.push({ userKey: DANA_SUBJECT, workspaceId: id, role, status: 'REVOKED' });
 
-        await post(contractBody).expect(200);
+        await addMember(id, DANA_SUBJECT).expect(200);
         expect(db.members).toEqual([
           { userKey: DANA_SUBJECT, workspaceId: id, role: 'OWNER', status: 'ACTIVE' },
         ]);
@@ -772,10 +801,30 @@ describe('provisioning workspaces API', () => {
           to: 'OWNER',
         });
 
-        await post(contractBody).expect(200);
+        await addMember(id, DANA_SUBJECT).expect(200);
         expect(db.members).toHaveLength(1);
         expect(auditRows).toHaveLength(1);
       }
+    });
+
+    it('the add-member route creates an OWNER row when none exists and leaves SUSPENDED alone', async () => {
+      const id = await provision({ ...contractBody, owner: {} });
+      await addMember(id, DANA_SUBJECT).expect(200);
+      expect(danaRow(id)).toMatchObject({ role: 'OWNER', status: 'ACTIVE' });
+
+      db.members.splice(0, db.members.length);
+      db.members.push({
+        userKey: DANA_SUBJECT,
+        workspaceId: id,
+        role: 'MEMBER',
+        status: 'SUSPENDED',
+      });
+      await addMember(id, DANA_SUBJECT).expect(200);
+      expect(danaRow(id)).toMatchObject({ role: 'MEMBER', status: 'SUSPENDED' });
+    });
+
+    it('the add-member route answers 404 for an unknown workspace', async () => {
+      await addMember(OTHER_ORG, DANA_SUBJECT).expect(404);
     });
 
     it('does not demote any other owner', async () => {
