@@ -468,15 +468,31 @@ export class WorkspacesService {
     }
     const status = paused ? MembershipStatus.SUSPENDED : MembershipStatus.ACTIVE;
     if (target.status !== status) {
-      const write = (tx: Prisma.TransactionClient) =>
-        tx.membership.update({
-          where: { userKey_workspaceId: { userKey: targetUserKey, workspaceId } },
-          data: { status },
+      if (paused) {
+        const write = (tx: Prisma.TransactionClient) =>
+          tx.membership.update({
+            where: { userKey_workspaceId: { userKey: targetUserKey, workspaceId } },
+            data: { status },
+          });
+        // Pausing can take the last usable owner out of play: lock, count and
+        // write in one transaction.
+        await guardLastOwner(this.prisma, workspaceId, targetUserKey, 'pause', write);
+      } else {
+        // PO-REMOVE-2D: resume is conditional on the row STILL being SUSPENDED.
+        // A removal that committed REVOKED after the read above must not be
+        // resurrected to ACTIVE by a stale resume — that is neither an add nor
+        // an invitation. If the conditional write matches nothing, the row
+        // changed under us (a removal won); refuse with a conflict.
+        const { count } = await this.prisma.membership.updateMany({
+          where: { userKey: targetUserKey, workspaceId, status: MembershipStatus.SUSPENDED },
+          data: { status: MembershipStatus.ACTIVE },
         });
-      // Pausing can take the last usable owner out of play: lock, count and
-      // write in one transaction. Resuming never can.
-      if (paused) await guardLastOwner(this.prisma, workspaceId, targetUserKey, 'pause', write);
-      else await write(this.prisma);
+        if (count !== 1) {
+          throw new ConflictException(
+            'This member changed while being resumed; reload and try again.',
+          );
+        }
+      }
       await this.audit.log({
         workspaceId,
         userId: user.id,

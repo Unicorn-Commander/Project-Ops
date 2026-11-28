@@ -1014,5 +1014,21 @@ describe('WorkspacesService', () => {
       expect((prisma.personalAccessToken as any).updateMany).not.toHaveBeenCalled();
       expect((audit as any).log).toHaveBeenCalledTimes(2);
     });
+
+    it('PO-REMOVE-2D: a resume that lost the race to a removal answers conflict, not ACTIVE', async () => {
+      const { svc, prisma } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member', MembershipStatus.SUSPENDED),
+        },
+      });
+      // The read above sees SUSPENDED; by the time the conditional write runs a
+      // removal has committed REVOKED, so the SUSPENDED-conditional updateMany
+      // matches nothing. The resume must refuse rather than resurrect the row.
+      (prisma.membership as any).updateMany = jest.fn().mockResolvedValue({ count: 0 });
+      await expect(svc.setMemberPaused(owner, WS, 'kc-member', false)).rejects.toThrow(
+        ConflictException,
+      );
+    });
   });
 });
