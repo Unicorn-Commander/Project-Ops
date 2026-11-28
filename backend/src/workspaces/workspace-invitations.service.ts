@@ -145,23 +145,20 @@ export class WorkspaceInvitationsService {
       const ws = await tx.workspace.findUnique({ where: { id: invite.workspaceId } });
       if (!ws || ws.status !== 'active') throw new ForbiddenException('Workspace is not active.');
       const userKey = MembershipService.membershipKey(user);
-      // A concurrent grant may win the insert; never overwrite its role or status.
-      await tx.membership.upsert({
-        where: { userKey_workspaceId: { userKey, workspaceId: ws.id } },
-        update: {},
-        create: {
-          userKey,
-          workspaceId: ws.id,
-          role: invite.role,
-          status: MembershipStatus.ACTIVE,
-          isDefault: false,
-        },
-      });
+      // A concurrent grant may win the insert; never overwrite its role or
+      // status. A native ON CONFLICT DO NOTHING is the race-safe form: a
+      // concurrent sign-in or addMember that already inserted the row makes
+      // this a benign no-op rather than a unique-violation abort.
+      await tx.$executeRaw`INSERT INTO memberships ("userKey", "workspaceId", role, status, "isDefault", "createdAt")
+        VALUES (${userKey}, ${ws.id}, ${invite.role}::"WorkspaceRole", 'ACTIVE'::"MembershipStatus", false, NOW())
+        ON CONFLICT ("userKey", "workspaceId") DO NOTHING`;
       await tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "workspaceId"=${ws.id} AND "userKey"=${userKey} FOR UPDATE`;
       // PO-REMOVE-4: accepting an invitation is an explicit way back for a
       // REMOVED person — flip the REVOKED tombstone to ACTIVE at the invited
       // role. Conditional on REVOKED, so an ACTIVE row keeps its existing
-      // role and a SUSPENDED row stays refused below.
+      // role and a SUSPENDED row stays refused below. A REVOKED row only
+      // reaches here for an invitation still pending, which removal has
+      // already revoked if it predated the removal (PO-REMOVE-2B).
       await tx.membership.updateMany({
         where: { userKey, workspaceId: ws.id, status: MembershipStatus.REVOKED },
         data: { role: invite.role, status: MembershipStatus.ACTIVE },

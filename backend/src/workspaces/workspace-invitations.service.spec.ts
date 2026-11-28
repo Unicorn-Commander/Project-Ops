@@ -42,7 +42,18 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
     const tx: any = {
       // Row locks are no-ops in the fake; the guards below do the deciding.
       $queryRaw: async () => [],
-      $executeRaw: async () => 1,
+      // Emulate the race-safe membership INSERT ... ON CONFLICT DO NOTHING the
+      // accept path issues (PO-REMOVE LOW-1): insert only when no row exists.
+      $executeRaw: async (strings: any, ...values: any[]) => {
+        const sql = String.raw({ raw: strings });
+        if (sql.includes('INSERT INTO memberships')) {
+          const [userKey, workspaceId, role] = values;
+          if (!members.some((m) => m.userKey === userKey && m.workspaceId === workspaceId)) {
+            members.push({ userKey, workspaceId, role, status: 'ACTIVE', isDefault: false });
+          }
+        }
+        return 1;
+      },
       workspace: {
         findUnique: async ({ where }: any) =>
           where.id === WS ? { id: WS, slug: 'ws', displayName: 'WS', status: 'active' } : null,

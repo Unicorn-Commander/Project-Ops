@@ -586,9 +586,24 @@ describe('PO-REMOVE-2: sign-in never undoes a removal', () => {
         })),
       },
       membership: {
-        findFirst: jest.fn(
-          async ({ where }: any) => rows.find((r) => r.userKey === where.userKey) ?? null,
-        ),
+        // Where-aware (PO-REMOVE LOW-4 fidelity): honour workspaceId and the
+        // status filter (a value, or { not }) so the `status: { not: REVOKED }`
+        // hasAny read in ensureEntitledWorkspace is actually exercised.
+        findFirst: jest.fn(async ({ where }: any) => {
+          const statusOk = (r: { status: string }) => {
+            if (typeof where.status === 'string') return r.status === where.status;
+            if (where.status?.not !== undefined) return r.status !== where.status.not;
+            return true;
+          };
+          return (
+            rows.find(
+              (r) =>
+                r.userKey === where.userKey &&
+                (where.workspaceId === undefined || r.workspaceId === where.workspaceId) &&
+                statusOk(r),
+            ) ?? null
+          );
+        }),
         upsert: jest.fn(async ({ where, create }: any) => {
           const { userKey, workspaceId } = where.userKey_workspaceId;
           if (!find(userKey, workspaceId)) rows.push({ ...create });
