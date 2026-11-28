@@ -1,5 +1,3 @@
-import { MCP_TOOL_SCOPE_MAP } from '../auth/pat/pat.constants';
-
 export interface McpToolAnnotations {
   title?: string;
   readOnlyHint?: boolean;
@@ -10,19 +8,22 @@ export interface McpToolAnnotations {
 /**
  * F3-PO: MCP tool annotations (the "this tool is safe to auto-run" hints that
  * web ChatGPT / Claude read to decide whether a tool call needs a
- * confirmation click). Derived from the tool's scope in MCP_TOOL_SCOPE_MAP:
+ * confirmation click). Pure function: given the tool name and its EFFECTIVE
+ * scope — exactly the scope the gate in mcp.service.ts uses, i.e.
+ * `MCP_TOOL_SCOPE_MAP[name] ?? MCP_TOOL_SCOPE_OVERRIDES[name]` — returns:
  *   - read:*  -> { readOnlyHint: true,  destructiveHint: false, openWorldHint: false }
  *   - write:* -> { readOnlyHint: false, openWorldHint: false,
  *                  destructiveHint: true only when the tool name starts with
  *                  'delete_' or 'remove_' (else false) }
- * A tool missing from the map gets NO annotations (undefined): we do not
- * guess. The gate (mcp.service.ts) applies the same MCP_TOOL_SCOPE_MAP plus
- * its MCP_TOOL_SCOPE_OVERRIDES lookup; an override-only tool therefore gets
- * annotations via its effective scope there, and the spec in
- * mcp-annotations.spec.ts lists any registered tool the MAP alone misses.
+ *   - no scope (unknown tool, or a scope the gate does not recognize)
+ *     -> undefined: NO annotations, no guessing.
+ * The caller passes the scope in, so this file takes no dependency on the
+ * scope tables.
  */
-export function mcpAnnotationsFor(name: string): McpToolAnnotations | undefined {
-  const scope = MCP_TOOL_SCOPE_MAP[name];
+export function mcpAnnotationsFor(
+  name: string,
+  scope: string | undefined,
+): McpToolAnnotations | undefined {
   if (!scope) return undefined;
   if (scope.startsWith('read:')) {
     return { readOnlyHint: true, destructiveHint: false, openWorldHint: false };

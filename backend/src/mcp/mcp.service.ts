@@ -241,10 +241,15 @@ export class McpService {
     ) => {
       // F3-PO: merge the scope-derived annotations (read-only / destructive /
       // open-world hints) into the tool config so MCP clients can auto-run the
-      // safe reads. Derived from MCP_TOOL_SCOPE_MAP only: a tool missing from
-      // the map gets NO annotations (no guessing). Existing schema.annotations
-      // win (spread last).
-      const annotations = mcpAnnotationsFor(name);
+      // safe reads. Derived from the tool's EFFECTIVE scope — the same
+      // `MCP_TOOL_SCOPE_MAP[name] ?? MCP_TOOL_SCOPE_OVERRIDES[name]` the gate
+      // below uses — so the 5 override-only tools are annotated correctly.
+      // A tool with no scope at all gets NO annotations (no guessing).
+      // Existing schema.annotations win (spread last).
+      const annotations = mcpAnnotationsFor(
+        name,
+        MCP_TOOL_SCOPE_MAP[name] ?? MCP_TOOL_SCOPE_OVERRIDES[name],
+      );
       const annotated =
         annotations && typeof schema === 'object' && schema !== null
           ? { ...schema, annotations: { ...annotations, ...(schema as any).annotations } }
