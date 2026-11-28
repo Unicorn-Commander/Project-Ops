@@ -6,10 +6,11 @@ export interface McpToolAnnotations {
 }
 
 /**
- * F3-PO-3a: MCP write tools whose ONLY effect is to ADD a new row / object —
- * every candidate prefix was read against its handler in mcp.tools.ts (or the
- * service it delegates to) before being admitted here; a tool whose handler
- * overwrites or deletes existing data is NOT additive:
+ * F3-PO-3a (F3-PO-4): MCP write tools that, on EVERY successful path, only
+ * INSERT new rows / objects and never overwrite or delete existing data
+ * (MCP: a non-read-only tool is destructive unless it only ADDS). Each entry
+ * was read against its handler (mcp.tools.ts / the service it delegates to)
+ * before being admitted:
  *   - create_* (create_project, create_task, create_organization,
  *     create_automation, create_custom_field): pure `create` on a new id;
  *     create_custom_field's (workspaceId, entity, key) uniqueness conflict
@@ -25,15 +26,18 @@ export interface McpToolAnnotations {
  *   - upload_document: `document.create` + a MinIO object under a freshly
  *     generated server-chosen key (newDocumentKey); never rewrites an
  *     existing object or row.
- *   - invite_member: WorkspacesService.addMember creates (or reactivate-revoked)
- *     a membership for the target email; an already-ACTIVE membership FAILS
- *     with 409 instead of being changed.
  *   - request_approval: ApprovalsService.request creates a new PENDING
  *     approval row.
  *   - submit_candidate_action_items: triage.ingestCandidates INSERTS new
  *     TriageProposal rows (createMany, skipDuplicates on a unique
  *     (sourceType, sourceActionItemId) — a duplicate is SKIPPED, never
  *     overwritten); no proposal update happens in the ingest path.
+ * NOT additive (destructiveHint stays true):
+ *   - invite_member is NOT here (F3-PO-4): WorkspacesService.addMember
+ *     RE-ACTIVATES an existing REVOKED membership with a replacement role via
+ *     membership.updateMany (workspaces.service.ts reactivateRevoked), which
+ *     overwrites existing data; an already-ACTIVE membership fails with 409,
+ *     but the revoked path mutates the row.
  *   - update_time_entry is NOT here: its handler patches an existing entry.
  *   - start_timer is NOT here: TimerService.startTimer stops (finishes) any
  *     running timer before creating the new one (TIMER_START_STOPS_RUNNING,
@@ -50,7 +54,6 @@ export const ADDITIVE_WRITE_TOOLS: ReadonlySet<string> = new Set<string>([
   'clone_project',
   'record_internal_approval',
   'upload_document',
-  'invite_member',
   'request_approval',
   'submit_candidate_action_items',
 ]);

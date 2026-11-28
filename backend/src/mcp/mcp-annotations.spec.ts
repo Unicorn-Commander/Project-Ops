@@ -81,6 +81,14 @@ describe('mcpAnnotationsFor (pure mapping, takes the effective scope)', () => {
     });
   });
 
+  it('invite_member is a destructive write (it re-activates revoked members)', () => {
+    expect(mcpAnnotationsFor('invite_member', 'write:organizations')).toEqual({
+      readOnlyHint: false,
+      destructiveHint: true,
+      openWorldHint: false,
+    });
+  });
+
   it('an override-only additive write tool is a non-destructive write', () => {
     expect(mcpAnnotationsFor('clone_project', 'write:projects')).toEqual({
       readOnlyHint: false,
@@ -258,6 +266,13 @@ describe('McpService registration carries the annotations', () => {
     expect(registeredSchemas.get('issue_invoice').annotations).toMatchObject({
       openWorldHint: true,
       destructiveHint: true,
+    });
+    // invite_member re-activates REVOKED memberships (workspaces.service.ts
+    // reactivateRevoked) — it overwrites existing data, so it is destructive.
+    expect(registeredSchemas.get('invite_member').annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      openWorldHint: false,
     });
     // The override-only tools are annotated from their effective scope.
     expect(registeredSchemas.get('get_project_open_tasks').annotations).toMatchObject({
