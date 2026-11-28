@@ -1330,7 +1330,11 @@ model WorkspaceInvitation {
   tokenHash String @unique
   status String @default("pending")
   createdByKey String
-  createdAt DateTime @default(now())
+  // POREM-R4-11: the invitation's issue instant is the DATABASE clock (UTC),
+  // the same source as membership.revokedAt, so the accept fence compares two
+  // values from one clock. dbgenerated keeps Prisma from sending an app-clock
+  // value; the column DEFAULT is set in the membership_revoked_at migration.
+  createdAt DateTime @default(dbgenerated("(now() AT TIME ZONE 'UTC')")) @db.Timestamp(3)
   expiresAt DateTime
   acceptedByKey String?
   acceptedAt DateTime?
