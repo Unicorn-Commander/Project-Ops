@@ -19,12 +19,14 @@ import { Response } from 'express';
 import { Public } from '../common/decorators/public.decorator';
 import { SkipWorkspaceMembership } from '../common/workspace/skip-workspace-membership.decorator';
 import {
+  AddProvisionedMemberDto,
   CreateProvisionedWorkspaceDto,
   GetProvisionedWorkspaceQuery,
   PatchProvisionedWorkspaceDto,
   PatchProvisionedWorkspaceStateDto,
   ProvisionedMemberParams,
   ProvisionedWorkspaceParams,
+  RemoveProvisionedMemberDto,
 } from './dto/provision-workspace.dto';
 import { ProvisioningAccessGuard } from './provisioning-access.guard';
 import { ProvisionedWorkspace, ProvisioningService } from './provisioning.service';
@@ -57,11 +59,17 @@ import { ProvisionedWorkspace, ProvisioningService } from './provisioning.servic
  * → 200 with the workspace
  *
  * POST /api/v1/provisioning/workspaces/{workspace_id}/members/{subject}
- * → 204; the explicit, ordered way back for a removed person: creates the
+ * { "eventAt": ISO-8601-UTC }  (required; the instant Ops-Center decided the
+ * add; missing or more than 5 minutes in the future → 400)
+ * → 200; the explicit, ordered way back for a removed person: creates the
  * OWNER membership when none exists, or flips a REVOKED tombstone back to
- * ACTIVE OWNER. An ACTIVE or SUSPENDED row is left as it is.
+ * ACTIVE OWNER only when eventAt is strictly later than the removal (a stale
+ * event → 409 code stale_membership_event, the row stays REVOKED). An ACTIVE
+ * or SUSPENDED row is left as it is.
  *
  * DELETE /api/v1/provisioning/workspaces/{workspace_id}/members/{subject}
+ * { "eventAt"?: ISO-8601-UTC } (optional; the tombstone stamps revokedAt with
+ * the later of the event and the database clock; same future bound → 400)
  * → 204; ends the membership (a REVOKED tombstone) and revokes that person's
  * PATs for the workspace
  *
@@ -158,9 +166,20 @@ export class ProvisioningController {
       'Explicitly (re-)add a person to a workspace as OWNER; the sanctioned way back for a removed member',
   })
   @ApiResponse({ status: 200, description: 'Added, reactivated, or already a member' })
+  @ApiResponse({
+    status: 409,
+    description: 'eventAt does not postdate the removal (stale_membership_event)',
+  })
   @ApiResponse({ status: 404, description: 'Unknown workspace or provisioning disabled' })
-  async addMember(@Param() params: ProvisionedMemberParams): Promise<void> {
-    await this.provisioning.addMember(params.workspaceId, params.subject);
+  async addMember(
+    @Param() params: ProvisionedMemberParams,
+    @Body() dto: AddProvisionedMemberDto,
+  ): Promise<void> {
+    await this.provisioning.addMember(
+      params.workspaceId,
+      params.subject,
+      parseEventAt(dto.eventAt, true)!,
+    );
   }
 
   @Delete(':workspaceId/members/:subject')
@@ -170,8 +189,15 @@ export class ProvisioningController {
   })
   @ApiResponse({ status: 204, description: 'Removed, or was not a member' })
   @ApiResponse({ status: 404, description: 'Unknown workspace or provisioning disabled' })
-  async removeMember(@Param() params: ProvisionedMemberParams): Promise<void> {
-    await this.provisioning.removeMember(params.workspaceId, params.subject);
+  async removeMember(
+    @Param() params: ProvisionedMemberParams,
+    @Body() dto: RemoveProvisionedMemberDto,
+  ): Promise<void> {
+    await this.provisioning.removeMember(
+      params.workspaceId,
+      params.subject,
+      parseEventAt(dto.eventAt, false),
+    );
   }
 
   @Patch()
@@ -187,6 +213,29 @@ export class ProvisioningController {
       }),
     );
   }
+}
+
+/** POREM-R3-2: how far ahead of this service's clock an event may be. */
+const MAX_EVENT_FUTURE_MS = 5 * 60_000;
+
+/**
+ * Parse an event instant (POREM-R3-2). The DTO already refuses a non-ISO-8601
+ * string (400); this refuses an unparseable value and one more than 5 minutes
+ * in the future (400), and returns undefined for an absent optional event.
+ */
+function parseEventAt(value: string | undefined, required: boolean): Date | undefined {
+  if (value === undefined) {
+    if (required) throw new BadRequestException('eventAt is required.');
+    return undefined;
+  }
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new BadRequestException('eventAt must be an ISO 8601 UTC instant.');
+  }
+  if (parsed.getTime() > Date.now() + MAX_EVENT_FUTURE_MS) {
+    throw new BadRequestException('eventAt must not be more than 5 minutes in the future.');
+  }
+  return parsed;
 }
 
 export function toWire(workspace: ProvisionedWorkspace) {

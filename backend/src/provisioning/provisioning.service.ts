@@ -2,7 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { MembershipStatus, Prisma, WorkspaceRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
-import { conflictProblem } from '../common/http/problem-document';
+import { ProblemDocumentException, conflictProblem } from '../common/http/problem-document';
 import { endWorkspaceMembership } from '../auth/pat/pat.service';
 import { ProvisionedStatus } from './dto/provision-workspace.dto';
 
@@ -154,18 +154,25 @@ export class ProvisioningService {
    *  - No membership: create it ACTIVE as OWNER (their first workspace becomes
    *    their default, as at sign-in). Their user row is created just in time
    *    when they sign in; the key is the IdP subject.
-   *  - REVOKED membership: flip it back to ACTIVE at OWNER (audited).
+   *  - REVOKED membership: flip it back to ACTIVE at OWNER (audited) ONLY when
+   *    `eventAt` — the instant Ops-Center decided this add — is strictly later
+   *    than the row's `revokedAt`. The check lives inside the conditional
+   *    UPDATE itself (`WHERE status = 'REVOKED' AND "revokedAt" < eventAt`),
+   *    never as a read-then-write. An event at or before the removal (or a
+   *    tombstone with no stamp to order against) answers 409 with the stable
+   *    code `stale_membership_event` and the row stays REVOKED: a replayed or
+   *    delayed ADD can never undo a removal (POREM-R3-2).
    *  - ACTIVE or SUSPENDED membership, any role: left exactly as it is. No
    *    promotion, no reactivation, no audit row.
    *
    * Throws 404 for an unknown workspace (only org-bound workspaces are
    * addressable, so the control plane cannot reach the operator workspace).
    */
-  async addMember(workspaceId: string, subject: string): Promise<void> {
+  async addMember(workspaceId: string, subject: string, eventAt: Date): Promise<void> {
     const workspace = await this.getById(workspaceId);
     const userKey = subject?.trim();
     if (!userKey) return;
-    await this.applyOwnerMembership(workspace.id, userKey, true);
+    await this.applyOwnerMembership(workspace.id, userKey, true, eventAt);
   }
 
   /**
@@ -178,8 +185,14 @@ export class ProvisioningService {
     workspaceId: string,
     userKey: string,
     reactivateRevoked: boolean,
+    eventAt?: Date,
   ): Promise<void> {
-    const outcome = await this.writeOwnerMembership(workspaceId, userKey, reactivateRevoked);
+    const outcome = await this.writeOwnerMembership(
+      workspaceId,
+      userKey,
+      reactivateRevoked,
+      eventAt,
+    );
     if (!outcome) {
       this.logger.log(
         `Provisioning owner exists as member: not promoted by provisioning (workspace ${workspaceId})`,
@@ -206,30 +219,68 @@ export class ProvisioningService {
 
   /**
    * Insert the OWNER row when none exists; flip a REVOKED row back to ACTIVE
-   * OWNER only when `reactivateRevoked` (the explicit add-member route). The
-   * existence check and the write are not one statement, so a sign-in or a
-   * concurrent provisioning call can create the row in between; the unique
-   * violation that follows is treated the same as a pre-existing row (nothing
-   * changed). Returns what the write did, or null for no write.
+   * OWNER only when `reactivateRevoked` (the explicit add-member route) AND
+   * the add's `eventAt` is strictly later than the row's `revokedAt` — a check
+   * that lives inside the conditional UPDATE, never as a read-then-write
+   * (POREM-R3-2). The existence check and the write are not one statement, so
+   * a sign-in or a concurrent provisioning call can create the row in between;
+   * the unique violation that follows is treated the same as a pre-existing
+   * row (nothing changed). Returns what the write did, or null for no write.
+   * Throws 409 `stale_membership_event` when the row is still REVOKED and the
+   * event does not postdate the removal (including a tombstone whose
+   * revokedAt is null: nothing can be later than nothing).
    */
   private async writeOwnerMembership(
     workspaceId: string,
     userKey: string,
     reactivateRevoked: boolean,
+    eventAt?: Date,
   ): Promise<'created' | 'reactivated' | null> {
     const current = await this.prisma.membership.findUnique({
       where: { userKey_workspaceId: { userKey, workspaceId } },
     });
     if (current?.status === MembershipStatus.REVOKED) {
       // The workspace upsert never undoes a removal (HIGH-1); only the explicit
-      // add-member route may, and even then conditionally on REVOKED so a
-      // concurrent explicit add that already reinstated the row wins.
+      // add-member route may, and even then conditionally on REVOKED AND on
+      // the event postdating the removal, so a concurrent explicit add that
+      // already reinstated the row wins and a stale command never lands.
       if (!reactivateRevoked) return null;
+      if (!eventAt) {
+        // Defensive: an explicit add without an ordering instant cannot be
+        // proven newer than the removal, so it is refused like a stale one.
+        throw new ProblemDocumentException({
+          type: 'https://example.com/problems/stale-membership-event',
+          title: 'Conflict',
+          status: 409,
+          detail: 'The add event must carry the instant it was decided.',
+          code: 'stale_membership_event',
+        });
+      }
       const { count } = await this.prisma.membership.updateMany({
-        where: { userKey, workspaceId, status: MembershipStatus.REVOKED },
+        where: {
+          userKey,
+          workspaceId,
+          status: MembershipStatus.REVOKED,
+          revokedAt: { lt: eventAt },
+        },
         data: { role: WorkspaceRole.OWNER, status: MembershipStatus.ACTIVE, revokedAt: null },
       });
-      return count === 1 ? 'reactivated' : null;
+      if (count === 1) return 'reactivated';
+      const after = await this.prisma.membership.findUnique({
+        where: { userKey_workspaceId: { userKey, workspaceId } },
+      });
+      if (after?.status === MembershipStatus.REVOKED) {
+        throw new ProblemDocumentException({
+          type: 'https://example.com/problems/stale-membership-event',
+          title: 'Conflict',
+          status: 409,
+          detail:
+            'The add event does not postdate the removal of this member; ' +
+            'send an add decided after the removal to reinstate them.',
+          code: 'stale_membership_event',
+        });
+      }
+      return null;
     }
     if (current) return null;
     const hasAny = await this.prisma.membership.findFirst({
@@ -293,10 +344,16 @@ export class ProvisioningService {
    * End `subject`'s membership of the workspace and revoke their personal
    * access tokens that could reach it, in one transaction. An unknown subject
    * or a repeat call changes nothing. Throws 404 for an unknown workspace.
+   * `eventAt` (POREM-R3-2, optional): when Ops-Center names the instant it
+   * decided the removal, the tombstone stamps revokedAt with the later of the
+   * event and the database clock, so a later ADD is ordered against the
+   * decision, not against transport delay.
    */
-  async removeMember(workspaceId: string, subject: string): Promise<void> {
+  async removeMember(workspaceId: string, subject: string, eventAt?: Date): Promise<void> {
     const workspace = await this.getById(workspaceId);
-    await this.prisma.$transaction((tx) => endWorkspaceMembership(tx, subject, workspace.id));
+    await this.prisma.$transaction((tx) =>
+      endWorkspaceMembership(tx, subject, workspace.id, eventAt),
+    );
   }
 
   private async slugAvailableFor(slug: string, workspaceId: string): Promise<boolean> {

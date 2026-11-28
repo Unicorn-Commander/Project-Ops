@@ -689,10 +689,11 @@ describe('provisioning workspaces API', () => {
         .set(auth())
         .set('Idempotency-Key', `${ORG}:project-ops`)
         .send(body);
-    const addMember = (id: string, subject: string) =>
+    const addMember = (id: string, subject: string, eventAt?: string) =>
       request(server())
         .post(`/api/v1/provisioning/workspaces/${id}/members/${encodeURIComponent(subject)}`)
-        .set(auth());
+        .set(auth())
+        .send({ eventAt: eventAt ?? new Date().toISOString() });
     const remove = (id: string, subject: string) =>
       request(server())
         .delete(`/api/v1/provisioning/workspaces/${id}/members/${encodeURIComponent(subject)}`)
@@ -837,11 +838,19 @@ describe('provisioning workspaces API', () => {
       // The sanctioned Ops-Center way back is the dedicated, ordered add-member
       // route, not the workspace upsert: it flips the tombstone to ACTIVE at
       // OWNER, audited as a write from REVOKED. A second add changes nothing.
+      // POREM-R3-2: the add carries an eventAt strictly later than the row's
+      // revokedAt — the ordering that makes a replay of an older add refuse.
       const id = await provision({ ...contractBody, owner: {} });
       for (const role of ['MEMBER', 'OWNER']) {
         db.members.splice(0, db.members.length);
         auditRows.splice(0, auditRows.length);
-        db.members.push({ userKey: DANA_SUBJECT, workspaceId: id, role, status: 'REVOKED' });
+        db.members.push({
+          userKey: DANA_SUBJECT,
+          workspaceId: id,
+          role,
+          status: 'REVOKED',
+          revokedAt: new Date(Date.now() - 60_000),
+        });
 
         await addMember(id, DANA_SUBJECT).expect(200);
         expect(db.members).toEqual([
@@ -864,6 +873,71 @@ describe('provisioning workspaces API', () => {
         expect(db.members).toHaveLength(1);
         expect(auditRows).toHaveLength(1);
       }
+    });
+
+    it('POREM-R3-2: a replayed ADD older than the removal answers 409 and the row stays REVOKED', async () => {
+      // The ordering rule: nothing issued before the removal's instant may
+      // bring the row back. ADD (decided before the removal), REMOVE, then the
+      // same ADD replayed — even with a fresh service JWT — must refuse with
+      // the stable code and leave the tombstone REVOKED. A NEWER add works.
+      const id = await provision(contractBody);
+      addDana();
+      expect(danaRow(id)).toMatchObject({ role: 'OWNER', status: 'ACTIVE' });
+      const oldEvent = new Date(Date.now() - 60_000).toISOString();
+      await remove(id, DANA_SUBJECT).expect(204);
+      expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
+      const auditAfterRemoval = auditRows.length;
+
+      const stale = await addMember(id, DANA_SUBJECT, oldEvent);
+      expect(stale.status).toBe(409);
+      expect(stale.body.code).toBe('stale_membership_event');
+      expect(danaRow(id)).toMatchObject({ role: 'OWNER', status: 'REVOKED' });
+
+      // A retry of the same ADD with a fresh service JWT changes nothing.
+      const retry = await addMember(id, DANA_SUBJECT, oldEvent);
+      expect(retry.status).toBe(409);
+      expect(retry.body.code).toBe('stale_membership_event');
+      expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
+      expect(auditRows).toHaveLength(auditAfterRemoval);
+
+      // The sanctioned way back: an add decided AFTER the removal.
+      await addMember(id, DANA_SUBJECT, new Date(Date.now() + 1_000).toISOString()).expect(200);
+      expect(danaRow(id)).toMatchObject({ role: 'OWNER', status: 'ACTIVE', revokedAt: null });
+    });
+
+    it('POREM-R3-2: a REVOKED row with no revokedAt stamp is refused (409)', async () => {
+      // Nothing is strictly later than nothing: an unstampable tombstone never
+      // flips through the add route.
+      const id = await provision({ ...contractBody, owner: {} });
+      db.members.push({
+        userKey: DANA_SUBJECT,
+        workspaceId: id,
+        role: 'MEMBER',
+        status: 'REVOKED',
+      });
+      const res = await addMember(id, DANA_SUBJECT);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('stale_membership_event');
+      expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
+    });
+
+    it('POREM-R3-2: the ADD refuses a missing, malformed or far-future eventAt with 400', async () => {
+      const id = await provision({ ...contractBody, owner: {} });
+      const base = `/api/v1/provisioning/workspaces/${id}/members/${DANA_SUBJECT}`;
+      const noBody = await request(server()).post(base).set(auth());
+      expect(noBody.status).toBe(400);
+      const malformed = await request(server())
+        .post(base)
+        .set(auth())
+        .send({ eventAt: 'yesterday' });
+      expect(malformed.status).toBe(400);
+      const future = await request(server())
+        .post(base)
+        .set(auth())
+        .send({ eventAt: new Date(Date.now() + 10 * 60_000).toISOString() });
+      expect(future.status).toBe(400);
+      expect(danaRow(id)).toBeUndefined();
+      expect(db.members).toHaveLength(0);
     });
 
     it('the add-member route creates an OWNER row when none exists and leaves SUSPENDED alone', async () => {
@@ -1326,6 +1400,33 @@ describe('provisioning workspaces API', () => {
       process.env.PROJECT_OPS_TENANCY_ENABLED = 'true';
       await remove(id, DANA_SUBJECT).expect(204);
       expect(row.revokedAt).toBeInstanceOf(Date);
+    });
+
+    it('POREM-R3-2: a DELETE with a near-future eventAt stamps revokedAt with the event', async () => {
+      // The tombstone orders against the DECISION, not the transport: the
+      // stamp is the later of the event and the database clock.
+      const { id } = await setUpDana();
+      const event = new Date(Date.now() + 60_000);
+      await request(server())
+        .delete(`/api/v1/provisioning/workspaces/${id}/members/${DANA_SUBJECT}`)
+        .set(auth())
+        .send({ eventAt: event.toISOString() })
+        .expect(204);
+      const row = db.members.find((m) => m.userKey === DANA_SUBJECT);
+      expect(row).toMatchObject({ status: 'REVOKED' });
+      expect(row?.revokedAt?.getTime()).toBe(event.getTime());
+    });
+
+    it('POREM-R3-2: a DELETE with a far-future eventAt answers 400 and removes nobody', async () => {
+      const { id } = await setUpDana();
+      const res = await request(server())
+        .delete(`/api/v1/provisioning/workspaces/${id}/members/${DANA_SUBJECT}`)
+        .set(auth())
+        .send({ eventAt: new Date(Date.now() + 10 * 60_000).toISOString() });
+      expect(res.status).toBe(400);
+      expect(db.members.find((m) => m.userKey === DANA_SUBJECT)).toMatchObject({
+        status: 'ACTIVE',
+      });
     });
 
     it('answers 204 and changes nothing for an unknown subject', async () => {

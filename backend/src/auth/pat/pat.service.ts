@@ -322,15 +322,24 @@ export async function endWorkspaceMembership(
   tx: Prisma.TransactionClient,
   userKey: string,
   workspaceId: string,
+  eventAt?: Date,
 ): Promise<EndMembershipResult> {
   // POREM-R3-1: the tombstone stamps `revokedAt` with the DATABASE clock in the
   // same statement — the ordering every later reinstatement is checked
-  // against. A row already REVOKED is left exactly as it is (its revokedAt
-  // stands; a repeat removal changes nothing).
-  const removedCount = await tx.$executeRaw`UPDATE memberships
-    SET status = 'REVOKED', "isDefault" = false, "revokedAt" = clock_timestamp()
-    WHERE "userKey" = ${userKey} AND "workspaceId" = ${workspaceId}
-      AND status <> 'REVOKED'`;
+  // against. POREM-R3-2: when the caller names the instant the removal was
+  // decided, the stamp is the LATER of the event and the clock. A row already
+  // REVOKED is left exactly as it is (its revokedAt stands; a repeat removal
+  // changes nothing).
+  const removedCount = eventAt
+    ? await tx.$executeRaw`UPDATE memberships
+        SET status = 'REVOKED', "isDefault" = false,
+            "revokedAt" = GREATEST(clock_timestamp(), ${eventAt}::timestamptz)
+        WHERE "userKey" = ${userKey} AND "workspaceId" = ${workspaceId}
+          AND status <> 'REVOKED'`
+    : await tx.$executeRaw`UPDATE memberships
+        SET status = 'REVOKED', "isDefault" = false, "revokedAt" = clock_timestamp()
+        WHERE "userKey" = ${userKey} AND "workspaceId" = ${workspaceId}
+          AND status <> 'REVOKED'`;
   const removed = { count: removedCount };
   const hasOtherActiveMembership = tenancyEnabled()
     ? Boolean(

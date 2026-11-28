@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 import {
   IsArray,
   IsIn,
+  IsISO8601,
   IsOptional,
   IsString,
   IsUUID,
@@ -118,6 +119,40 @@ export class ProvisionedMemberParams extends ProvisionedWorkspaceParams {
   @MinLength(1)
   @MaxLength(255)
   subject!: string;
+}
+
+/**
+ * Body for POST /api/v1/provisioning/workspaces/{workspace_id}/members/{subject}
+ * (POREM-R3-2). `eventAt` is the instant Ops-Center DECIDED the add (ISO 8601
+ * UTC). It orders the add against a removal: a REVOKED membership is only
+ * reinstated when the event is strictly later than the removal, so a replayed
+ * or delayed ADD cannot undo a removal. More than 5 minutes in the future is
+ * refused (400), as is a missing value.
+ */
+export class AddProvisionedMemberDto {
+  @ApiProperty({
+    description: 'ISO 8601 UTC instant Ops-Center decided the add',
+    example: '2026-11-28T12:00:00Z',
+  })
+  @IsISO8601({ strict: true })
+  eventAt!: string;
+}
+
+/**
+ * Body for DELETE /api/v1/provisioning/workspaces/{workspace_id}/members/{subject}
+ * (POREM-R3-2). `eventAt` is optional: when present the tombstone stamps
+ * revokedAt with the later of the event and the database clock, so a removal
+ * Ops-Center decided earlier still orders correctly against a later ADD. The
+ * same future bound applies (more than 5 minutes ahead is refused, 400).
+ */
+export class RemoveProvisionedMemberDto {
+  @ApiPropertyOptional({
+    description: 'ISO 8601 UTC instant Ops-Center decided the removal',
+    example: '2026-11-28T12:00:00Z',
+  })
+  @IsOptional()
+  @IsISO8601({ strict: true })
+  eventAt?: string;
 }
 
 /** Body for PATCH /api/v1/provisioning/workspaces/{workspace_id}. */
