@@ -29,6 +29,7 @@ import { DocumentsService } from '../documents/documents.service';
 import { MCP_ID_PREFIX_HINT, ProjectOpsTools, TimeTrackingDeps, Wave2Deps } from './mcp.tools';
 import { AgentActorUser, agentActorToolAllowed } from '../auth/agent-actor.policy';
 import { MCP_TOOL_SCOPE_MAP } from '../auth/pat/pat.constants';
+import { mcpAnnotationsFor } from './mcp-annotations';
 import { TriageService } from '../triage/triage.service';
 import {
   TRIAGE_LIST_STATUS_VALUES,
@@ -238,6 +239,21 @@ export class McpService {
       schema: unknown,
       handler: (args: any) => Promise<any> | any,
     ) => {
+      // F3-PO: merge the scope-derived annotations (read-only / destructive /
+      // open-world hints) into the tool config so MCP clients can auto-run the
+      // safe reads. Derived from the tool's EFFECTIVE scope — the same
+      // `MCP_TOOL_SCOPE_MAP[name] ?? MCP_TOOL_SCOPE_OVERRIDES[name]` the gate
+      // below uses — so the 5 override-only tools are annotated correctly.
+      // A tool with no scope at all gets NO annotations (no guessing).
+      // Existing schema.annotations win (spread last).
+      const annotations = mcpAnnotationsFor(
+        name,
+        MCP_TOOL_SCOPE_MAP[name] ?? MCP_TOOL_SCOPE_OVERRIDES[name],
+      );
+      const annotated =
+        annotations && typeof schema === 'object' && schema !== null
+          ? { ...schema, annotations: { ...annotations, ...(schema as any).annotations } }
+          : schema;
       const gated = async (args: any) => {
         const agentDenied = () => ({
           isError: true,
@@ -445,7 +461,7 @@ export class McpService {
           throw err;
         }
       };
-      return rawRegister(name, schema, gated);
+      return rawRegister(name, annotated, gated);
     };
 
     const ttDeps: TimeTrackingDeps = {

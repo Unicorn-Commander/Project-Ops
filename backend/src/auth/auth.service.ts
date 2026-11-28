@@ -40,6 +40,7 @@ import {
   readActorClientId,
   readTokenScopes,
 } from '../common/workspace/federation-token';
+import { fetchOidcUserInfo, trustedIssuerSet, OidcUserInfoResult } from './userinfo';
 
 export interface JwtPayload {
   sub: string;
@@ -103,16 +104,63 @@ function getDummyPasswordHash(): Promise<string> {
 }
 const ENTITLEMENT_CACHE_PRUNE_MS = 60_000;
 
+/** PO-CONN-1: a userinfo result never outlives the bearer it was fetched for. */
+export const USERINFO_CACHE_MAX_TTL_MS = 900_000;
+/** PO-CONN-1: the per-bearer userinfo map is bounded; drop the oldest on overflow. */
+export const USERINFO_CACHE_MAX_ENTRIES = 5_000;
+
 /** Cache key for a bearer: the map holds digests, never raw tokens. */
-function entitlementCacheKey(token: string): string {
+function bearerCacheKey(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
+
+/**
+ * The keycloakId a row is stored under for a subject from an ADDITIONAL
+ * trusted issuer (OIDC_TRUSTED_ISSUERS other than the primary realm):
+ * `oidc:<b64url(iss)>:<b64url(sub)>`. Primary-issuer and unconfigured
+ * (no OIDC_TRUSTED_ISSUERS) subjects keep the raw sub. This is the ONE
+ * namespacing rule for the identity column: `validateKeycloakUser` (which
+ * writes the row) and the PO-CONN-1 already-linked check (which must hit the
+ * SAME row) both go through it, so a token from a secondary issuer resolves
+ * to exactly the key its row was created with.
+ */
+export function keycloakIdForIssuer(
+  keycloakId: string,
+  issuer: string | undefined,
+  primaryIssuer: string | null,
+  configuredIssuers: string | undefined,
+): string {
+  const additionalOidcIssuer =
+    !!issuer &&
+    issuer !== primaryIssuer &&
+    configuredIssuers?.split(',').some((trusted) => trusted.trim() === issuer);
+  if (!additionalOidcIssuer) return keycloakId;
+  // An ADDITIONAL trusted issuer ALWAYS namespaces, exactly as main did: even
+  // a sub that itself starts with `oidc:` (a raw sub from the IdP is the only
+  // input here — the stored-key shape is minted by this helper, not received)
+  // gets wrapped, so `oidc:<b64url(iss)>:<b64url("oidc:...")>` is the stored
+  // key and a second token with the same issuer and sub resolves to the SAME
+  // row. The `oidc:`-prefixed refusal for the PRIMARY issuer lives in
+  // `validateKeycloakUser`, not here: a pre-namespaced sub arriving for the
+  // primary realm is a malformed or cross-app subject and is refused.
+  return `oidc:${Buffer.from(issuer).toString('base64url')}:${Buffer.from(keycloakId).toString('base64url')}`;
+}
+
+/** PO-CONN-1: the per-bearer userinfo cache entries, keyed by token digest. */
+type CachedUserInfo = {
+  expiresAt: number;
+  result: OidcUserInfoResult;
+};
 
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
   private readonly entitlementCache = new Map<string, CachedSsoAccess>();
   private entitlementCacheNextPruneAt = 0;
+  // PO-CONN-1: per-bearer (token digest) userinfo results, including negative
+  // (null) ones, until the token's own expiry — a valid token costs one
+  // IdP userinfo fetch, not one per request. Bounded by size; oldest evicted.
+  private readonly userInfoCache = new Map<string, CachedUserInfo>();
 
   constructor(
     private usersService: UsersService,
@@ -264,6 +312,16 @@ export class AuthService {
       !!issuer &&
       issuer !== primaryIssuer &&
       configuredIssuers?.split(',').some((trusted) => trusted.trim() === issuer);
+    // Main's exact namespacing + refusal structure: an ADDITIONAL trusted
+    // issuer ALWAYS namespaces (early return) — even a raw sub that itself
+    // starts with `oidc:` (it is stored as `oidc:<b64(iss)>:<b64("oidc:...")>`,
+    // and a steady-state token for that row is re-minted to the SAME key, so it
+    // hits the same row). Only a NON-additional-issuer subject that arrives
+    // already namespaced (oidc:...) is refused when issuers are configured:
+    // with issuers configured that shape is the stored key of a secondary-
+    // issuer row (a steady-state token for it carries the matching additional
+    // issuer and takes the early return above, never this refusal); otherwise
+    // it is a malformed or cross-app subject and is refused, exactly as on main.
     if (issuer && additionalOidcIssuer) {
       keycloakId = `oidc:${Buffer.from(issuer).toString('base64url')}:${Buffer.from(keycloakId).toString('base64url')}`;
     } else if (configuredIssuers !== undefined && keycloakId.startsWith('oidc:')) {
@@ -502,7 +560,7 @@ export class AuthService {
       };
     }
 
-    const cacheKey = entitlementCacheKey(token);
+    const cacheKey = bearerCacheKey(token);
     const cached = this.entitlementCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) return cached.result;
     if (cached) this.entitlementCache.delete(cacheKey);
@@ -616,12 +674,35 @@ export class AuthService {
    * Ops-Center outage, an allowlist fallback, another org) refuses it as
    * "try again", with the membership unchanged.
    */
+  /** PO-CONN-1: drop the oldest entries (Map insertion order) until the map is
+   *  within `cap`; at most one eviction per insert, so steady state is O(1). */
+  private evictOldestUserInfoEntries(cap: number): void {
+    if (this.userInfoCache.size <= cap) return;
+    const oldest = this.userInfoCache.keys().next().value;
+    if (oldest !== undefined) this.userInfoCache.delete(oldest);
+  }
+
+  /** PO-CONN-1 test hook: the cached userinfo result for this bearer (by token digest). */
+  protected cachedUserInfoFor(token: string): CachedUserInfo | undefined {
+    return this.userInfoCache.get(bearerCacheKey(token));
+  }
+
+  /** PO-CONN-1 test hook: the per-bearer userinfo cache size (size bound). */
+  protected userInfoCacheSize(): number {
+    return this.userInfoCache.size;
+  }
+
+  /** PO-CONN-1 test hook: the size cap of the per-bearer userinfo cache. */
+  protected userInfoCacheSizeCap(): number {
+    return USERINFO_CACHE_MAX_ENTRIES;
+  }
+
   private async freshWorkspaceRole(
     email: string | undefined,
     token: string,
     orgId: string,
   ): Promise<WorkspaceRole> {
-    this.entitlementCache.delete(entitlementCacheKey(token));
+    this.entitlementCache.delete(bearerCacheKey(token));
     const fresh = await this.resolveSsoAccess(email, token);
     if (!fresh.allowed && !fresh.indeterminate) {
       this.logger.warn(`Rejected SSO for ${email || '(no email)'} on re-check: ${fresh.reason}`);
@@ -694,6 +775,16 @@ export class AuthService {
       (configuredIssuers === undefined
         ? issuer.includes('/realms/')
         : configuredIssuers.split(',').some((trusted) => trusted.trim() === issuer));
+    // The primary realm issuer, computed the SAME way validateKeycloakUser
+    // does (from config, not the token): keycloakIdForIssuer needs it to
+    // decide whether `issuer` is an ADDITIONAL trusted issuer. Guarded the
+    // same way as the OIDC_TRUSTED_ISSUERS read above: some unit specs build
+    // the service with bare `{}` stubs and only exercise the branch that
+    // never consults config.
+    const primaryBase = (this.configService.get?.<string>('KEYCLOAK_URL') || '').replace(/\/$/, '');
+    const primaryRealm = this.configService.get?.<string>('KEYCLOAK_REALM');
+    const primaryIssuer =
+      primaryBase && primaryRealm ? `${primaryBase}/realms/${primaryRealm}` : null;
     const isBrigadeFederationToken =
       typeof issuer === 'string' && AuthService.brigadeTrustedIssuers().includes(issuer);
 
@@ -751,17 +842,109 @@ export class AuthService {
       // emit email) and harmless for the long-term opaque-sub Brigade
       // model (Brigade will emit email separately in that case).
       const subLooksLikeEmail = typeof payload.sub === 'string' && payload.sub.includes('@');
+      let email = payload.email ?? (subLooksLikeEmail ? payload.sub : undefined);
+      // A token carrying act / client_id is a machine or delegated (on-behalf)
+      // credential: even if it is human-shaped, its email_verified claim is not
+      // this person's own verified-email proof at the IdP, so it can never drive
+      // an identity LINK (linking requires verified email). Only a clean
+      // first-party human realm session can.
+      const isPlainHumanSession = !payload.act && !payload.client_id && !payload.clientId;
+      let emailVerified =
+        isKeycloakRealmToken && isPlainHumanSession && payload.email_verified === true;
+      let preferredUsername = payload.preferred_username;
+      let givenName = payload.given_name;
+      let familyName = payload.family_name;
+
+      // PO-CONN-1: a web AI connector (a Claude-shaped public client) signs in
+      // with a valid uchub token whose claims carry NO email. Without one, the
+      // JIT and the email link in validateKeycloakUser cannot run and the MCP
+      // door answers 403 no_workspace_access. For a HUMAN realm session with no
+      // email claim, recover the standard claims from the IdP's OWN userinfo
+      // endpoint (a trusted, config-derived issuer — never a URL from the token
+      // or a header), require userinfo.sub === payload.sub, and continue through
+      // validateKeycloakUser UNCHANGED: the same access gate, entitlements and
+      // verified-email link rule apply, so nothing wider than a web sign-up gets.
+      // Machine / delegated tokens (act or client_id) are NEVER fetched — same
+      // guard as the email_verified computation above. Steady state pays
+      // nothing: the fetch is skipped when the sub already resolves by its
+      // (issuer-namespaced) keycloakId (the first thing validateKeycloakUser
+      // does). A first fetch per bearer — positive or negative — is cached
+      // until the token's own expiry (cap 900 s, 5,000 entries), so a valid
+      // token costs exactly ONE IdP call, not one per request. On any failure
+      // the profile stays empty and the gate behaves as today.
+      if (
+        isKeycloakRealmToken &&
+        isPlainHumanSession &&
+        !email &&
+        typeof payload.sub === 'string' &&
+        isHumanSessionPayload(payload) &&
+        accessToken &&
+        trustedIssuerSet(this.configService).has(issuer)
+      ) {
+        // The row is stored under the issuer-namespaced key when the issuer is
+        // an ADDITIONAL trusted issuer (see keycloakIdForIssuer); the lookup
+        // must use exactly the same key, or a linked secondary-issuer user
+        // would be re-fetched on every request. For the primary realm the
+        // helper returns the raw sub (a primary-issuer sub can never be
+        // namespaced), which is the key the row was stored under.
+        const lookupKey = keycloakIdForIssuer(
+          payload.sub,
+          issuer,
+          primaryIssuer,
+          configuredIssuers,
+        );
+        const alreadyLinked = await this.usersService
+          .findByKeycloakId(lookupKey)
+          .then((u) => !!u)
+          .catch(() => false);
+        if (!alreadyLinked) {
+          const cacheKey = bearerCacheKey(accessToken);
+          const cached = this.userInfoCache.get(cacheKey);
+          const now = Date.now();
+          let info: OidcUserInfoResult;
+          if (cached && cached.expiresAt > now) {
+            info = cached.result;
+          } else {
+            info = await fetchOidcUserInfo(issuer, accessToken);
+            // Lifetime: the bearer's own `exp`, capped at 900 s. Never longer
+            // than the token (a renewed token re-fetches) and never unbounded.
+            // A token with no `exp` (or an already-past one) leaves a ttl <= 0:
+            // do not insert at all — a zero/never-live entry would only evict
+            // a live one without ever being served (the hit test is
+            // `expiresAt > now`).
+            const expSec = typeof payload.exp === 'number' ? payload.exp : 0;
+            const ttlMs = Math.min(expSec * 1000 - now, USERINFO_CACHE_MAX_TTL_MS);
+            if (ttlMs > 0) {
+              this.userInfoCache.set(cacheKey, {
+                expiresAt: now + ttlMs,
+                result: info,
+              });
+              this.evictOldestUserInfoEntries(this.userInfoCacheSizeCap());
+            }
+          }
+          if (info && info.sub === payload.sub) {
+            if (info.email) {
+              email = info.email;
+              // The IdP's userinfo is authoritative for verification, but the
+              // machine/delegated guard above is absolute: an act / client_id
+              // bearer can never produce a link-driving emailVerified, even
+              // though that shape never reaches this block (the fetch itself is
+              // already refused for it).
+              emailVerified = isKeycloakRealmToken && isPlainHumanSession && info.emailVerified;
+            }
+            givenName ??= info.givenName ?? undefined;
+            familyName ??= info.familyName ?? undefined;
+            preferredUsername ??= info.preferredUsername ?? undefined;
+          }
+        }
+      }
+
       const profile = {
-        email: payload.email ?? (subLooksLikeEmail ? payload.sub : undefined),
-        email_verified:
-          isKeycloakRealmToken &&
-          !payload.act &&
-          !payload.client_id &&
-          !payload.clientId &&
-          payload.email_verified === true,
-        preferred_username: payload.preferred_username,
-        given_name: payload.given_name,
-        family_name: payload.family_name,
+        email,
+        email_verified: emailVerified,
+        preferred_username: preferredUsername,
+        given_name: givenName,
+        family_name: familyName,
         organization: payload.organization,
         org_name: payload.org_name,
         display_name: payload.display_name,
