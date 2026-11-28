@@ -44,7 +44,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
 
           // Redirect to dashboard if authenticated and on login/register page
-          if (pathname === "/auth/login" || pathname === "/auth/register") {
+          if (pathname === "/auth/login") {
             if (user.forcePasswordChange !== true) {
               logger.log("🔄 Already authenticated, redirecting to dashboard");
               router.replace("/dashboard");
