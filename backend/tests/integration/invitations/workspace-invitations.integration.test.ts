@@ -1521,6 +1521,154 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       good.ws.id,
     ]);
   });
+
+  // ───────────────────────────────────────────────────────────────────────
+  // POREM-FU-A: fences whose removal no test noticed (review 2497, item A),
+  // now pinned on the real database.
+  // ───────────────────────────────────────────────────────────────────────
+  it('POREM-FU-A (R4-2): in a session whose time zone is America/Chicago every removal path still stamps revokedAt in UTC, and the fence still orders an ADD', async () => {
+    const zoned = new PrismaClient({
+      datasources: {
+        db: {
+          url: `${appUrl}${appUrl!.includes('?') ? '&' : '?'}options=-c%20TimeZone%3DAmerica%2FChicago`,
+        },
+      },
+    });
+    try {
+      // Not vacuous: this app-role connection really runs hours behind UTC.
+      const zone = await zoned.$queryRaw<Array<{ TimeZone: string }>>`SHOW TimeZone`;
+      expect(zone[0].TimeZone).toBe('America/Chicago');
+      const provisioning = new ProvisioningService(zoned as any, { log: jest.fn() } as any);
+      const offNow = (at: Date | null) => Math.abs(at!.getTime() - Date.now());
+      const f = await fixture();
+      await admin.workspace.update({ where: { id: f.ws.id }, data: { orgId: randomUUID() } });
+      const seat = async () => {
+        const subject = randomUUID();
+        await admin.membership.create({
+          data: { userKey: subject, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+        });
+        return subject;
+      };
+
+      // Provisioning DELETE without eventAt.
+      const plain = await seat();
+      const decidedBefore = new Date(Date.now() - 60_000);
+      await provisioning.removeMember(f.ws.id, plain);
+      expect(offNow((await membershipRow(plain, f.ws.id)).revokedAt)).toBeLessThan(60_000);
+      // The fence orders in that session: an ADD decided a minute BEFORE the
+      // removal is stale (409, the row stays REVOKED); one decided after it
+      // reinstates.
+      const stale = await provisioning.addMember(f.ws.id, plain, decidedBefore).then(
+        () => null,
+        (error) => error,
+      );
+      expect(stale?.getStatus?.()).toBe(409);
+      expect((await membershipRow(plain, f.ws.id)).status).toBe('REVOKED');
+      await provisioning.addMember(f.ws.id, plain, new Date(Date.now() + 1_000));
+      expect(await membershipRow(plain, f.ws.id)).toMatchObject({
+        status: 'ACTIVE',
+        role: 'OWNER',
+        revokedAt: null,
+      });
+
+      // Provisioning DELETE WITH eventAt (the other statement, two casts).
+      const dated = await seat();
+      await provisioning.removeMember(f.ws.id, dated, new Date(Date.now() - 1_000));
+      expect(offNow((await membershipRow(dated, f.ws.id)).revokedAt)).toBeLessThan(60_000);
+
+      // Provisioning DELETE of a subject with no row: the tombstone exists,
+      // lowest role, and its own createdAt is UTC too.
+      const nobody = randomUUID();
+      await provisioning.removeMember(f.ws.id, nobody);
+      const tombstone = await membershipRow(nobody, f.ws.id);
+      expect(tombstone).toMatchObject({ status: 'REVOKED', role: 'GUEST', isDefault: false });
+      expect(offNow(tombstone.revokedAt)).toBeLessThan(60_000);
+      expect(offNow(tombstone.createdAt)).toBeLessThan(60_000);
+
+      // User delete.
+      const target = await person(email(), randomUUID());
+      await admin.membership.create({
+        data: {
+          userKey: target.keycloakId!,
+          workspaceId: f.ws.id,
+          role: 'MEMBER',
+          status: 'ACTIVE',
+        },
+      });
+      await new UsersService(zoned as any).removeInWorkspace(f.ws.id, target.id);
+      const deleted = await membershipRow(target.keycloakId!, f.ws.id);
+      expect(deleted.status).toBe('REVOKED');
+      expect(offNow(deleted.revokedAt)).toBeLessThan(60_000);
+    } finally {
+      await zoned.$disconnect();
+    }
+  });
+
+  it('POREM-FU-A (R4-1): a DELETE that names an earlier eventAt never pulls back a fence that is already later, with or without a row', async () => {
+    const provisioning = provisioningService();
+    const f = await fixture();
+    await admin.workspace.update({ where: { id: f.ws.id }, data: { orgId: randomUUID() } });
+    const subject = randomUUID();
+    await admin.membership.create({
+      data: { userKey: subject, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+    });
+    const stamp = async (userKey: string) =>
+      (await membershipRow(userKey, f.ws.id)).revokedAt!.getTime();
+    const ahead = new Date(Date.now() + 4 * 60_000);
+    await provisioning.removeMember(f.ws.id, subject, ahead);
+    expect(await stamp(subject)).toBe(ahead.getTime());
+    // A repeat DELETE decided EARLIER (eventAt branch): the row's own stamp wins.
+    await provisioning.removeMember(f.ws.id, subject, new Date(Date.now() - 60_000));
+    expect(await stamp(subject)).toBe(ahead.getTime());
+    // A repeat DELETE with no eventAt: the same.
+    await provisioning.removeMember(f.ws.id, subject);
+    expect(await stamp(subject)).toBe(ahead.getTime());
+    // So an ADD decided before that fence is still stale.
+    const stale = await provisioning
+      .addMember(f.ws.id, subject, new Date(Date.now() + 60_000))
+      .then(
+        () => null,
+        (error) => error,
+      );
+    expect(stale?.getStatus?.()).toBe(409);
+    expect((await membershipRow(subject, f.ws.id)).status).toBe('REVOKED');
+    // A DELETE with eventAt for a subject with NO row leaves the tombstone,
+    // stamped with the later of the event and the clock.
+    const nobody = randomUUID();
+    await provisioning.removeMember(f.ws.id, nobody, ahead);
+    expect(await membershipRow(nobody, f.ws.id)).toMatchObject({
+      status: 'REVOKED',
+      role: 'GUEST',
+      isDefault: false,
+    });
+    expect(await stamp(nobody)).toBe(ahead.getTime());
+  });
+
+  it('POREM-FU-A (R4-5): an operator create over a tombstone reactivates the row and clears revokedAt in the same write', async () => {
+    const f = await fixture();
+    const subject = randomUUID();
+    await admin.membership.create({
+      data: {
+        userKey: subject,
+        workspaceId: f.ws.id,
+        role: 'MEMBER',
+        status: 'REVOKED',
+        revokedAt: new Date(Date.now() - 60_000),
+      },
+    });
+    const address = email();
+    await new UsersService(prisma).createAsOperator(f.ws.id, {
+      email: address,
+      username: address,
+      firstName: 'Operator',
+      lastName: 'Created',
+      keycloakId: subject,
+    });
+    expect(await membershipRow(subject, f.ws.id)).toMatchObject({
+      status: 'ACTIVE',
+      revokedAt: null,
+    });
+  });
   (process.env.INVITATION_BROWSER_URL ? it : it.skip)(
     'actual owner and invitee browser UI uses body-only capability and real guarded routes',
     async () => {

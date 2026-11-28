@@ -1510,6 +1510,32 @@ describe('provisioning workspaces API', () => {
       });
     });
 
+    it('POREM-R4-12: an eventAt with no Z and no offset is refused (400) on ADD and on DELETE and changes nothing', async () => {
+      // Both shapes pass IsISO8601 and parse as a past instant, so only the
+      // EVENT_AT_PATTERN stands between them and the service.
+      const { id } = await setUpDana();
+      const path = `/api/v1/provisioning/workspaces/${id}/members/${DANA_SUBJECT}`;
+      const dateOnly = new Date().toISOString().slice(0, 10);
+      const noOffset = new Date(Date.now() - 3_600_000).toISOString().replace('Z', '');
+      for (const eventAt of [dateOnly, noOffset]) {
+        const removed = await request(server()).delete(path).set(auth()).send({ eventAt });
+        expect(removed.status).toBe(400);
+        expect(danaRow(id)).toMatchObject({ status: 'ACTIVE' });
+        const added = await addMember(id, 'idp-subject-new', eventAt);
+        expect(added.status).toBe(400);
+        expect(db.members.some((m) => m.userKey === 'idp-subject-new')).toBe(false);
+      }
+      // The same instant WITH an offset, and with a Z, is accepted.
+      const withOffset = new Date(Date.now() - 3_600_000).toISOString().replace('Z', '+00:00');
+      await addMember(id, 'idp-subject-new', withOffset).expect(200);
+      await request(server())
+        .delete(path)
+        .set(auth())
+        .send({ eventAt: new Date().toISOString() })
+        .expect(204);
+      expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
+    });
+
     it('POREM-R4-6: a removal of an unknown subject leaves a stamped REVOKED tombstone', async () => {
       // A DELETE that finds no row is still a removal: it tombstones, so a
       // later replay of an OLDER ADD (which would otherwise find no row and
