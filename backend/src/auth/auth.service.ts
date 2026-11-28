@@ -381,21 +381,43 @@ export class AuthService {
       // JIT-provision and at what role. See `auth/access-list.ts` +
       // `auth/entitlements.client.ts`.
       const access = resolvedAccess ?? (await this.resolveSsoAccess(email, accessToken));
-      const invited =
+      let invited = false;
+      if (
         tenancyEnabled(getEnv) &&
         !entitlementsEnabled(getEnv) &&
         !access.allowed &&
         profile.email_verified === true &&
-        typeof email === 'string' &&
-        !!(await this.prisma.workspaceInvitation.findFirst({
+        typeof email === 'string'
+      ) {
+        const pendingInvite = await this.prisma.workspaceInvitation.findFirst({
           where: {
             email: email.trim().toLowerCase(),
             status: 'pending',
             expiresAt: { gt: new Date() },
             workspace: { status: 'active' },
           },
-          select: { id: true },
-        }));
+          select: { id: true, workspaceId: true, createdAt: true },
+          orderBy: { createdAt: 'desc' },
+        });
+        // POREM-R4-14: a pending invitation is a way in ONLY when it is not
+        // older than a removal. If this subject already has a REVOKED
+        // tombstone in that workspace stamped at or after the invitation was
+        // issued (a NULL stamp fails closed), the invitation predates the
+        // removal and must NOT JIT-provision them — the same rule the accept
+        // fence enforces, applied to the sign-in gate.
+        if (pendingInvite) {
+          const blocking = await this.prisma.membership.findFirst({
+            where: {
+              userKey: keycloakId,
+              workspaceId: pendingInvite.workspaceId,
+              status: MembershipStatus.REVOKED,
+              OR: [{ revokedAt: null }, { revokedAt: { gte: pendingInvite.createdAt } }],
+            },
+            select: { userKey: true },
+          });
+          invited = !blocking;
+        }
+      }
       if (!access.allowed && !invited) {
         this.logger.warn(`Rejected SSO JIT for ${email || '(no email)'} — ${access.reason}`);
         throw new NoWorkspaceAccessException();

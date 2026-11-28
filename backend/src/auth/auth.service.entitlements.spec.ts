@@ -747,3 +747,90 @@ describe('PO-REMOVE-2: sign-in never undoes a removal', () => {
     expect(removed[0]).toMatchObject({ status: 'REVOKED' });
   });
 });
+
+/**
+ * POREM-R4-14: the JIT sign-in gate that consults a pending invitation must
+ * ignore an invitation that predates a removal — the same rule the accept
+ * fence enforces. Tenancy on, entitlements off, no allowlist: a pending
+ * invitation is the only way a brand-new SSO subject gets in.
+ */
+describe('POREM-R4-14: the JIT invitation gate respects a removal', () => {
+  const SUB = 'idp-sub-removed-no-user';
+  const EMAIL = 'dana@fictional.example';
+
+  function jitHarness(invitationCreatedAt: Date, tombstone: { revokedAt: Date | null } | null) {
+    const created: User[] = [];
+    const users = {
+      findByKeycloakId: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async (data: any) => {
+        const u = { id: 'u-new', isActive: true, ...data } as User;
+        created.push(u);
+        return u;
+      }),
+    };
+    const prisma = {
+      user: { findMany: jest.fn().mockResolvedValue([]) },
+      workspaceInvitation: {
+        findFirst: jest.fn(async () =>
+          invitationCreatedAt === null
+            ? null
+            : { id: 'inv-1', workspaceId: ORG_ID, createdAt: invitationCreatedAt },
+        ),
+      },
+      membership: {
+        findFirst: jest.fn(async ({ where }: any) => {
+          if (!tombstone) return null;
+          if (where.userKey !== SUB || where.workspaceId !== ORG_ID) return null;
+          if (where.status !== 'REVOKED') return null;
+          // Honour OR: [{ revokedAt: null }, { revokedAt: { gte: createdAt } }].
+          const blocked = where.OR.some((clause: any) =>
+            clause.revokedAt === null
+              ? tombstone.revokedAt === null
+              : tombstone.revokedAt !== null && tombstone.revokedAt >= clause.revokedAt.gte,
+          );
+          return blocked ? { userKey: SUB } : null;
+        }),
+      },
+    };
+    const cfg = config({
+      PROJECT_OPS_ENTITLEMENTS_ENABLED: 'false',
+      PROJECT_OPS_TENANCY_ENABLED: 'true',
+    });
+    const auth = new AuthService(
+      users as any,
+      {} as any,
+      cfg,
+      prisma as any,
+      {} as any,
+      {
+        ensureEntitledWorkspace: jest.fn(),
+      } as any,
+    );
+    return { auth, users, created };
+  }
+
+  const signIn = (auth: AuthService) =>
+    auth.validateKeycloakUser(SUB, { email: EMAIL, email_verified: true }, 'no-bearer');
+
+  it('refuses a JIT sign-in whose only invitation predates the removal', async () => {
+    const { auth, users } = jitHarness(new Date(Date.now() - 900_000), {
+      revokedAt: new Date(Date.now() - 600_000),
+    });
+    await expect(signIn(auth)).rejects.toThrow(NoWorkspaceAccessException);
+    expect(users.create).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the tombstone has no stamp (fails closed)', async () => {
+    const { auth, users } = jitHarness(new Date(Date.now() - 900_000), { revokedAt: null });
+    await expect(signIn(auth)).rejects.toThrow(NoWorkspaceAccessException);
+    expect(users.create).not.toHaveBeenCalled();
+  });
+
+  it('admits a JIT sign-in whose invitation postdates the removal', async () => {
+    const { auth, users } = jitHarness(new Date(Date.now() - 60_000), {
+      revokedAt: new Date(Date.now() - 600_000),
+    });
+    await expect(signIn(auth)).resolves.toBeDefined();
+    expect(users.create).toHaveBeenCalled();
+  });
+});
