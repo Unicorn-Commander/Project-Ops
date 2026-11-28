@@ -129,11 +129,24 @@ export function resolveMembershipConflict(
     };
   }
   if (kept.status !== MembershipStatus.ACTIVE) {
+    // POREM-R4-3: two tombstones under the two keys merge to the LATER
+    // revokedAt — the merge must never move the fence back. A NULL stamp counts
+    // as "now" (the latest possible instant), so if either side is unstamped
+    // the survivor stays unstamped (fails closed) rather than adopting the
+    // older stamp.
+    const mergedRevokedAt =
+      kept.status === MembershipStatus.REVOKED
+        ? kept.revokedAt == null || moved.revokedAt == null
+          ? null
+          : kept.revokedAt >= moved.revokedAt
+            ? kept.revokedAt
+            : moved.revokedAt
+        : null;
     return {
       role: kept.role,
       status: kept.status,
       createdAt,
-      revokedAt: kept.status === MembershipStatus.REVOKED ? (kept.revokedAt ?? null) : null,
+      revokedAt: mergedRevokedAt,
     };
   }
   const role = ROLE_RANK[kept.role] >= ROLE_RANK[moved.role] ? kept.role : moved.role;
