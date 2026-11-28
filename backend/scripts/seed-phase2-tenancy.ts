@@ -190,12 +190,15 @@ async function main(): Promise<void> {
     }
 
     // Idempotent upsert on (userKey, workspaceId): set role + ACTIVE + primary.
+    // POREM-R4-10: an ACTIVE row never carries a stale fence, so clearing the
+    // membership also clears revokedAt (the seed is a writer like any other).
     await prisma.membership.upsert({
       where: { userKey_workspaceId: { userKey, workspaceId: m.workspaceId } },
       update: {
         role: m.role,
         status: MembershipStatus.ACTIVE,
         isDefault: true,
+        revokedAt: null,
       },
       create: {
         userKey,
@@ -223,7 +226,9 @@ async function main(): Promise<void> {
         workspaceId: { not: m.workspaceId },
         status: { not: MembershipStatus.REVOKED },
       },
-      data: { status: MembershipStatus.REVOKED, isDefault: false },
+      // POREM-R4-10: a REVOKED row carries the moment it was revoked, so the
+      // seed stamps revokedAt like every other writer (never a NULL fence).
+      data: { status: MembershipStatus.REVOKED, isDefault: false, revokedAt: new Date() },
     });
 
     console.log(
