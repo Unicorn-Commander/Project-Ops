@@ -758,8 +758,21 @@ describe('POREM-R4-14: the JIT invitation gate respects a removal', () => {
   const SUB = 'idp-sub-removed-no-user';
   const EMAIL = 'dana@fictional.example';
 
-  function jitHarness(invitationCreatedAt: Date, tombstone: { revokedAt: Date | null } | null) {
+  const OTHER_WS = 'workspace-that-also-invited-dana';
+
+  // `others`: further pending invitations for the same email (POREM-FU-B).
+  // One with `revokedAt` set (or null) sits behind a tombstone in its own
+  // workspace; one without has none.
+  function jitHarness(
+    invitationCreatedAt: Date,
+    tombstone: { revokedAt: Date | null } | null,
+    others: Array<{ workspaceId: string; createdAt: Date; revokedAt?: Date | null }> = [],
+  ) {
     const created: User[] = [];
+    const tombstones = new Map<string, { revokedAt: Date | null }>();
+    if (tombstone) tombstones.set(ORG_ID, tombstone);
+    for (const o of others)
+      if (o.revokedAt !== undefined) tombstones.set(o.workspaceId, { revokedAt: o.revokedAt });
     const users = {
       findByKeycloakId: jest.fn().mockResolvedValue(null),
       create: jest.fn(async (data: any) => {
@@ -771,16 +784,24 @@ describe('POREM-R4-14: the JIT invitation gate respects a removal', () => {
     const prisma = {
       user: { findMany: jest.fn().mockResolvedValue([]) },
       workspaceInvitation: {
-        findFirst: jest.fn(async () =>
-          invitationCreatedAt === null
-            ? null
-            : { id: 'inv-1', workspaceId: ORG_ID, createdAt: invitationCreatedAt },
+        // Every pending invitation for the email, newest first (the order
+        // the query asks for): the gate must look past the first one.
+        findMany: jest.fn(async () =>
+          [
+            { id: 'inv-1', workspaceId: ORG_ID, createdAt: invitationCreatedAt },
+            ...others.map((o, i) => ({
+              id: `inv-other-${i}`,
+              workspaceId: o.workspaceId,
+              createdAt: o.createdAt,
+            })),
+          ].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
         ),
       },
       membership: {
         findFirst: jest.fn(async ({ where }: any) => {
+          const tombstone = tombstones.get(where.workspaceId);
           if (!tombstone) return null;
-          if (where.userKey !== SUB || where.workspaceId !== ORG_ID) return null;
+          if (where.userKey !== SUB) return null;
           if (where.status !== 'REVOKED') return null;
           // Honour OR: [{ revokedAt: null }, { revokedAt: { gte: createdAt } }].
           const blocked = where.OR.some((clause: any) =>
@@ -832,5 +853,32 @@ describe('POREM-R4-14: the JIT invitation gate respects a removal', () => {
     });
     await expect(signIn(auth)).resolves.toBeDefined();
     expect(users.create).toHaveBeenCalled();
+  });
+
+  it('POREM-FU-B: a good older invitation to another workspace admits, although the NEWEST invitation predates a removal', async () => {
+    const { auth, users } = jitHarness(
+      new Date(Date.now() - 300_000),
+      { revokedAt: new Date(Date.now() - 60_000) },
+      [{ workspaceId: OTHER_WS, createdAt: new Date(Date.now() - 900_000) }],
+    );
+    await expect(signIn(auth)).resolves.toBeDefined();
+    expect(users.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('POREM-FU-B: refuses when EVERY pending invitation predates a removal in its workspace', async () => {
+    const { auth, users } = jitHarness(
+      new Date(Date.now() - 300_000),
+      { revokedAt: new Date(Date.now() - 60_000) },
+      [
+        {
+          workspaceId: OTHER_WS,
+          createdAt: new Date(Date.now() - 900_000),
+          revokedAt: new Date(Date.now() - 600_000),
+        },
+        { workspaceId: 'workspace-with-a-null-stamp', createdAt: new Date(), revokedAt: null },
+      ],
+    );
+    await expect(signIn(auth)).rejects.toThrow(NoWorkspaceAccessException);
+    expect(users.create).not.toHaveBeenCalled();
   });
 });

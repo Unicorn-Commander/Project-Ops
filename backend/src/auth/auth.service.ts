@@ -389,7 +389,12 @@ export class AuthService {
         profile.email_verified === true &&
         typeof email === 'string'
       ) {
-        const pendingInvite = await this.prisma.workspaceInvitation.findFirst({
+        // POREM-FU-B: EVERY pending invitation for this email is looked at,
+        // newest first, not only the newest. A person can hold a good
+        // invitation to one workspace and a stale one (older than their
+        // removal) to another; the stale one being the newer of the two must
+        // not shut them out of the workspace that did invite them.
+        const pendingInvites = await this.prisma.workspaceInvitation.findMany({
           where: {
             email: email.trim().toLowerCase(),
             status: 'pending',
@@ -404,8 +409,9 @@ export class AuthService {
         // tombstone in that workspace stamped at or after the invitation was
         // issued (a NULL stamp fails closed), the invitation predates the
         // removal and must NOT JIT-provision them — the same rule the accept
-        // fence enforces, applied to the sign-in gate.
-        if (pendingInvite) {
+        // fence enforces, applied to the sign-in gate. One invitation that is
+        // not blocked is enough; the accept fence still refuses the others.
+        for (const pendingInvite of pendingInvites) {
           const blocking = await this.prisma.membership.findFirst({
             where: {
               userKey: keycloakId,
@@ -415,7 +421,10 @@ export class AuthService {
             },
             select: { userKey: true },
           });
-          invited = !blocking;
+          if (!blocking) {
+            invited = true;
+            break;
+          }
         }
       }
       if (!access.allowed && !invited) {

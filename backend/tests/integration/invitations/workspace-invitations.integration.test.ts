@@ -1481,6 +1481,46 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       ).toBe('revoked');
     },
   );
+
+  it('POREM-FU-B: a stale newer invitation to one workspace does not shut the person out of another workspace that invited them (real DELETE, real sign-in)', async () => {
+    const stale = await fixture();
+    const good = await fixture();
+    await admin.workspace.update({ where: { id: stale.ws.id }, data: { orgId: randomUUID() } });
+    const subject = randomUUID();
+    const address = email();
+    const invite = async (f: { owner: User; ws: { id: string } }) => {
+      const response = await post(f.owner, `/workspaces/${f.ws.id}/invitations`, {
+        email: address,
+        role: 'MEMBER',
+      });
+      expect(response.status).toBe(201);
+      return response.body;
+    };
+    // The good invitation is the OLDER one; the newer one is then overtaken
+    // by a removal of the subject from its workspace (a real provisioning
+    // DELETE of a subject with no row: it leaves the stamped tombstone).
+    const kept = await invite(good);
+    await pause(20);
+    const overtaken = await invite(stale);
+    await pause(20);
+    await provisioningService().removeMember(stale.ws.id, subject);
+    expect((await membershipRow(subject, stale.ws.id)).status).toBe('REVOKED');
+    // First sign-in: admitted on the strength of the good invitation.
+    const user = await auth.validateKeycloakUser(subject, { email: address, email_verified: true });
+    expect(await membership.listActiveMemberships(user)).toEqual([]);
+    // The stale invitation is still refused at accept and the tombstone stays;
+    expect(
+      (await post(user, '/workspace-invitations/accept', { token: overtaken.token })).status,
+    ).toBe(403);
+    expect((await membershipRow(subject, stale.ws.id)).status).toBe('REVOKED');
+    // the good one seats them, in its own workspace only.
+    expect((await post(user, '/workspace-invitations/accept', { token: kept.token })).status).toBe(
+      201,
+    );
+    expect((await membership.listActiveMemberships(user)).map((x) => x.workspaceId)).toEqual([
+      good.ws.id,
+    ]);
+  });
   (process.env.INVITATION_BROWSER_URL ? it : it.skip)(
     'actual owner and invitee browser UI uses body-only capability and real guarded routes',
     async () => {
