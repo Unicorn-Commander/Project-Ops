@@ -7,6 +7,7 @@ import { MinioService } from './minio.service';
 import {
   PENDING_UPLOAD_GRACE_SECONDS,
   UPLOAD_URL_TTL_SECONDS,
+  documentKeyPrefix,
   isIssuedKeyFor,
 } from './document-keys';
 
@@ -76,9 +77,19 @@ export class PendingUploadSweeper {
   }
 
   private async sweepWorkspace(workspaceId: string, cutoff: Date): Promise<SweepResult> {
+    // PO-156-G3: only fetch rows whose key is under this workspace's issued
+    // prefix. A PENDING row with a foreign/legacy key (not the issued shape)
+    // can never be deleted here, so leaving it in the query let 500+ such rows
+    // fill SWEEP_BATCH every run and stall the sweep. The in-loop isIssuedKeyFor
+    // check stays as defense in depth against an under-prefix-but-malformed key.
     const stale = await this.workspaceContext.runInWorkspace(workspaceId, null, (tx) =>
       tx.document.findMany({
-        where: { workspaceId, status: 'PENDING', uploadedAt: { lt: cutoff } },
+        where: {
+          workspaceId,
+          status: 'PENDING',
+          uploadedAt: { lt: cutoff },
+          s3Key: { startsWith: documentKeyPrefix(workspaceId) },
+        },
         select: { id: true, s3Key: true },
         orderBy: { uploadedAt: 'asc' },
         take: SWEEP_BATCH,

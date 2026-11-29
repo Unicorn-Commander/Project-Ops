@@ -8,11 +8,12 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { Download, X, FileText } from 'lucide-react';
+import { Download, FileText } from 'lucide-react';
 import { PDFViewer } from './pdf-viewer';
 import { ImageViewer } from './image-viewer';
 import { OfficeViewer } from './office-viewer';
 import { MarkdownViewer } from './markdown-viewer';
+import { viewerKind } from '@/lib/document-viewer-kind';
 
 interface Document {
   id: string;
@@ -36,32 +37,10 @@ export function DocumentViewerModal({
 }: DocumentViewerModalProps) {
   if (!document || !fileUrl) return null;
 
-  const isPDF = document.mimeType === 'application/pdf';
-  const isImage = document.mimeType.startsWith('image/');
-
-  // Office document types
-  const isWord = [
-    'application/msword',
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-  ].includes(document.mimeType);
-
-  const isExcel = [
-    'application/vnd.ms-excel',
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-  ].includes(document.mimeType);
-
-  const isPowerPoint = [
-    'application/vnd.ms-powerpoint',
-    'application/vnd.openxmlformats-officedocument.presentationml.presentation'
-  ].includes(document.mimeType);
-
-  // Markdown is detected by extension too — browsers often upload .md files
-  // with an empty or generic mime type.
-  const isMarkdown =
-    document.mimeType === 'text/markdown' ||
-    /\.(md|markdown)$/i.test(document.fileName);
-  const isText = !isMarkdown && document.mimeType.startsWith('text/');
-  const isOffice = isWord || isExcel || isPowerPoint;
+  // PO-HTML-1: the viewer branch is decided by viewerKind, which refuses to
+  // render a script-capable type (text/html, xhtml, svg) inline — those fall
+  // through to the download card. See lib/document-viewer-kind.ts.
+  const kind = viewerKind(document.mimeType, document.fileName);
 
   const handleDownload = () => {
     const link = window.document.createElement('a');
@@ -93,20 +72,23 @@ export function DocumentViewerModal({
         </DialogHeader>
 
         <div className="flex-1 overflow-hidden min-h-0">
-          {isPDF && <PDFViewer fileUrl={fileUrl} />}
-          {isImage && <ImageViewer fileUrl={fileUrl} fileName={document.fileName} />}
-          {isOffice && <OfficeViewer fileUrl={fileUrl} mimeType={document.mimeType} fileName={document.fileName} />}
-          {isMarkdown && <MarkdownViewer fileUrl={fileUrl} fileName={document.fileName} />}
-          {isText && (
+          {kind === 'pdf' && <PDFViewer fileUrl={fileUrl} />}
+          {kind === 'image' && <ImageViewer fileUrl={fileUrl} fileName={document.fileName} />}
+          {kind === 'office' && (
+            <OfficeViewer fileUrl={fileUrl} mimeType={document.mimeType} fileName={document.fileName} />
+          )}
+          {kind === 'markdown' && <MarkdownViewer fileUrl={fileUrl} fileName={document.fileName} />}
+          {kind === 'text' && (
             <div className="h-full p-6">
               <iframe
                 src={fileUrl}
+                sandbox=""
                 className="w-full h-full border-0"
                 title={document.fileName}
               />
             </div>
           )}
-          {!isPDF && !isImage && !isOffice && !isText && !isMarkdown && (
+          {kind === 'download' && (
             <div className="flex items-center justify-center h-full">
               <div className="text-center">
                 <FileText className="h-16 w-16 mx-auto mb-4 text-muted-foreground/70" />

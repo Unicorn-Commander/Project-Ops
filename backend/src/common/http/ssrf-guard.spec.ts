@@ -59,6 +59,8 @@ describe('isNonPublicAddress (PO-SSRF-1 classifier)', () => {
     '::ffff:7f00:1', // v4-mapped, hex
     '::ffff:a9fe:a9fe', // v4-mapped 169.254.169.254, hex
     '0:0:0:0:0:ffff:0a00:0001', // v4-mapped 10.0.0.1, long form
+    '::ffff:0:a9fe:a9fe', // SIIT/IPv4-translatable 169.254.169.254 (PO-156-G1)
+    '::ffff:0:0:0', // SIIT/IPv4-translatable base (PO-156-G1)
     '::7f00:1', // deprecated v4-compatible
     '64:ff9b::7f00:1', // NAT64 of 127.0.0.1
     '64:ff9b::a9fe:a9fe', // NAT64 of 169.254.169.254
@@ -127,6 +129,7 @@ describe('vetUrl (PO-SSRF-1: host from new URL, every answer checked)', () => {
     'https://[::ffff:127.0.0.1]/hook',
     'https://[::ffff:7f00:1]/hook',
     'https://[::ffff:a9fe:a9fe]/hook',
+    'https://[::ffff:0:a9fe:a9fe]/hook', // SIIT spelling of 169.254.169.254 (PO-156-G1)
     'https://[64:ff9b::7f00:1]/hook',
     'https://[2002:7f00:1::1]/hook',
     'https://[fd00::1]/hook',
