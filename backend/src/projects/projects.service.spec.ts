@@ -1014,11 +1014,15 @@ describe('PO-IDOR-B ProjectsService contactId must be in-workspace', () => {
   }
 
   it('create 404s and writes nothing when contactId is foreign', async () => {
-    const { svc, projectCreate } = world(false);
+    const { svc, projectCreate, contactFindFirst } = world(false);
     await expect(
       svc.create('ws1', user, { title: 'T', clientName: 'C', contactId: 'c-foreign' } as any),
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(projectCreate).not.toHaveBeenCalled();
+    // F4: the lookup where must carry workspaceId.
+    expect(contactFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: 'ws1' }) }),
+    );
   });
 
   it('create writes when contactId is in this workspace', async () => {
@@ -1028,10 +1032,14 @@ describe('PO-IDOR-B ProjectsService contactId must be in-workspace', () => {
   });
 
   it('update 404s and writes nothing when contactId is foreign', async () => {
-    const { svc, projectUpdate } = world(false);
+    const { svc, projectUpdate, contactFindFirst } = world(false);
     await expect(
       svc.update('ws1', user, 'p1', { contactId: 'c-foreign' } as any),
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(projectUpdate).not.toHaveBeenCalled();
+    // F4: the lookup where must carry workspaceId.
+    expect(contactFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: 'ws1' }) }),
+    );
   });
 });
