@@ -21,15 +21,21 @@ function makeWorld(rows: Row[], objects: Set<string>) {
     (where.id === undefined || r.id === where.id) &&
     (where.workspaceId === undefined || r.workspaceId === where.workspaceId) &&
     (where.status === undefined || r.status === where.status) &&
-    (where.uploadedAt?.lt === undefined || r.uploadedAt < where.uploadedAt.lt);
+    (where.uploadedAt?.lt === undefined || r.uploadedAt < where.uploadedAt.lt) &&
+    (where.s3Key?.startsWith === undefined || r.s3Key.startsWith(where.s3Key.startsWith));
 
   const workspaceContext = {
     runInWorkspace: jest.fn(async (ws: string, _uid: null, fn: (tx: any) => Promise<any>) => {
       const snapshot = rows.map((r) => ({ ...r }));
       const tx = {
         document: {
-          findMany: async ({ where, take }: any) =>
-            rows.filter((r) => r.workspaceId === ws && matches(r, where)).slice(0, take),
+          findMany: async ({ where, take, orderBy }: any) => {
+            let out = rows.filter((r) => r.workspaceId === ws && matches(r, where));
+            if (orderBy?.uploadedAt === 'asc') {
+              out = [...out].sort((a, b) => a.uploadedAt.getTime() - b.uploadedAt.getTime());
+            }
+            return out.slice(0, take);
+          },
           deleteMany: async ({ where }: any) => {
             const hit = rows.filter((r) => r.workspaceId === ws && matches(r, where));
             for (const r of hit) rows.splice(rows.indexOf(r), 1);
@@ -204,10 +210,46 @@ describe('PendingUploadSweeper (PO-UP-1)', () => {
     const objects = new Set([key(WS_B, 9), 'projects/p1/x.pdf']);
     const { sweeper, minio } = makeWorld(rows, objects);
 
-    expect(await sweeper.sweep(NOW)).toEqual({ removed: 0, kept: 2 });
+    // PO-156-G3: foreign/legacy keys are excluded by the query, so they are
+    // neither removed nor counted as kept — they are simply not this sweep's
+    // business. The object and the row must both survive.
+    expect(await sweeper.sweep(NOW)).toEqual({ removed: 0, kept: 0 });
     expect(minio.deleteObject).not.toHaveBeenCalled();
     expect(rows).toHaveLength(2);
     expect(objects.size).toBe(2);
+  });
+
+  it('a backlog of bad-shape rows does not stall the sweep of a real abandoned row', async () => {
+    // PO-156-G3: before the fix, 500+ PENDING rows with foreign keys filled
+    // SWEEP_BATCH (ordered oldest-first) every run, so a genuine abandoned row
+    // behind them was never reached. With the prefix filter they are excluded
+    // and the real row is swept in the same run.
+    const old = (UPLOAD_URL_TTL_SECONDS + PENDING_UPLOAD_GRACE_SECONDS) / 60 + 5;
+    const rows: Row[] = [];
+    for (let i = 0; i < 600; i++) {
+      rows.push({
+        id: `a-bad-${i}`,
+        workspaceId: WS_A,
+        status: 'PENDING',
+        s3Key: key(WS_B, i), // foreign prefix, older than the real row
+        uploadedAt: minutesAgo(old + 100),
+      });
+    }
+    rows.push({
+      id: 'a-real',
+      workspaceId: WS_A,
+      status: 'PENDING',
+      s3Key: key(WS_A, 1),
+      uploadedAt: minutesAgo(old),
+    });
+    const objects = new Set([key(WS_A, 1)]);
+    const { sweeper, minio } = makeWorld(rows, objects);
+
+    expect(await sweeper.sweep(NOW)).toEqual({ removed: 1, kept: 0 });
+    expect(minio.deleteObject).toHaveBeenCalledWith(key(WS_A, 1));
+    expect(rows.find((r) => r.id === 'a-real')).toBeUndefined();
+    // The bad rows are untouched.
+    expect(rows.filter((r) => r.id.startsWith('a-bad-'))).toHaveLength(600);
   });
 
   it('one failing workspace does not stop the others, and the job never throws', async () => {
