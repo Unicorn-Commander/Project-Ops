@@ -135,7 +135,7 @@ export const EVENT_AT_PATTERN =
  * (POREM-R3-2). `eventAt` is the instant Ops-Center DECIDED the add (ISO 8601
  * UTC). It orders the add against a removal: a REVOKED membership is only
  * reinstated when the event is strictly later than the removal, so a replayed
- * or delayed ADD cannot undo a removal. More than 5 minutes in the future is
+ * or delayed ADD cannot undo a removal. More than 5 seconds in the future is
  * refused (400), as is a missing value.
  */
 export class AddProvisionedMemberDto {
@@ -158,7 +158,7 @@ export class AddProvisionedMemberDto {
  * the fence only moves forward, so an event earlier than the clock does not
  * lower it — it only lets Ops-Center push the fence later than the wall clock
  * when its decision predates transport). The same future bound applies (more
- * than 5 minutes ahead is refused, 400).
+ * than 5 seconds ahead is refused, 400).
  */
 export class RemoveProvisionedMemberDto {
   @ApiPropertyOptional({

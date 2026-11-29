@@ -60,7 +60,7 @@ import { ProvisionedWorkspace, ProvisioningService } from './provisioning.servic
  *
  * POST /api/v1/provisioning/workspaces/{workspace_id}/members/{subject}
  * { "eventAt": ISO-8601-UTC }  (required; the instant Ops-Center decided the
- * add; missing or more than 5 minutes in the future → 400)
+ * add; missing or more than 5 seconds in the future → 400)
  * → 200; the explicit, ordered way back for a removed person: creates the
  * OWNER membership when none exists, or flips a REVOKED tombstone back to
  * ACTIVE OWNER only when eventAt is strictly later than the removal (a stale
@@ -218,11 +218,11 @@ export class ProvisioningController {
 }
 
 /** POREM-R3-2: how far ahead of this service's clock an event may be. */
-const MAX_EVENT_FUTURE_MS = 5 * 60_000;
+const MAX_EVENT_FUTURE_MS = 5_000;
 
 /**
  * Parse an event instant (POREM-R3-2). The DTO already refuses a non-ISO-8601
- * string (400); this refuses an unparseable value and one more than 5 minutes
+ * string (400); this refuses an unparseable value and one more than 5 seconds
  * in the future (400), and returns undefined for an absent optional event.
  */
 function parseEventAt(value: string | undefined, required: boolean): Date | undefined {
@@ -235,7 +235,7 @@ function parseEventAt(value: string | undefined, required: boolean): Date | unde
     throw new BadRequestException('eventAt must be an ISO 8601 UTC instant.');
   }
   if (parsed.getTime() > Date.now() + MAX_EVENT_FUTURE_MS) {
-    throw new BadRequestException('eventAt must not be more than 5 minutes in the future.');
+    throw new BadRequestException('eventAt must not be more than 5 seconds in the future.');
   }
   return parsed;
 }

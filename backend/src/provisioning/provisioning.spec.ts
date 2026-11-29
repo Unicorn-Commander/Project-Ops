@@ -1487,7 +1487,7 @@ describe('provisioning workspaces API', () => {
       // The tombstone orders against the DECISION, not the transport: the
       // stamp is the later of the event and the database clock.
       const { id } = await setUpDana();
-      const event = new Date(Date.now() + 60_000);
+      const event = new Date(Date.now() + 4_000);
       await request(server())
         .delete(`/api/v1/provisioning/workspaces/${id}/members/${DANA_SUBJECT}`)
         .set(auth())
@@ -1508,6 +1508,46 @@ describe('provisioning workspaces API', () => {
       expect(db.members.find((m) => m.userKey === DANA_SUBJECT)).toMatchObject({
         status: 'ACTIVE',
       });
+    });
+
+    it('POREM-R5-1: an ADD stamped 4 minutes ahead, a removal with no eventAt, then that ADD delivered: 400, the row stays REVOKED', async () => {
+      // The exact sequence of review 2504. An eventAt ahead of the clock would
+      // outrank a removal stamped with the clock, so nothing more than 5
+      // SECONDS ahead is admitted at all (Ops-Center stamps its database
+      // clock; anything further ahead is wrong).
+      const { id } = await setUpDana();
+      const queuedAdd = new Date(Date.now() + 4 * 60_000).toISOString();
+      await remove(id, DANA_SUBJECT).expect(204);
+      const delivered = await addMember(id, DANA_SUBJECT, queuedAdd);
+      expect(delivered.status).toBe(400);
+      expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
+      // A retry changes nothing.
+      expect((await addMember(id, DANA_SUBJECT, queuedAdd)).status).toBe(400);
+      expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
+    });
+
+    it('POREM-R5-1: the future bound is 5 seconds on ADD and on DELETE (6 s ahead is 400 and changes nothing, 3 s ahead is taken)', async () => {
+      const { id } = await setUpDana();
+      const path = `/api/v1/provisioning/workspaces/${id}/members/${DANA_SUBJECT}`;
+      const ahead = (ms: number) => new Date(Date.now() + ms).toISOString();
+      for (const ms of [6_000, 60_000]) {
+        const removed = await request(server())
+          .delete(path)
+          .set(auth())
+          .send({ eventAt: ahead(ms) });
+        expect(removed.status).toBe(400);
+        expect(danaRow(id)).toMatchObject({ status: 'ACTIVE' });
+        const added = await addMember(id, 'idp-subject-new', ahead(ms));
+        expect(added.status).toBe(400);
+        expect(db.members.some((m) => m.userKey === 'idp-subject-new')).toBe(false);
+      }
+      await addMember(id, 'idp-subject-new', ahead(3_000)).expect(200);
+      await request(server())
+        .delete(path)
+        .set(auth())
+        .send({ eventAt: ahead(3_000) })
+        .expect(204);
+      expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
     });
 
     it('POREM-R4-12: an eventAt with no Z and no offset is refused (400) on ADD and on DELETE and changes nothing', async () => {
@@ -1635,16 +1675,16 @@ describe('provisioning workspaces API', () => {
       await request(server())
         .delete(`/api/v1/provisioning/workspaces/${id}/members/${DANA_SUBJECT}`)
         .set(auth())
-        .send({ eventAt: new Date(base + 60_000).toISOString() })
+        .send({ eventAt: new Date(base + 4_000).toISOString() })
         .expect(204);
-      expect(danaRow(id)?.revokedAt?.getTime()).toBe(base + 60_000);
+      expect(danaRow(id)?.revokedAt?.getTime()).toBe(base + 4_000);
 
       fakeNow = new Date(base + 1_000); // wall clock still behind the fence
       await remove(id, DANA_SUBJECT).expect(204);
-      expect(danaRow(id)?.revokedAt?.getTime()).toBe(base + 60_000);
+      expect(danaRow(id)?.revokedAt?.getTime()).toBe(base + 4_000);
 
       // An ADD decided between the clock and the fence is refused.
-      const res = await addMember(id, DANA_SUBJECT, new Date(base + 30_000).toISOString());
+      const res = await addMember(id, DANA_SUBJECT, new Date(base + 2_000).toISOString());
       expect(res.status).toBe(409);
       expect(res.body.code).toBe('stale_membership_event');
     });
