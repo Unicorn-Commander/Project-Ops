@@ -209,7 +209,7 @@ function fakePrisma(s: Store) {
       }
       return 1;
     }),
-    // PO-4: the old-key membership lock. Recorded in order with the reads.
+    // PO-4: the membership lock (both keys). Recorded in order with the reads.
     $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
       rawLog.push(`${strings.join('?').replace(/\s+/g, ' ').trim()}|${values.join(',')}`);
       return [];
@@ -707,16 +707,21 @@ describe('SSO link re-keys the memberships of a local user', () => {
     expect(t.prisma.gucLog).toEqual([]);
   });
 
-  it('PO-4: locks the old-key membership rows FOR UPDATE before reading them', async () => {
+  it('PO-4 / POREM-R5-2: locks the membership rows under BOTH keys FOR UPDATE before reading them and before any invitation row', async () => {
     const t = build({ memberships: [m('local-pat', A)] });
     await t.signIn();
     const lock = t.prisma.rawLog[0] as string;
     expect(lock).toBeDefined();
     expect(lock).toMatch(/FROM memberships/);
     expect(lock).toMatch(/FOR UPDATE/);
-    expect(lock.endsWith(`|${'local-pat'}`)).toBe(true);
+    // Both keys are bound: the old one AND the one the rows end up under.
+    expect(lock.endsWith(`|local-pat,${SUB}`)).toBe(true);
     const lockedAt = t.prisma.$queryRaw.mock.invocationCallOrder[0];
     expect(lockedAt).toBeLessThan(t.prisma.membership.findMany.mock.invocationCallOrder[0]);
+    // Module lock order: membership rows first, invitation rows after.
+    expect(lockedAt).toBeLessThan(
+      t.prisma.workspaceInvitation.updateMany.mock.invocationCallOrder[0],
+    );
   });
 
   it('PO-4: a membership left under the old key after the re-key rolls the link back', async () => {

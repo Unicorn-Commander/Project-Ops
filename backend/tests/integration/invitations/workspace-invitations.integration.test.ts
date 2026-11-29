@@ -1710,6 +1710,68 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       revokedAt: null,
     });
   });
+
+  // ───────────────────────────────────────────────────────────────────────
+  // Round 2 (Codex review 2504): the identity re-key and the phase 2 seed are
+  // removals/merges like any other. Real database, real locks.
+  // ───────────────────────────────────────────────────────────────────────
+  it('POREM-R5-2: an SSO link (identity re-key) that overlaps a removal of the row already under the NEW key never brings it back, and nothing deadlocks', async () => {
+    // A local account (rows keyed by users.id) whose subject was also seated
+    // by Ops-Center (rows keyed by the IdP subject) in the same two workspaces.
+    const [first, second] = [await fixture(), await fixture()].sort((a, b) =>
+      a.ws.id < b.ws.id ? -1 : 1,
+    );
+    await admin.workspace.update({ where: { id: second.ws.id }, data: { orgId: randomUUID() } });
+    const address = email();
+    const local = await admin.user.create({
+      data: {
+        email: address,
+        username: address,
+        firstName: 'Local',
+        lastName: 'Fixture',
+        role: UserRole.STAFF,
+      },
+    });
+    const subject = randomUUID();
+    for (const userKey of [local.id, subject])
+      for (const f of [first, second])
+        await admin.membership.create({
+          data: { userKey, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+        });
+    // Force the overlap: the link is stopped at the new-key row of the FIRST
+    // workspace; the removal of the new-key row of the SECOND then commits.
+    const release = await holdLock(
+      (tx) =>
+        tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "userKey"=${subject} AND "workspaceId"=${first.ws.id} FOR UPDATE`,
+    );
+    const linking = auth
+      .validateKeycloakUser(subject, { email: address, email_verified: true })
+      .then(
+        (user) => user,
+        (error) => error as Error,
+      );
+    let removal!: Promise<'done' | Error>;
+    try {
+      await lockWaiters(1);
+      removal = settled(provisioningService().removeMember(second.ws.id, subject));
+      await lockWaiters(2, removal);
+    } finally {
+      await release();
+    }
+    const removed = await removal;
+    const linked = await linking;
+    // No 40P01, no 500: both finish.
+    expect(removed).toBe('done');
+    expect(linked).not.toBeInstanceOf(Error);
+    expect((linked as User).keycloakId).toBe(subject);
+    // The removal stands: the merged row is REVOKED and keeps its fence.
+    const gone = await membershipRow(subject, second.ws.id);
+    expect(gone.status).toBe('REVOKED');
+    expect(gone.revokedAt).not.toBeNull();
+    // The other workspace merged normally, and nothing is left under the old key.
+    expect((await membershipRow(subject, first.ws.id)).status).toBe('ACTIVE');
+    expect(await admin.membership.count({ where: { userKey: local.id } })).toBe(0);
+  });
   (process.env.INVITATION_BROWSER_URL ? it : it.skip)(
     'actual owner and invitee browser UI uses body-only capability and real guarded routes',
     async () => {
