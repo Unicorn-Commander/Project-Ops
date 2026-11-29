@@ -421,6 +421,25 @@ export class DocumentsService {
     // Server-chosen key under this workspace's prefix (request context, never the body).
     const s3Key = newDocumentKey(workspaceId, file.originalname);
 
+    // PO-DOC-3: a body projectId must name a project of THIS workspace BEFORE
+    // any bytes reach the bucket (PO-IDOR-A pattern, F2). Missing and foreign
+    // both 404; nothing is uploaded or written.
+    if (projectId) {
+      await this.workspaceContext.runForUser(
+        user,
+        async (tx) => {
+          const targetProject = await tx.project.findFirst({
+            where: { id: projectId, workspaceId },
+            select: { id: true },
+          });
+          if (!targetProject) {
+            throw new NotFoundException(`Project with ID ${projectId} not found`);
+          }
+        },
+        workspaceId,
+      );
+    }
+
     // Upload file to MinIO — OUTSIDE the tx.
     await this.minioService.uploadObject(s3Key, file.buffer, file.size, {
       'Content-Type': file.mimetype,
@@ -430,18 +449,6 @@ export class DocumentsService {
     const document = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        // F2: a body projectId must name a project of THIS workspace before the
-        // write (PO-IDOR-A pattern). Missing and foreign both 404; nothing is
-        // written.
-        if (projectId) {
-          const targetProject = await tx.project.findFirst({
-            where: { id: projectId, workspaceId },
-            select: { id: true },
-          });
-          if (!targetProject) {
-            throw new NotFoundException(`Project with ID ${projectId} not found`);
-          }
-        }
         const doc = await tx.document.create({
           data: {
             workspaceId,

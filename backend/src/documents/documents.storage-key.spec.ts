@@ -844,7 +844,9 @@ describe('F2 DocumentsService create paths refuse foreign projectId', () => {
     expect(doc.projectId).toBe('pa');
   });
 
-  it('uploadFileProxy 404s and writes no row for a foreign projectId', async () => {
+  // PO-DOC-3: the project check runs BEFORE uploadObject, so a foreign
+  // projectId uploads nothing to the bucket, not just skips the row.
+  it('uploadFileProxy 404s and uploads nothing for a foreign projectId', async () => {
     const w = makeWorld();
     const file = {
       originalname: 'x.pdf',
@@ -855,6 +857,8 @@ describe('F2 DocumentsService create paths refuse foreign projectId', () => {
     await expect(w.service.uploadFileProxy(WS_A, staff, file, 'pb')).rejects.toMatchObject({
       status: 404,
     });
+    expect(w.minio.uploadObject).not.toHaveBeenCalled();
+    expect(w.objects.size).toBe(0);
     expect(w.tx.document.create).not.toHaveBeenCalled();
     expect(w.docs).toHaveLength(0);
   });

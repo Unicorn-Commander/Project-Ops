@@ -60,12 +60,18 @@ export class TimeEntryService {
         // F2: a body projectId/taskId must name a row of THIS workspace before
         // the write (PO-IDOR-A pattern). Missing and foreign both give the same
         // 404; nothing is written.
-        const targetProject = await tx.project.findFirst({
-          where: { id: dto.projectId, workspaceId },
-          select: { id: true },
-        });
-        if (!targetProject) {
-          throw new NotFoundException(`Project with ID ${dto.projectId} not found`);
+        // PO-TIME-2: only check the project when the body actually sent one —
+        // with projectId omitted, findFirst({ id: undefined, workspaceId })
+        // matches ANY project in the workspace and the check is a no-op that
+        // could pass a foreign-task entry through.
+        if (dto.projectId) {
+          const targetProject = await tx.project.findFirst({
+            where: { id: dto.projectId, workspaceId },
+            select: { id: true },
+          });
+          if (!targetProject) {
+            throw new NotFoundException(`Project with ID ${dto.projectId} not found`);
+          }
         }
         if (dto.taskId) {
           const targetTask = await tx.task.findFirst({
