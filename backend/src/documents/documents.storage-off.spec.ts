@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { Test } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
-import { MinioService } from './minio.service';
+import { MinioService, resolveMinioCredentials } from './minio.service';
 import { DocumentsController } from './documents.controller';
 import { DocumentsService } from './documents.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
@@ -22,10 +22,19 @@ const STORAGE_OFF = {
   message: 'Document storage is not configured on this instance.',
 };
 
-// An endpoint is always present in the self-host compose file; the UNSET
-// credential is what marks storage as "off" (same rule as the /health check).
+// Production with NO credentials: the client's minioadmin defaults are a
+// well-known public credential there, so storage counts as OFF and every object
+// op refuses with the stable 503 (same rule that builds the client itself).
 const STORAGE_OFF_CONFIG = {
-  get: (k: string, d?: string) => (k === 'MINIO_ENDPOINT' ? '127.0.0.1' : d),
+  get: (k: string, d?: string) =>
+    k === 'MINIO_ENDPOINT' ? '127.0.0.1' : k === 'NODE_ENV' ? 'production' : d,
+};
+
+// A development stack that relies on the client's minioadmin defaults (no keys
+// set) must keep working: outside production those defaults are accepted.
+const DEV_DEFAULTS_CONFIG = {
+  get: (k: string, d?: string) =>
+    k === 'MINIO_ENDPOINT' ? '127.0.0.1' : k === 'NODE_ENV' ? 'development' : d,
 };
 
 describe('MinioService: storage not configured refuses with the stable 503', () => {
@@ -85,6 +94,40 @@ describe('MinioService: storage not configured refuses with the stable 503', () 
     } as any);
     expect(configured.isConfigured()).toBe(true);
     expect(() => configured.assertConfiguredOrThrow()).not.toThrow();
+  });
+});
+
+describe('MinioService: one rule for client build and configured flag (R2-4)', () => {
+  it('resolveMinioCredentials falls back to the minioadmin default the client uses', () => {
+    const dev = resolveMinioCredentials(undefined, undefined, false);
+    expect(dev.accessKey).toBe('minioadmin');
+    expect(dev.secretKey).toBe('minioadmin');
+    expect(dev.configured).toBe(true);
+
+    const prod = resolveMinioCredentials(undefined, undefined, true);
+    expect(prod.accessKey).toBe('minioadmin');
+    expect(prod.secretKey).toBe('minioadmin');
+    expect(prod.configured).toBe(false);
+
+    const prodKeys = resolveMinioCredentials('ak', 'sk', true);
+    expect(prodKeys.accessKey).toBe('ak');
+    expect(prodKeys.secretKey).toBe('sk');
+    expect(prodKeys.configured).toBe(true);
+  });
+
+  it('development defaults (no keys) are configured: uploads are not refused', () => {
+    const dev = new MinioService(DEV_DEFAULTS_CONFIG as any);
+    expect(dev.isConfigured()).toBe(true);
+    expect(() => dev.assertConfiguredOrThrow()).not.toThrow();
+  });
+
+  it('production with no keys is not configured: refuses with the stable 503', async () => {
+    const prod = new MinioService(STORAGE_OFF_CONFIG as any);
+    expect(prod.isConfigured()).toBe(false);
+    await expect(prod.getPresignedUploadPost('k', 10, 60)).rejects.toMatchObject({
+      status: 503,
+      code: STORAGE_OFF.code,
+    });
   });
 });
 

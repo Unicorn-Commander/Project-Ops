@@ -150,9 +150,7 @@ export class DocumentsService {
       workspaceId,
     );
 
-    this.minioService.assertConfiguredOrThrow();
     this.logger.log(`Presigned upload URL generated for ${fileName}`);
-
     return {
       uploadUrl: upload.url,
       uploadMethod: 'POST',

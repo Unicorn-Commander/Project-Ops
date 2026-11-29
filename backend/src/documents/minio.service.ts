@@ -11,6 +11,40 @@ export interface PresignedUploadPost {
   fields: Record<string, string>;
 }
 
+/** MinIO's well-known default credential, used by the client when a key is unset. */
+export const MINIO_DEFAULT_CREDENTIAL = 'minioadmin';
+
+export interface MinioCredentials {
+  accessKey: string;
+  secretKey: string;
+  /** True when this deployment may talk to object storage (see below). */
+  configured: boolean;
+}
+
+/**
+ * ONE rule for both the credentials the MinIO client is built with and whether
+ * object storage counts as configured, so a development stack that relies on the
+ * client's own minioadmin defaults keeps working. The client always builds: an
+ * unset key falls back to the public `minioadmin` default. Those defaults are
+ * acceptable OUTSIDE production; in production they are a well-known public
+ * credential, so storage counts as configured only when BOTH keys are set
+ * explicitly. When not configured, every object op refuses with a stable 503
+ * (ObjectStorageNotConfiguredException) instead of a generic 500 (PO-SEAT-3).
+ */
+export function resolveMinioCredentials(
+  accessKeyRaw: string | undefined,
+  secretKeyRaw: string | undefined,
+  isProduction: boolean,
+): MinioCredentials {
+  const accessSet = Boolean((accessKeyRaw ?? '').trim());
+  const secretSet = Boolean((secretKeyRaw ?? '').trim());
+  return {
+    accessKey: accessSet ? (accessKeyRaw as string) : MINIO_DEFAULT_CREDENTIAL,
+    secretKey: secretSet ? (secretKeyRaw as string) : MINIO_DEFAULT_CREDENTIAL,
+    configured: (accessSet && secretSet) || !isProduction,
+  };
+}
+
 @Injectable()
 export class MinioService implements OnModuleInit {
   private readonly logger = new Logger(MinioService.name);
@@ -39,12 +73,23 @@ export class MinioService implements OnModuleInit {
     this.internalPort = parseInt(this.configService.get('MINIO_PORT', '9000'));
     const internalUseSSL = this.configService.get('MINIO_USE_SSL', 'false') === 'true';
 
+    // ONE rule for the client credentials and the configured flag (see
+    // resolveMinioCredentials): dev stacks on the minioadmin defaults work, a
+    // production deployment without explicit keys is refused with a stable 503.
+    const isProduction = (this.configService.get('NODE_ENV') ?? 'production') === 'production';
+    const creds = resolveMinioCredentials(
+      this.configService.get('MINIO_ACCESS_KEY'),
+      this.configService.get('MINIO_SECRET_KEY'),
+      isProduction,
+    );
+    this.configured = creds.configured;
+
     this.minioClient = new Minio.Client({
       endPoint: this.internalEndpoint,
       port: this.internalPort,
       useSSL: internalUseSSL,
-      accessKey: this.configService.get('MINIO_ACCESS_KEY', 'minioadmin'),
-      secretKey: this.configService.get('MINIO_SECRET_KEY', 'minioadmin'),
+      accessKey: creds.accessKey,
+      secretKey: creds.secretKey,
     });
 
     this.bucketName = this.configService.get('MINIO_BUCKET_NAME', 'project-ops-documents');
@@ -63,17 +108,14 @@ export class MinioService implements OnModuleInit {
       endPoint: this.publicEndpoint,
       port: this.publicPort,
       useSSL: this.publicUseSSL,
-      accessKey: this.configService.get('MINIO_ACCESS_KEY', 'minioadmin'),
-      secretKey: this.configService.get('MINIO_SECRET_KEY', 'minioadmin'),
+      accessKey: creds.accessKey,
+      secretKey: creds.secretKey,
       region: this.configService.get('MINIO_REGION', 'us-east-1'),
     });
 
-    this.configured = Boolean(
-      this.configService.get('MINIO_ACCESS_KEY') && this.configService.get('MINIO_SECRET_KEY'),
-    );
     if (!this.configured) {
       this.logger.warn(
-        'Object storage is not configured (MINIO_ACCESS_KEY/MINIO_SECRET_KEY unset); document and invoice-preview features will refuse with 503',
+        'Object storage is not configured (MINIO_ACCESS_KEY/MINIO_SECRET_KEY unset in production); document and invoice-preview features will refuse with 503',
       );
     }
 
