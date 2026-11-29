@@ -135,8 +135,11 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   async cleanDatabase() {
-    if (process.env.NODE_ENV === 'production') {
-      throw new Error('Cannot clean database in production!');
+    // Fail closed: this wipes every row of every model. Only the test harness
+    // may call it. The old guard blocked just NODE_ENV==='production', so an
+    // unset NODE_ENV (a common staging/dev accident) left it callable.
+    if (process.env.NODE_ENV !== 'test') {
+      throw new Error('cleanDatabase may only run when NODE_ENV=test');
     }
 
     const models = Reflect.ownKeys(this).filter((key) => key[0] !== '_' && typeof key === 'string');

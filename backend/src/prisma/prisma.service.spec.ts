@@ -69,3 +69,45 @@ describe('PrismaService.withWorkspace', () => {
     expect((svc as any).$transaction).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * PO-FO-1: cleanDatabase wipes every row of every model. The old guard blocked
+ * only NODE_ENV==='production', so an unset NODE_ENV (a frequent staging/dev
+ * accident) left it callable. It must fail closed unless NODE_ENV==='test'.
+ */
+describe('PrismaService.cleanDatabase', () => {
+  const original = process.env.NODE_ENV;
+
+  afterEach(() => {
+    if (original === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = original;
+  });
+
+  function makeService() {
+    const svc = Object.create(PrismaService.prototype) as PrismaService;
+    const deleteMany = jest.fn().mockResolvedValue({ count: 0 });
+    (svc as any).project = { deleteMany };
+    return { svc, deleteMany };
+  }
+
+  it('throws when NODE_ENV is unset (the dangerous default)', async () => {
+    delete process.env.NODE_ENV;
+    const { svc, deleteMany } = makeService();
+    await expect(svc.cleanDatabase()).rejects.toThrow(/NODE_ENV=test/);
+    expect(deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('throws in production', async () => {
+    process.env.NODE_ENV = 'production';
+    const { svc, deleteMany } = makeService();
+    await expect(svc.cleanDatabase()).rejects.toThrow(/NODE_ENV=test/);
+    expect(deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('runs only when NODE_ENV=test', async () => {
+    process.env.NODE_ENV = 'test';
+    const { svc, deleteMany } = makeService();
+    await expect(svc.cleanDatabase()).resolves.toBeDefined();
+    expect(deleteMany).toHaveBeenCalledTimes(1);
+  });
+});
