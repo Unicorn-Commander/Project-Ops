@@ -14,6 +14,7 @@ import { WinstonModule } from 'nest-winston';
 import { createLogger } from './common/logger/winston.config';
 import { SentryFilter } from './common/filters/sentry.filter';
 import { PublicUserInterceptor } from './common/serialization/public-user.interceptor';
+import { createBodyParserMiddleware } from './common/http/body-limits';
 import { createMcpCorsMiddleware } from './auth/oauth-discovery/mcp-cors';
 
 async function bootstrap() {
@@ -32,13 +33,11 @@ async function bootstrap() {
   app.use(compression());
   app.useGlobalInterceptors(new PublicUserInterceptor());
 
-  // Body size limit - Allow up to 100MB file uploads
-  // Preserve bootstrap module-loading order after instrumentation setup.
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  app.use(require('express').json({ limit: '100mb' }));
-  // Preserve bootstrap module-loading order after instrumentation setup.
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  app.use(require('express').urlencoded({ limit: '100mb', extended: true }));
+  // Body size limits (PO-UP-2): default 1mb for every route; only the routes
+  // that genuinely carry a large body (MCP upload_document, federation
+  // quote-accepted PDF) keep a larger limit. See common/http/body-limits.ts.
+  const apiPrefix = configService.get('API_PREFIX', 'api/v1');
+  app.use(createBodyParserMiddleware(apiPrefix));
 
   // MCP is a bearer-only browser surface. This middleware runs before Nest's
   // guards so preflight can answer without authentication and disallowed
@@ -52,7 +51,6 @@ async function bootstrap() {
   });
 
   // Global prefix
-  const apiPrefix = configService.get('API_PREFIX', 'api/v1');
   app.setGlobalPrefix(apiPrefix, {
     // RFC 9728 metadata is served at the origin root, not under /api/v1.
     exclude: [
