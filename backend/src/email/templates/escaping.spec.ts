@@ -3,10 +3,7 @@ import { getProjectStatusUpdateEmailTemplate } from './project-status-update.tem
 import { getDocumentUploadEmailTemplate } from './document-upload.template';
 import { getTaskReminderEmailTemplate } from './task-reminder.template';
 import { getProjectAssignedEmailTemplate } from './project-assigned.template';
-import {
-  getInvitationEmailTemplate,
-  getTestEmailTemplate,
-} from './invitation.template';
+import { getInvitationEmailTemplate, getTestEmailTemplate } from './invitation.template';
 import { getPasswordResetEmailTemplate } from './password-reset.template';
 
 // PO-INJ-1a: user-influenced text must be HTML-escaped in email templates.
@@ -100,11 +97,7 @@ describe('PO-INJ-1a email template escaping', () => {
 
   describe('invitation template', () => {
     it('escapes user fields and the href', () => {
-      const html = getInvitationEmailTemplate(
-        IMG,
-        `https://example.com/i?x=${IMG}`,
-        IMG,
-      );
+      const html = getInvitationEmailTemplate(IMG, `https://example.com/i?x=${IMG}`, IMG);
       expect(html).toContain('&lt;img');
       expect(html).not.toContain('<img src=x onerror=1>');
     });
@@ -117,11 +110,7 @@ describe('PO-INJ-1a email template escaping', () => {
 
   describe('password-reset template', () => {
     it('escapes user fields and the href', () => {
-      const html = getPasswordResetEmailTemplate(
-        IMG,
-        `https://example.com/r?x=${IMG}`,
-        IMG,
-      );
+      const html = getPasswordResetEmailTemplate(IMG, `https://example.com/r?x=${IMG}`, IMG);
       expect(html).toContain('&lt;img');
       expect(html).not.toContain('<img src=x onerror=1>');
     });

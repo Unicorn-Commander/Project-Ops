@@ -213,9 +213,9 @@ describe('PO-IDOR-A CommentsService.update foreign projectId', () => {
   // F5: the edited comment's :id must be loaded in-workspace before the update.
   it('F5 404s and writes nothing when the edited comment is not in this workspace', async () => {
     const { svc, update, commentFindFirst } = makeUpdateWorld(true, false);
-    await expect(svc.update('ws-a', user, 'c-foreign', { content: 'x' } as any)).rejects.toMatchObject(
-      { status: 404 },
-    );
+    await expect(
+      svc.update('ws-a', user, 'c-foreign', { content: 'x' } as any),
+    ).rejects.toMatchObject({ status: 404 });
     expect(update).not.toHaveBeenCalled();
     expect(commentFindFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ workspaceId: 'ws-a' }) }),
@@ -267,8 +267,12 @@ describe('F2 CommentsService.create foreign projectId', () => {
   it('a missing id and a foreign id give the identical 404', async () => {
     const { svc } = makeCreateWorld(false);
     let foreign: any, missing: any;
-    await svc.create('ws-a', user, { projectId: 'p-foreign', content: 'x' } as any).catch((e) => (foreign = e));
-    await svc.create('ws-a', user, { projectId: 'p-missing', content: 'x' } as any).catch((e) => (missing = e));
+    await svc
+      .create('ws-a', user, { projectId: 'p-foreign', content: 'x' } as any)
+      .catch((e) => (foreign = e));
+    await svc
+      .create('ws-a', user, { projectId: 'p-missing', content: 'x' } as any)
+      .catch((e) => (missing = e));
     expect(foreign?.status).toBe(404);
     expect(missing?.status).toBe(foreign?.status);
   });

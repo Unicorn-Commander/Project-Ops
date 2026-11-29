@@ -271,8 +271,12 @@ describe('F2 TimeEntryService.logTime refuses foreign parent ids', () => {
   it('a missing projectId and a foreign projectId give the identical 404', async () => {
     const { svc } = makeService({ projectFindFirst: () => null });
     let foreign: any, missing: any;
-    await svc.logTime('ws', admin, { projectId: 'p-foreign', durationMinutes: 30 } as any).catch((e) => (foreign = e));
-    await svc.logTime('ws', admin, { projectId: 'p-missing', durationMinutes: 30 } as any).catch((e) => (missing = e));
+    await svc
+      .logTime('ws', admin, { projectId: 'p-foreign', durationMinutes: 30 } as any)
+      .catch((e) => (foreign = e));
+    await svc
+      .logTime('ws', admin, { projectId: 'p-missing', durationMinutes: 30 } as any)
+      .catch((e) => (missing = e));
     expect(foreign?.status).toBe(404);
     expect(missing?.status).toBe(foreign?.status);
   });
@@ -283,7 +287,11 @@ describe('F2 TimeEntryService.logTime refuses foreign parent ids', () => {
       taskFindFirst: () => null,
     });
     await expect(
-      svc.logTime('ws', admin, { projectId: 'p1', taskId: 't-foreign', durationMinutes: 30 } as any),
+      svc.logTime('ws', admin, {
+        projectId: 'p1',
+        taskId: 't-foreign',
+        durationMinutes: 30,
+      } as any),
     ).rejects.toThrow(NotFoundException);
     expect(created).toHaveLength(0);
   });

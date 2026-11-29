@@ -771,9 +771,9 @@ describe('PO-IDOR-A DocumentsService.update foreign projectId', () => {
       projectId: 'pb',
       s3Key: `documents/${WS_B}/${UUID}.pdf`,
     });
-    await expect(w.service.update(WS_A, staff, 'd-foreign', { description: 'x' } as any)).rejects.toMatchObject(
-      { status: 404 },
-    );
+    await expect(
+      w.service.update(WS_A, staff, 'd-foreign', { description: 'x' } as any),
+    ).rejects.toMatchObject({ status: 404 });
     expect(w.tx.document.update).not.toHaveBeenCalled();
     expect(w.docs.find((d) => d.id === 'd-foreign')!.workspaceId).toBe(WS_B);
   });
@@ -801,10 +801,20 @@ describe('F2 DocumentsService create paths refuse foreign projectId', () => {
     const w = makeWorld();
     let foreign: any, missing: any;
     await w.service
-      .create(WS_A, staff, { projectId: 'pb', fileName: 'n.pdf', fileSize: 5, mimeType: 'application/pdf' } as any)
+      .create(WS_A, staff, {
+        projectId: 'pb',
+        fileName: 'n.pdf',
+        fileSize: 5,
+        mimeType: 'application/pdf',
+      } as any)
       .catch((e) => (foreign = e));
     await w.service
-      .create(WS_A, staff, { projectId: 'p-none', fileName: 'n.pdf', fileSize: 5, mimeType: 'application/pdf' } as any)
+      .create(WS_A, staff, {
+        projectId: 'p-none',
+        fileName: 'n.pdf',
+        fileSize: 5,
+        mimeType: 'application/pdf',
+      } as any)
       .catch((e) => (missing = e));
     expect(foreign?.status).toBe(404);
     expect(missing?.status).toBe(foreign?.status);
