@@ -164,7 +164,7 @@ describe('CommentsService.findOne safe-select', () => {
 });
 
 describe('PO-IDOR-A CommentsService.update foreign projectId', () => {
-  function makeUpdateWorld(projectInWorkspace: boolean) {
+  function makeUpdateWorld(projectInWorkspace: boolean, commentInWorkspace = true) {
     const update = jest.fn(async ({ where, data }: any) => ({
       id: where.id,
       projectId: 'pX',
@@ -178,8 +178,9 @@ describe('PO-IDOR-A CommentsService.update foreign projectId', () => {
       ...data,
     }));
     const projectFindFirst = jest.fn(async () => (projectInWorkspace ? { id: 'pX' } : null));
+    const commentFindFirst = jest.fn(async () => (commentInWorkspace ? { id: 'c1' } : null));
     const tx = {
-      comment: { update, findFirst: jest.fn() },
+      comment: { update, findFirst: commentFindFirst },
       project: { findFirst: projectFindFirst },
     } as any;
     const workspaceContext = {
@@ -192,7 +193,7 @@ describe('PO-IDOR-A CommentsService.update foreign projectId', () => {
       { emit: () => true } as any,
       { createMentionNotifications: async () => [] } as any,
     );
-    return { svc, update, projectFindFirst };
+    return { svc, update, projectFindFirst, commentFindFirst };
   }
 
   it('404s and writes nothing when the body projectId is foreign', async () => {
@@ -207,6 +208,18 @@ describe('PO-IDOR-A CommentsService.update foreign projectId', () => {
     const { svc, update } = makeUpdateWorld(true);
     await svc.update('ws-a', user, 'c1', { projectId: 'pX' } as any);
     expect(update).toHaveBeenCalled();
+  });
+
+  // F5: the edited comment's :id must be loaded in-workspace before the update.
+  it('F5 404s and writes nothing when the edited comment is not in this workspace', async () => {
+    const { svc, update, commentFindFirst } = makeUpdateWorld(true, false);
+    await expect(svc.update('ws-a', user, 'c-foreign', { content: 'x' } as any)).rejects.toMatchObject(
+      { status: 404 },
+    );
+    expect(update).not.toHaveBeenCalled();
+    expect(commentFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: 'ws-a' }) }),
+    );
   });
 });
 

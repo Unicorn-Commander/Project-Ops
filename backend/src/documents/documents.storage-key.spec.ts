@@ -761,6 +761,22 @@ describe('PO-IDOR-A DocumentsService.update foreign projectId', () => {
     await w.service.update(WS_A, staff, 'd2', { projectId: 'pa' } as any);
     expect(w.tx.document.update).toHaveBeenCalled();
   });
+
+  // F5: the edited document's :id must be loaded in-workspace before update.
+  it('F5 404s and writes nothing when the edited document is in another workspace', async () => {
+    const w = makeWorld();
+    w.docs.push({
+      id: 'd-foreign',
+      workspaceId: WS_B,
+      projectId: 'pb',
+      s3Key: `documents/${WS_B}/${UUID}.pdf`,
+    });
+    await expect(w.service.update(WS_A, staff, 'd-foreign', { description: 'x' } as any)).rejects.toMatchObject(
+      { status: 404 },
+    );
+    expect(w.tx.document.update).not.toHaveBeenCalled();
+    expect(w.docs.find((d) => d.id === 'd-foreign')!.workspaceId).toBe(WS_B);
+  });
 });
 
 // F2: the CREATE paths must reject a foreign/missing body projectId before the

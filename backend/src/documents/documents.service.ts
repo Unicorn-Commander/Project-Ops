@@ -666,6 +666,16 @@ export class DocumentsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        // F5: the edited row must exist IN THIS workspace before it is updated.
+        // A missing id and one owned by another workspace both 404; nothing is
+        // written.
+        const existing = await tx.document.findFirst({
+          where: { id, workspaceId },
+          select: { id: true },
+        });
+        if (!existing) {
+          throw new NotFoundException(`Document with ID ${id} not found`);
+        }
         // PO-IDOR-A: a body projectId must name a project of THIS workspace
         // (tasks.service.ts pattern). The explicit workspaceId keeps the check
         // whole with tenancy off; a missing project and a foreign one both 404,

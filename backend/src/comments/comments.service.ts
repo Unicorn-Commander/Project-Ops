@@ -351,6 +351,16 @@ export class CommentsService {
             );
           }
         }
+        // F5: the edited comment must exist IN THIS workspace before it is
+        // updated. A missing id and one owned by another workspace both 404;
+        // nothing is written.
+        const existing = await tx.comment.findFirst({
+          where: { id, workspaceId },
+          select: { id: true },
+        });
+        if (!existing) {
+          throw new NotFoundException(`Comment with ID ${id} not found`);
+        }
         // PO-IDOR-A: a body projectId must name a project of THIS workspace
         // (tasks.service.ts pattern). Missing and foreign both 404; nothing is
         // written.
