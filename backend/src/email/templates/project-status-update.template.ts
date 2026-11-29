@@ -1,3 +1,5 @@
+import { esc } from './escape-html';
+
 export function getProjectStatusUpdateEmailTemplate(
   userName: string,
   projectNumber: string,
@@ -206,45 +208,45 @@ export function getProjectStatusUpdateEmailTemplate(
     </div>
 
     <div class="content">
-      <p class="greeting">Hello ${userName},</p>
+      <p class="greeting">Hello ${esc(userName)},</p>
 
       <p class="message">
-        The status of your project has been updated by <strong>${updatedBy}</strong>.
+        The status of your project has been updated by <strong>${esc(updatedBy)}</strong>.
         Here's a summary of the change:
       </p>
 
       <div class="status-flow">
-        <div class="status-badge">${oldStatusLabel}</div>
+        <div class="status-badge">${esc(oldStatusLabel)}</div>
         <div class="status-arrow">→</div>
-        <div class="status-badge new">${newStatusData.icon} ${newStatusData.label}</div>
+        <div class="status-badge new">${newStatusData.icon} ${esc(newStatusData.label)}</div>
       </div>
 
       <div class="project-details">
         <h3>Project Information</h3>
         <div class="detail-row">
           <span class="detail-label">Project Number:</span>
-          <span class="detail-value">${projectNumber}</span>
+          <span class="detail-value">${esc(projectNumber)}</span>
         </div>
         <div class="detail-row">
           <span class="detail-label">Project Name:</span>
-          <span class="detail-value">${projectName}</span>
+          <span class="detail-value">${esc(projectName)}</span>
         </div>
         <div class="detail-row">
           <span class="detail-label">Previous Status:</span>
-          <span class="detail-value">${oldStatusLabel}</span>
+          <span class="detail-value">${esc(oldStatusLabel)}</span>
         </div>
         <div class="detail-row">
           <span class="detail-label">New Status:</span>
-          <span class="detail-value" style="color: ${newStatusData.color};">${newStatusData.label}</span>
+          <span class="detail-value" style="color: ${newStatusData.color};">${esc(newStatusData.label)}</span>
         </div>
         <div class="detail-row">
           <span class="detail-label">Updated By:</span>
-          <span class="detail-value">${updatedBy}</span>
+          <span class="detail-value">${esc(updatedBy)}</span>
         </div>
       </div>
 
       <div class="cta-container">
-        <a href="${projectUrl}" class="cta-button">
+        <a href="${esc(projectUrl)}" class="cta-button">
           View Project Details
         </a>
       </div>
@@ -256,7 +258,7 @@ export function getProjectStatusUpdateEmailTemplate(
     </div>
 
     <div class="footer">
-      <p class="firm-name">${firmName}</p>
+      <p class="firm-name">${esc(firmName)}</p>
       <p>Professional Project Management</p>
       <p style="margin-top: 20px;">
         This is an automated notification. Please do not reply to this email.

@@ -1,3 +1,5 @@
+import { esc } from './escape-html';
+
 export function getTaskAssignedEmailTemplate(
   userName: string,
   taskTitle: string,
@@ -56,43 +58,43 @@ export function getTaskAssignedEmailTemplate(
     </div>
 
     <div class="content">
-      <p class="greeting">Hello ${userName},</p>
+      <p class="greeting">Hello ${esc(userName)},</p>
 
       <p class="message">
-        ${assignedBy} just assigned you a new task on project <strong>${projectNumber} - ${projectTitle}</strong>. Take a look when you get a chance.
+        ${esc(assignedBy)} just assigned you a new task on project <strong>${esc(projectNumber)} - ${esc(projectTitle)}</strong>. Take a look when you get a chance.
       </p>
 
       <div class="task-details">
         <h3>Task Details</h3>
         <div class="detail-row">
           <span class="detail-label">Task:</span>
-          <span class="detail-value">${taskTitle}</span>
+          <span class="detail-value">${esc(taskTitle)}</span>
         </div>
         <div class="detail-row">
           <span class="detail-label">Project:</span>
-          <span class="detail-value">${projectNumber} - ${projectTitle}</span>
+          <span class="detail-value">${esc(projectNumber)} - ${esc(projectTitle)}</span>
         </div>
         ${
           dueDate
             ? `<div class="detail-row">
           <span class="detail-label">Due:</span>
-          <span class="detail-value">${dueDate}</span>
+          <span class="detail-value">${esc(dueDate)}</span>
         </div>`
             : ''
         }
         <div class="detail-row">
           <span class="detail-label">Assigned by:</span>
-          <span class="detail-value">${assignedBy}</span>
+          <span class="detail-value">${esc(assignedBy)}</span>
         </div>
       </div>
 
       <div class="cta-container">
-        <a href="${taskUrl}" class="cta-button">View Task</a>
+        <a href="${esc(taskUrl)}" class="cta-button">View Task</a>
       </div>
     </div>
 
     <div class="footer">
-      <p class="firm-name">${firmName}</p>
+      <p class="firm-name">${esc(firmName)}</p>
       <p>Professional Project Management</p>
       <p style="margin-top: 20px;">This is an automated notification. Please do not reply to this email.</p>
       <p style="font-size: 12px; color: #A5A6AA; margin-top: 10px;">Powered by Project Ops Platform</p>
