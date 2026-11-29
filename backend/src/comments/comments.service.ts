@@ -105,6 +105,16 @@ export class CommentsService {
         if (guest) {
           await assertGuestMayWriteProject(tx, guest.caller, createCommentDto.projectId);
         }
+        // F2: a body projectId must name a project of THIS workspace before the
+        // write (PO-IDOR-A pattern). Missing and foreign both 404; nothing is
+        // written.
+        const targetProject = await tx.project.findFirst({
+          where: { id: createCommentDto.projectId, workspaceId },
+          select: { id: true },
+        });
+        if (!targetProject) {
+          throw new NotFoundException(`Project with ID ${createCommentDto.projectId} not found`);
+        }
         return tx.comment.create({
           data: {
             ...createCommentDto,

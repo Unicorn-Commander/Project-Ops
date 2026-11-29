@@ -11,10 +11,14 @@ function makeService(fakes: {
 }) {
   const deletedIds = fakes.deletedIds ?? [];
   const updatedIds: string[] = [];
+  const created: any[] = [];
   const prisma = {
     timeEntry: {
       findFirst: async (args: any) => fakes.entryFindFirst?.(args) ?? null,
-      create: async ({ data }: any) => ({ id: 'new', ...data }),
+      create: async ({ data }: any) => {
+        created.push(data);
+        return { id: 'new', ...data };
+      },
       update: async ({ where, data }: any) => {
         updatedIds.push(where.id);
         return { id: 'e1', ...data };
@@ -25,7 +29,8 @@ function makeService(fakes: {
       },
     },
     project: {
-      findFirst: async (args: any) => fakes.projectFindFirst?.(args) ?? { id: 'p1' },
+      findFirst: async (args: any) =>
+        fakes.projectFindFirst ? fakes.projectFindFirst(args) : { id: 'p1' },
     },
     task: {
       findFirst: async (args: any) =>
@@ -60,7 +65,7 @@ function makeService(fakes: {
     config as any,
     workspaceContext as any,
   );
-  return { svc, events, deletedIds, updatedIds };
+  return { svc, events, deletedIds, updatedIds, created };
 }
 
 const admin = { id: 'u1', role: UserRole.ADMIN, email: 'a@x.co' } as any;
@@ -248,5 +253,56 @@ describe('PO-IDOR-A TimeEntryService.update foreign taskId', () => {
     });
     await svc.update('ws', admin, 'e1', { taskId: 't1' } as any);
     expect(updatedIds).toEqual(['e1']);
+  });
+});
+
+// F2: the logTime CREATE path must reject a foreign/missing body projectId or
+// taskId before the write, with the identical 404 and no row written.
+// F4: the project lookup where must include workspaceId.
+describe('F2 TimeEntryService.logTime refuses foreign parent ids', () => {
+  it('404s and writes nothing when the body projectId is foreign', async () => {
+    const { svc, created } = makeService({ projectFindFirst: () => null });
+    await expect(
+      svc.logTime('ws', admin, { projectId: 'p-foreign', durationMinutes: 30 } as any),
+    ).rejects.toThrow(NotFoundException);
+    expect(created).toHaveLength(0);
+  });
+
+  it('a missing projectId and a foreign projectId give the identical 404', async () => {
+    const { svc } = makeService({ projectFindFirst: () => null });
+    let foreign: any, missing: any;
+    await svc.logTime('ws', admin, { projectId: 'p-foreign', durationMinutes: 30 } as any).catch((e) => (foreign = e));
+    await svc.logTime('ws', admin, { projectId: 'p-missing', durationMinutes: 30 } as any).catch((e) => (missing = e));
+    expect(foreign?.status).toBe(404);
+    expect(missing?.status).toBe(foreign?.status);
+  });
+
+  it('404s and writes nothing when the body taskId is foreign', async () => {
+    const { svc, created } = makeService({
+      projectFindFirst: () => ({ id: 'p1' }),
+      taskFindFirst: () => null,
+    });
+    await expect(
+      svc.logTime('ws', admin, { projectId: 'p1', taskId: 't-foreign', durationMinutes: 30 } as any),
+    ).rejects.toThrow(NotFoundException);
+    expect(created).toHaveLength(0);
+  });
+
+  it('the project lookup where includes workspaceId (F4)', async () => {
+    const projectFindFirst = jest.fn(async () => ({ id: 'p1' }));
+    const { svc } = makeService({ projectFindFirst });
+    await svc.logTime('ws', admin, { projectId: 'p1', durationMinutes: 30 } as any);
+    expect(projectFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: 'ws' }) }),
+    );
+  });
+
+  it('writes when both parent ids are in this workspace', async () => {
+    const { svc, created } = makeService({
+      projectFindFirst: () => ({ id: 'p1' }),
+      taskFindFirst: () => ({ id: 't1' }),
+    });
+    await svc.logTime('ws', admin, { projectId: 'p1', taskId: 't1', durationMinutes: 30 } as any);
+    expect(created).toHaveLength(1);
   });
 });

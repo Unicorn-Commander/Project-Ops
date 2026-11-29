@@ -762,3 +762,83 @@ describe('PO-IDOR-A DocumentsService.update foreign projectId', () => {
     expect(w.tx.document.update).toHaveBeenCalled();
   });
 });
+
+// F2: the CREATE paths must reject a foreign/missing body projectId before the
+// write, with the identical 404 and no row written. F4: the lookup where must
+// include workspaceId.
+describe('F2 DocumentsService create paths refuse foreign projectId', () => {
+  it('create() 404s and writes nothing for a foreign projectId', async () => {
+    const w = makeWorld();
+    await expect(
+      w.service.create(WS_A, staff, {
+        projectId: 'pb',
+        fileName: 'n.pdf',
+        fileSize: 5,
+        mimeType: 'application/pdf',
+      } as any),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(w.tx.document.create).not.toHaveBeenCalled();
+    expect(w.docs).toHaveLength(0);
+  });
+
+  it('create() gives a missing id the identical 404 as a foreign id', async () => {
+    const w = makeWorld();
+    let foreign: any, missing: any;
+    await w.service
+      .create(WS_A, staff, { projectId: 'pb', fileName: 'n.pdf', fileSize: 5, mimeType: 'application/pdf' } as any)
+      .catch((e) => (foreign = e));
+    await w.service
+      .create(WS_A, staff, { projectId: 'p-none', fileName: 'n.pdf', fileSize: 5, mimeType: 'application/pdf' } as any)
+      .catch((e) => (missing = e));
+    expect(foreign?.status).toBe(404);
+    expect(missing?.status).toBe(foreign?.status);
+  });
+
+  it('create() lookup where includes workspaceId (F4)', async () => {
+    const w = makeWorld();
+    await w.service.create(WS_A, staff, {
+      projectId: 'pa',
+      fileName: 'n.pdf',
+      fileSize: 5,
+      mimeType: 'application/pdf',
+    } as any);
+    expect(w.tx.project.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: WS_A }) }),
+    );
+  });
+
+  it('create() writes when the projectId is in this workspace', async () => {
+    const w = makeWorld();
+    const doc = await w.service.create(WS_A, staff, {
+      projectId: 'pa',
+      fileName: 'n.pdf',
+      fileSize: 5,
+      mimeType: 'application/pdf',
+    } as any);
+    expect(doc.projectId).toBe('pa');
+  });
+
+  it('uploadFileProxy 404s and writes no row for a foreign projectId', async () => {
+    const w = makeWorld();
+    const file = {
+      originalname: 'x.pdf',
+      mimetype: 'application/pdf',
+      size: 10,
+      buffer: Buffer.alloc(10),
+    } as unknown as Express.Multer.File;
+    await expect(w.service.uploadFileProxy(WS_A, staff, file, 'pb')).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(w.tx.document.create).not.toHaveBeenCalled();
+    expect(w.docs).toHaveLength(0);
+  });
+
+  it('presign 404s and writes no row for a foreign projectId', async () => {
+    const w = makeWorld();
+    await expect(
+      w.service.generatePresignedUploadUrl(WS_A, staff, 'pb', 'x.pdf', 100),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(w.tx.document.create).not.toHaveBeenCalled();
+    expect(w.docs).toHaveLength(0);
+  });
+});

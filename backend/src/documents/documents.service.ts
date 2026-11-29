@@ -121,6 +121,18 @@ export class DocumentsService {
     const document = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        // F2: a body projectId must name a project of THIS workspace before the
+        // write (PO-IDOR-A pattern). Missing and foreign both 404; nothing is
+        // written.
+        if (projectId) {
+          const targetProject = await tx.project.findFirst({
+            where: { id: projectId, workspaceId },
+            select: { id: true },
+          });
+          if (!targetProject) {
+            throw new NotFoundException(`Project with ID ${projectId} not found`);
+          }
+        }
         const doc = await tx.document.create({
           data: {
             workspaceId,
@@ -418,6 +430,18 @@ export class DocumentsService {
     const document = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        // F2: a body projectId must name a project of THIS workspace before the
+        // write (PO-IDOR-A pattern). Missing and foreign both 404; nothing is
+        // written.
+        if (projectId) {
+          const targetProject = await tx.project.findFirst({
+            where: { id: projectId, workspaceId },
+            select: { id: true },
+          });
+          if (!targetProject) {
+            throw new NotFoundException(`Project with ID ${projectId} not found`);
+          }
+        }
         const doc = await tx.document.create({
           data: {
             workspaceId,
@@ -459,8 +483,18 @@ export class DocumentsService {
     await this.refuseGuest(user, workspaceId);
     const document = await this.workspaceContext.runForUser(
       user,
-      (tx) =>
-        tx.document.create({
+      async (tx) => {
+        // F2: a body projectId must name a project of THIS workspace before the
+        // write (PO-IDOR-A pattern). Missing and foreign both 404; nothing is
+        // written.
+        const targetProject = await tx.project.findFirst({
+          where: { id: createDocumentDto.projectId, workspaceId },
+          select: { id: true },
+        });
+        if (!targetProject) {
+          throw new NotFoundException(`Project with ID ${createDocumentDto.projectId} not found`);
+        }
+        return tx.document.create({
           data: {
             ...DocumentsService.metadataOnly(createDocumentDto),
             fileName: createDocumentDto.fileName,
@@ -477,7 +511,8 @@ export class DocumentsService {
             project: true,
             uploadedBy: true,
           },
-        }),
+        });
+      },
       workspaceId,
     );
 
