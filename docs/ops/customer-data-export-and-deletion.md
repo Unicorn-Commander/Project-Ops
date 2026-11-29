@@ -458,11 +458,19 @@ restricts project/user deletion (`backend/prisma/schema.prisma:1130-1169,1294-13
 
 Person deletion is not the same as workspace deletion because `users` is global
 and a person may belong to other workspaces. First revoke access for every
-workspace being deleted, and for a global person request revoke all PATs. The
-application's membership path deletes the membership and sets `revokedAt` in
-one transaction for workspace-bound and eligible legacy unbound PATs
-(`backend/src/auth/pat/pat.service.ts:288-327 @ c9c016c`). The equivalent
-operator-controlled sequence is:
+workspace being deleted, and for a global person request revoke all PATs.
+
+When the workspace AND the person's `users` row both stay (a workspace-only
+removal, or a person who is only deactivated), the membership row is NOT
+deleted. It is kept as a REVOKED tombstone, exactly as the application's own
+removal path does (`endWorkspaceMembership`,
+`backend/src/auth/pat/pat.service.ts`): every sign-in and seeding path refuses
+to re-seat a person who has a REVOKED row, and `revokedAt` is the fence that an
+older invitation or a replayed provisioning ADD is checked against. Deleting
+the row erases that tombstone, and the person's next sign-in can seat them
+again. Membership rows are deleted only when the workspace itself is deleted
+(the organization/workspace order above) or when the `users` row itself is
+hard-deleted under an approved erasure. The operator-controlled sequence is:
 
 ```sql
 -- WRITE: run only inside a transaction after the export ran.
@@ -470,13 +478,31 @@ BEGIN;
 -- WRITE: run only inside a transaction after the export ran.
 UPDATE "personal_access_tokens" SET "revokedAt" = CURRENT_TIMESTAMP
 WHERE "userId" = :user_id AND "revokedAt" IS NULL;
--- WRITE: run only inside a transaction after the export ran.
-DELETE FROM "memberships"
+-- WRITE: lock the membership row(s) first, so the stamp below is read after any lock wait.
+SELECT "userKey" FROM "memberships"
+WHERE "workspaceId" = :workspace_id
+  AND "userKey" IN (:user_id, :keycloak_sub)
+FOR UPDATE;
+-- WRITE: keep a REVOKED tombstone stamped from the DATABASE clock in UTC; the fence only moves forward.
+UPDATE "memberships"
+SET "status" = 'REVOKED',
+    "isDefault" = false,
+    "revokedAt" = GREATEST("revokedAt", (clock_timestamp() AT TIME ZONE 'UTC'))
 WHERE "workspaceId" = :workspace_id
   AND "userKey" IN (:user_id, :keycloak_sub);
+-- WRITE: an invitation still pending for the person in this workspace is not a way back.
+UPDATE "workspace_invitations" SET "status" = 'revoked'
+WHERE "workspaceId" = :workspace_id
+  AND "email" = lower(:email)
+  AND "status" = 'pending';
 -- WRITE: run only inside a transaction after the export ran.
 COMMIT;
 ```
+
+Never write `"status" = 'REVOKED'` by hand without that `"revokedAt"` line: a
+REVOKED row with no stamp refuses every later re-add until a repeat removal
+stamps it, and a stamp taken from anything but the database clock can be older
+than an invitation issued before it.
 
 For a global person deletion only, after all workspace memberships have been
 handled and after the retention decision, use this separate write to disable

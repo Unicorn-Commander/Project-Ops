@@ -18,6 +18,8 @@ import { TimerService } from '../../../src/time-tracking/timer.service';
 import { McpController } from '../../../src/mcp/mcp.controller';
 import { McpService } from '../../../src/mcp/mcp.service';
 import { spawn } from 'child_process';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { WorkspacesController } from '../../../src/workspaces/workspaces.controller';
 import { WorkspacesService } from '../../../src/workspaces/workspaces.service';
 import { randomUUID, createHash, generateKeyPairSync } from 'crypto';
@@ -1936,6 +1938,73 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       ).toBe('taken');
       expect((await membershipRow(fresh, f.ws.id)).status).toBe('REVOKED');
     }
+  });
+
+  it('POREM-R5-5: the operator runbook SQL for a person removal (run from docs/ops/customer-data-export-and-deletion.md) keeps a REVOKED tombstone stamped from the database clock and revokes the pending invitation', async () => {
+    const runbook = readFileSync(
+      join(process.cwd(), '..', 'docs', 'ops', 'customer-data-export-and-deletion.md'),
+      'utf8',
+    );
+    const section = runbook.slice(runbook.indexOf('### Person deletion order'));
+    const block = /```sql\n([\s\S]*?)```/.exec(section)![1];
+    const f = await fixture();
+    const other = await fixture();
+    const who = await person(email(), randomUUID());
+    // Rows under both keys the runbook names (the local id and the subject),
+    // one of them the default, plus a row in a workspace it must not touch.
+    await admin.membership.create({
+      data: {
+        userKey: who.keycloakId!,
+        workspaceId: f.ws.id,
+        role: 'ADMIN',
+        status: 'ACTIVE',
+        isDefault: true,
+      },
+    });
+    await admin.membership.create({
+      data: { userKey: who.id, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+    });
+    await admin.membership.create({
+      data: {
+        userKey: who.keycloakId!,
+        workspaceId: other.ws.id,
+        role: 'MEMBER',
+        status: 'ACTIVE',
+      },
+    });
+    const pending = await seedInvitation(f.ws.id, who.email, f.owner.keycloakId!);
+    const elsewhere = await seedInvitation(other.ws.id, who.email, other.owner.keycloakId!);
+    const quote = (value: string) => `'${value.replace(/'/g, "''")}'`;
+    const statements = block
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n')
+      .replace(/:workspace_id\b/g, quote(f.ws.id))
+      .replace(/:user_id\b/g, quote(who.id))
+      .replace(/:keycloak_sub\b/g, quote(who.keycloakId!))
+      .replace(/:email\b/g, quote(who.email.toUpperCase()))
+      .split(';')
+      .map((statement) => statement.trim())
+      .filter((statement) => statement && !/^(BEGIN|COMMIT)$/i.test(statement));
+    expect(statements.some((s) => /^DELETE FROM "memberships"/i.test(s))).toBe(false);
+    expect(statements.length).toBeGreaterThanOrEqual(3);
+    // The runbook's own BEGIN ... COMMIT, on one connection.
+    await admin.$transaction(async (tx) => {
+      for (const statement of statements) await tx.$executeRawUnsafe(statement);
+    });
+    for (const key of [who.keycloakId!, who.id]) {
+      const row = await membershipRow(key, f.ws.id);
+      expect(row).toMatchObject({ status: 'REVOKED', isDefault: false });
+      expect(Math.abs(row.revokedAt!.getTime() - Date.now())).toBeLessThan(60_000);
+      expect(row.revokedAt!.getTime()).toBeGreaterThan(pending.createdAt.getTime());
+    }
+    expect(await invitationStatus(pending.id)).toBe('revoked');
+    // The other workspace is not this removal's business.
+    expect((await membershipRow(who.keycloakId!, other.ws.id)).status).toBe('ACTIVE');
+    expect(await invitationStatus(elsewhere.id)).toBe('pending');
+    // The tombstone does its job: the allow-list seed and an entitled sign-in leave it REVOKED.
+    await membership.ensureSeededMembership(who);
+    expect((await membershipRow(who.keycloakId!, f.ws.id)).status).toBe('REVOKED');
   });
 
   it('POREM-R5-7: a provisioning ADD that loses the race to a tombstone it could not read answers 409 (stale), not 200, and the row stays REVOKED', async () => {
