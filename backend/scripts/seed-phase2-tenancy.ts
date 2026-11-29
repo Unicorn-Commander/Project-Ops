@@ -48,6 +48,7 @@
  */
 
 import { PrismaClient, MembershipStatus, WorkspaceRole } from '@prisma/client';
+import { revokeOtherMemberships } from './seed-revoke-other-memberships';
 import {
   registerWorkspaceWithRegistry,
   ucRegistryEnabled,
@@ -220,16 +221,12 @@ async function main(): Promise<void> {
     // We REVOKE rather than DELETE (audit trail). Idempotent: re-running only
     // touches rows that are not already REVOKED. Result: each operator has
     // EXACTLY ONE active membership (the primary above).
-    const revoked = await prisma.membership.updateMany({
-      where: {
-        userKey,
-        workspaceId: { not: m.workspaceId },
-        status: { not: MembershipStatus.REVOKED },
-      },
-      // POREM-R4-10: a REVOKED row carries the moment it was revoked, so the
-      // seed stamps revokedAt like every other writer (never a NULL fence).
-      data: { status: MembershipStatus.REVOKED, isDefault: false, revokedAt: new Date() },
-    });
+    // POREM-R5-3: locked, stamped from the DATABASE clock (UTC) and with the
+    // person's pending invitations to those workspaces revoked, all in one
+    // transaction (see revokeOtherMemberships).
+    const revoked = {
+      count: (await revokeOtherMemberships(prisma, userKey, user.email, m.workspaceId)).length,
+    };
 
     console.log(
       `[seed:phase2] Membership: ${m.email} (userKey=${userKey}) -> ` +

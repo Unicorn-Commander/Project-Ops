@@ -43,6 +43,7 @@ import { WorkspaceMembershipGuard } from '../../../src/common/workspace/workspac
 import { WorkspaceInvitationsController } from '../../../src/workspaces/workspace-invitations.controller';
 import { WorkspaceInvitationsService } from '../../../src/workspaces/workspace-invitations.service';
 import { ProvisioningService } from '../../../src/provisioning/provisioning.service';
+import { revokeOtherMemberships } from '../../../scripts/seed-revoke-other-memberships';
 
 const adminUrl = process.env.INVITATION_ADMIN_DATABASE_URL;
 const appUrl = process.env.INVITATION_APP_DATABASE_URL;
@@ -1771,6 +1772,105 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     // The other workspace merged normally, and nothing is left under the old key.
     expect((await membershipRow(subject, first.ws.id)).status).toBe('ACTIVE');
     expect(await admin.membership.count({ where: { userKey: local.id } })).toBe(0);
+  });
+
+  const seedInvitation = (workspaceId: string, address: string, createdByKey: string) =>
+    admin.workspaceInvitation.create({
+      data: {
+        workspaceId,
+        email: address,
+        role: 'MEMBER',
+        tokenHash: createHash('sha256').update(randomUUID()).digest('hex'),
+        createdByKey,
+        expiresAt: new Date(Date.now() + 86_400_000),
+      },
+    });
+  const invitationStatus = async (id: string) =>
+    (await admin.workspaceInvitation.findUniqueOrThrow({ where: { id } })).status;
+
+  it('POREM-R5-3: the phase 2 seed revoke stamps revokedAt from the DATABASE clock (the application clock is an hour behind here) and revokes the pending invitations of the workspaces it revokes', async () => {
+    const keep = await fixture();
+    const other = await fixture();
+    const who = await person(email(), randomUUID());
+    const key = who.keycloakId!;
+    for (const f of [keep, other])
+      await admin.membership.create({
+        data: {
+          userKey: key,
+          workspaceId: f.ws.id,
+          role: 'MEMBER',
+          status: 'ACTIVE',
+          isDefault: f === other,
+        },
+      });
+    const stale = await seedInvitation(other.ws.id, who.email, other.owner.keycloakId!);
+    const kept = await seedInvitation(keep.ws.id, who.email, keep.owner.keycloakId!);
+    const stranger = await seedInvitation(other.ws.id, email(), other.owner.keycloakId!);
+    // The seed host's clock trails the database by an hour.
+    const RealDate = Date;
+    class Behind extends RealDate {
+      constructor(...args: any[]) {
+        if (args.length) super(...(args as [any]));
+        else super(RealDate.now() - 3_600_000);
+      }
+      static now() {
+        return RealDate.now() - 3_600_000;
+      }
+    }
+    let revoked: string[];
+    (globalThis as any).Date = Behind;
+    try {
+      revoked = await revokeOtherMemberships(admin, key, who.email.toUpperCase(), keep.ws.id);
+    } finally {
+      (globalThis as any).Date = RealDate;
+    }
+    expect(revoked).toEqual([other.ws.id]);
+    const row = await membershipRow(key, other.ws.id);
+    expect(row).toMatchObject({ status: 'REVOKED', isDefault: false });
+    expect(Math.abs(row.revokedAt!.getTime() - Date.now())).toBeLessThan(60_000);
+    // So the fence is later than the invitation issued before it,
+    expect(row.revokedAt!.getTime()).toBeGreaterThan(stale.createdAt.getTime());
+    // and that invitation is revoked in the same transaction; the kept
+    // workspace's invitation and another person's are not touched.
+    expect(await invitationStatus(stale.id)).toBe('revoked');
+    expect(await invitationStatus(kept.id)).toBe('pending');
+    expect(await invitationStatus(stranger.id)).toBe('pending');
+    expect((await membershipRow(key, keep.ws.id)).status).toBe('ACTIVE');
+    // Idempotent: a second run revokes nothing and moves no fence.
+    expect(await revokeOtherMemberships(admin, key, who.email, keep.ws.id)).toEqual([]);
+    expect((await membershipRow(key, other.ws.id)).revokedAt!.getTime()).toBe(
+      row.revokedAt!.getTime(),
+    );
+  });
+
+  it('POREM-R5-3: the phase 2 seed revoke that waited on a row lock is stamped after the wait', async () => {
+    const keep = await fixture();
+    const other = await fixture();
+    const who = await person(email(), randomUUID());
+    const key = who.keycloakId!;
+    for (const f of [keep, other])
+      await admin.membership.create({
+        data: { userKey: key, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+      });
+    const release = await holdLock(
+      (tx) =>
+        tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "userKey"=${key} AND "workspaceId"=${other.ws.id} FOR SHARE`,
+    );
+    const revoking = settled(revokeOtherMemberships(admin, key, who.email, keep.ws.id));
+    let during!: Date;
+    try {
+      await lockWaiters(1);
+      await pause(40);
+      // An invitation to another address of the person, issued during the wait.
+      during = (await seedInvitation(other.ws.id, email(), other.owner.keycloakId!)).createdAt;
+      await pause(40);
+    } finally {
+      await release();
+    }
+    expect(await revoking).toBe('done');
+    const row = await membershipRow(key, other.ws.id);
+    expect(row.status).toBe('REVOKED');
+    expect(row.revokedAt!.getTime()).toBeGreaterThan(during.getTime());
   });
   (process.env.INVITATION_BROWSER_URL ? it : it.skip)(
     'actual owner and invitee browser UI uses body-only capability and real guarded routes',
