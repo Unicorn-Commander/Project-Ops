@@ -611,6 +611,20 @@ describe('PO-INJ-1b sanitizeTriageTitle', () => {
     expect(clean).toHaveLength(MAX_PROPOSED_TITLE_CHARS);
   });
 
+  // F7: strip the bidi formatting marks too.
+  it('strips U+200E, U+200F and U+061C', () => {
+    const clean = sanitizeTriageTitle('Re\u200Eport\u200F \u061Cok');
+    expect(clean).toBe('Report ok');
+    expect(clean).not.toMatch(/\u200E|\u200F|\u061C/);
+  });
+
+  // F7: a title that sanitises to empty falls back to "Untitled".
+  it('falls back to "Untitled" when the sanitised title is empty', () => {
+    expect(sanitizeTriageTitle('')).toBe('Untitled');
+    expect(sanitizeTriageTitle('   ')).toBe('Untitled');
+    expect(sanitizeTriageTitle('\u200E\u200F\u061C\u202E')).toBe('Untitled');
+  });
+
   it('stores a sanitized proposedTitle when ingesting (LLM title is dirty)', async () => {
     const user = { id: 'user-1' } as any;
     const tx = {

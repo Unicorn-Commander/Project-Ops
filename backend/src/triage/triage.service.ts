@@ -110,10 +110,16 @@ export const MAX_PROPOSED_TITLE_CHARS = 200;
  */
 export function sanitizeTriageTitle(value: string): string {
   // eslint-disable-next-line no-control-regex
-  return String(value)
-    .replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g, '')
+  const cleaned = String(value)
+    .replace(
+      /[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g,
+      '',
+    )
     .trim()
     .slice(0, MAX_PROPOSED_TITLE_CHARS);
+  // F7: a title that sanitises to empty (e.g. only control/bidi characters)
+  // falls back to a stable placeholder rather than storing an empty string.
+  return cleaned.length > 0 ? cleaned : 'Untitled';
 }
 
 type ProjIndexEntry = {
