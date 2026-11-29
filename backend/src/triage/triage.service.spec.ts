@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { TriageService } from './triage.service';
+import { MAX_PROPOSED_TITLE_CHARS, TriageService, sanitizeTriageTitle } from './triage.service';
 import { TriageAction, TriageReasonPreset } from './dto/triage-proposals.dto';
 
 describe('TriageService ingest resilience', () => {
@@ -594,5 +594,53 @@ describe('TriageService list visibility', () => {
       await service.listProposals('ws-1', { id: 'u', role } as any);
       expect(findMany.mock.calls[0][0].where).toEqual({ AND: [{}, {}] });
     }
+  });
+});
+
+describe('PO-INJ-1b sanitizeTriageTitle', () => {
+  it('strips control characters and caps length', () => {
+    const dirty = '  Fix\u0000 the \u0007report\u001b[31m\u202E now  ';
+    const clean = sanitizeTriageTitle(dirty);
+    // eslint-disable-next-line no-control-regex
+    expect(clean).not.toMatch(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E]/);
+    expect(clean).toBe('Fix the report[31m now');
+  });
+
+  it('caps a long title at MAX_PROPOSED_TITLE_CHARS', () => {
+    const clean = sanitizeTriageTitle('x'.repeat(MAX_PROPOSED_TITLE_CHARS + 500));
+    expect(clean).toHaveLength(MAX_PROPOSED_TITLE_CHARS);
+  });
+
+  it('stores a sanitized proposedTitle when ingesting (LLM title is dirty)', async () => {
+    const user = { id: 'user-1' } as any;
+    const tx = {
+      project: { findMany: jest.fn().mockResolvedValue([]) },
+      triageProposal: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUnique: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
+      },
+    } as any;
+    const workspaceContext = {
+      assertCanWrite: jest.fn(),
+      runForUser: jest.fn((_u: any, cb: any) => cb(tx)),
+    } as any;
+    const config = { get: jest.fn((_k: string, fb?: unknown) => fb) } as any;
+    const service = new TriageService(config, {} as any, workspaceContext, {} as any, {} as any);
+    jest.spyOn(service as any, 'embed').mockResolvedValue([[1, 0]]);
+    jest.spyOn(service as any, 'rerank').mockResolvedValue([]);
+    jest.spyOn(service as any, 'qwenDecide').mockResolvedValue({
+      keep: true,
+      project: 'NONE',
+      title: 'Do\u0000thing\u001b[0m ' + 'y'.repeat(500),
+      pri: 'MEDIUM',
+    });
+
+    await service.ingestCandidates('ws-1', user, [{ text: 'Do thing' }]);
+
+    const stored = tx.triageProposal.createMany.mock.calls[0][0].data[0].proposedTitle;
+    // eslint-disable-next-line no-control-regex
+    expect(stored).not.toMatch(/[\u0000-\u001F\u007F-\u009F]/);
+    expect(stored.length).toBeLessThanOrEqual(MAX_PROPOSED_TITLE_CHARS);
   });
 });
