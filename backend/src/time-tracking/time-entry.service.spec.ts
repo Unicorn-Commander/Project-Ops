@@ -305,6 +305,23 @@ describe('F2 TimeEntryService.logTime refuses foreign parent ids', () => {
     );
   });
 
+  // PO-TIME-2: with projectId omitted the project check must NOT run —
+  // findFirst({ id: undefined, workspaceId }) matches any project in the
+  // workspace — while the taskId check stays and still refuses foreign tasks.
+  it('logs when projectId is omitted and the taskId is in this workspace', async () => {
+    const { svc, created } = makeService({ taskFindFirst: () => ({ id: 't1' }) });
+    await svc.logTime('ws', admin, { taskId: 't1', durationMinutes: 30 } as any);
+    expect(created).toHaveLength(1);
+  });
+
+  it('404s when projectId is omitted and the taskId is foreign', async () => {
+    const { svc, created } = makeService({ taskFindFirst: () => null });
+    await expect(
+      svc.logTime('ws', admin, { taskId: 't-foreign', durationMinutes: 30 } as any),
+    ).rejects.toThrow(NotFoundException);
+    expect(created).toHaveLength(0);
+  });
+
   it('writes when both parent ids are in this workspace', async () => {
     const { svc, created } = makeService({
       projectFindFirst: () => ({ id: 'p1' }),
