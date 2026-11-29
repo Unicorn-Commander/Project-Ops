@@ -276,8 +276,7 @@ describe('F2 TimeEntryService.logTime refuses foreign parent ids', () => {
     const { svc, created } = makeService({
       // Unscoped where ({ id }) hits the foreign row; the workspaceId-scoped
       // where must be what the service sends to 404.
-      projectFindFirst: (args: any) =>
-        args.where?.workspaceId ? null : { id: 'p-foreign' },
+      projectFindFirst: (args: any) => (args.where?.workspaceId ? null : { id: 'p-foreign' }),
     });
     await expect(
       svc.logTime('ws', admin, { projectId: 'p-foreign', durationMinutes: 30 } as any),
@@ -289,8 +288,7 @@ describe('F2 TimeEntryService.logTime refuses foreign parent ids', () => {
     const { svc } = makeService({
       // Unscoped where ({ id }) hits the foreign row; the workspaceId-scoped
       // where must be what the service sends to 404.
-      projectFindFirst: (args: any) =>
-        args.where?.workspaceId ? null : { id: 'p-foreign' },
+      projectFindFirst: (args: any) => (args.where?.workspaceId ? null : { id: 'p-foreign' }),
     });
     let foreign: any, missing: any;
     await svc

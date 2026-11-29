@@ -20,11 +20,12 @@ function makeService(fakes: {
         fakes.projectFindFirst ? fakes.projectFindFirst(args) : { id: 'p1' },
     },
     task: {
-      findFirst: async (args: any) => fakes.taskFindFirst ? fakes.taskFindFirst(args) : { id: 't1' },
+      findFirst: async (args: any) =>
+        fakes.taskFindFirst ? fakes.taskFindFirst(args) : { id: 't1' },
     },
   };
   const financials = {
-    resolveBillablePolicy: async (tx: any, projectId: any, taskId: any) => ({
+    resolveBillablePolicy: async (_tx: any, projectId: any, _taskId: any) => ({
       projectId: projectId ?? 'p1',
       billable: true,
     }),

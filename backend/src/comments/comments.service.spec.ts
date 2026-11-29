@@ -205,7 +205,7 @@ describe('PO-IDOR-A CommentsService.update foreign projectId', () => {
   });
 
   it('writes when the body projectId is in this workspace', async () => {
-    const { svc, update, projectFindFirst } = makeUpdateWorld(true);
+    const { svc, update } = makeUpdateWorld(true);
     await svc.update('ws-a', user, 'c1', { projectId: 'pX' } as any);
     expect(update).toHaveBeenCalled();
   });
