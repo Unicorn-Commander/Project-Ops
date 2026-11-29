@@ -54,7 +54,8 @@ export class AuditController {
     @Query('projectId') projectId?: string,
   ) {
     const safeLimit = clampLimit(limit, 50);
-    const skip = (Math.max(page, 1) - 1) * safeLimit;
+    const safePage = Math.max(page, 1);
+    const skip = (safePage - 1) * safeLimit;
     const where: any = {};
 
     if (action) where.action = action;
@@ -73,7 +74,7 @@ export class AuditController {
       data: logs,
       meta: {
         total,
-        page,
+        page: safePage,
         limit: safeLimit,
         totalPages: Math.ceil(total / safeLimit),
       },

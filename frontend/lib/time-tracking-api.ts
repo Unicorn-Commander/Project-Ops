@@ -562,7 +562,7 @@ export const getProjectTaskOptions = async (projectId: string): Promise<TaskOpti
 };
 
 export const getUserOptions = async (): Promise<UserOption[]> => {
-  const { data } = await api.get('/users', { params: { take: 200 } });
+  const { data } = await api.get('/users', { params: { limit: 200 } });
   const list: UserOption[] = data.data ?? data ?? [];
   return list;
 };
