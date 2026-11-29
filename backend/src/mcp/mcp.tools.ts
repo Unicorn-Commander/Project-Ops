@@ -172,6 +172,43 @@ async function streamToBuffer(stream: NodeJS.ReadableStream, maxBytes?: number):
   return Buffer.concat(chunks);
 }
 
+/** Wall-clock cap for one pdf-parse run (PO-UP-2): a pathological PDF must not
+ * hold an MCP request open indefinitely. */
+export const PDF_PARSE_TIMEOUT_MS = 15_000;
+
+/** Page cap handed to pdf-parse (PO-UP-2): bound the work before the timer. */
+export const PDF_PARSE_MAX_PAGES = 100;
+
+/**
+ * Run `parse(buffer)` under a wall-clock timeout and a page cap (PO-UP-2).
+ * pdf-parse is async (pdf.js yields to the event loop), so a timer race bounds
+ * how long a hostile/pathological document can stall the request; the page cap
+ * bounds the work a single parse can do. Rejects on timeout so the caller's
+ * existing failure path (return the download URL) runs. `parse` is injected so
+ * the optional pdf-parse module stays a lazy require at the call site and the
+ * guard is unit-testable with a stub parser.
+ */
+export async function parsePdfWithTimeout(
+  buffer: Buffer,
+  parse: (buf: Buffer, opts?: { max?: number }) => Promise<unknown>,
+  opts: { timeoutMs?: number; maxPages?: number } = {},
+): Promise<unknown> {
+  const timeoutMs = opts.timeoutMs ?? PDF_PARSE_TIMEOUT_MS;
+  const maxPages = opts.maxPages ?? PDF_PARSE_MAX_PAGES;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`pdf-parse timed out after ${timeoutMs}ms`)),
+      timeoutMs,
+    );
+  });
+  try {
+    return await Promise.race([parse(buffer, { max: maxPages }), timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export function buildVisibilityFilter(user: User): Prisma.ProjectWhereInput {
   // The EFFECTIVE role (effective-role.ts): a workspace OWNER / ADMIN / MANAGER
   // membership counts as ADMIN / MANAGER here; a global ADMIN still does.
@@ -3254,7 +3291,7 @@ export class ProjectOpsTools {
         // Lazy require — pdf-parse is optional; if not installed, fall through.
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         const pdfParse = require('pdf-parse');
-        const parsed = await pdfParse(buffer);
+        const parsed: any = await parsePdfWithTimeout(buffer, pdfParse);
         text = String(parsed?.text ?? '');
         extractionMode = 'pdf-parse';
       } catch (err) {

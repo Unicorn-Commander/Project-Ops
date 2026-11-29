@@ -25,6 +25,8 @@ import {
   normalizeTaskPriority,
   normalizeTaskStatus,
   normalizeTaskType,
+  parsePdfWithTimeout,
+  PDF_PARSE_MAX_PAGES,
   withProjectQuote,
   CLIENT_MASKED_PROJECT_FIELDS,
 } from './mcp.tools';
@@ -2469,6 +2471,35 @@ describe('ProjectOpsTools.getDocumentContent — PENDING / oversize refusal', ()
     // The URL the tool hands the LLM/user is the attachment-forced one:
     // same-site storage must never serve the stored (client-chosen) type inline.
     expect(out.downloadUrl).toContain('attachment');
+  });
+});
+
+describe('parsePdfWithTimeout (PO-UP-2: wall-clock timeout + page cap)', () => {
+  it('rejects when the parser never resolves (a hung parse cannot stall forever)', async () => {
+    const never = () => new Promise(() => undefined); // never settles
+    await expect(parsePdfWithTimeout(Buffer.from('x'), never, { timeoutMs: 25 })).rejects.toThrow(
+      /timed out/,
+    );
+  });
+
+  it('resolves with the parser result and passes the page cap to it', async () => {
+    const seen: Array<{ max?: number }> = [];
+    const parser = jest.fn(async (_buf: Buffer, opts?: { max?: number }) => {
+      seen.push(opts ?? {});
+      return { text: 'extracted' };
+    });
+    const out: any = await parsePdfWithTimeout(Buffer.from('x'), parser);
+    expect(out.text).toBe('extracted');
+    expect(seen[0].max).toBe(PDF_PARSE_MAX_PAGES);
+  });
+
+  it('rejects when the parser throws, surfacing the failure to the caller', async () => {
+    const boom = async () => {
+      throw new Error('bad pdf');
+    };
+    await expect(parsePdfWithTimeout(Buffer.from('x'), boom, { timeoutMs: 50 })).rejects.toThrow(
+      /bad pdf/,
+    );
   });
 });
 
