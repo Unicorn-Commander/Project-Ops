@@ -67,6 +67,9 @@ for (const [net, prefix] of [
 }
 for (const [net, prefix] of [
   ['::', 96], // unspecified, ::1, deprecated v4-compatible
+  ['::ffff:0:0:0', 96], // SIIT / IPv4-translatable (RFC 6052); NOT the v4-mapped
+  // block above, so it does not catch plain IPv4, but it does catch the
+  // ::ffff:0:<v4> spelling (e.g. ::ffff:0:a9fe:a9fe == 169.254.169.254).
   ['64:ff9b::', 96], // NAT64 (embeds a v4 address)
   ['64:ff9b:1::', 48], // local-use NAT64
   ['100::', 64], // discard
