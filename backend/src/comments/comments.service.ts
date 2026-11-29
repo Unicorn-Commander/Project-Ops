@@ -341,6 +341,18 @@ export class CommentsService {
             );
           }
         }
+        // PO-IDOR-A: a body projectId must name a project of THIS workspace
+        // (tasks.service.ts pattern). Missing and foreign both 404; nothing is
+        // written.
+        if (updateCommentDto.projectId !== undefined) {
+          const target = await tx.project.findFirst({
+            where: { id: updateCommentDto.projectId, workspaceId },
+            select: { id: true },
+          });
+          if (!target) {
+            throw new NotFoundException(`Project with ID ${updateCommentDto.projectId} not found`);
+          }
+        }
         return tx.comment.update({
           where: { id },
           data: updateCommentDto,

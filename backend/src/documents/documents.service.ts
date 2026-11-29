@@ -631,6 +631,20 @@ export class DocumentsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        // PO-IDOR-A: a body projectId must name a project of THIS workspace
+        // (tasks.service.ts pattern). The explicit workspaceId keeps the check
+        // whole with tenancy off; a missing project and a foreign one both 404,
+        // and nothing is written.
+        if (updateDocumentDto.projectId !== undefined) {
+          const target = await tx.project.findFirst({
+            where: { id: updateDocumentDto.projectId, workspaceId },
+            select: { id: true },
+          });
+          if (!target) {
+            throw new NotFoundException(`Project with ID ${updateDocumentDto.projectId} not found`);
+          }
+        }
+
         const document = await tx.document.update({
           where: { id },
           data: DocumentsService.metadataOnly(updateDocumentDto),

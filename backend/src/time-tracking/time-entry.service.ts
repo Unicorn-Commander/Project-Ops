@@ -157,6 +157,19 @@ export class TimeEntryService {
         const taskId = dto.taskId !== undefined ? dto.taskId : entry.taskId;
         const billable = dto.billable !== undefined ? dto.billable : entry.billable;
 
+        // PO-IDOR-A: a body taskId must name a task of THIS workspace before it
+        // is connected (tasks.service.ts pattern). Missing and foreign both 404;
+        // nothing is written.
+        if (dto.taskId) {
+          const target = await tx.task.findFirst({
+            where: { id: dto.taskId, workspaceId },
+            select: { id: true },
+          });
+          if (!target) {
+            throw new NotFoundException(`Task with ID ${dto.taskId} not found`);
+          }
+        }
+
         // Recompute financials when timing, task, or billable changed and the
         // entry is closed (has an end). A still-running entry just patches fields.
         const data: Prisma.TimeEntryUpdateInput = {

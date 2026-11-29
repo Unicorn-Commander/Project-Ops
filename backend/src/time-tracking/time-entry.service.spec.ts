@@ -1,19 +1,24 @@
-import { ForbiddenException, BadRequestException } from '@nestjs/common';
+import { ForbiddenException, BadRequestException, NotFoundException } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { TimeEntryService } from './time-entry.service';
 
 function makeService(fakes: {
   entryFindFirst?: (args: any) => any;
   projectFindFirst?: (args: any) => any;
+  taskFindFirst?: (args: any) => any;
   config?: Record<string, string>;
   deletedIds?: string[];
 }) {
   const deletedIds = fakes.deletedIds ?? [];
+  const updatedIds: string[] = [];
   const prisma = {
     timeEntry: {
       findFirst: async (args: any) => fakes.entryFindFirst?.(args) ?? null,
       create: async ({ data }: any) => ({ id: 'new', ...data }),
-      update: async ({ data }: any) => ({ id: 'e1', ...data }),
+      update: async ({ where, data }: any) => {
+        updatedIds.push(where.id);
+        return { id: 'e1', ...data };
+      },
       delete: async ({ where }: any) => {
         deletedIds.push(where.id);
         return { id: where.id };
@@ -21,6 +26,10 @@ function makeService(fakes: {
     },
     project: {
       findFirst: async (args: any) => fakes.projectFindFirst?.(args) ?? { id: 'p1' },
+    },
+    task: {
+      findFirst: async (args: any) =>
+        fakes.taskFindFirst ? fakes.taskFindFirst(args) : { id: 't1' },
     },
   };
   const financials = {
@@ -51,7 +60,7 @@ function makeService(fakes: {
     config as any,
     workspaceContext as any,
   );
-  return { svc, events, deletedIds };
+  return { svc, events, deletedIds, updatedIds };
 }
 
 const admin = { id: 'u1', role: UserRole.ADMIN, email: 'a@x.co' } as any;
@@ -204,5 +213,40 @@ describe('TimeEntryService.remove — DRAFT/unlocked/unbilled only', () => {
     });
     await expect(svc.remove('ws', client, 'e1')).rejects.toThrow(ForbiddenException);
     expect(deletedIds).toEqual([]);
+  });
+});
+
+describe('PO-IDOR-A TimeEntryService.update foreign taskId', () => {
+  const draft = () => ({
+    id: 'e1',
+    userId: 'u1',
+    workspaceId: 'ws',
+    projectId: 'p1',
+    taskId: null,
+    billed: false,
+    lockedAt: null,
+    approvalStatus: 'DRAFT',
+    startedAt: new Date('2026-06-17T10:00:00Z'),
+    endedAt: null,
+  });
+
+  it('404s and writes nothing when the body taskId is foreign', async () => {
+    const { svc, updatedIds } = makeService({
+      entryFindFirst: () => draft(),
+      taskFindFirst: () => null, // task not in this workspace
+    });
+    await expect(svc.update('ws', admin, 'e1', { taskId: 't-foreign' } as any)).rejects.toThrow(
+      NotFoundException,
+    );
+    expect(updatedIds).toHaveLength(0);
+  });
+
+  it('connects the task when it is in this workspace', async () => {
+    const { svc, updatedIds } = makeService({
+      entryFindFirst: () => draft(),
+      taskFindFirst: () => ({ id: 't1' }),
+    });
+    await svc.update('ws', admin, 'e1', { taskId: 't1' } as any);
+    expect(updatedIds).toEqual(['e1']);
   });
 });

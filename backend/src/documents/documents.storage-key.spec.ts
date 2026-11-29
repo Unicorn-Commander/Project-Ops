@@ -733,3 +733,32 @@ describe('PO-UP-3 downloadFileProxy serves the server-derived safe type', () => 
     expect(dl.mimeType).toBe('application/octet-stream');
   });
 });
+
+describe('PO-IDOR-A DocumentsService.update foreign projectId', () => {
+  it('404s and writes nothing when the body projectId is in another workspace', async () => {
+    const w = makeWorld();
+    w.docs.push({
+      id: 'd1',
+      workspaceId: WS_A,
+      projectId: 'pa',
+      s3Key: `documents/${WS_A}/${UUID}.pdf`,
+    });
+    await expect(
+      w.service.update(WS_A, staff, 'd1', { projectId: 'pb' } as any),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(w.tx.document.update).not.toHaveBeenCalled();
+    expect(w.docs.find((d) => d.id === 'd1')!.projectId).toBe('pa');
+  });
+
+  it('writes when the body projectId is in this workspace', async () => {
+    const w = makeWorld();
+    w.docs.push({
+      id: 'd2',
+      workspaceId: WS_A,
+      projectId: 'pa',
+      s3Key: `documents/${WS_A}/${UUID}.pdf`,
+    });
+    await w.service.update(WS_A, staff, 'd2', { projectId: 'pa' } as any);
+    expect(w.tx.document.update).toHaveBeenCalled();
+  });
+});
