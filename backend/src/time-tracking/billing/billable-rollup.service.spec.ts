@@ -1,3 +1,4 @@
+import { NotFoundException } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { BillableRollupService } from './billable-rollup.service';
 import { ObjectStorageNotConfiguredException } from '../../documents/object-storage.exception';
@@ -12,6 +13,7 @@ function makeService(options: {
   entries?: any[];
   projects?: any[];
   tasks?: any[];
+  contact?: any;
 }) {
   const entryProject = {
     id: 'p1',
@@ -64,7 +66,10 @@ function makeService(options: {
       findMany: jest.fn(async () => options.tasks ?? []),
       updateMany: jest.fn(async () => ({ count: 1 })),
     },
-    contact: { findUnique: jest.fn(async () => null) },
+    contact: {
+      findUnique: jest.fn(async () => options.contact ?? null),
+      findFirst: jest.fn(async () => options.contact ?? null),
+    },
   };
   const workspaceContext = {
     runForUser: jest.fn(async (_user: any, fn: (scopedTx: any) => any) => fn(tx)),
@@ -216,5 +221,30 @@ describe('BillableRollupService flat-fee issue boundary', () => {
     expect(result.status).toBe('INVOICED');
     expect(ao.issueInvoice).not.toHaveBeenCalled();
     expect(tx.timeEntry.updateMany).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('PO-IDOR-B createBillableDraft clientId must be in-workspace', () => {
+  it('404s and issues nothing when clientId is foreign', async () => {
+    const { svc, ao } = makeService({ createResult: draftInvoice, contact: null });
+    await expect(
+      svc.createBillableDraft('ws-1', user, { clientId: 'c-foreign' } as any, {} as any),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(ao.createInvoiceFromDraft).not.toHaveBeenCalled();
+  });
+
+  it('proceeds when clientId is in this workspace', async () => {
+    const { svc, ao } = makeService({
+      createResult: draftInvoice,
+      contact: {
+        id: 'c1',
+        firstName: 'Ada',
+        lastName: 'L',
+        email: 'ada@example.com',
+        company: null,
+      },
+    });
+    await svc.createBillableDraft('ws-1', user, { clientId: 'c1' } as any, {} as any);
+    expect(ao.createInvoiceFromDraft).toHaveBeenCalled();
   });
 });

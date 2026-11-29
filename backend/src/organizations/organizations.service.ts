@@ -66,10 +66,11 @@ export class OrganizationsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        // Validate parent organization exists
+        // Validate parent organization exists IN THIS WORKSPACE (PO-IDOR-B: a
+        // foreign parentOrgId must 404, not link across workspaces).
         if (parentOrgId) {
-          const parentOrg = await tx.organization.findUnique({
-            where: { id: parentOrgId },
+          const parentOrg = await tx.organization.findFirst({
+            where: { id: parentOrgId, workspaceId },
           });
 
           if (!parentOrg) {
@@ -286,8 +287,8 @@ export class OrganizationsService {
         // If updating parent, validate
         if (parentOrgId !== undefined) {
           if (parentOrgId) {
-            const parentOrg = await tx.organization.findUnique({
-              where: { id: parentOrgId },
+            const parentOrg = await tx.organization.findFirst({
+              where: { id: parentOrgId, workspaceId },
             });
 
             if (!parentOrg) {

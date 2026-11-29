@@ -26,6 +26,7 @@ export class BillingRateService {
     const rate = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        await this.assertScopeIdsInWorkspace(tx, workspaceId, dto);
         const created = await tx.billingRate.create({
           data: {
             workspaceId,
@@ -61,6 +62,32 @@ export class BillingRateService {
       `create_billing_rate: user=${user.email} scope=${rate.scopeType} rate=${rate.id}`,
     );
     return this.serialize(rate);
+  }
+
+  /**
+   * PO-IDOR-B: every workspace-scoped scope id on a billing rate must name a
+   * row of THIS workspace (tasks.service.ts pattern). A missing or foreign id
+   * 404s and nothing is written. `userId` is a global principal (membership,
+   * not a workspace column) and is not checked here.
+   */
+  private async assertScopeIdsInWorkspace(
+    tx: any,
+    workspaceId: string,
+    dto: CreateBillingRateDto,
+  ): Promise<void> {
+    const checks: Array<['project' | 'contact' | 'task' | 'organization', string | undefined]> = [
+      ['project', dto.projectId],
+      ['contact', dto.contactId],
+      ['task', dto.taskId],
+      ['organization', dto.organizationId],
+    ];
+    for (const [model, id] of checks) {
+      if (id === undefined || id === null) continue;
+      const found = await tx[model].findFirst({ where: { id, workspaceId }, select: { id: true } });
+      if (!found) {
+        throw new NotFoundException(`Billing rate scope ${model} ${id} not found`);
+      }
+    }
   }
 
   async findAll(

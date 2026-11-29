@@ -1,3 +1,4 @@
+import { NotFoundException } from '@nestjs/common';
 import { CONTACT_READ_SCALAR_SELECT } from '../contacts/contacts.service';
 import { OrganizationsService } from './organizations.service';
 
@@ -212,5 +213,44 @@ describe('OrganizationsService — hierarchy (N+1 fix)', () => {
       expect('invitationToken' in result[0]).toBe(false);
       expect(JSON.stringify(result)).not.toContain('live-secret-token');
     });
+  });
+});
+
+describe('PO-IDOR-B OrganizationsService parentOrgId must be in-workspace', () => {
+  function world(parentInWorkspace: boolean) {
+    const create = jest.fn(async ({ data }: any) => ({ id: 'o1', ...data }));
+    const update = jest.fn(async ({ data }: any) => ({ id: 'o1', ...data }));
+    const findFirst = jest.fn(async () => (parentInWorkspace ? { id: 'parent' } : null));
+    const tx = {
+      organization: { findFirst, create, update, findUnique: jest.fn() },
+      $queryRaw: jest.fn(async () => []),
+    } as any;
+    const workspaceContext = {
+      runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
+    } as any;
+    const svc = new OrganizationsService({} as any, workspaceContext);
+    return { svc, create, update, findFirst };
+  }
+
+  it('create 404s and writes nothing when parentOrgId is foreign', async () => {
+    const { svc, create } = world(false);
+    await expect(
+      svc.create('ws-a', user, { name: 'Child', parentOrgId: 'parent-foreign' } as any),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('create writes when parentOrgId is in this workspace', async () => {
+    const { svc, create } = world(true);
+    await svc.create('ws-a', user, { name: 'Child', parentOrgId: 'parent' } as any);
+    expect(create).toHaveBeenCalled();
+  });
+
+  it('update 404s and writes nothing when parentOrgId is foreign', async () => {
+    const { svc, update } = world(false);
+    await expect(
+      svc.update('ws-a', user, 'o1', { parentOrgId: 'parent-foreign' } as any),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(update).not.toHaveBeenCalled();
   });
 });

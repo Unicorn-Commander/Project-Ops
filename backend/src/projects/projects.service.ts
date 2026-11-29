@@ -387,6 +387,26 @@ export class ProjectsService {
   }
 
   /**
+   * PO-IDOR-B: a body contactId must name a contact of THIS workspace
+   * (tasks.service.ts pattern). Missing and foreign both 404; nothing is
+   * written.
+   */
+  private async assertContactInWorkspace(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    contactId: string | null | undefined,
+  ): Promise<void> {
+    if (contactId === undefined || contactId === null) return;
+    const target = await tx.contact.findFirst({
+      where: { id: contactId, workspaceId },
+      select: { id: true },
+    });
+    if (!target) {
+      throw new NotFoundException(`Contact with ID ${contactId} not found`);
+    }
+  }
+
+  /**
    * Create a project for the acting user's active workspace. Opens the
    * workspace RLS transaction and delegates to {@link createInTx}, which runs
    * the project-number count + create together inside that single tx.
@@ -455,6 +475,7 @@ export class ProjectsService {
     );
 
     await this.assertAssignee(tx, workspaceId, createProjectDto.assignedToId);
+    await this.assertContactInWorkspace(tx, workspaceId, createProjectDto.contactId);
 
     const projectData = await tx.project.create({
       data: {
@@ -1410,6 +1431,8 @@ export class ProjectsService {
             stored?.assignedToId,
           );
         }
+
+        await this.assertContactInWorkspace(tx, workspaceId, projectDataFields.contactId);
 
         const projectData = await tx.project.update({
           where: { id },
