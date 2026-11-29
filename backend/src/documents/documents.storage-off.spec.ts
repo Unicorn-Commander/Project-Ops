@@ -105,14 +105,27 @@ describe('MinioService: one rule for client build and configured flag (R2-4)', (
     expect(dev.configured).toBe(true);
 
     const prod = resolveMinioCredentials(undefined, undefined, true);
-    expect(prod.accessKey).toBe('minioadmin');
-    expect(prod.secretKey).toBe('minioadmin');
+    expect(prod.accessKey).toBeUndefined();
+    expect(prod.secretKey).toBeUndefined();
     expect(prod.configured).toBe(false);
 
     const prodKeys = resolveMinioCredentials('ak', 'sk', true);
     expect(prodKeys.accessKey).toBe('ak');
     expect(prodKeys.secretKey).toBe('sk');
     expect(prodKeys.configured).toBe(true);
+  });
+
+  it('R3-2: an EMPTY-string key counts as not set: no minioadmin default in production', () => {
+    const prodEmpty = resolveMinioCredentials('', '   ', true);
+    expect(prodEmpty.accessKey).toBeUndefined();
+    expect(prodEmpty.secretKey).toBeUndefined();
+    expect(prodEmpty.configured).toBe(false);
+
+    // Dev keeps the client's minioadmin default even for empty strings.
+    const devEmpty = resolveMinioCredentials('', '', false);
+    expect(devEmpty.accessKey).toBe('minioadmin');
+    expect(devEmpty.secretKey).toBe('minioadmin');
+    expect(devEmpty.configured).toBe(true);
   });
 
   it('development defaults (no keys) are configured: uploads are not refused', () => {

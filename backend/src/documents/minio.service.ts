@@ -15,8 +15,9 @@ export interface PresignedUploadPost {
 export const MINIO_DEFAULT_CREDENTIAL = 'minioadmin';
 
 export interface MinioCredentials {
-  accessKey: string;
-  secretKey: string;
+  /** Undefined in production with no key set: no default credential there. */
+  accessKey?: string;
+  secretKey?: string;
   /** True when this deployment may talk to object storage (see below). */
   configured: boolean;
 }
@@ -24,12 +25,14 @@ export interface MinioCredentials {
 /**
  * ONE rule for both the credentials the MinIO client is built with and whether
  * object storage counts as configured, so a development stack that relies on the
- * client's own minioadmin defaults keeps working. The client always builds: an
- * unset key falls back to the public `minioadmin` default. Those defaults are
- * acceptable OUTSIDE production; in production they are a well-known public
- * credential, so storage counts as configured only when BOTH keys are set
- * explicitly. When not configured, every object op refuses with a stable 503
- * (ObjectStorageNotConfiguredException) instead of a generic 500 (PO-SEAT-3).
+ * client's own minioadmin defaults keeps working. An unset or EMPTY/whitespace
+ * key counts as not set. Outside production the client falls back to the public
+ * `minioadmin` default and storage counts as configured. In production those
+ * defaults are a well-known public credential, so an unset key gets NO default
+ * credential (the client is built without one) and storage counts as configured
+ * only when BOTH keys are set explicitly. When not configured, every object op
+ * refuses with a stable 503 (ObjectStorageNotConfiguredException) instead of a
+ * generic 500 (PO-SEAT-3).
  */
 export function resolveMinioCredentials(
   accessKeyRaw: string | undefined,
@@ -38,9 +41,12 @@ export function resolveMinioCredentials(
 ): MinioCredentials {
   const accessSet = Boolean((accessKeyRaw ?? '').trim());
   const secretSet = Boolean((secretKeyRaw ?? '').trim());
+  // Outside production an unset key keeps the client's minioadmin default; in
+  // production an unset key gets NO credential (undefined), never minioadmin.
+  const fallback: string | undefined = isProduction ? undefined : MINIO_DEFAULT_CREDENTIAL;
   return {
-    accessKey: accessSet ? (accessKeyRaw as string) : MINIO_DEFAULT_CREDENTIAL,
-    secretKey: secretSet ? (secretKeyRaw as string) : MINIO_DEFAULT_CREDENTIAL,
+    accessKey: accessSet ? (accessKeyRaw as string) : fallback,
+    secretKey: secretSet ? (secretKeyRaw as string) : fallback,
     configured: (accessSet && secretSet) || !isProduction,
   };
 }
