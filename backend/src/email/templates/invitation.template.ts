@@ -1,3 +1,5 @@
+import { esc } from './escape-html';
+
 export function getInvitationEmailTemplate(
   clientName: string,
   invitationUrl: string,
@@ -153,10 +155,10 @@ export function getInvitationEmailTemplate(
     </div>
 
     <div class="content">
-      <p class="greeting">Hello ${clientName},</p>
+      <p class="greeting">Hello ${esc(clientName)},</p>
 
       <p class="message">
-        You've been invited to access the <strong>${firmName}</strong> client portal.
+        You've been invited to access the <strong>${esc(firmName)}</strong> client portal.
         Our secure portal provides you with 24/7 access to your tax cases, documents,
         and important communications.
       </p>
@@ -172,14 +174,14 @@ export function getInvitationEmailTemplate(
       </div>
 
       <div class="cta-container">
-        <a href="${invitationUrl}" class="cta-button">
+        <a href="${esc(invitationUrl)}" class="cta-button">
           Access Your Portal
         </a>
       </div>
 
       <div class="link-fallback">
         <p><strong>Button not working?</strong> Copy and paste this link into your browser:</p>
-        <a href="${invitationUrl}">${invitationUrl}</a>
+        <a href="${esc(invitationUrl)}">${esc(invitationUrl)}</a>
       </div>
 
       <hr class="divider">
@@ -192,7 +194,7 @@ export function getInvitationEmailTemplate(
     </div>
 
     <div class="footer">
-      <p class="firm-name">${firmName}</p>
+      <p class="firm-name">${esc(firmName)}</p>
       <p>Professional Project Management</p>
       <p style="margin-top: 20px;">
         This is an automated message. Please do not reply to this email.
@@ -285,7 +287,7 @@ export function getTestEmailTemplate(firmName: string): string {
       <div class="success-icon">✅</div>
       <p class="message">Your email configuration is working correctly!</p>
       <p class="info">
-        This is a test email from <strong>${firmName}</strong>.<br>
+        This is a test email from <strong>${esc(firmName)}</strong>.<br>
         Your SMTP settings have been successfully configured and tested.
       </p>
     </div>

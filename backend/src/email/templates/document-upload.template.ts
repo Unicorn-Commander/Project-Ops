@@ -1,3 +1,5 @@
+import { esc } from './escape-html';
+
 export function getDocumentUploadEmailTemplate(
   userName: string,
   documentName: string,
@@ -162,10 +164,10 @@ export function getDocumentUploadEmailTemplate(
     </div>
 
     <div class="content">
-      <p class="greeting">Hello ${userName},</p>
+      <p class="greeting">Hello ${esc(userName)},</p>
 
       <p class="message">
-        A new document has been uploaded to one of your projects by <strong>${uploadedBy}</strong>.
+        A new document has been uploaded to one of your projects by <strong>${esc(uploadedBy)}</strong>.
         You can review and download the document from the project details page.
       </p>
 
@@ -175,20 +177,20 @@ export function getDocumentUploadEmailTemplate(
         <h3>Document Information</h3>
         <div class="detail-row">
           <span class="detail-label">Document Name:</span>
-          <span class="detail-value">${documentName}</span>
+          <span class="detail-value">${esc(documentName)}</span>
         </div>
         <div class="detail-row">
           <span class="detail-label">Project Number:</span>
-          <span class="detail-value">${projectNumber}</span>
+          <span class="detail-value">${esc(projectNumber)}</span>
         </div>
         <div class="detail-row">
           <span class="detail-label">Uploaded By:</span>
-          <span class="detail-value">${uploadedBy}</span>
+          <span class="detail-value">${esc(uploadedBy)}</span>
         </div>
       </div>
 
       <div class="cta-container">
-        <a href="${documentUrl}" class="cta-button">
+        <a href="${esc(documentUrl)}" class="cta-button">
           View Document
         </a>
       </div>
@@ -200,7 +202,7 @@ export function getDocumentUploadEmailTemplate(
     </div>
 
     <div class="footer">
-      <p class="firm-name">${firmName}</p>
+      <p class="firm-name">${esc(firmName)}</p>
       <p>Professional Project Management</p>
       <p style="margin-top: 20px;">
         This is an automated notification. Please do not reply to this email.

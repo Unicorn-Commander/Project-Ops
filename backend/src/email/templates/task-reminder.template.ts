@@ -1,3 +1,5 @@
+import { esc } from './escape-html';
+
 export function getTaskReminderEmailTemplate(
   userName: string,
   taskTitle: string,
@@ -174,7 +176,7 @@ export function getTaskReminderEmailTemplate(
     </div>
 
     <div class="content">
-      <p class="greeting">Hello ${userName},</p>
+      <p class="greeting">Hello ${esc(userName)},</p>
 
       <p class="message">
         This is a friendly reminder about an upcoming task that requires your attention.
@@ -188,20 +190,20 @@ export function getTaskReminderEmailTemplate(
         <h3>Task Details</h3>
         <div class="detail-row">
           <span class="detail-label">Task:</span>
-          <span class="detail-value">${taskTitle}</span>
+          <span class="detail-value">${esc(taskTitle)}</span>
         </div>
         <div class="detail-row">
           <span class="detail-label">Due Date:</span>
-          <span class="detail-value due-date-urgent">${dueDate}</span>
+          <span class="detail-value due-date-urgent">${esc(dueDate)}</span>
         </div>
         <div class="detail-row">
           <span class="detail-label">Project Number:</span>
-          <span class="detail-value">${projectNumber}</span>
+          <span class="detail-value">${esc(projectNumber)}</span>
         </div>
       </div>
 
       <div class="cta-container">
-        <a href="${taskUrl}" class="cta-button">
+        <a href="${esc(taskUrl)}" class="cta-button">
           View Task
         </a>
       </div>
@@ -212,7 +214,7 @@ export function getTaskReminderEmailTemplate(
     </div>
 
     <div class="footer">
-      <p class="firm-name">${firmName}</p>
+      <p class="firm-name">${esc(firmName)}</p>
       <p>Professional Project Management</p>
       <p style="margin-top: 20px;">
         This is an automated reminder. Please do not reply to this email.

@@ -1,3 +1,5 @@
+import { esc } from './escape-html';
+
 export function getProjectAssignedEmailTemplate(
   userName: string,
   projectNumber: string,
@@ -156,10 +158,10 @@ export function getProjectAssignedEmailTemplate(
     </div>
 
     <div class="content">
-      <p class="greeting">Hello ${userName},</p>
+      <p class="greeting">Hello ${esc(userName)},</p>
 
       <p class="message">
-        You have been assigned to a new project by <strong>${assignedBy}</strong>.
+        You have been assigned to a new project by <strong>${esc(assignedBy)}</strong>.
         Please review the project details and take necessary action.
       </p>
 
@@ -167,20 +169,20 @@ export function getProjectAssignedEmailTemplate(
         <h3>Project Details</h3>
         <div class="detail-row">
           <span class="detail-label">Project Number:</span>
-          <span class="detail-value">${projectNumber}</span>
+          <span class="detail-value">${esc(projectNumber)}</span>
         </div>
         <div class="detail-row">
           <span class="detail-label">Project Name:</span>
-          <span class="detail-value">${projectName}</span>
+          <span class="detail-value">${esc(projectName)}</span>
         </div>
         <div class="detail-row">
           <span class="detail-label">Assigned By:</span>
-          <span class="detail-value">${assignedBy}</span>
+          <span class="detail-value">${esc(assignedBy)}</span>
         </div>
       </div>
 
       <div class="cta-container">
-        <a href="${projectUrl}" class="cta-button">
+        <a href="${esc(projectUrl)}" class="cta-button">
           View Project Details
         </a>
       </div>
@@ -191,7 +193,7 @@ export function getProjectAssignedEmailTemplate(
     </div>
 
     <div class="footer">
-      <p class="firm-name">${firmName}</p>
+      <p class="firm-name">${esc(firmName)}</p>
       <p>Professional Project Management</p>
       <p style="margin-top: 20px;">
         This is an automated notification. Please do not reply to this email.

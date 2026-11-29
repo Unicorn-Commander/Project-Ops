@@ -1,3 +1,5 @@
+import { esc } from './escape-html';
+
 export function getPasswordResetEmailTemplate(
   userName: string,
   resetLink: string,
@@ -153,10 +155,10 @@ export function getPasswordResetEmailTemplate(
     </div>
 
     <div class="content">
-      <p class="greeting">Hello ${userName},</p>
+      <p class="greeting">Hello ${esc(userName)},</p>
 
       <p class="message">
-        We received a request to reset the password for your account at <strong>${firmName}</strong>.
+        We received a request to reset the password for your account at <strong>${esc(firmName)}</strong>.
         Click the button below to create a new password.
       </p>
 
@@ -165,14 +167,14 @@ export function getPasswordResetEmailTemplate(
       </div>
 
       <div class="cta-container">
-        <a href="${resetLink}" class="cta-button">
+        <a href="${esc(resetLink)}" class="cta-button">
           Reset My Password
         </a>
       </div>
 
       <div class="link-fallback">
         <p><strong>Button not working?</strong> Copy and paste this link into your browser:</p>
-        <a href="${resetLink}">${resetLink}</a>
+        <a href="${esc(resetLink)}">${esc(resetLink)}</a>
       </div>
 
       <hr class="divider">
@@ -183,7 +185,7 @@ export function getPasswordResetEmailTemplate(
     </div>
 
     <div class="footer">
-      <p class="firm-name">${firmName}</p>
+      <p class="firm-name">${esc(firmName)}</p>
       <p>Professional Tax Services</p>
       <p style="margin-top: 20px;">
         This is an automated message. Please do not reply to this email.
