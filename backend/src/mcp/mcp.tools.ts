@@ -3407,7 +3407,10 @@ export class ProjectOpsTools {
     try {
       buffer = isText ? Buffer.from(args.content, 'utf8') : Buffer.from(args.content, 'base64');
     } catch (err) {
-      throw new Error(`Failed to decode content: ${(err as Error).message}`);
+      // PO-154-P3b: never echo the raw decode error to the MCP caller (it can
+      // carry payload bytes); keep the detail in the server log only.
+      this.logger.warn(`MCP upload_document: content decode failed: ${(err as Error).message}`);
+      throw new Error('Failed to decode content.');
     }
 
     const MAX_BYTES = 25 * 1024 * 1024;

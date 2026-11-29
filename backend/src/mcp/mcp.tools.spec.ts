@@ -2568,6 +2568,46 @@ describe('ProjectOpsTools.uploadDocument: dangerous type refusal (send-back P2-1
     ).resolves.toMatchObject({ document: { id: 'doc-new', fileName: 'notes.txt' } });
     expect(minio.uploadObject).toHaveBeenCalledTimes(1);
   });
+
+  it('does not leak the raw decode error to the caller (PO-154-P3b)', async () => {
+    const warns: string[] = [];
+    const tx = {
+      document: { create: jest.fn(async ({ data }: any) => ({ id: 'doc-new', ...data })) },
+      project: { findFirst: jest.fn(async () => ({ id: 'p1', projectNumber: 'P-1' })) },
+    };
+    const workspace = {
+      resolveAuthorized: async () => WS_ID,
+      runForUser: async (_user: User, fn: (t: any) => Promise<any>) => fn(tx),
+    } as any;
+    const minio = { uploadObject: jest.fn(async () => undefined), getBucketName: () => 'b' };
+    const tools = new ProjectOpsTools(
+      {} as any,
+      minio as any,
+      { log: () => {}, warn: (m: string) => warns.push(m) },
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+    const RAW = 'raw secret payload bytes';
+    const spy = jest.spyOn(Buffer, 'from').mockImplementation((() => {
+      throw new Error(RAW);
+    }) as any);
+    try {
+      await expect(
+        tools.uploadDocument(staff, {
+          projectNumber: 'P-1',
+          fileName: 'notes.bin',
+          content: 'zzz-not-base64',
+          mimeType: 'application/octet-stream',
+        }),
+      ).rejects.toThrow('Failed to decode content.');
+    } finally {
+      spy.mockRestore();
+    }
+    // The caller-facing message is fixed text; the raw detail goes to the log.
+    expect(warns.join('\n')).toContain(RAW);
+  });
 });
 
 describe('document mutate MCP PAT scopes', () => {
