@@ -50,7 +50,14 @@ export class AssistantService {
     body: { message: string; history?: ChatMessageDto[]; projectId?: string },
   ): Promise<{ content: string; messageId?: string }> {
     if (!this.brigadeApiKey) {
-      throw new Error('BRIGADE_API_KEY is not configured on the backend.');
+      // People see a plain sentence; the operator-facing detail (which
+      // setting is missing) stays in the server log only (PO-SEAT-4).
+      this.logger.warn(
+        'Assistant refused: BRIGADE_API_KEY is not configured on the backend; set it to enable the assistant',
+      );
+      throw new Error(
+        'The assistant is not available on this instance because it is not configured yet. Please contact your administrator.',
+      );
     }
 
     // Project context is currently passed as a system-style preface in the
