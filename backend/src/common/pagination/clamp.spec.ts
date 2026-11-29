@@ -1,4 +1,4 @@
-import { clampLimit, clampOffset, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from './clamp';
+import { clampLimit, clampOffset, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, MAX_OFFSET } from './clamp';
 
 describe('clampLimit', () => {
   it('defaults when limit is absent', () => {
@@ -47,5 +47,12 @@ describe('clampOffset', () => {
   it('passes through a valid offset and floors fractions', () => {
     expect(clampOffset(50)).toBe(50);
     expect(clampOffset(12.7)).toBe(12);
+  });
+
+  it('caps at MAX_OFFSET so an out-of-range skip never reaches Prisma', () => {
+    expect(clampOffset(MAX_OFFSET)).toBe(MAX_OFFSET);
+    expect(clampOffset(MAX_OFFSET + 1)).toBe(MAX_OFFSET);
+    expect(clampOffset(2_147_483_648)).toBe(MAX_OFFSET); // above int32
+    expect(clampOffset(Number.MAX_SAFE_INTEGER)).toBe(MAX_OFFSET);
   });
 });

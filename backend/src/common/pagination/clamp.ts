@@ -18,6 +18,13 @@ export const DEFAULT_PAGE_SIZE = 20;
 export const MAX_PAGE_SIZE = 100;
 
 /**
+ * Hard upper bound on any list `offset`/`skip`. Without it a caller can ask for
+ * an offset above the int32 range (or a `page * limit` product that overflows),
+ * which Prisma rejects with a 500 instead of an empty page.
+ */
+export const MAX_OFFSET = 100000;
+
+/**
  * Clamp a requested page size into `[1, max]`, defaulting when absent/invalid.
  *
  * Non-finite, non-positive, or non-integer inputs fall back to `fallback`; the
@@ -38,12 +45,13 @@ export function clampLimit(
 }
 
 /**
- * Normalize a requested zero-based offset into a non-negative integer.
+ * Normalize a requested zero-based offset into a non-negative integer, capped
+ * at MAX_OFFSET so an out-of-range skip can never reach Prisma as a 500.
  * Non-finite / negative inputs become 0.
  */
 export function clampOffset(offset: number | undefined | null): number {
   if (offset === undefined || offset === null || !Number.isFinite(offset) || offset <= 0) {
     return 0;
   }
-  return Math.floor(offset);
+  return Math.min(Math.floor(offset), MAX_OFFSET);
 }
