@@ -25,6 +25,7 @@ import {
 } from './accounting-ops.port';
 import { CreateBillableDraftDto, BillableGroupBy } from '../dto/create-billable-draft.dto';
 import { buildExternalRef } from './external-ref.util';
+import { ObjectStorageNotConfiguredException } from '../../documents/object-storage.exception';
 import { CONTACT_READ_SCALAR_SELECT } from '../../contacts/contacts.service';
 import { businessDateForInstant, dateOnlyToUtcDate } from '../../common/time/business-time';
 
@@ -158,17 +159,31 @@ export class BillableRollupService {
         ? `${dto.periodStart?.slice(0, 10) ?? '…'} → ${dto.periodEnd?.slice(0, 10) ?? '…'}`
         : 'All approved, unbilled';
 
-    // Always produce a preview so there's an artifact regardless of the AO call.
-    const { previewUrl } = await this.pdf.renderAndStore(workspaceId, draft, {
-      fromName: this.config.get<string>('INVOICE_FROM_NAME', 'Project Ops'),
-      customerName: customer.name,
-      customerEmail: customer.email,
-      projectLabel: singleProject
-        ? `${singleProject.projectNumber} — ${singleProject.title}`
-        : `${projectIds.length} projects`,
-      periodLabel,
-      externalRef,
-    });
+    // Always produce a preview so there's an artifact regardless of the AO
+    // call — UNLESS this deployment has no object storage at all, in which
+    // case the preview cannot be stored: answer a plain 503 with the stable
+    // code (PO-SEAT-3) instead of a generic 500.
+    let previewUrl: string;
+    try {
+      ({ previewUrl } = await this.pdf.renderAndStore(workspaceId, draft, {
+        fromName: this.config.get<string>('INVOICE_FROM_NAME', 'Project Ops'),
+        customerName: customer.name,
+        customerEmail: customer.email,
+        projectLabel: singleProject
+          ? `${singleProject.projectNumber} — ${singleProject.title}`
+          : `${projectIds.length} projects`,
+        periodLabel,
+        externalRef,
+      }));
+    } catch (error) {
+      if (error instanceof ObjectStorageNotConfiguredException) {
+        this.logger.warn(
+          `create_billable_draft: user=${user.email} refused: object storage not configured`,
+        );
+        throw new ObjectStorageNotConfiguredException();
+      }
+      throw error;
+    }
 
     const fixedOnly = timeSources.length === 0 && fixedSources.length > 0;
     const netTerms = fixedOnly

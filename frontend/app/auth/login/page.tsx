@@ -27,6 +27,7 @@ import {
   recordLoginSsoAttempt,
   resolveLoginAutoSso,
 } from "@/lib/login-redirect";
+import { invitationLinkHref } from "@/lib/invitation-link";
 import { Eye, EyeOff } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
 
@@ -40,6 +41,9 @@ export default function LoginPage() {
   const setUser = useAuthStore((state) => state.setUser);
   const [ssoError, setSsoError] = useState<string | null>(null);
   const autoSsoHandled = useRef(false);
+  // A link shows only when NEXT_PUBLIC_STOREFRONT_SIGNUP_URL is configured;
+  // otherwise fall back to plain guidance telling people who can invite them.
+  const invitationHref = invitationLinkHref();
 
   // Log when component mounts to verify React is running
   logger.log("🚀 LoginPage React component rendering, email:", email);
@@ -240,15 +244,23 @@ export default function LoginPage() {
             </Button>
           </form>
 
-          <div className="text-center text-sm">
-            Client portal access?{" "}
-            <Link
-              href="/auth/register"
-              className="text-primary hover:underline"
-            >
-              Request an invitation
-            </Link>
-          </div>
+          {invitationHref ? (
+            <div className="text-center text-sm">
+              Need access to this client portal?{" "}
+              <a
+                href={invitationHref}
+                target="_blank"
+                rel="noreferrer"
+                className="text-primary hover:underline"
+              >
+                Request an invitation
+              </a>
+            </div>
+          ) : (
+            <div className="text-center text-sm text-muted-foreground">
+              Need access? Ask your workspace admin for an invitation.
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

@@ -12,7 +12,11 @@ import { MinioService } from './minio.service';
 const SECRET = 'https://minio.example.com/b/k?X-Amz-Signature=deadbeef&X-Amz-Credential=AKIA123';
 
 function makeService() {
-  const config = { get: (_k: string, d?: string) => d } as any;
+  // PO-SEAT-3: the redaction tests exercise the configured-storage path.
+  const config = {
+    get: (k: string, d?: string) =>
+      k === 'MINIO_ACCESS_KEY' || k === 'MINIO_SECRET_KEY' ? 'test-credential' : d,
+  } as any;
   const service = new MinioService(config);
   const errSpy = jest
     .spyOn((service as any).logger as Logger, 'error')

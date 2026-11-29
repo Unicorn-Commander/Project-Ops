@@ -42,7 +42,12 @@ describe('MinioService presigned helpers (same-site storage safety)', () => {
     }));
     const client = { presignedGetObject, newPostPolicy, presignedPostPolicy } as any;
     const service = new MinioService({
-      get: (key: string, fallback: string) => (key === 'MINIO_BUCKET_NAME' ? 'bkt' : fallback),
+      get: (key: string, fallback: string) =>
+        key === 'MINIO_BUCKET_NAME'
+          ? 'bkt'
+          : key === 'MINIO_ACCESS_KEY' || key === 'MINIO_SECRET_KEY'
+            ? 'test-credential'
+            : fallback,
     } as any);
     (service as any).signingClient = client;
     return { service, presignedGetObject, presignedPostPolicy, policies };
@@ -139,8 +144,14 @@ describe('MinioService presigned helpers (same-site storage safety)', () => {
   it('the REAL minio client signs the range into the policy document (offline, no network)', async () => {
     const service = new MinioService({
       get: (key: string, fallback: string) =>
-        ({ MINIO_BUCKET_NAME: 'bkt', MINIO_PUBLIC_ENDPOINT: 'storage.example.com' })[key] ??
-        fallback,
+        (
+          ({
+            MINIO_BUCKET_NAME: 'bkt',
+            MINIO_PUBLIC_ENDPOINT: 'storage.example.com',
+            MINIO_ACCESS_KEY: 'test-credential',
+            MINIO_SECRET_KEY: 'test-credential',
+          }) as Record<string, string>
+        )[key] ?? fallback,
     } as any);
     const key = 'documents/ws1/0b9c3f1e-2a4d-4c8e-9f10-1234567890ab.pdf';
 

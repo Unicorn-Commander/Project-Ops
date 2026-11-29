@@ -123,6 +123,10 @@ Flags that already exist and change what a user sees in this window:
 `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_SITE_URL` are read by the manifest
 renderer. They are not new. Unset, the committed `mcps.json` is left as is
 (`frontend/scripts/render-mcps-manifest.mjs:1-13`).
+- `STOREFRONT_SIGNUP_URL` (compose build arg → `NEXT_PUBLIC_STOREFRONT_SIGNUP_URL`):
+  absolute https storefront sign-up URL for the login page's "Request an
+  invitation" link; empty (default) = the login page shows no link, only the
+  "Ask your workspace admin for an invitation." sentence.
 
 ## Views and reports
 

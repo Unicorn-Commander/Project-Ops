@@ -69,6 +69,9 @@ export class DocumentsService {
     s3Key: string;
   }> {
     await this.refuseGuest(user, workspaceId);
+    // No object storage configured: refuse before anything is written, so no
+    // orphan PENDING row is left behind (PO-SEAT-3).
+    this.minioService.assertConfiguredOrThrow();
     // Runtime validation: File size limit (100MB)
 
     if (!fileSize || fileSize <= 0) {
@@ -148,7 +151,6 @@ export class DocumentsService {
     );
 
     this.logger.log(`Presigned upload URL generated for ${fileName}`);
-
     return {
       uploadUrl: upload.url,
       uploadMethod: 'POST',
@@ -168,6 +170,7 @@ export class DocumentsService {
     storagePath: string,
   ): Promise<Document> {
     await this.refuseGuest(user, workspaceId);
+    this.minioService.assertConfiguredOrThrow();
     // Runtime validation: File size limit (100MB)
 
     if (!fileSize || fileSize <= 0) {
@@ -371,6 +374,7 @@ export class DocumentsService {
     projectId: string | undefined,
   ): Promise<Document> {
     await this.refuseGuest(user, workspaceId);
+    this.minioService.assertConfiguredOrThrow();
     // Runtime validation: File size limit (100MB)
 
     if (!file.size || file.size <= 0) {

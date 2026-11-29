@@ -17,6 +17,7 @@ import { UserRole } from '@prisma/client';
 import { CreateEmailConfigDto, EmailConfigResponseDto } from './dto/email-config.dto';
 import { TestEmailDto } from './dto/test-email.dto';
 import { TestTemplateEmailDto, EmailTemplateType } from './dto/test-template-email.dto';
+import { buildClientInviteUrl } from '../contacts/client-invite';
 
 /**
  * Shared SMTP relay administration.
@@ -157,7 +158,7 @@ export class EmailController {
         return this.emailService.sendInvitationEmail(
           dto.to,
           userName,
-          `${frontendUrl}/auth/register?token=test-invitation-token`,
+          buildClientInviteUrl(frontendUrl, 'test-invitation-token'),
         );
 
       default:

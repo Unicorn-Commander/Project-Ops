@@ -260,6 +260,9 @@ services:
         NEXT_PUBLIC_OPS_CENTER_URL: ${NEXT_PUBLIC_OPS_CENTER_URL:-}
         # Per-environment site config; empty = no canonical, no analytics.
         NEXT_PUBLIC_SITE_URL: ${PUBLIC_SITE_URL:-}
+        # Absolute https storefront sign-up URL for the login page's "Request
+        # an invitation" link; empty = the login page shows no link.
+        NEXT_PUBLIC_STOREFRONT_SIGNUP_URL: ${STOREFRONT_SIGNUP_URL:-}
         NEXT_PUBLIC_UMAMI_SCRIPT_URL: ${UMAMI_SCRIPT_URL:-}
         NEXT_PUBLIC_UMAMI_WEBSITE_ID: ${UMAMI_WEBSITE_ID:-}
         # Source-map upload — build-time only, not baked into runtime.

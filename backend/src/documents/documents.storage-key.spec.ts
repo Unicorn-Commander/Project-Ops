@@ -69,6 +69,10 @@ function makeWorld() {
   };
   const objects = new Map<string, number>();
   const minio = {
+    // PO-SEAT-3: tests model a deployment WITH storage; keep the refusal hook
+    // inert here (the not-configured path is covered in documents.storage-off.spec.ts).
+    assertConfiguredOrThrow: () => undefined,
+    isConfigured: () => true,
     getBucketName: () => 'shared-bucket',
     getPresignedUploadPost: jest.fn(async (key: string, _maxBytes: number, _ttl: number) => ({
       url: 'https://minio.example.com/shared-bucket',

@@ -49,6 +49,7 @@ import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membersh
 import { GuestAccess, guestTarget } from '../common/workspace/guest-access.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { redactError } from '../common/logging/redact-error';
+import { ObjectStorageNotConfiguredException } from './object-storage.exception';
 import { UserRole, User, DocumentStatus } from '@prisma/client';
 
 /**
@@ -72,6 +73,7 @@ export class DocumentsController {
   @ApiResponse({ status: 200, description: 'Returns presigned upload URL' })
   @ApiResponse({ status: 400, description: 'File size exceeds limit or invalid parameters' })
   @ApiResponse({ status: 500, description: 'Failed to generate upload URL' })
+  @ApiResponse({ status: 503, description: 'Object storage is not configured' })
   async generateUploadUrl(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: User,
@@ -97,6 +99,9 @@ export class DocumentsController {
       // a presigned URL with a live signature. Fixed message out, redacted detail
       // to the log only.
       this.logger.error(`generateUploadUrl failed: ${redactError(error)}`);
+      if (error instanceof ObjectStorageNotConfiguredException) {
+        throw error; // 503 + stable code; the UI can recognize "storage off"
+      }
       throw new InternalServerErrorException('upload could not be prepared');
     }
   }
@@ -108,6 +113,7 @@ export class DocumentsController {
   @ApiResponse({ status: 400, description: 'Invalid upload data or file size exceeds limit' })
   @ApiResponse({ status: 403, description: 'Upload key was not issued for this workspace' })
   @ApiResponse({ status: 500, description: 'Failed to confirm upload' })
+  @ApiResponse({ status: 503, description: 'Object storage is not configured' })
   async confirmUpload(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: User,
@@ -131,6 +137,9 @@ export class DocumentsController {
       // Fixed message out; the raw error (which can carry a presigned URL with a
       // signature) goes to the log through the redact helper only.
       this.logger.error(`confirmUpload failed: ${redactError(error)}`);
+      if (error instanceof ObjectStorageNotConfiguredException) {
+        throw error; // 503 + stable code; the UI can recognize "storage off"
+      }
       throw new InternalServerErrorException('upload could not be confirmed');
     }
   }
@@ -160,6 +169,7 @@ export class DocumentsController {
   @ApiResponse({ status: 201, description: 'Document uploaded successfully' })
   @ApiResponse({ status: 400, description: 'Invalid file or size exceeds limit' })
   @ApiResponse({ status: 413, description: 'File exceeds 100MB' })
+  @ApiResponse({ status: 503, description: 'Object storage is not configured' })
   async uploadFile(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: User,
@@ -177,6 +187,7 @@ export class DocumentsController {
   @Get(':id/download-url')
   @ApiOperation({ summary: 'Generate presigned URL for document download' })
   @ApiResponse({ status: 200, description: 'Returns presigned download URL' })
+  @ApiResponse({ status: 503, description: 'Object storage is not configured' })
   async generateDownloadUrl(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: User,
@@ -190,6 +201,7 @@ export class DocumentsController {
   @Get(':id/download')
   @ApiOperation({ summary: 'Download document directly through backend proxy' })
   @ApiResponse({ status: 200, description: 'Returns file stream' })
+  @ApiResponse({ status: 503, description: 'Object storage is not configured' })
   async downloadFile(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: User,
@@ -216,6 +228,7 @@ export class DocumentsController {
   @Get(':id/view')
   @ApiOperation({ summary: 'View document in browser (inline display)' })
   @ApiResponse({ status: 200, description: 'Returns file stream for inline viewing' })
+  @ApiResponse({ status: 503, description: 'Object storage is not configured' })
   async viewFile(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: User,

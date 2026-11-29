@@ -1,5 +1,23 @@
-import axios, { AxiosProgressEvent } from 'axios';
+import axios, { AxiosProgressEvent, AxiosError } from 'axios';
 import { api } from './api';
+
+/**
+ * PO-SEAT-3: the backend refuses document work with 503 + a stable code when
+ * this instance has no object storage. The UI must show that plain sentence,
+ * not a generic "try again".
+ */
+export const STORAGE_OFF_CODE = 'OBJECT_STORAGE_NOT_CONFIGURED';
+export const STORAGE_OFF_MESSAGE =
+  'Document storage is not configured on this instance, so files cannot be uploaded or downloaded here.';
+
+function storageOffError(error: unknown): Error | null {
+  const status = (error as AxiosError)?.response?.status;
+  const code = (error as AxiosError<{ code?: string }>)?.response?.data?.code;
+  if (status === 503 && code === STORAGE_OFF_CODE) {
+    return new Error(STORAGE_OFF_MESSAGE);
+  }
+  return null;
+}
 
 export interface UploadUrlResponse {
   uploadUrl: string;  // Backend returns 'uploadUrl'
@@ -52,6 +70,8 @@ export async function getUploadUrl(
     return response.data;
   } catch (error) {
     console.error('Error getting upload URL:', error);
+    const storageOff = storageOffError(error);
+    if (storageOff) throw storageOff;
     throw new Error('Failed to get upload URL. Please try again.');
   }
 }
@@ -82,6 +102,8 @@ export async function uploadToMinIO(
     });
   } catch (error) {
     console.error('Error uploading to MinIO:', error);
+    const storageOff = storageOffError(error);
+    if (storageOff) throw storageOff;
     throw new Error('Failed to upload file. Please try again.');
   }
 }
@@ -95,6 +117,8 @@ export async function confirmUpload(data: ConfirmUploadData): Promise<DocumentRe
     return response.data;
   } catch (error) {
     console.error('Error confirming upload:', error);
+    const storageOff = storageOffError(error);
+    if (storageOff) throw storageOff;
     throw new Error('Failed to confirm upload. Please try again.');
   }
 }
@@ -108,6 +132,8 @@ export async function getDownloadUrl(documentId: string): Promise<string> {
     return response.data.downloadUrl;
   } catch (error) {
     console.error('Error getting download URL:', error);
+    const storageOff = storageOffError(error);
+    if (storageOff) throw storageOff;
     throw new Error('Failed to get download URL. Please try again.');
   }
 }
@@ -142,6 +168,8 @@ export async function uploadFile(
     return response.data;
   } catch (error) {
     console.error('Error in upload workflow:', error);
+    const storageOff = storageOffError(error);
+    if (storageOff) throw storageOff;
     throw new Error('Failed to upload file. Please try again.');
   }
 }
