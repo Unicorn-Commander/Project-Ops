@@ -205,9 +205,17 @@ describe('PO-IDOR-A CommentsService.update foreign projectId', () => {
   });
 
   it('writes when the body projectId is in this workspace', async () => {
-    const { svc, update } = makeUpdateWorld(true);
+    const { svc, update, projectFindFirst } = makeUpdateWorld(true);
     await svc.update('ws-a', user, 'c1', { projectId: 'pX' } as any);
     expect(update).toHaveBeenCalled();
+  });
+
+  it('the update lookup where includes workspaceId (PO-TEST-4)', async () => {
+    const { svc, projectFindFirst } = makeUpdateWorld(true);
+    await svc.update('ws-a', user, 'c1', { projectId: 'pX' } as any);
+    expect(projectFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: 'ws-a' }) }),
+    );
   });
 
   // F5: the edited comment's :id must be loaded in-workspace before the update.

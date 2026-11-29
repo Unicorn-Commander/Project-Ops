@@ -254,14 +254,31 @@ describe('PO-IDOR-A TimeEntryService.update foreign taskId', () => {
     await svc.update('ws', admin, 'e1', { taskId: 't1' } as any);
     expect(updatedIds).toEqual(['e1']);
   });
+
+  it('the update task lookup where includes workspaceId (PO-TEST-4)', async () => {
+    const taskFindFirst = jest.fn(async () => ({ id: 't1' }));
+    const { svc } = makeService({ entryFindFirst: () => draft(), taskFindFirst });
+    await svc.update('ws', admin, 'e1', { taskId: 't1' } as any);
+    expect(taskFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: 'ws' }) }),
+    );
+  });
 });
 
 // F2: the logTime CREATE path must reject a foreign/missing body projectId or
 // taskId before the write, with the identical 404 and no row written.
 // F4: the project lookup where must include workspaceId.
+// PO-TEST-4: the fakes model Prisma for real — a where with NO workspaceId is
+// the unguarded legacy shape, which finds the foreign row just like the
+// pre-guard service did, so reverting the guard makes these tests fail.
 describe('F2 TimeEntryService.logTime refuses foreign parent ids', () => {
   it('404s and writes nothing when the body projectId is foreign', async () => {
-    const { svc, created } = makeService({ projectFindFirst: () => null });
+    const { svc, created } = makeService({
+      // Unscoped where ({ id }) hits the foreign row; the workspaceId-scoped
+      // where must be what the service sends to 404.
+      projectFindFirst: (args: any) =>
+        args.where?.workspaceId ? null : { id: 'p-foreign' },
+    });
     await expect(
       svc.logTime('ws', admin, { projectId: 'p-foreign', durationMinutes: 30 } as any),
     ).rejects.toThrow(NotFoundException);
@@ -269,7 +286,12 @@ describe('F2 TimeEntryService.logTime refuses foreign parent ids', () => {
   });
 
   it('a missing projectId and a foreign projectId give the identical 404', async () => {
-    const { svc } = makeService({ projectFindFirst: () => null });
+    const { svc } = makeService({
+      // Unscoped where ({ id }) hits the foreign row; the workspaceId-scoped
+      // where must be what the service sends to 404.
+      projectFindFirst: (args: any) =>
+        args.where?.workspaceId ? null : { id: 'p-foreign' },
+    });
     let foreign: any, missing: any;
     await svc
       .logTime('ws', admin, { projectId: 'p-foreign', durationMinutes: 30 } as any)
