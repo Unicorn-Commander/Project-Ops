@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { MembershipStatus, Prisma, WorkspaceRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
@@ -172,7 +172,30 @@ export class ProvisioningService {
     const workspace = await this.getById(workspaceId);
     const userKey = subject?.trim();
     if (!userKey) return;
+    await this.assertEventNotAhead(this.prisma, eventAt);
     await this.applyOwnerMembership(workspace.id, userKey, true, eventAt);
+  }
+
+  /**
+   * POREM-R5-1 / R5-4: an event may be at most 5 seconds ahead, measured
+   * against the DATABASE clock and never this node's. revokedAt is the
+   * database clock and Ops-Center stamps eventAt from its database clock; an
+   * app node running a minute fast would otherwise admit an event 30 seconds
+   * ahead, and an eventAt ahead of the clock outranks a removal stamped with
+   * the clock. Both sides of the comparison are timestamptz, so the session
+   * time zone does not enter into it. Refuses with 400. Used by ADD and by
+   * DELETE (there inside the removal's transaction, before any write).
+   */
+  private async assertEventNotAhead(
+    db: Pick<Prisma.TransactionClient, '$queryRaw'>,
+    eventAt: Date | undefined,
+  ): Promise<void> {
+    if (!eventAt) return;
+    const rows = await db.$queryRaw<Array<{ ahead: boolean }>>`
+      SELECT (${eventAt}::timestamptz > clock_timestamp() + interval '5 seconds') AS ahead`;
+    if (rows[0]?.ahead !== false) {
+      throw new BadRequestException('eventAt must not be more than 5 seconds in the future.');
+    }
   }
 
   /**
@@ -235,6 +258,7 @@ export class ProvisioningService {
     userKey: string,
     reactivateRevoked: boolean,
     eventAt?: Date,
+    retried = false,
   ): Promise<'created' | 'reactivated' | null> {
     const current = await this.prisma.membership.findUnique({
       where: { userKey_workspaceId: { userKey, workspaceId } },
@@ -299,7 +323,13 @@ export class ProvisioningService {
       return 'created';
     } catch (err) {
       if (!isUniqueViolation(err)) throw err;
-      return null;
+      // POREM-R5-7: a row appeared between the read and the create. It may be
+      // a tombstone (a DELETE of a subject with no row), which the read above
+      // could not see: decide again on the row as it now stands, once, so a
+      // REVOKED row answers by the ordered rule (409 when stale) and is never
+      // reported as an add that worked.
+      if (retried) return null;
+      return this.writeOwnerMembership(workspaceId, userKey, reactivateRevoked, eventAt, true);
     }
   }
 
@@ -355,6 +385,7 @@ export class ProvisioningService {
     const userKey = subject?.trim();
     if (!userKey) return;
     await this.prisma.$transaction(async (tx) => {
+      await this.assertEventNotAhead(tx, eventAt);
       // POREM-R4-6: a removal of a subject with NO membership row still leaves
       // a REVOKED tombstone (lowest role, not default, stamped), so a later
       // replay of an OLDER ADD — which would otherwise find no row and create

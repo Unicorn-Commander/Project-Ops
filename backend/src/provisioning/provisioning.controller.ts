@@ -15,6 +15,8 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import { Response } from 'express';
 import { Public } from '../common/decorators/public.decorator';
 import { SkipWorkspaceMembership } from '../common/workspace/skip-workspace-membership.decorator';
@@ -189,16 +191,19 @@ export class ProvisioningController {
   @ApiOperation({
     summary: 'Remove a person from a workspace and revoke their personal access tokens for it',
   })
+  @ApiBody({ type: RemoveProvisionedMemberDto, required: false })
   @ApiResponse({ status: 204, description: 'Removed, or was not a member' })
   @ApiResponse({ status: 404, description: 'Unknown workspace or provisioning disabled' })
   async removeMember(
     @Param() params: ProvisionedMemberParams,
-    @Body() dto: RemoveProvisionedMemberDto,
+    // POREM-R5-6: untyped on purpose, so the global pipe (which refuses any
+    // field a DTO does not declare) does not see it; see removalEventAt.
+    @Body() body: unknown,
   ): Promise<void> {
     await this.provisioning.removeMember(
       params.workspaceId,
       params.subject,
-      parseEventAt(dto.eventAt, false),
+      parseEventAt(removalEventAt(body), false),
     );
   }
 
@@ -217,13 +222,36 @@ export class ProvisioningController {
   }
 }
 
-/** POREM-R3-2: how far ahead of this service's clock an event may be. */
-const MAX_EVENT_FUTURE_MS = 5_000;
+/**
+ * POREM-R5-6: the ONE field a DELETE body contributes is `eventAt`. Ops-Center
+ * sends every app the same removal map, so a field this app does not know is
+ * IGNORED (a 400 here would leave the member in place: fail open) and never
+ * trusted: who is removed, and from where, comes from the path alone. A
+ * present `eventAt` is still validated strictly (400). A body that is not a
+ * JSON object is refused as before.
+ */
+function removalEventAt(body: unknown): string | undefined {
+  if (body === undefined || body === null) return undefined;
+  if (typeof body !== 'object' || Array.isArray(body)) {
+    throw new BadRequestException('The body must be empty or a JSON object.');
+  }
+  const dto = plainToInstance(RemoveProvisionedMemberDto, {
+    eventAt: (body as Record<string, unknown>).eventAt,
+  });
+  if (validateSync(dto).length > 0) {
+    throw new BadRequestException(
+      'eventAt must be an ISO 8601 instant with a Z or a ±HH:MM offset',
+    );
+  }
+  return dto.eventAt ?? undefined;
+}
 
 /**
  * Parse an event instant (POREM-R3-2). The DTO already refuses a non-ISO-8601
- * string (400); this refuses an unparseable value and one more than 5 seconds
- * in the future (400), and returns undefined for an absent optional event.
+ * string (400); this refuses an unparseable value (400) and returns undefined
+ * for an absent optional event. The future bound (5 seconds) is NOT checked
+ * here: it is measured against the DATABASE clock by the service
+ * (ProvisioningService.assertEventNotAhead, POREM-R5-4), never this node's.
  */
 function parseEventAt(value: string | undefined, required: boolean): Date | undefined {
   if (value === undefined || value === null) {
@@ -233,9 +261,6 @@ function parseEventAt(value: string | undefined, required: boolean): Date | unde
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) {
     throw new BadRequestException('eventAt must be an ISO 8601 UTC instant.');
-  }
-  if (parsed.getTime() > Date.now() + MAX_EVENT_FUTURE_MS) {
-    throw new BadRequestException('eventAt must not be more than 5 seconds in the future.');
   }
   return parsed;
 }

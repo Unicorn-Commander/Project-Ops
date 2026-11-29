@@ -335,7 +335,18 @@ function memoryPrisma() {
     // POREM-N1: the removal locks the membership row before it stamps. A row
     // lock is a no-op in this fake; the real-lock proof (two connections on
     // PostgreSQL) is in tests/integration/invitations.
-    $queryRaw: async () => [],
+    $queryRaw: async (strings: any, ...values: any[]) => {
+      const sql = String.raw({ raw: strings });
+      // POREM-R5-4: the future bound is asked of the DATABASE clock. The fake's
+      // database clock is `fakeNow`; the bound is read from the statement, so
+      // a different interval in the production SQL changes these answers.
+      const bound = /clock_timestamp\(\) \+ interval '(\d+) seconds'/.exec(sql);
+      if (bound) {
+        const dbNow = (fakeNow ?? new Date()).getTime();
+        return [{ ahead: (values[0] as Date).getTime() > dbNow + Number(bound[1]) * 1000 }];
+      }
+      return [];
+    },
     $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(db),
   };
   return db;
@@ -1550,6 +1561,79 @@ describe('provisioning workspaces API', () => {
       expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
     });
 
+    it('POREM-R5-6: a DELETE body field this app does not know is ignored and never trusted; a bad eventAt and a non-object body are still 400', async () => {
+      const { id } = await setUpDana();
+      db.members.push({
+        userKey: 'idp-subject-bystander',
+        workspaceId: id,
+        role: 'MEMBER',
+        status: 'ACTIVE',
+      });
+      const path = `/api/v1/provisioning/workspaces/${id}/members/${DANA_SUBJECT}`;
+      const bystander = () => db.members.find((m) => m.userKey === 'idp-subject-bystander');
+      // A bad eventAt is refused whatever else rides along, and removes nobody.
+      const bad = await request(server())
+        .delete(path)
+        .set(auth())
+        .send({ eventAt: 'yesterday', reason: 'x' });
+      expect(bad.status).toBe(400);
+      expect(
+        (
+          await request(server())
+            .delete(path)
+            .set(auth())
+            .send([{ eventAt: 'x' }])
+        ).status,
+      ).toBe(400);
+      expect(danaRow(id)).toMatchObject({ status: 'ACTIVE' });
+      // The suite-wide removal map: fields for other apps, and ones that try to
+      // name another subject or workspace. Only the path decides who goes.
+      const event = new Date(Date.now() - 1_000);
+      await request(server())
+        .delete(path)
+        .set(auth())
+        .send({
+          eventAt: event.toISOString(),
+          email: 'someone@else.example',
+          reason: 'seat removed',
+          subject: 'idp-subject-bystander',
+          userKey: 'idp-subject-bystander',
+          workspaceId: OTHER_WORKSPACE,
+          org_id: randomUUID(),
+        })
+        .expect(204);
+      expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
+      expect(bystander()).toMatchObject({ status: 'ACTIVE' });
+      // Unknown fields and no eventAt at all: still a removal.
+      danaRow(id)!.status = 'ACTIVE';
+      await request(server()).delete(path).set(auth()).send({ reason: 'again' }).expect(204);
+      expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
+      expect(bystander()).toMatchObject({ status: 'ACTIVE' });
+    });
+
+    it('POREM-C5: a stale ADD answers 409 stale_membership_event and changes nothing, every time; an ADD that was taken answers 200 again when the SAME eventAt is retried', async () => {
+      const { id } = await setUpDana();
+      const before = new Date(Date.now() - 60_000).toISOString();
+      await remove(id, DANA_SUBJECT).expect(204);
+      const fence = danaRow(id)!.revokedAt!.getTime();
+      for (let i = 0; i < 2; i++) {
+        const stale = await addMember(id, DANA_SUBJECT, before);
+        expect(stale.status).toBe(409);
+        expect(stale.body.code).toBe('stale_membership_event');
+        expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
+        expect(danaRow(id)!.revokedAt!.getTime()).toBe(fence);
+      }
+      // An event AT the fence is stale too (strictly later is required).
+      expect((await addMember(id, DANA_SUBJECT, new Date(fence).toISOString())).status).toBe(409);
+      const after = new Date(fence + 1).toISOString();
+      await addMember(id, DANA_SUBJECT, after).expect(200);
+      expect(danaRow(id)).toMatchObject({ status: 'ACTIVE', role: 'OWNER', revokedAt: null });
+      // The same command retried (a lost answer): 200 again, nothing changes.
+      await addMember(id, DANA_SUBJECT, after).expect(200);
+      await addMember(id, DANA_SUBJECT, after).expect(200);
+      expect(danaRow(id)).toMatchObject({ status: 'ACTIVE', role: 'OWNER', revokedAt: null });
+    });
+
     it('POREM-R4-12: an eventAt with no Z and no offset is refused (400) on ADD and on DELETE and changes nothing', async () => {
       // Both shapes pass IsISO8601 and parse as a past instant, so only the
       // EVENT_AT_PATTERN stands between them and the service.
@@ -1638,6 +1722,7 @@ describe('provisioning workspaces API', () => {
       expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
 
       // The sanctioned way back: an ADD decided after the LAST removal.
+      fakeNow = new Date(base); // the database clock has moved on
       await addMember(id, DANA_SUBJECT, new Date(base + 1_000).toISOString()).expect(200);
       expect(danaRow(id)).toMatchObject({ status: 'ACTIVE', revokedAt: null });
     });
@@ -1660,6 +1745,7 @@ describe('provisioning workspaces API', () => {
       await remove(id, DANA_SUBJECT).expect(204);
       expect(danaRow(id)?.revokedAt?.getTime()).toBe(stamp.getTime());
       // A newer ADD (after the fresh stamp) reinstates.
+      fakeNow = new Date(base); // the database clock has moved on
       await addMember(id, DANA_SUBJECT, new Date(base + 1_000).toISOString()).expect(200);
       expect(danaRow(id)).toMatchObject({ status: 'ACTIVE', revokedAt: null });
     });

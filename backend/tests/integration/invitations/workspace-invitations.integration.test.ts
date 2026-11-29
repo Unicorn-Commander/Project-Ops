@@ -1656,24 +1656,10 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     });
     const stamp = async (userKey: string) =>
       (await membershipRow(userKey, f.ws.id)).revokedAt!.getTime();
-    const ahead = new Date(Date.now() + 4 * 60_000);
+    // The furthest ahead an event may be is 5 seconds (database clock).
+    const ahead = new Date(Date.now() + 4_000);
     await provisioning.removeMember(f.ws.id, subject, ahead);
     expect(await stamp(subject)).toBe(ahead.getTime());
-    // A repeat DELETE decided EARLIER (eventAt branch): the row's own stamp wins.
-    await provisioning.removeMember(f.ws.id, subject, new Date(Date.now() - 60_000));
-    expect(await stamp(subject)).toBe(ahead.getTime());
-    // A repeat DELETE with no eventAt: the same.
-    await provisioning.removeMember(f.ws.id, subject);
-    expect(await stamp(subject)).toBe(ahead.getTime());
-    // So an ADD decided before that fence is still stale.
-    const stale = await provisioning
-      .addMember(f.ws.id, subject, new Date(Date.now() + 60_000))
-      .then(
-        () => null,
-        (error) => error,
-      );
-    expect(stale?.getStatus?.()).toBe(409);
-    expect((await membershipRow(subject, f.ws.id)).status).toBe('REVOKED');
     // A DELETE with eventAt for a subject with NO row leaves the tombstone,
     // stamped with the later of the event and the clock.
     const nobody = randomUUID();
@@ -1684,6 +1670,19 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       isDefault: false,
     });
     expect(await stamp(nobody)).toBe(ahead.getTime());
+    // A repeat DELETE decided EARLIER (eventAt branch): the row's own stamp wins.
+    await provisioning.removeMember(f.ws.id, subject, new Date(Date.now() - 60_000));
+    expect(await stamp(subject)).toBe(ahead.getTime());
+    // A repeat DELETE with no eventAt: the same.
+    await provisioning.removeMember(f.ws.id, subject);
+    expect(await stamp(subject)).toBe(ahead.getTime());
+    // So an ADD decided before that fence is still stale.
+    const stale = await provisioning.addMember(f.ws.id, subject, new Date()).then(
+      () => null,
+      (error) => error,
+    );
+    expect(stale?.getStatus?.()).toBe(409);
+    expect((await membershipRow(subject, f.ws.id)).status).toBe('REVOKED');
   });
 
   it('POREM-FU-A (R4-5): an operator create over a tombstone reactivates the row and clears revokedAt in the same write', async () => {
@@ -1871,6 +1870,115 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     const row = await membershipRow(key, other.ws.id);
     expect(row.status).toBe('REVOKED');
     expect(row.revokedAt!.getTime()).toBeGreaterThan(during.getTime());
+  });
+
+  it('POREM-R5-4: the 5 second future bound on eventAt is measured against the DATABASE clock; moving only the application clock (a minute fast, a minute slow) changes no answer, on ADD and on DELETE', async () => {
+    const provisioning = provisioningService();
+    const f = await fixture();
+    await admin.workspace.update({ where: { id: f.ws.id }, data: { orgId: randomUUID() } });
+    const seated = randomUUID();
+    await admin.membership.create({
+      data: { userKey: seated, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+    });
+    const RealDate = Date;
+    const withAppClock = async <T>(offsetMs: number, work: () => Promise<T>): Promise<T> => {
+      class Shifted extends RealDate {
+        constructor(...args: any[]) {
+          if (args.length) super(...(args as [any]));
+          else super(RealDate.now() + offsetMs);
+        }
+        static now() {
+          return RealDate.now() + offsetMs;
+        }
+      }
+      (globalThis as any).Date = Shifted;
+      try {
+        return await work();
+      } finally {
+        (globalThis as any).Date = RealDate;
+      }
+    };
+    const status = (work: Promise<unknown>) =>
+      work.then(
+        () => 'taken',
+        (error) => error?.getStatus?.() ?? error,
+      );
+    for (const appClock of [0, 60_000, -60_000]) {
+      // 30 s ahead of the TRUE time: refused whatever this node's clock says
+      // (a node a minute fast would think it is 30 s in the past).
+      const tooFar = new RealDate(RealDate.now() + 30_000);
+      const nobody = randomUUID();
+      expect(
+        await withAppClock(appClock, () => status(provisioning.addMember(f.ws.id, nobody, tooFar))),
+      ).toBe(400);
+      expect(
+        await withAppClock(appClock, () =>
+          status(provisioning.removeMember(f.ws.id, seated, tooFar)),
+        ),
+      ).toBe(400);
+      expect(
+        await withAppClock(appClock, () =>
+          status(provisioning.removeMember(f.ws.id, nobody, tooFar)),
+        ),
+      ).toBe(400);
+      // Nothing was written: no row for the unknown subject, the member untouched.
+      expect(await admin.membership.count({ where: { userKey: nobody } })).toBe(0);
+      expect((await membershipRow(seated, f.ws.id)).status).toBe('ACTIVE');
+      // 2 s ahead of the true time: taken whatever this node's clock says
+      // (a node a minute slow would think it is 62 s ahead).
+      const near = new RealDate(RealDate.now() + 2_000);
+      const fresh = randomUUID();
+      expect(
+        await withAppClock(appClock, () => status(provisioning.addMember(f.ws.id, fresh, near))),
+      ).toBe('taken');
+      expect(
+        await withAppClock(appClock, () => status(provisioning.removeMember(f.ws.id, fresh, near))),
+      ).toBe('taken');
+      expect((await membershipRow(fresh, f.ws.id)).status).toBe('REVOKED');
+    }
+  });
+
+  it('POREM-R5-7: a provisioning ADD that loses the race to a tombstone it could not read answers 409 (stale), not 200, and the row stays REVOKED', async () => {
+    const provisioning = provisioningService();
+    const f = await fixture();
+    await admin.workspace.update({ where: { id: f.ws.id }, data: { orgId: randomUUID() } });
+    const subject = randomUUID();
+    // A removal of a subject with no row is in flight: its tombstone is
+    // written but not committed, so the ADD's read finds no row.
+    let written!: () => void;
+    let commit!: () => void;
+    const inserted = new Promise<void>((resolve) => (written = resolve));
+    const go = new Promise<void>((resolve) => (commit = resolve));
+    const removal = admin.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`INSERT INTO memberships ("userKey", "workspaceId", role, status, "isDefault", "revokedAt", "createdAt")
+          VALUES (${subject}, ${f.ws.id}, 'GUEST'::"WorkspaceRole", 'REVOKED'::"MembershipStatus", false,
+            (clock_timestamp() AT TIME ZONE 'UTC'), (clock_timestamp() AT TIME ZONE 'UTC'))`;
+        written();
+        await go;
+      },
+      { timeout: 20000 },
+    );
+    await inserted;
+    // Decided BEFORE that removal.
+    const adding = provisioning.addMember(f.ws.id, subject, new Date(Date.now() - 60_000)).then(
+      () => 'taken',
+      (error) => error?.getStatus?.() ?? error,
+    );
+    try {
+      await lockWaiters(1);
+    } finally {
+      commit();
+      await removal;
+    }
+    expect(await adding).toBe(409);
+    expect((await membershipRow(subject, f.ws.id)).status).toBe('REVOKED');
+    // And one decided after it is taken.
+    await provisioning.addMember(f.ws.id, subject, new Date());
+    expect(await membershipRow(subject, f.ws.id)).toMatchObject({
+      status: 'ACTIVE',
+      role: 'OWNER',
+    });
   });
   (process.env.INVITATION_BROWSER_URL ? it : it.skip)(
     'actual owner and invitee browser UI uses body-only capability and real guarded routes',
