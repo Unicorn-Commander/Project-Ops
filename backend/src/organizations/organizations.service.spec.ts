@@ -217,10 +217,25 @@ describe('OrganizationsService — hierarchy (N+1 fix)', () => {
 });
 
 describe('PO-IDOR-B OrganizationsService parentOrgId must be in-workspace', () => {
-  function world(parentInWorkspace: boolean) {
+  // F3: the mock models a REAL table. A foreign parent (in ws-b) is returned
+  // when queried by id ALONE (the vulnerable main behaviour) but NOT when the
+  // where carries workspaceId. So the foreign tests only pass if the service
+  // actually scopes the lookup to the caller's workspace.
+  function world() {
+    const orgs = [
+      { id: 'parent-foreign', workspaceId: 'ws-b' },
+      { id: 'parent-local', workspaceId: 'ws-a' },
+    ];
     const create = jest.fn(async ({ data }: any) => ({ id: 'o1', ...data }));
     const update = jest.fn(async ({ data }: any) => ({ id: 'o1', ...data }));
-    const findFirst = jest.fn(async () => (parentInWorkspace ? { id: 'parent' } : null));
+    const findFirst = jest.fn(async ({ where }: any) => {
+      const byId = orgs.find((o) => o.id === where.id);
+      if (!byId) return null;
+      // Honour workspaceId when present in the where (the fix); ignore it when
+      // absent (the vulnerable id-only lookup).
+      if (where.workspaceId !== undefined && byId.workspaceId !== where.workspaceId) return null;
+      return byId;
+    });
     const tx = {
       organization: { findFirst, create, update, findUnique: jest.fn() },
       $queryRaw: jest.fn(async () => []),
@@ -233,24 +248,32 @@ describe('PO-IDOR-B OrganizationsService parentOrgId must be in-workspace', () =
   }
 
   it('create 404s and writes nothing when parentOrgId is foreign', async () => {
-    const { svc, create } = world(false);
+    const { svc, create, findFirst } = world();
     await expect(
       svc.create('ws-a', user, { name: 'Child', parentOrgId: 'parent-foreign' } as any),
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(create).not.toHaveBeenCalled();
+    // F4: the lookup where must carry workspaceId.
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: 'ws-a' }) }),
+    );
   });
 
   it('create writes when parentOrgId is in this workspace', async () => {
-    const { svc, create } = world(true);
-    await svc.create('ws-a', user, { name: 'Child', parentOrgId: 'parent' } as any);
+    const { svc, create } = world();
+    await svc.create('ws-a', user, { name: 'Child', parentOrgId: 'parent-local' } as any);
     expect(create).toHaveBeenCalled();
   });
 
   it('update 404s and writes nothing when parentOrgId is foreign', async () => {
-    const { svc, update } = world(false);
+    const { svc, update, findFirst } = world();
     await expect(
       svc.update('ws-a', user, 'o1', { parentOrgId: 'parent-foreign' } as any),
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(update).not.toHaveBeenCalled();
+    // F4: the lookup where must carry workspaceId.
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: 'ws-a' }) }),
+    );
   });
 });
