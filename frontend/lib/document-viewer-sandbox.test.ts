@@ -3,10 +3,11 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-// PO-HTML-1: every iframe that renders an uploaded file must be sandboxed, and
-// the sandbox must never grant allow-same-origin (which would let the frame
-// reach the app's cookies). The PDF viewer needs allow-scripts to render; the
-// text viewer needs nothing.
+// PO-HTML-1: the text iframe that renders an uploaded file must be sandboxed
+// with no allow-* tokens (never allow-same-origin, which would let the frame
+// reach the app's cookies). The PDF iframe is NOT sandboxed: Chrome will not
+// render its built-in PDF viewer inside a sandboxed frame, and a PDF served as
+// application/pdf with nosniff (#147) runs no page script in our origin.
 const modal = readFileSync(
   fileURLToPath(new URL("../components/documents/document-viewer-modal.tsx", import.meta.url)),
   "utf8",
@@ -32,10 +33,9 @@ test("text iframe is sandboxed with no allow-* tokens", () => {
   ok(!/allow-scripts/.test(iframe));
 });
 
-test("PDF iframe is sandboxed to allow-scripts only", () => {
+test("PDF iframe has no sandbox attribute", () => {
   const iframe = iframeTag(pdf);
-  ok(/sandbox="allow-scripts"/.test(iframe), 'PDF iframe must set sandbox="allow-scripts"');
-  ok(!/allow-same-origin/.test(iframe), "PDF iframe must not grant allow-same-origin");
+  ok(!/sandbox=/.test(iframe), "PDF iframe must NOT set a sandbox attribute");
 });
 
 test("the modal routes the viewer branch through viewerKind", () => {
