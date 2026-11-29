@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { BillingRateService } from './billing-rate.service';
 import { RateResolverService } from './rate-resolver.service';
@@ -12,8 +12,13 @@ import { CreateBillingRateDto } from './dto/create-billing-rate.dto';
  * exercised against in-memory stand-ins. We capture what billingRate.create was
  * asked to persist so a test can assert the stored scope columns.
  */
-function makeService() {
+function makeService(scopeNotFound?: Set<string>) {
   const created: any[] = [];
+  const lookups: Array<{ model: string; args: any }> = [];
+  const found = (model: string) => async (args: any) => {
+    lookups.push({ model, args });
+    return scopeNotFound?.has(model) ? null : { id: args.where.id };
+  };
   const tx = {
     billingRate: {
       create: async ({ data }: any) => {
@@ -22,6 +27,10 @@ function makeService() {
         return row;
       },
     },
+    project: { findFirst: found('project') },
+    contact: { findFirst: found('contact') },
+    task: { findFirst: found('task') },
+    organization: { findFirst: found('organization') },
   };
   const audit = { log: async () => null };
   const workspaceContext = {
@@ -32,7 +41,7 @@ function makeService() {
     audit as any,
     workspaceContext as any,
   );
-  return { svc, created };
+  return { svc, created, lookups };
 }
 
 const admin = { id: 'u1', role: UserRole.ADMIN, email: 'a@x.co' } as any;
@@ -135,5 +144,43 @@ describe('RateResolverService — ORG specific vs workspace-wide default', () =>
     const r = await svc.resolve(tx, { ...base, organizationId: null });
     expect(r.billRate?.toNumber()).toBe(90);
     expect(r.source).toBe('RATE_ORG');
+  });
+});
+
+describe('PO-IDOR-B BillingRateService scope ids must be in-workspace', () => {
+  it('create 404s and writes nothing when projectId is foreign', async () => {
+    const { svc, created, lookups } = makeService(new Set(['project']));
+    await expect(
+      svc.create('ws', admin, {
+        scopeType: 'PROJECT' as any,
+        projectId: 'p-foreign',
+        billRate: 100,
+      } as CreateBillingRateDto),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(created).toHaveLength(0);
+    // F4: the scope lookup where must carry workspaceId.
+    const proj = lookups.find((l) => l.model === 'project');
+    expect(proj?.args.where).toEqual(expect.objectContaining({ workspaceId: 'ws' }));
+  });
+
+  it('create 404s and writes nothing when organizationId is foreign', async () => {
+    const { svc, created, lookups } = makeService(new Set(['organization']));
+    await expect(
+      svc.create('ws', admin, orgRate({ organizationId: 'org-foreign', billRate: 120 })),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(created).toHaveLength(0);
+    // F4: the scope lookup where must carry workspaceId.
+    const org = lookups.find((l) => l.model === 'organization');
+    expect(org?.args.where).toEqual(expect.objectContaining({ workspaceId: 'ws' }));
+  });
+
+  it('create writes when the scope id is in this workspace', async () => {
+    const { svc, created } = makeService();
+    await svc.create('ws', admin, {
+      scopeType: 'PROJECT' as any,
+      projectId: 'p1',
+      billRate: 100,
+    } as CreateBillingRateDto);
+    expect(created).toHaveLength(1);
   });
 });

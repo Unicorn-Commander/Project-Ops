@@ -100,6 +100,25 @@ export const MAX_INGEST_ITEMS = 50;
 /** Max chars of text per candidate item (PO-DOS-1a), checked before any embed/LLM call. */
 export const MAX_ITEM_TEXT_CHARS = 4000;
 
+/** Max chars stored for a proposed task title (PO-INJ-1b). */
+export const MAX_PROPOSED_TITLE_CHARS = 200;
+
+/**
+ * PO-INJ-1b: proposed titles come from the LLM (or raw item text) and are stored
+ * verbatim. Strip ASCII/Unicode control characters (which can smuggle terminal
+ * escapes or break downstream rendering) and cap the length before storing.
+ */
+export function sanitizeTriageTitle(value: string): string {
+  // eslint-disable-next-line no-control-regex
+  const cleaned = String(value)
+    .replace(/[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+    .trim()
+    .slice(0, MAX_PROPOSED_TITLE_CHARS);
+  // F7: a title that sanitises to empty (e.g. only control/bidi characters)
+  // falls back to a stable placeholder rather than storing an empty string.
+  return cleaned.length > 0 ? cleaned : 'Untitled';
+}
+
 type ProjIndexEntry = {
   id: string;
   number: string;
@@ -630,7 +649,7 @@ export class TriageService {
           sourceRef: (it.sourceRef ?? null) as any,
           agentKeep: keep,
           proposedProjectId: proj?.id ?? null,
-          proposedTitle: decision?.title ?? it.text.slice(0, 120),
+          proposedTitle: sanitizeTriageTitle(decision?.title ?? it.text.slice(0, 120)),
           proposedPriority: this.toPriority(decision?.pri),
           dedupeNote: decision?.dup_of_existing ?? null,
           matchScore: top ? Number(this.cosine(vec, top.vec).toFixed(4)) : null,

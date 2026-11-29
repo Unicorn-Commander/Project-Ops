@@ -162,3 +162,132 @@ describe('CommentsService.findOne safe-select', () => {
     );
   });
 });
+
+describe('PO-IDOR-A CommentsService.update foreign projectId', () => {
+  function makeUpdateWorld(projectInWorkspace: boolean, commentInWorkspace = true) {
+    const update = jest.fn(async ({ where, data }: any) => ({
+      id: where.id,
+      projectId: 'pX',
+      authorId: 'u1',
+      content: 'x',
+      isInternal: false,
+      createdAt: new Date('2026-06-17T00:00:00Z'),
+      updatedAt: new Date('2026-06-17T00:00:00Z'),
+      author: { id: 'u1', firstName: 'Aaron', lastName: 'S', email: 'a@x.co' },
+      project: { id: 'pX', projectNumber: 'PN-1', title: 'T' },
+      ...data,
+    }));
+    const projectFindFirst = jest.fn(async () => (projectInWorkspace ? { id: 'pX' } : null));
+    const commentFindFirst = jest.fn(async () => (commentInWorkspace ? { id: 'c1' } : null));
+    const tx = {
+      comment: { update, findFirst: commentFindFirst },
+      project: { findFirst: projectFindFirst },
+    } as any;
+    const workspaceContext = {
+      runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
+    } as any;
+    const svc = new CommentsService(
+      {} as any,
+      workspaceContext,
+      { log: async () => null } as any,
+      { emit: () => true } as any,
+      { createMentionNotifications: async () => [] } as any,
+    );
+    return { svc, update, projectFindFirst, commentFindFirst };
+  }
+
+  it('404s and writes nothing when the body projectId is foreign', async () => {
+    const { svc, update } = makeUpdateWorld(false);
+    await expect(
+      svc.update('ws-a', user, 'c1', { projectId: 'p-foreign' } as any),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('writes when the body projectId is in this workspace', async () => {
+    const { svc, update } = makeUpdateWorld(true);
+    await svc.update('ws-a', user, 'c1', { projectId: 'pX' } as any);
+    expect(update).toHaveBeenCalled();
+  });
+
+  // F5: the edited comment's :id must be loaded in-workspace before the update.
+  it('F5 404s and writes nothing when the edited comment is not in this workspace', async () => {
+    const { svc, update, commentFindFirst } = makeUpdateWorld(true, false);
+    await expect(
+      svc.update('ws-a', user, 'c-foreign', { content: 'x' } as any),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(update).not.toHaveBeenCalled();
+    expect(commentFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: 'ws-a' }) }),
+    );
+  });
+});
+
+// F2: the CREATE path must reject a foreign/missing body projectId before the
+// write, with the identical 404 and no row written.
+describe('F2 CommentsService.create foreign projectId', () => {
+  function makeCreateWorld(projectInWorkspace: boolean) {
+    const create = jest.fn(async ({ data }: any) => ({
+      id: 'c1',
+      authorId: 'u1',
+      content: 'x',
+      isInternal: false,
+      createdAt: new Date('2026-06-17T00:00:00Z'),
+      updatedAt: new Date('2026-06-17T00:00:00Z'),
+      author: { id: 'u1', firstName: 'Aaron', lastName: 'S', email: 'a@x.co' },
+      project: { id: 'pX', projectNumber: 'PN-1', title: 'T' },
+      ...data,
+    }));
+    const projectFindFirst = jest.fn(async () => (projectInWorkspace ? { id: 'pX' } : null));
+    const tx = {
+      comment: { create },
+      project: { findFirst: projectFindFirst },
+    } as any;
+    const workspaceContext = {
+      runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
+    } as any;
+    const svc = new CommentsService(
+      {} as any,
+      workspaceContext,
+      { log: async () => null } as any,
+      { emit: () => true } as any,
+      { createMentionNotifications: async () => [] } as any,
+    );
+    return { svc, create, projectFindFirst };
+  }
+
+  it('404s and writes nothing when the body projectId is foreign', async () => {
+    const { svc, create } = makeCreateWorld(false);
+    await expect(
+      svc.create('ws-a', user, { projectId: 'p-foreign', content: 'x' } as any),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('a missing id and a foreign id give the identical 404', async () => {
+    const { svc } = makeCreateWorld(false);
+    let foreign: any, missing: any;
+    await svc
+      .create('ws-a', user, { projectId: 'p-foreign', content: 'x' } as any)
+      .catch((e) => (foreign = e));
+    await svc
+      .create('ws-a', user, { projectId: 'p-missing', content: 'x' } as any)
+      .catch((e) => (missing = e));
+    expect(foreign?.status).toBe(404);
+    expect(missing?.status).toBe(foreign?.status);
+  });
+
+  it('the lookup where includes workspaceId', async () => {
+    const { svc, projectFindFirst } = makeCreateWorld(true);
+    await svc.create('ws-a', user, { projectId: 'pX', content: 'x' } as any);
+    expect(projectFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: 'ws-a' }) }),
+    );
+  });
+
+  it('writes when the body projectId is in this workspace', async () => {
+    const { svc, create } = makeCreateWorld(true);
+    await svc.create('ws-a', user, { projectId: 'pX', content: 'x' } as any);
+    expect(create).toHaveBeenCalled();
+  });
+});

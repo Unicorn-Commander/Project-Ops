@@ -121,6 +121,18 @@ export class DocumentsService {
     const document = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        // F2: a body projectId must name a project of THIS workspace before the
+        // write (PO-IDOR-A pattern). Missing and foreign both 404; nothing is
+        // written.
+        if (projectId) {
+          const targetProject = await tx.project.findFirst({
+            where: { id: projectId, workspaceId },
+            select: { id: true },
+          });
+          if (!targetProject) {
+            throw new NotFoundException(`Project with ID ${projectId} not found`);
+          }
+        }
         const doc = await tx.document.create({
           data: {
             workspaceId,
@@ -362,7 +374,10 @@ export class DocumentsService {
     return {
       stream,
       fileName: document.fileName,
-      mimeType: document.mimeType,
+      // PO-UP-3: serve the server-derived safe type (same rule as the presign
+      // path), never the client-chosen stored mime type, so a stored object can
+      // never render inline from the app origin. The controller adds nosniff.
+      mimeType: safeDownloadType(document.fileName),
       size: document.fileSize,
     };
   }
@@ -415,6 +430,18 @@ export class DocumentsService {
     const document = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        // F2: a body projectId must name a project of THIS workspace before the
+        // write (PO-IDOR-A pattern). Missing and foreign both 404; nothing is
+        // written.
+        if (projectId) {
+          const targetProject = await tx.project.findFirst({
+            where: { id: projectId, workspaceId },
+            select: { id: true },
+          });
+          if (!targetProject) {
+            throw new NotFoundException(`Project with ID ${projectId} not found`);
+          }
+        }
         const doc = await tx.document.create({
           data: {
             workspaceId,
@@ -456,8 +483,18 @@ export class DocumentsService {
     await this.refuseGuest(user, workspaceId);
     const document = await this.workspaceContext.runForUser(
       user,
-      (tx) =>
-        tx.document.create({
+      async (tx) => {
+        // F2: a body projectId must name a project of THIS workspace before the
+        // write (PO-IDOR-A pattern). Missing and foreign both 404; nothing is
+        // written.
+        const targetProject = await tx.project.findFirst({
+          where: { id: createDocumentDto.projectId, workspaceId },
+          select: { id: true },
+        });
+        if (!targetProject) {
+          throw new NotFoundException(`Project with ID ${createDocumentDto.projectId} not found`);
+        }
+        return tx.document.create({
           data: {
             ...DocumentsService.metadataOnly(createDocumentDto),
             fileName: createDocumentDto.fileName,
@@ -474,7 +511,8 @@ export class DocumentsService {
             project: true,
             uploadedBy: true,
           },
-        }),
+        });
+      },
       workspaceId,
     );
 
@@ -628,6 +666,30 @@ export class DocumentsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        // F5: the edited row must exist IN THIS workspace before it is updated.
+        // A missing id and one owned by another workspace both 404; nothing is
+        // written.
+        const existing = await tx.document.findFirst({
+          where: { id, workspaceId },
+          select: { id: true },
+        });
+        if (!existing) {
+          throw new NotFoundException(`Document with ID ${id} not found`);
+        }
+        // PO-IDOR-A: a body projectId must name a project of THIS workspace
+        // (tasks.service.ts pattern). The explicit workspaceId keeps the check
+        // whole with tenancy off; a missing project and a foreign one both 404,
+        // and nothing is written.
+        if (updateDocumentDto.projectId !== undefined) {
+          const target = await tx.project.findFirst({
+            where: { id: updateDocumentDto.projectId, workspaceId },
+            select: { id: true },
+          });
+          if (!target) {
+            throw new NotFoundException(`Project with ID ${updateDocumentDto.projectId} not found`);
+          }
+        }
+
         const document = await tx.document.update({
           where: { id },
           data: DocumentsService.metadataOnly(updateDocumentDto),

@@ -4,6 +4,7 @@ import {
   Logger,
   ForbiddenException,
   BadRequestException,
+  NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -560,15 +561,18 @@ export class BillableRollupService {
     if (dto.clientId) {
       // PO-INVTOK-1: whitelist scalar select keeps the live invitation token
       // out of the read; this rollup only needs the client's name/email/id.
-      const contact = await tx.contact.findUnique({
-        where: { id: dto.clientId },
+      // PO-IDOR-B: the client must be a contact of THIS workspace; a foreign
+      // clientId 404s and nothing is written (never leak another workspace's
+      // contact onto a draft).
+      const contact = await tx.contact.findFirst({
+        where: { id: dto.clientId, workspaceId },
         select: CONTACT_READ_SCALAR_SELECT,
       });
-      if (contact) {
-        const name =
-          `${contact.firstName} ${contact.lastName}`.trim() || contact.company || 'Client';
-        return { name, email: contact.email, contactId: contact.id };
+      if (!contact) {
+        throw new NotFoundException(`Client contact with ID ${dto.clientId} not found`);
       }
+      const name = `${contact.firstName} ${contact.lastName}`.trim() || contact.company || 'Client';
+      return { name, email: contact.email, contactId: contact.id };
     }
     const project = priced[0]?.project ?? feeProjects[0];
     if (!project) return { name: 'Client' };

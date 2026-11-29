@@ -57,6 +57,25 @@ export class TimeEntryService {
     const created = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        // F2: a body projectId/taskId must name a row of THIS workspace before
+        // the write (PO-IDOR-A pattern). Missing and foreign both give the same
+        // 404; nothing is written.
+        const targetProject = await tx.project.findFirst({
+          where: { id: dto.projectId, workspaceId },
+          select: { id: true },
+        });
+        if (!targetProject) {
+          throw new NotFoundException(`Project with ID ${dto.projectId} not found`);
+        }
+        if (dto.taskId) {
+          const targetTask = await tx.task.findFirst({
+            where: { id: dto.taskId, workspaceId },
+            select: { id: true },
+          });
+          if (!targetTask) {
+            throw new NotFoundException(`Task with ID ${dto.taskId} not found`);
+          }
+        }
         const policy = await this.financials.resolveBillablePolicy(tx, dto.projectId, dto.taskId);
         await this.assertProjectAccess(tx, user, policy.projectId);
 
@@ -156,6 +175,19 @@ export class TimeEntryService {
 
         const taskId = dto.taskId !== undefined ? dto.taskId : entry.taskId;
         const billable = dto.billable !== undefined ? dto.billable : entry.billable;
+
+        // PO-IDOR-A: a body taskId must name a task of THIS workspace before it
+        // is connected (tasks.service.ts pattern). Missing and foreign both 404;
+        // nothing is written.
+        if (dto.taskId) {
+          const target = await tx.task.findFirst({
+            where: { id: dto.taskId, workspaceId },
+            select: { id: true },
+          });
+          if (!target) {
+            throw new NotFoundException(`Task with ID ${dto.taskId} not found`);
+          }
+        }
 
         // Recompute financials when timing, task, or billable changed and the
         // entry is closed (has an end). A still-running entry just patches fields.

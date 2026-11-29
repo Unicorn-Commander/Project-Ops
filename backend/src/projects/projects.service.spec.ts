@@ -992,3 +992,54 @@ describe('ProjectsService.generateProjectNumber (AUD-PO-1)', () => {
     expect(tx.project.create).not.toHaveBeenCalled();
   });
 });
+
+describe('PO-IDOR-B ProjectsService contactId must be in-workspace', () => {
+  function world(contactInWorkspace: boolean) {
+    const projectCreate = jest.fn(async ({ data }: any) => ({ id: 'p1', ...data }));
+    const projectUpdate = jest.fn(async ({ data }: any) => ({ id: 'p1', ...data }));
+    const contactFindFirst = jest.fn(async () => (contactInWorkspace ? { id: 'c1' } : null));
+    const tx = {
+      $executeRaw: jest.fn(async () => 1),
+      $queryRaw: jest.fn(async () => [{ id: 'ws1' }]),
+      project: {
+        findFirst: jest.fn(async () => null),
+        create: projectCreate,
+        update: projectUpdate,
+        findUnique: jest.fn(async () => null),
+      },
+      contact: { findFirst: contactFindFirst },
+    };
+    const { svc } = makeService({ tx });
+    return { svc, projectCreate, projectUpdate, contactFindFirst };
+  }
+
+  it('create 404s and writes nothing when contactId is foreign', async () => {
+    const { svc, projectCreate, contactFindFirst } = world(false);
+    await expect(
+      svc.create('ws1', user, { title: 'T', clientName: 'C', contactId: 'c-foreign' } as any),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(projectCreate).not.toHaveBeenCalled();
+    // F4: the lookup where must carry workspaceId.
+    expect(contactFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: 'ws1' }) }),
+    );
+  });
+
+  it('create writes when contactId is in this workspace', async () => {
+    const { svc, projectCreate } = world(true);
+    await svc.create('ws1', user, { title: 'T', clientName: 'C', contactId: 'c1' } as any);
+    expect(projectCreate).toHaveBeenCalled();
+  });
+
+  it('update 404s and writes nothing when contactId is foreign', async () => {
+    const { svc, projectUpdate, contactFindFirst } = world(false);
+    await expect(
+      svc.update('ws1', user, 'p1', { contactId: 'c-foreign' } as any),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(projectUpdate).not.toHaveBeenCalled();
+    // F4: the lookup where must carry workspaceId.
+    expect(contactFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: 'ws1' }) }),
+    );
+  });
+});
