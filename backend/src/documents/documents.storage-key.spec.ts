@@ -689,3 +689,47 @@ describe('Documents HTTP: client cannot set storage fields (D1)', () => {
       .expect(403);
   });
 });
+
+describe('PO-UP-3 downloadFileProxy serves the server-derived safe type', () => {
+  it('uses safeDownloadType(fileName), never the stored client mime type', async () => {
+    const w = makeWorld();
+    const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'report.pdf', 16);
+    w.objects.set(issued.s3Key, 16);
+    const doc = await w.service.confirmUpload(
+      WS_A,
+      staff,
+      'pa',
+      'report.pdf',
+      16,
+      'application/pdf',
+      issued.s3Key,
+    );
+    // Simulate a client-chosen stored type (the proxy/MCP upload paths store
+    // the caller's mime type): a renderable HTML type on a .pdf object.
+    w.docs.find((d) => d.id === doc.id)!.mimeType = 'text/html';
+
+    const dl = await w.service.downloadFileProxy(WS_A, staff, doc.id);
+    // safeDownloadType('report.pdf') => application/pdf, NOT the stored text/html.
+    expect(dl.mimeType).toBe('application/pdf');
+  });
+
+  it('forces octet-stream when the extension is not an inline type', async () => {
+    const w = makeWorld();
+    const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'data.csv', 5);
+    w.objects.set(issued.s3Key, 5);
+    const doc = await w.service.confirmUpload(
+      WS_A,
+      staff,
+      'pa',
+      'data.csv',
+      5,
+      'text/csv',
+      issued.s3Key,
+    );
+    expect(doc.mimeType).toBe('text/csv'); // stored client-chosen type
+
+    const dl = await w.service.downloadFileProxy(WS_A, staff, doc.id);
+    // .csv is not an inline type => octet-stream, not the stored text/csv.
+    expect(dl.mimeType).toBe('application/octet-stream');
+  });
+});

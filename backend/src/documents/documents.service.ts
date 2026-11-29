@@ -362,7 +362,10 @@ export class DocumentsService {
     return {
       stream,
       fileName: document.fileName,
-      mimeType: document.mimeType,
+      // PO-UP-3: serve the server-derived safe type (same rule as the presign
+      // path), never the client-chosen stored mime type, so a stored object can
+      // never render inline from the app origin. The controller adds nosniff.
+      mimeType: safeDownloadType(document.fileName),
       size: document.fileSize,
     };
   }
