@@ -40,20 +40,32 @@ export function largeBodyPaths(apiPrefix: string): Set<string> {
 }
 
 /**
+ * F6: normalise a request path before the exact-path match so a trailing slash
+ * or a different case still hits the large-body set (e.g. `/api/v1/mcp/` gets
+ * the same limit as `/api/v1/mcp`). Lowercase and strip ONE trailing slash
+ * (never the root).
+ */
+function normalizePath(raw: string): string {
+  let p = (raw || '').split('?')[0].toLowerCase();
+  if (p.length > 1 && p.endsWith('/')) p = p.slice(0, -1);
+  return p;
+}
+
+/**
  * Build the body-parsing middleware. Large-body routes are parsed with the
  * larger limit; everything else falls back to the 1mb default. The first
  * matching parser consumes the stream, so the smaller parser no-ops on the
  * large routes (body-parser skips an already-parsed request).
  */
 export function createBodyParserMiddleware(apiPrefix: string): RequestHandler {
-  const large = largeBodyPaths(apiPrefix);
+  const large = new Set([...largeBodyPaths(apiPrefix)].map(normalizePath));
   const largeJson = express.json({ limit: LARGE_BODY_LIMIT });
   const largeForm = express.urlencoded({ limit: LARGE_BODY_LIMIT, extended: true });
   const smallJson = express.json({ limit: DEFAULT_BODY_LIMIT });
   const smallForm = express.urlencoded({ limit: DEFAULT_BODY_LIMIT, extended: true });
 
   return function bodyLimits(req, res, next) {
-    const path = (req.path || '').split('?')[0];
+    const path = normalizePath(req.path || '');
     if (large.has(path)) {
       return largeForm(req, res, () => largeJson(req, res, next));
     }

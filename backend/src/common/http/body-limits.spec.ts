@@ -68,4 +68,13 @@ describe('PO-UP-2 body size limits', () => {
       .send(bodyOver(2 * 1000 * 1000))
       .expect(200);
   });
+
+  // F6: a trailing slash must get the SAME large limit (normalised match).
+  it('accepts a body over 1mb on the MCP route with a trailing slash', async () => {
+    await request(app)
+      .post('/api/v1/mcp/')
+      .set('Content-Type', 'application/json')
+      .send(bodyOver(2 * 1000 * 1000))
+      .expect(200);
+  });
 });
