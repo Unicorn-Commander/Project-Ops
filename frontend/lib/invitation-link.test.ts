@@ -1,26 +1,29 @@
-import { test } from "node:test";
+import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import {
-  invitationLinkHref,
-  IS_HOSTED_PROFILE,
-} from "./invitation-link.ts";
+import { invitationLinkHref } from "./invitation-link.ts";
 
-// env is read at module load, so spawn is not needed: we only test the pure
-// resolver against the process.env it saw. These assertions hold for any
-// profile CI builds in (no NEXT_PUBLIC_* set).
-test("invitationLinkHref is null without a configured site", () => {
-  const href = invitationLinkHref();
-  const siteRaw = (process.env.NEXT_PUBLIC_SITE_URL ?? "").trim();
-  if (siteRaw && process.env.NEXT_PUBLIC_AUTH_MODE !== "local") {
-    assert.equal(href, new URL(siteRaw).origin + "/signup");
-  } else {
-    assert.equal(href, null);
-  }
+// The resolver reads the variable at call time, so the test drives both cases
+// by setting it itself and never depends on what CI happens to build with.
+const VAR = "NEXT_PUBLIC_STOREFRONT_SIGNUP_URL";
+const saved = process.env[VAR];
+afterEach(() => {
+  if (saved === undefined) delete process.env[VAR];
+  else process.env[VAR] = saved;
 });
 
-test("IS_HOSTED_PROFILE mirrors the configured site URL", () => {
-  assert.equal(
-    IS_HOSTED_PROFILE,
-    Boolean((process.env.NEXT_PUBLIC_SITE_URL ?? "").trim()),
-  );
+test("link is the configured storefront URL, used as is", () => {
+  process.env[VAR] = "https://account.example.com/signup";
+  assert.equal(invitationLinkHref(), "https://account.example.com/signup");
+});
+
+test("no link when the storefront URL is unset", () => {
+  delete process.env[VAR];
+  assert.equal(invitationLinkHref(), null);
+});
+
+test("no link for a non-https or malformed storefront URL", () => {
+  process.env[VAR] = "http://account.example.com/signup";
+  assert.equal(invitationLinkHref(), null);
+  process.env[VAR] = "account.example.com/signup";
+  assert.equal(invitationLinkHref(), null);
 });

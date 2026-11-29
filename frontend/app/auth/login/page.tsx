@@ -41,8 +41,8 @@ export default function LoginPage() {
   const setUser = useAuthStore((state) => state.setUser);
   const [ssoError, setSsoError] = useState<string | null>(null);
   const autoSsoHandled = useRef(false);
-  // The old /auth/register target has no backend route; resolve the
-  // storefront sign-up (hosted profile) or fall back to plain guidance text.
+  // A link shows only when NEXT_PUBLIC_STOREFRONT_SIGNUP_URL is configured;
+  // otherwise fall back to plain guidance telling people who can invite them.
   const invitationHref = invitationLinkHref();
 
   // Log when component mounts to verify React is running
@@ -258,7 +258,7 @@ export default function LoginPage() {
             </div>
           ) : (
             <div className="text-center text-sm text-muted-foreground">
-              Need access? An administrator of this instance can invite you.
+              Need access? Ask your workspace admin for an invitation.
             </div>
           )}
         </CardContent>

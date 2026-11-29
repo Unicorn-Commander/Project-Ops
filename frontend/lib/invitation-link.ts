@@ -1,40 +1,20 @@
-// The "Request an invitation" target on the login page, per deployment profile:
-// - hosted (a NEXT_PUBLIC_SITE_URL is baked in at build time): the storefront
-//   sign-up. There is no dedicated storefront env yet, so the storefront origin
-//   is the configured site origin (the only configured public URL this repo
-//   carries, e.g. https://projectops.unicorncommander.ai) with /signup; set
-//   NEXT_PUBLIC_STOREFRONT_SIGNUP_URL to a full URL to override.
-// - self-host (no configured site URL): no storefront exists on this host, so
-//   the link must not be rendered as a link — the copy says who can invite.
-// Both cases resolve to null when there is nothing safe to point at, in which
-// case the caller falls back to plain guidance text.
+// The "Request an invitation" target on the login page.
+//
+// A link is shown ONLY when an operator configures NEXT_PUBLIC_STOREFRONT_SIGNUP_URL
+// with an absolute https URL; that value is used exactly as set. There is no
+// guessing from any other variable: this app's own origin (NEXT_PUBLIC_SITE_URL)
+// has no /signup route, so deriving a sign-up URL from it would point at a dead
+// page. When the variable is unset or not a valid absolute https URL, no link is
+// rendered and the login page shows plain guidance to ask a workspace admin.
 
-function cleanUrl(raw: string | undefined): string | undefined {
-  const v = (raw ?? "").trim();
-  if (!v) return undefined;
-  try {
-    const u = new URL(v);
-    if (u.protocol !== "https:" && u.protocol !== "http:") return undefined;
-    return u.href;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Hosted deployment marker: the public site origin was configured at build. */
-export const IS_HOSTED_PROFILE = Boolean(
-  (process.env.NEXT_PUBLIC_SITE_URL ?? "").trim(),
-);
-
-/** Storefront sign-up URL, or null when this profile has no storefront. */
+/** Storefront sign-up URL, or null when none is configured for this build. */
 export function invitationLinkHref(): string | null {
-  if (process.env.NEXT_PUBLIC_AUTH_MODE === "local") return null;
-  const explicit = cleanUrl(process.env.NEXT_PUBLIC_STOREFRONT_SIGNUP_URL);
-  if (explicit) return explicit;
-  const siteRaw = (process.env.NEXT_PUBLIC_SITE_URL ?? "").trim();
-  if (!siteRaw) return null;
+  const raw = (process.env.NEXT_PUBLIC_STOREFRONT_SIGNUP_URL ?? "").trim();
+  if (!raw) return null;
   try {
-    return new URL(siteRaw).origin + "/signup";
+    const url = new URL(raw);
+    if (url.protocol !== "https:") return null;
+    return raw;
   } catch {
     return null;
   }
