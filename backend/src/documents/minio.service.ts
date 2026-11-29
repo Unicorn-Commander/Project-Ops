@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import * as Minio from 'minio';
 import { redactError } from '../common/logging/redact-error';
 import { isInlineType } from './document-keys';
+import { ObjectStorageNotConfiguredException } from './object-storage.exception';
 
 /** A signed browser upload: POST multipart/form-data, `fields` then the file. */
 export interface PresignedUploadPost {
@@ -16,6 +17,12 @@ export class MinioService implements OnModuleInit {
   private minioClient: Minio.Client;
   private signingClient: Minio.Client;
   private bucketName: string;
+
+  // Object storage is OPTIONAL (self-host runs without it): true only when the
+  // operator configured credentials, mirroring the /health storage check. When
+  // false, every object op throws ObjectStorageNotConfiguredException (503)
+  // instead of a network error that would surface as a generic 500 (PO-SEAT-3).
+  private configured = false;
 
   // Public endpoint configuration for presigned URLs
   private publicEndpoint: string;
@@ -61,6 +68,15 @@ export class MinioService implements OnModuleInit {
       region: this.configService.get('MINIO_REGION', 'us-east-1'),
     });
 
+    this.configured = Boolean(
+      this.configService.get('MINIO_ACCESS_KEY') && this.configService.get('MINIO_SECRET_KEY'),
+    );
+    if (!this.configured) {
+      this.logger.warn(
+        'Object storage is not configured (MINIO_ACCESS_KEY/MINIO_SECRET_KEY unset); document and invoice-preview features will refuse with 503',
+      );
+    }
+
     this.logger.log(
       `MinIO configured - Internal: ${internalUseSSL ? 'https' : 'http'}://${this.internalEndpoint}:${this.internalPort}`,
     );
@@ -69,7 +85,26 @@ export class MinioService implements OnModuleInit {
     );
   }
 
+  /**
+   * Object ops are refused (503) on a deployment without storage configured.
+   * Public so services can refuse BEFORE writing a metadata row (e.g. no
+   * orphan PENDING document when storage is off — PO-SEAT-3).
+   */
+  assertConfiguredOrThrow(): void {
+    if (!this.configured) {
+      throw new ObjectStorageNotConfiguredException();
+    }
+  }
+
+  private assertConfigured(): void {
+    this.assertConfiguredOrThrow();
+  }
+
   async onModuleInit() {
+    if (!this.configured) {
+      this.logger.warn('MinIO not configured; skipping bucket initialization');
+      return;
+    }
     try {
       const exists = await this.minioClient.bucketExists(this.bucketName);
       if (!exists) {
@@ -98,6 +133,7 @@ export class MinioService implements OnModuleInit {
     exactBytes: number,
     expirySeconds: number = 3600,
   ): Promise<PresignedUploadPost> {
+    this.assertConfigured();
     if (!Number.isSafeInteger(exactBytes) || exactBytes < 1) {
       throw new Error('upload policy size must be a positive whole number of bytes');
     }
@@ -131,6 +167,7 @@ export class MinioService implements OnModuleInit {
     fileName?: string,
     contentType?: string,
   ): Promise<string> {
+    this.assertConfigured();
     try {
       // PO-147-F2: never let a caller-supplied type become the response Content-Type.
       // Only an allowlisted inline type or the octet-stream fallback is accepted;
@@ -170,6 +207,7 @@ export class MinioService implements OnModuleInit {
   }
 
   async deleteObject(objectName: string): Promise<void> {
+    this.assertConfigured();
     try {
       await this.minioClient.removeObject(this.bucketName, objectName);
       this.logger.log(`Object ${objectName} deleted`);
@@ -185,6 +223,7 @@ export class MinioService implements OnModuleInit {
     size?: number,
     metaData?: Minio.ItemBucketMetadata,
   ): Promise<Awaited<ReturnType<Minio.Client['putObject']>>> {
+    this.assertConfigured();
     try {
       // Convert ReadableStream to Buffer if needed
       const buffer = stream instanceof Buffer ? stream : await this.streamToBuffer(stream as any);
@@ -213,6 +252,7 @@ export class MinioService implements OnModuleInit {
   }
 
   async getObjectStream(objectName: string): Promise<NodeJS.ReadableStream> {
+    this.assertConfigured();
     try {
       const stream = await this.minioClient.getObject(this.bucketName, objectName);
       this.logger.log(`Object stream retrieved: ${objectName}`);
@@ -224,12 +264,18 @@ export class MinioService implements OnModuleInit {
   }
 
   async getObjectStat(objectName: string): Promise<Minio.BucketItemStat> {
+    this.assertConfigured();
     try {
       return await this.minioClient.statObject(this.bucketName, objectName);
     } catch (error) {
       this.logger.error('Failed to get object stat', redactError(error));
       throw error;
     }
+  }
+
+  /** True when storage credentials are configured (see the /health storage check). */
+  isConfigured(): boolean {
+    return this.configured;
   }
 
   getBucketName(): string {

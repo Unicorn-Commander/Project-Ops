@@ -1,5 +1,6 @@
 import { UserRole } from '@prisma/client';
 import { BillableRollupService } from './billable-rollup.service';
+import { ObjectStorageNotConfiguredException } from '../../documents/object-storage.exception';
 import { BillableDraftAssembler } from './billable-draft.assembler';
 import { BillableGroupBy } from '../dto/create-billable-draft.dto';
 
@@ -102,6 +103,30 @@ const draftInvoice = {
     total: '100.00',
   },
 };
+
+describe('BillableRollupService storage-off refusal (PO-SEAT-3)', () => {
+  it('preview without object storage is a plain 503 with the stable code', async () => {
+    const { svc } = makeService({ createResult: draftInvoice });
+    (svc as any).pdf.renderAndStore = async () => {
+      throw new ObjectStorageNotConfiguredException();
+    };
+
+    let ex: any;
+    try {
+      await svc.createBillableDraft('ws-1', user, { projectId: 'p1' } as any, {
+        bearerToken: 'token',
+      });
+    } catch (e) {
+      ex = e;
+    }
+    expect(ex).toBeInstanceOf(ObjectStorageNotConfiguredException);
+    expect(ex.status).toBe(503);
+    expect(ex.getResponse()).toMatchObject({
+      code: 'OBJECT_STORAGE_NOT_CONFIGURED',
+      message: 'Document storage is not configured on this instance.',
+    });
+  });
+});
 
 describe('BillableRollupService flat-fee issue boundary', () => {
   it('previews without issuing or stamping', async () => {
