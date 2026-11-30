@@ -279,7 +279,7 @@ describeOrSkip('SUITE-IDENTITY §9 — RLS workspace isolation (as project_ops_a
   // passes under GUC=MU), then prove the GFL role cannot see it. ON CONFLICT
   // keeps this idempotent across re-runs: the append-only trigger forbids DELETE,
   // so the row is never removed and the fixed id is reused.
-  it('Invariant 8 — internal_approvals is workspace-isolated (an MU row is invisible to GFL)', async () => {
+  it('Invariant 8 - internal_approvals is workspace-isolated (an MU row is invisible to GFL)', async () => {
     const APPROVAL_ID = 'rls-internal-approval-mu-1';
     await withWorkspace(MU, (tx) =>
       tx.$executeRaw`

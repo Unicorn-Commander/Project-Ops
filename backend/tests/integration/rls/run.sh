@@ -105,8 +105,22 @@ for m in "${MIGRATIONS[@]}"; do
     exit 1
   fi
   echo "[run.sh] Applying migration: ${m}"
-  docker exec -i "${CONTAINER}" \
-    psql -v ON_ERROR_STOP=1 -U postgres -d "${PG_DB}" -f - < "${file}"
+  if [ "${m}" = "20261109160000_internal_approvals" ]; then
+    # db push already created the enum types, table, indexes and FKs that sit
+    # ABOVE the "-- Custom migration additions" marker, so feeding the whole
+    # file to psql fails (type "InternalApprovalType" already exists). Apply
+    # only the RLS + trigger + grants tail below the marker, which db push
+    # never creates. Fail loudly if the marker is ever removed.
+    if ! grep -q '^-- Custom migration additions' "${file}"; then
+      echo "[run.sh] ERROR: marker '-- Custom migration additions' missing from ${file}" >&2
+      exit 1
+    fi
+    sed -n '/^-- Custom migration additions/,$p' "${file}" | docker exec -i "${CONTAINER}" \
+      psql -v ON_ERROR_STOP=1 -U postgres -d "${PG_DB}" -f -
+  else
+    docker exec -i "${CONTAINER}" \
+      psql -v ON_ERROR_STOP=1 -U postgres -d "${PG_DB}" -f - < "${file}"
+  fi
 done
 
 # --- 5. Seed: base users -> phase2 workspaces/memberships -> §9 fixtures -------

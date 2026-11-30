@@ -137,7 +137,21 @@ jobs:
           for m in "${MIGRATIONS[@]}"; do
             file="prisma/migrations/${m}/migration.sql"
             echo "Applying migration: ${m}"
-            psql -v ON_ERROR_STOP=1 -h postgres -U postgres -d project_ops -f "${file}"
+            if [ "${m}" = "20261109160000_internal_approvals" ]; then
+              # db push already created the enum types, table, indexes and FKs
+              # that sit ABOVE the "-- Custom migration additions" marker, so
+              # feeding the whole file to psql fails (type
+              # "InternalApprovalType" already exists). Apply only the RLS +
+              # trigger + grants tail below the marker, which db push never
+              # creates. Fail loudly if the marker is ever removed.
+              if ! grep -q '^-- Custom migration additions' "${file}"; then
+                echo "ERROR: marker '-- Custom migration additions' missing from ${file}" >&2
+                exit 1
+              fi
+              sed -n '/^-- Custom migration additions/,$p' "${file}" | psql -v ON_ERROR_STOP=1 -h postgres -U postgres -d project_ops -f -
+            else
+              psql -v ON_ERROR_STOP=1 -h postgres -U postgres -d project_ops -f "${file}"
+            fi
           done
 
       - name: Verify project_ops_app is genuinely NOBYPASSRLS
