@@ -63,8 +63,16 @@ const reEscape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 // (.github/workflows/ci.yml), and the local gate (tests/integration/rls/run.sh)
 // uses the same name in a throwaway container; a name ending in `_test` is also
 // accepted for an ad-hoc disposable database. Anything else is refused.
+//
+// PO-REMOVE-T1-2: `project_ops` is ALSO the dogfood and production database
+// name, so the bare name is no longer proof of disposability. The exact name is
+// accepted ONLY when the CI-only marker PO_DISPOSABLE_DB=1 is set (exported by
+// the CI step and run.sh, never by an operator pointing the suite at a real
+// host). A `_test` suffix is itself an explicit disposable marker and still
+// passes without it.
 const DISPOSABLE_DB_EXACT = new Set(['project_ops']);
 const DISPOSABLE_DB_SUFFIX = '_test';
+const DISPOSABLE_DB_MARKER = 'PO_DISPOSABLE_DB';
 
 function adminDatabaseName(url: string): string {
   // postgresql://user:REMOVED@host:port/DBNAME?params  ->  DBNAME
@@ -74,13 +82,16 @@ function adminDatabaseName(url: string): string {
 
 function assertDisposableAdminDatabase(url: string): void {
   const name = adminDatabaseName(url);
-  const ok = name.endsWith(DISPOSABLE_DB_SUFFIX) || DISPOSABLE_DB_EXACT.has(name);
+  const markerSet = process.env[DISPOSABLE_DB_MARKER] === '1';
+  const ok =
+    name.endsWith(DISPOSABLE_DB_SUFFIX) || (DISPOSABLE_DB_EXACT.has(name) && markerSet);
   if (!ok) {
     throw new Error(
       `Refusing to run the runbook suite: the admin database ${JSON.stringify(name)} is not a ` +
-        `recognised disposable database (name must end in "${DISPOSABLE_DB_SUFFIX}" or be the CI ` +
-        `throwaway "${[...DISPOSABLE_DB_EXACT].join('", "')}"). Point INVITATION_ADMIN_DATABASE_URL ` +
-        `at a throwaway database.`,
+        `recognised disposable database. A name ending in "${DISPOSABLE_DB_SUFFIX}" is accepted; ` +
+        `the shared name "${[...DISPOSABLE_DB_EXACT].join('", "')}" (also used by dogfood and ` +
+        `production) is accepted ONLY with the CI-only marker ${DISPOSABLE_DB_MARKER}=1. Point ` +
+        `INVITATION_ADMIN_DATABASE_URL at a throwaway database.`,
     );
   }
 }
@@ -2326,4 +2337,40 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     },
     90000,
   );
+});
+
+// PO-REMOVE-T1-2: the disposable-database guard. `project_ops` is the name
+// dogfood and production also use, so the bare name must NOT be treated as
+// disposable; only the CI-only marker PO_DISPOSABLE_DB=1 (set by the CI step /
+// run.sh, never by an operator) makes it acceptable. This describe is top-level
+// so it runs even when the destructive suite above self-skips (no DB URLs).
+describe('PO-REMOVE-T1-2: disposable-database guard requires the CI-only marker', () => {
+  const PROJECT_OPS_URL = 'postgresql://postgres:REMOVED@postgres:5432/project_ops?schema=public';
+  const previousMarker = process.env.PO_DISPOSABLE_DB;
+  afterEach(() => {
+    if (previousMarker === undefined) delete process.env.PO_DISPOSABLE_DB;
+    else process.env.PO_DISPOSABLE_DB = previousMarker;
+  });
+  it('refuses project_ops without PO_DISPOSABLE_DB=1, accepts it with the marker, and still refuses a foreign name', () => {
+    // The shared name is refused without the marker, and the refusal names it.
+    delete process.env.PO_DISPOSABLE_DB;
+    expect(() => assertDisposableAdminDatabase(PROJECT_OPS_URL)).toThrow(/PO_DISPOSABLE_DB/);
+    // A marker that is present but not exactly "1" is not the CI marker.
+    process.env.PO_DISPOSABLE_DB = 'true';
+    expect(() => assertDisposableAdminDatabase(PROJECT_OPS_URL)).toThrow(/PO_DISPOSABLE_DB/);
+    // With the CI-only marker the shared name is accepted.
+    process.env.PO_DISPOSABLE_DB = '1';
+    expect(() => assertDisposableAdminDatabase(PROJECT_OPS_URL)).not.toThrow();
+    // A *_test name is its own disposable marker: accepted without the env var.
+    delete process.env.PO_DISPOSABLE_DB;
+    expect(() =>
+      assertDisposableAdminDatabase('postgresql://u@h:5432/scratch_test?schema=public'),
+    ).not.toThrow();
+    // A foreign name stays refused even WITH the marker (the marker is not a
+    // blanket "yes" — it only unlocks the one shared CI name).
+    process.env.PO_DISPOSABLE_DB = '1';
+    expect(() =>
+      assertDisposableAdminDatabase('postgresql://u@h:5432/project_ops_prod?schema=public'),
+    ).toThrow();
+  });
 });

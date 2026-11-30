@@ -137,6 +137,11 @@ echo "[run.sh] §9 RLS test PASSED."
 
 # Auth changes must also pass the HTTP invitation and public-user suites that
 # CI runs separately. Reuse ONLY this throwaway database, never live services.
+# PO-REMOVE-T1-2: the runbook suite writes through the superuser admin URL and
+# the throwaway database is named project_ops (also the dogfood/production
+# name), so it is accepted ONLY with this CI-only marker. This is the throwaway
+# container this script started and tears down on EXIT; never set it elsewhere.
+export PO_DISPOSABLE_DB=1
 export INVITATION_ADMIN_DATABASE_URL="$DATABASE_URL"
 export INVITATION_APP_DATABASE_URL="$PROJECT_OPS_APP_DATABASE_URL"
 node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config tests/jest-integration.json --runInBand --runTestsByPath \
