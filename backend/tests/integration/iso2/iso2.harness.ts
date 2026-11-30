@@ -1,4 +1,4 @@
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
@@ -219,6 +219,20 @@ export async function buildIso2App(
   }).compile();
 
   const app = module.createNestApplication();
+  // Mirror main.ts's global ValidationPipe (whitelist + transform): without
+  // it an invalid enum string in a POST body sails straight to Prisma and
+  // 500s instead of being rejected at the door.
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+      // No implicit conversion: with it, class-validator sees the raw JSON
+      // types and the custom array validators (IsAutomationActionArray,
+      // IsAutomationConditionArray) fail on well-formed bodies, turning
+      // the 201 positive controls into 400s.
+    }),
+  );
   await app.init();
 
   return { iso, app, jwt, ao };
@@ -254,6 +268,14 @@ export interface Iso2Fixture {
   submittedEntryA: { id: string; approvalStatus: string };
   draftEntryB: { id: string; approvalStatus: string };
   draftEntryA: { id: string; approvalStatus: string };
+  /**
+   * A-only entries in weeks no other test touches, so the timesheet
+   * positive controls are independent of each other (a control that
+   * reuses an entry another control already moved would change the
+   * week's draft/submitted counts and break its own assertion).
+   */
+  rejectEntryA: { id: string; approvalStatus: string; week: string };
+  submitEntryA: { id: string; approvalStatus: string; week: string };
   rateB: { id: string; billRate: string };
   rateA: { id: string; billRate: string };
   orgB: { id: string; name: string };
@@ -275,6 +297,7 @@ export async function createIso2Fixture(
     userId: string,
     projectId: string,
     extra: Record<string, unknown>,
+    start = new Date('2026-11-02T09:00:00Z'),
   ) =>
     admin.timeEntry.create({
       data: {
@@ -282,8 +305,8 @@ export async function createIso2Fixture(
         userId,
         projectId,
         description: `entry ${ws === f.wsB ? OTHER : 'A'}`,
-        startedAt: new Date('2026-11-02T09:00:00Z'),
-        endedAt: new Date('2026-11-02T10:00:00Z'),
+        startedAt: start,
+        endedAt: new Date(start.getTime() + 3600000),
         durationSeconds: 3600,
         ...extra,
       },
@@ -351,6 +374,27 @@ export async function createIso2Fixture(
   const [draftEntryB, draftEntryA] = await Promise.all([
     makeEntry(f.wsB, f.managerB.id, f.projectB.id, { approvalStatus: 'DRAFT' }),
     makeEntry(f.wsA, f.managerA.id, f.projectA.id, { approvalStatus: 'DRAFT' }),
+  ]);
+
+  // Control-only entries in their own weeks: the reject control needs a
+  // SUBMITTED entry (it must not reuse submittedEntryA, which the approve
+  // test in the suite already approves), and the submit control needs a
+  // DRAFT entry in a week where no other test submits anything.
+  const [rejectEntryA, submitEntryA] = await Promise.all([
+    makeEntry(
+      f.wsA,
+      f.managerA.id,
+      f.projectA.id,
+      { approvalStatus: 'SUBMITTED' },
+      new Date('2026-11-09T09:00:00Z'),
+    ),
+    makeEntry(
+      f.wsA,
+      f.managerA.id,
+      f.projectA.id,
+      { approvalStatus: 'DRAFT' },
+      new Date('2026-11-16T09:00:00Z'),
+    ),
   ]);
 
   const makeRate = (ws: string, userId: string, projectId: string, billRate: number) =>
@@ -474,6 +518,16 @@ export async function createIso2Fixture(
     submittedEntryA: { id: submittedEntryA.id, approvalStatus: submittedEntryA.approvalStatus },
     draftEntryB: { id: draftEntryB.id, approvalStatus: draftEntryB.approvalStatus },
     draftEntryA: { id: draftEntryA.id, approvalStatus: draftEntryA.approvalStatus },
+    rejectEntryA: {
+      id: rejectEntryA.id,
+      approvalStatus: rejectEntryA.approvalStatus,
+      week: '2026-11-09T00:00:00Z',
+    },
+    submitEntryA: {
+      id: submitEntryA.id,
+      approvalStatus: submitEntryA.approvalStatus,
+      week: '2026-11-16T00:00:00Z',
+    },
     rateB: { id: rateB.id, billRate: rateB.billRate.toString() },
     rateA: { id: rateA.id, billRate: rateA.billRate.toString() },
     orgB: { id: orgB.id, name: orgB.name },

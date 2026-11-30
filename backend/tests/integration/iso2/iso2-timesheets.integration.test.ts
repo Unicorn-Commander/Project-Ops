@@ -111,19 +111,22 @@ suite('ISO-2 timesheets: workspace A cannot approve or reject workspace B time',
     );
   });
 
-  it('POST /timesheets/reject: A rejects its own period; B rows untouched', async () => {
-    // Positive control on the same door: A's manager rejects A's own submitted
-    // period, which moves A's entry to DRAFT (timesheet.service.ts:209-224).
+  it('POST /timesheets/reject: A rejects its own entry; B rows untouched', async () => {
+    // Positive control on the same door, on a FRESH SUBMITTED entry in its
+    // own week: submittedEntryA is already APPROVED by the first test, so
+    // targetEntryIds would find nothing and throw 400 'No submitted time
+    // entries to reject' (timesheet.service.ts:268-272, :205).
     const own = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/timesheets/reject', {
-      timeEntryIds: [fx.submittedEntryA.id],
+      timeEntryIds: [fx.rejectEntryA.id],
       reason: 'rejected by A manager',
     });
     expect(own.status).toBe(201);
     expect(own.body.rejected).toBe(1);
     expectNoOther(own.body);
-    expect(
-      await admin.timeEntry.findUnique({ where: { id: fx.submittedEntryA.id } }),
-    ).toMatchObject({ approvalStatus: 'DRAFT', rejectionReason: 'rejected by A manager' });
+    expect(await admin.timeEntry.findUnique({ where: { id: fx.rejectEntryA.id } })).toMatchObject({
+      approvalStatus: 'DRAFT',
+      rejectionReason: 'rejected by A manager',
+    });
     // The B period and B entry must still be exactly as snapshotted.
     expect(await admin.timesheetPeriod.findUnique({ where: { id: fx.periodB.id } })).toEqual(
       beforeB.period,
@@ -134,16 +137,19 @@ suite('ISO-2 timesheets: workspace A cannot approve or reject workspace B time',
   });
 
   it('POST /timesheets/submit: A manager submits A drafts; B draft stays DRAFT', async () => {
-    // Positive control: managerA's own DRAFT entry is in the 2026-11-02 week,
-    // so the same door succeeds for A (timesheet.service.ts:62-99) and B's
-    // draft entry must remain DRAFT (full row, P2).
+    // Positive control on a FRESH DRAFT entry in its own week (2026-11-16),
+    // so the control is independent of every other test in this file and
+    // entryCount is exactly 1 (timesheet.service.ts:55-65 draft scan).
+    // Anchor an instant strictly inside the fixture week: parseBusinessDateInput
+    // parses a bare YYYY-MM-DD as New-York midnight (business zone), which
+    // would drift off the UTC-stored fixture week on a non-EST runner.
     const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/timesheets/submit', {
-      periodStart: '2026-11-02T00:00:00Z',
+      periodStart: '2026-11-16T12:00:00Z',
     });
     expect(res.status).toBe(201);
     expect(res.body.entryCount).toBe(1);
     expectNoOther(res.body);
-    expect(await admin.timeEntry.findUnique({ where: { id: fx.draftEntryA.id } })).toMatchObject({
+    expect(await admin.timeEntry.findUnique({ where: { id: fx.submitEntryA.id } })).toMatchObject({
       approvalStatus: 'SUBMITTED',
     });
     expect(await admin.timeEntry.findUnique({ where: { id: fx.draftEntryB.id } })).toEqual(
