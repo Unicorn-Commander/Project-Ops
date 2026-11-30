@@ -1,8 +1,8 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { MembershipStatus, Prisma, WorkspaceRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
-import { conflictProblem } from '../common/http/problem-document';
+import { ProblemDocumentException, conflictProblem } from '../common/http/problem-document';
 import { endWorkspaceMembership } from '../auth/pat/pat.service';
 import { ProvisionedStatus } from './dto/provision-workspace.dto';
 
@@ -117,37 +117,106 @@ export class ProvisioningService {
   }
 
   /**
-   * Create the FIRST owner membership for `subject` in the workspace. This
-   * is the only write provisioning makes to a membership, and it only ever
-   * creates: when ANY membership row already exists for the subject in the
-   * workspace (any role, any status) nothing is changed, no audit row is
-   * written and the call is logged as "owner exists as member".
+   * Create the FIRST owner membership for `subject` in the workspace, as part
+   * of the idempotent workspace create-or-update (POST /provisioning/workspaces).
    *
-   * Why create-only: the provisioning body carries no ownership revision, so
-   * a delayed or retried POST cannot be told apart from a fresh one. If it
-   * could raise an existing row, a stale command would hand OWNER back to
-   * someone Ops-Center has since demoted at sign-in. Promoting an EXISTING
-   * member to owner is an in-app owner action or an operator action
-   * (/operator, InstanceOperatorGuard), never this route. A follow-up adds a
-   * monotonic ownership revision from Ops-Center.
+   * This route NEVER reactivates a REVOKED tombstone (PO-REMOVE-2A / HIGH-1):
+   * the POST body carries no ownership revision and its Idempotency-Key is the
+   * fixed `<org_id>:project-ops`, so a delayed or retried POST — or any routine
+   * sync that still names the subject as owner — cannot be told apart from a
+   * fresh create. If it raised a REVOKED row, a stale command would hand OWNER
+   * back to someone a removal (in-app or via DELETE .../members/:subject) has
+   * since taken away. So this route only CREATES when no row exists and leaves
+   * every existing row — ACTIVE, SUSPENDED or REVOKED — exactly as it is.
    *
-   *  - No membership: create it ACTIVE as OWNER (the person's first
-   *    workspace becomes their default, as at sign-in). Their user row is
-   *    created just in time when they sign in; the key is the IdP subject.
-   *  - Any membership row, ACTIVE or not, OWNER or not: left exactly as it
-   *    is. No promotion, no reactivation, no audit row.
+   * The sanctioned Ops-Center way back for a removed person is the explicit,
+   * ordered add-member route (`addMember` below), not this upsert. Promoting an
+   * EXISTING ACTIVE member to owner stays an in-app owner action or an operator
+   * action (/operator, InstanceOperatorGuard), never this route.
    *
-   * No other member is demoted: co-owners are allowed, and the previous
-   * owner's demotion is Ops-Center's to send through the entitlement.
-   * The audit row is attributed to no user: the actor is the Ops-Center
-   * service, which has no user row here.
+   * No other member is demoted: co-owners are allowed, and the previous owner's
+   * demotion is Ops-Center's to send through the entitlement. The audit row is
+   * attributed to no user: the actor is the Ops-Center service, which has no
+   * user row here.
    */
   async setOwner(workspaceId: string, subject: string | undefined): Promise<void> {
     const userKey = subject?.trim();
     if (!userKey) return;
+    await this.applyOwnerMembership(workspaceId, userKey, false);
+  }
 
-    const created = await this.createOwnerMembership(workspaceId, userKey);
-    if (!created) {
+  /**
+   * The explicit, ordered Ops-Center way back for a removed person: re-add
+   * `subject` to the workspace as OWNER. Unlike the workspace upsert, this is a
+   * single-subject command that means "grant this person access now", so it is
+   * allowed to flip a REVOKED tombstone back to ACTIVE at OWNER (audited).
+   *
+   *  - No membership: create it ACTIVE as OWNER (their first workspace becomes
+   *    their default, as at sign-in). Their user row is created just in time
+   *    when they sign in; the key is the IdP subject.
+   *  - REVOKED membership: flip it back to ACTIVE at OWNER (audited) ONLY when
+   *    `eventAt` — the instant Ops-Center decided this add — is strictly later
+   *    than the row's `revokedAt`. The check lives inside the conditional
+   *    UPDATE itself (`WHERE status = 'REVOKED' AND "revokedAt" < eventAt`),
+   *    never as a read-then-write. An event at or before the removal (or a
+   *    tombstone with no stamp to order against) answers 409 with the stable
+   *    code `stale_membership_event` and the row stays REVOKED: a replayed or
+   *    delayed ADD can never undo a removal (POREM-R3-2).
+   *  - ACTIVE or SUSPENDED membership, any role: left exactly as it is. No
+   *    promotion, no reactivation, no audit row.
+   *
+   * Throws 404 for an unknown workspace (only org-bound workspaces are
+   * addressable, so the control plane cannot reach the operator workspace).
+   */
+  async addMember(workspaceId: string, subject: string, eventAt: Date): Promise<void> {
+    const workspace = await this.getById(workspaceId);
+    const userKey = subject?.trim();
+    if (!userKey) return;
+    await this.assertEventNotAhead(this.prisma, eventAt);
+    await this.applyOwnerMembership(workspace.id, userKey, true, eventAt);
+  }
+
+  /**
+   * POREM-R5-1 / R5-4: an event may be at most 5 seconds ahead, measured
+   * against the DATABASE clock and never this node's. revokedAt is the
+   * database clock and Ops-Center stamps eventAt from its database clock; an
+   * app node running a minute fast would otherwise admit an event 30 seconds
+   * ahead, and an eventAt ahead of the clock outranks a removal stamped with
+   * the clock. Both sides of the comparison are timestamptz, so the session
+   * time zone does not enter into it. Refuses with 400. Used by ADD and by
+   * DELETE (there inside the removal's transaction, before any write).
+   */
+  private async assertEventNotAhead(
+    db: Pick<Prisma.TransactionClient, '$queryRaw'>,
+    eventAt: Date | undefined,
+  ): Promise<void> {
+    if (!eventAt) return;
+    const rows = await db.$queryRaw<Array<{ ahead: boolean }>>`
+      SELECT (${eventAt}::timestamptz > clock_timestamp() + interval '5 seconds') AS ahead`;
+    if (rows[0]?.ahead !== false) {
+      throw new BadRequestException('eventAt must not be more than 5 seconds in the future.');
+    }
+  }
+
+  /**
+   * Shared write behind `setOwner` (reactivateRevoked = false) and `addMember`
+   * (true): create the OWNER row when none exists, and — only when
+   * `reactivateRevoked` — flip a REVOKED tombstone back to ACTIVE OWNER. Any
+   * other existing row is left untouched. Returns the outcome for logging.
+   */
+  private async applyOwnerMembership(
+    workspaceId: string,
+    userKey: string,
+    reactivateRevoked: boolean,
+    eventAt?: Date,
+  ): Promise<void> {
+    const outcome = await this.writeOwnerMembership(
+      workspaceId,
+      userKey,
+      reactivateRevoked,
+      eventAt,
+    );
+    if (!outcome) {
       this.logger.log(
         `Provisioning owner exists as member: not promoted by provisioning (workspace ${workspaceId})`,
       );
@@ -158,23 +227,89 @@ export class ProvisioningService {
       action: 'CREATE',
       resource: 'Membership',
       resourceId: userKey,
-      details: { actor: 'ops-center-provisioning', from: null, to: WorkspaceRole.OWNER },
+      details: {
+        actor: 'ops-center-provisioning',
+        from: outcome === 'reactivated' ? MembershipStatus.REVOKED : null,
+        to: WorkspaceRole.OWNER,
+      },
     });
-    this.logger.log(`Provisioning created the OWNER membership on workspace ${workspaceId}`);
+    this.logger.log(
+      outcome === 'reactivated'
+        ? `Provisioning reactivated the removed OWNER membership on workspace ${workspaceId}`
+        : `Provisioning created the OWNER membership on workspace ${workspaceId}`,
+    );
   }
 
   /**
-   * Insert the OWNER row only when none exists. The existence check and the
-   * insert are not one statement, so a sign-in or a concurrent provisioning
-   * call can create the row in between; the unique violation that follows
-   * is treated the same as a pre-existing row (nothing changed).
+   * Insert the OWNER row when none exists; flip a REVOKED row back to ACTIVE
+   * OWNER only when `reactivateRevoked` (the explicit add-member route) AND
+   * the add's `eventAt` is strictly later than the row's `revokedAt` — a check
+   * that lives inside the conditional UPDATE, never as a read-then-write
+   * (POREM-R3-2). The existence check and the write are not one statement, so
+   * a sign-in or a concurrent provisioning call can create the row in between;
+   * the unique violation that follows is treated the same as a pre-existing
+   * row (nothing changed). Returns what the write did, or null for no write.
+   * Throws 409 `stale_membership_event` when the row is still REVOKED and the
+   * event does not postdate the removal (including a tombstone whose
+   * revokedAt is null: nothing can be later than nothing).
    */
-  private async createOwnerMembership(workspaceId: string, userKey: string): Promise<boolean> {
+  private async writeOwnerMembership(
+    workspaceId: string,
+    userKey: string,
+    reactivateRevoked: boolean,
+    eventAt?: Date,
+    retried = false,
+  ): Promise<'created' | 'reactivated' | null> {
     const current = await this.prisma.membership.findUnique({
       where: { userKey_workspaceId: { userKey, workspaceId } },
     });
-    if (current) return false;
-    const hasAny = await this.prisma.membership.findFirst({ where: { userKey } });
+    if (current?.status === MembershipStatus.REVOKED) {
+      // The workspace upsert never undoes a removal (HIGH-1); only the explicit
+      // add-member route may, and even then conditionally on REVOKED AND on
+      // the event postdating the removal, so a concurrent explicit add that
+      // already reinstated the row wins and a stale command never lands.
+      if (!reactivateRevoked) return null;
+      if (!eventAt) {
+        // Defensive: an explicit add without an ordering instant cannot be
+        // proven newer than the removal, so it is refused like a stale one.
+        throw new ProblemDocumentException({
+          type: 'https://example.com/problems/stale-membership-event',
+          title: 'Conflict',
+          status: 409,
+          detail: 'The add event must carry the instant it was decided.',
+          code: 'stale_membership_event',
+        });
+      }
+      const { count } = await this.prisma.membership.updateMany({
+        where: {
+          userKey,
+          workspaceId,
+          status: MembershipStatus.REVOKED,
+          revokedAt: { lt: eventAt },
+        },
+        data: { role: WorkspaceRole.OWNER, status: MembershipStatus.ACTIVE, revokedAt: null },
+      });
+      if (count === 1) return 'reactivated';
+      const after = await this.prisma.membership.findUnique({
+        where: { userKey_workspaceId: { userKey, workspaceId } },
+      });
+      if (after?.status === MembershipStatus.REVOKED) {
+        throw new ProblemDocumentException({
+          type: 'https://example.com/problems/stale-membership-event',
+          title: 'Conflict',
+          status: 409,
+          detail:
+            'The add event does not postdate the removal of this member; ' +
+            'send an add decided after the removal to reinstate them.',
+          code: 'stale_membership_event',
+        });
+      }
+      return null;
+    }
+    if (current) return null;
+    const hasAny = await this.prisma.membership.findFirst({
+      where: { userKey, status: { not: MembershipStatus.REVOKED } },
+    });
     try {
       await this.prisma.membership.create({
         data: {
@@ -185,10 +320,16 @@ export class ProvisioningService {
           isDefault: !hasAny,
         },
       });
-      return true;
+      return 'created';
     } catch (err) {
       if (!isUniqueViolation(err)) throw err;
-      return false;
+      // POREM-R5-7: a row appeared between the read and the create. It may be
+      // a tombstone (a DELETE of a subject with no row), which the read above
+      // could not see: decide again on the row as it now stands, once, so a
+      // REVOKED row answers by the ordered rule (409 when stale) and is never
+      // reported as an add that worked.
+      if (retried) return null;
+      return this.writeOwnerMembership(workspaceId, userKey, reactivateRevoked, eventAt, true);
     }
   }
 
@@ -231,12 +372,45 @@ export class ProvisioningService {
 
   /**
    * End `subject`'s membership of the workspace and revoke their personal
-   * access tokens that could reach it, in one transaction. An unknown subject
-   * or a repeat call changes nothing. Throws 404 for an unknown workspace.
+   * access tokens that could reach it, in one transaction. A repeat call moves
+   * the fence forward (POREM-R4-1); an unknown subject now still leaves a
+   * tombstone (POREM-R4-6). Throws 404 for an unknown workspace. `eventAt`
+   * (POREM-R3-2, optional): when Ops-Center names the instant it decided the
+   * removal, the tombstone stamps revokedAt with the LATER of the event and the
+   * database clock — the fence only moves forward, so an event earlier than the
+   * clock cannot lower it.
    */
-  async removeMember(workspaceId: string, subject: string): Promise<void> {
+  async removeMember(workspaceId: string, subject: string, eventAt?: Date): Promise<void> {
     const workspace = await this.getById(workspaceId);
-    await this.prisma.$transaction((tx) => endWorkspaceMembership(tx, subject, workspace.id));
+    const userKey = subject?.trim();
+    if (!userKey) return;
+    await this.prisma.$transaction(async (tx) => {
+      await this.assertEventNotAhead(tx, eventAt);
+      // POREM-R4-6: a removal of a subject with NO membership row still leaves
+      // a REVOKED tombstone (lowest role, not default, stamped), so a later
+      // replay of an OLDER ADD — which would otherwise find no row and create
+      // ACTIVE OWNER — is refused with 409. ON CONFLICT falls through to the
+      // normal removal below, which moves revokedAt forward (POREM-R4-1).
+      if (eventAt) {
+        await tx.$executeRaw`INSERT INTO memberships
+            ("userKey", "workspaceId", role, status, "isDefault", "revokedAt", "createdAt")
+          VALUES (${userKey}, ${workspace.id}, 'GUEST'::"WorkspaceRole",
+            'REVOKED'::"MembershipStatus", false,
+            GREATEST((clock_timestamp() AT TIME ZONE 'UTC'),
+              (${eventAt}::timestamptz AT TIME ZONE 'UTC')),
+            (clock_timestamp() AT TIME ZONE 'UTC'))
+          ON CONFLICT ("userKey", "workspaceId") DO NOTHING`;
+      } else {
+        await tx.$executeRaw`INSERT INTO memberships
+            ("userKey", "workspaceId", role, status, "isDefault", "revokedAt", "createdAt")
+          VALUES (${userKey}, ${workspace.id}, 'GUEST'::"WorkspaceRole",
+            'REVOKED'::"MembershipStatus", false,
+            (clock_timestamp() AT TIME ZONE 'UTC'),
+            (clock_timestamp() AT TIME ZONE 'UTC'))
+          ON CONFLICT ("userKey", "workspaceId") DO NOTHING`;
+      }
+      await endWorkspaceMembership(tx, userKey, workspace.id, eventAt);
+    });
   }
 
   private async slugAvailableFor(slug: string, workspaceId: string): Promise<boolean> {

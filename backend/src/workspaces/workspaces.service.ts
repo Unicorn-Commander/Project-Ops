@@ -336,8 +336,11 @@ export class WorkspacesService {
     const callerMembership = await this.requireMember(user, workspaceId);
     const showTokenCounts = callerMembership.role === WorkspaceRole.OWNER;
 
+    // PO-REMOVE-5: a REVOKED tombstone is NOT a member — the list answers
+    // "who are the members", so it excludes revoked rows (pending invites and
+    // SUSPENDED members stay: they are still managed from here).
     const memberships = await this.prisma.membership.findMany({
-      where: { workspaceId },
+      where: { workspaceId, status: { not: MembershipStatus.REVOKED } },
       orderBy: { createdAt: 'asc' },
     });
 
@@ -465,15 +468,31 @@ export class WorkspacesService {
     }
     const status = paused ? MembershipStatus.SUSPENDED : MembershipStatus.ACTIVE;
     if (target.status !== status) {
-      const write = (tx: Prisma.TransactionClient) =>
-        tx.membership.update({
-          where: { userKey_workspaceId: { userKey: targetUserKey, workspaceId } },
-          data: { status },
+      if (paused) {
+        const write = (tx: Prisma.TransactionClient) =>
+          tx.membership.update({
+            where: { userKey_workspaceId: { userKey: targetUserKey, workspaceId } },
+            data: { status },
+          });
+        // Pausing can take the last usable owner out of play: lock, count and
+        // write in one transaction.
+        await guardLastOwner(this.prisma, workspaceId, targetUserKey, 'pause', write);
+      } else {
+        // PO-REMOVE-2D: resume is conditional on the row STILL being SUSPENDED.
+        // A removal that committed REVOKED after the read above must not be
+        // resurrected to ACTIVE by a stale resume — that is neither an add nor
+        // an invitation. If the conditional write matches nothing, the row
+        // changed under us (a removal won); refuse with a conflict.
+        const { count } = await this.prisma.membership.updateMany({
+          where: { userKey: targetUserKey, workspaceId, status: MembershipStatus.SUSPENDED },
+          data: { status: MembershipStatus.ACTIVE },
         });
-      // Pausing can take the last usable owner out of play: lock, count and
-      // write in one transaction. Resuming never can.
-      if (paused) await guardLastOwner(this.prisma, workspaceId, targetUserKey, 'pause', write);
-      else await write(this.prisma);
+        if (count !== 1) {
+          throw new ConflictException(
+            'This member changed while being resumed; reload and try again.',
+          );
+        }
+      }
       await this.audit.log({
         workspaceId,
         userId: user.id,
@@ -582,9 +601,11 @@ export class WorkspacesService {
    * still being REVOKED, so a concurrent change can never be overwritten.
    */
   private async reactivateRevoked(userKey: string, workspaceId: string, role: WorkspaceRole) {
+    // POREM-R3-1: an explicit add clears `revokedAt` in the same statement —
+    // the row is no longer a tombstone, so a later removal starts fresh.
     const { count } = await this.prisma.membership.updateMany({
       where: { userKey, workspaceId, status: MembershipStatus.REVOKED },
-      data: { role, status: MembershipStatus.ACTIVE },
+      data: { role, status: MembershipStatus.ACTIVE, revokedAt: null },
     });
     if (count !== 1) {
       throw new ConflictException(
@@ -679,10 +700,12 @@ export class WorkspacesService {
   // ─────────────────────────────────────────────────────────────────────────
 
   /**
-   * Remove a member (hard-delete the membership row). OWNER only. Blocks
-   * removing the last active OWNER. Pending `invite:<token>` rows can always be
-   * removed (revoking an outstanding invite). Workspace-bound tokens are
-   * revoked; legacy unbound tokens follow the shared tenancy-aware rule.
+   * Remove a member (tombstone the membership row as REVOKED; the row stays so
+   * no sign-in path can silently re-grant access). OWNER only. Blocks removing
+   * the last active OWNER. Pending `invite:<token>` rows can always be removed
+   * (revoking an outstanding invite). Workspace-bound tokens are revoked;
+   * legacy unbound tokens follow the shared tenancy-aware rule. A row already
+   * REVOKED answers 404, exactly as a deleted row did before the tombstone.
    */
   async removeMember(user: User, workspaceId: string, targetUserKey: string) {
     await this.requireRole(user, workspaceId, WorkspaceRole.OWNER);
@@ -690,7 +713,7 @@ export class WorkspacesService {
     const target = await this.prisma.membership.findUnique({
       where: { userKey_workspaceId: { userKey: targetUserKey, workspaceId } },
     });
-    if (!target) {
+    if (!target || target.status === MembershipStatus.REVOKED) {
       throw new NotFoundException('Member not found in this workspace');
     }
 

@@ -51,6 +51,7 @@ describe('WorkspacesService', () => {
     workspace?: any;
     ownerCount?: number;
     userByEmail?: Record<string, any>;
+    invitations?: any[];
     prismaOverrides?: any;
   }) {
     const {
@@ -64,6 +65,7 @@ describe('WorkspacesService', () => {
       },
       ownerCount = 1,
       userByEmail = {},
+      invitations = [],
       prismaOverrides = {},
     } = opts;
 
@@ -73,7 +75,27 @@ describe('WorkspacesService', () => {
           const key = where.userKey_workspaceId.userKey;
           return Promise.resolve(membershipByKey[key] ?? null);
         }),
-        findMany: jest.fn().mockResolvedValue(Object.values(membershipByKey)),
+        // Where-aware so listMembers tests can pin the status filter:
+        // supports workspaceId (value or {not}), userKey {in}, and status
+        // (value or {not}).
+        findMany: jest.fn(({ where }: any = {}) =>
+          Promise.resolve(
+            (Object.values(membershipByKey) as any[]).filter((row) => {
+              if (typeof where?.workspaceId === 'string' && row.workspaceId !== where.workspaceId)
+                return false;
+              if (
+                where?.workspaceId?.not !== undefined &&
+                row.workspaceId === where.workspaceId.not
+              )
+                return false;
+              if (where?.userKey?.in !== undefined && !where.userKey.in.includes(row.userKey))
+                return false;
+              if (typeof where?.status === 'string' && row.status !== where.status) return false;
+              if (where?.status?.not !== undefined && row.status === where.status.not) return false;
+              return true;
+            }),
+          ),
+        ),
         findFirst: jest.fn().mockResolvedValue(null),
         count: jest.fn().mockResolvedValue(ownerCount),
         upsert: jest.fn(({ create }: any) => Promise.resolve(create)),
@@ -82,7 +104,20 @@ describe('WorkspacesService', () => {
         ),
         delete: jest.fn().mockResolvedValue({}),
         deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        // Stateful so removal tests can assert the REVOKED tombstone itself:
+        // the rows in `membershipByKey` are the table.
+        updateMany: jest.fn(({ where, data }: any) => {
+          let count = 0;
+          for (const row of Object.values(membershipByKey) as any[]) {
+            if (where.userKey !== undefined && row.userKey !== where.userKey) continue;
+            if (where.workspaceId !== undefined && row.workspaceId !== where.workspaceId) continue;
+            if (where.status !== undefined && row.status !== where.status) continue;
+            if (where.role !== undefined && row.role !== where.role) continue;
+            Object.assign(row, data);
+            count += 1;
+          }
+          return Promise.resolve({ count });
+        }),
         findUniqueOrThrow: jest.fn(({ where }: any) =>
           Promise.resolve({
             ...membershipByKey[where.userKey_workspaceId.userKey],
@@ -94,6 +129,24 @@ describe('WorkspacesService', () => {
       personalAccessToken: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
         groupBy: jest.fn().mockResolvedValue([]),
+      },
+      // PO-REMOVE-2B: removal revokes the removed person's pending invitations
+      // for the workspace (stateful so a test can assert the tombstone stuck).
+      workspaceInvitation: {
+        updateMany: jest.fn(({ where, data }: any) => {
+          let count = 0;
+          for (const inv of invitations) {
+            if (
+              inv.workspaceId === where.workspaceId &&
+              inv.email === where.email &&
+              (where.status === undefined || inv.status === where.status)
+            ) {
+              Object.assign(inv, data);
+              count += 1;
+            }
+          }
+          return Promise.resolve({ count });
+        }),
       },
       workspace: {
         findUnique: jest.fn().mockResolvedValue(workspace),
@@ -117,6 +170,33 @@ describe('WorkspacesService', () => {
       // The last-owner paths run inside one transaction behind a row lock.
       $transaction: jest.fn((fn: any) => fn(prisma)),
       $queryRaw: jest.fn(async () => []),
+      // POREM-R3-1/R4-1/R4-2: endWorkspaceMembership tombstones with a raw
+      // UPDATE that stamps revokedAt with the UTC clock and moves the fence
+      // FORWARD (no status filter, GREATEST). The fake reads the statement SHAPE
+      // so a stamp/fence test fails if the production SQL drops the stamp, the
+      // GREATEST, or re-adds the status filter (POREM-R4-7).
+      $executeRaw: jest.fn(async (strings: any, ...values: any[]) => {
+        const sql = String.raw({ raw: strings });
+        if (!sql.includes('UPDATE memberships') || !sql.includes("'REVOKED'")) return 0;
+        const stamps = /"revokedAt"\s*=/.test(sql);
+        const usesGreatest = /GREATEST\s*\(/i.test(sql);
+        const skipsRevoked = /status\s*<>\s*'REVOKED'/i.test(sql);
+        const [userKey, workspaceId] = values;
+        const now = new Date();
+        let count = 0;
+        for (const row of Object.values(membershipByKey) as any[]) {
+          if (row.userKey !== userKey || row.workspaceId !== workspaceId) continue;
+          if (skipsRevoked && row.status === MembershipStatus.REVOKED) continue;
+          row.status = MembershipStatus.REVOKED;
+          row.isDefault = false;
+          if (stamps) {
+            row.revokedAt =
+              usesGreatest && row.revokedAt && row.revokedAt > now ? row.revokedAt : now;
+          }
+          count += 1;
+        }
+        return count;
+      }),
       ...prismaOverrides,
     } as unknown as PrismaService;
 
@@ -133,7 +213,7 @@ describe('WorkspacesService', () => {
     const audit = { log: jest.fn().mockResolvedValue(null) } as unknown as AuditService;
 
     const svc = new WorkspacesService(prisma, config, membershipService, registry, audit);
-    return { svc, prisma, registry, audit };
+    return { svc, prisma, registry, audit, membershipByKey, invitations };
   }
 
   // An Ops-Center org OWNER is no longer a global UserRole.ADMIN at sign-in
@@ -291,6 +371,29 @@ describe('WorkspacesService', () => {
     it('404s when the workspace does not exist', async () => {
       const { svc } = make({ workspace: null });
       await expect(svc.listMembers(owner, WS)).rejects.toThrow(NotFoundException);
+    });
+
+    it('PO-REMOVE-5: a REVOKED tombstone is not a member and never listed', async () => {
+      const { svc, prisma } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+          'kc-gone': membershipRow(WorkspaceRole.MEMBER, 'kc-gone', MembershipStatus.REVOKED),
+          'kc-paused': membershipRow(WorkspaceRole.MEMBER, 'kc-paused', MembershipStatus.SUSPENDED),
+        },
+      });
+      const rows = await svc.listMembers(owner, WS);
+      const keys = rows.map((r) => r.userKey);
+      expect(keys).toContain('kc-member');
+      // SUSPENDED members stay listed (they are resumed from this list).
+      expect(keys).toContain('kc-paused');
+      expect(keys).not.toContain('kc-gone');
+      // The query itself excludes REVOKED, not just the projection.
+      expect((prisma.membership as any).findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { workspaceId: WS, status: { not: MembershipStatus.REVOKED } },
+        }),
+      );
     });
 
     it('lists members and token counts for an owner', async () => {
@@ -496,7 +599,8 @@ describe('WorkspacesService', () => {
       expect(res).toEqual({ kind: 'pending', status: 'pending' });
       expect((prisma.membership as any).updateMany).toHaveBeenCalledWith({
         where: { userKey: 'kc-member', workspaceId: WS, status: MembershipStatus.REVOKED },
-        data: { role: WorkspaceRole.VIEWER, status: MembershipStatus.ACTIVE },
+        // POREM-R3-1: the explicit add clears revokedAt in the same statement.
+        data: { role: WorkspaceRole.VIEWER, status: MembershipStatus.ACTIVE, revokedAt: null },
       });
       expect((prisma.membership as any).upsert).not.toHaveBeenCalled();
       expect((prisma.membership as any).create).not.toHaveBeenCalled();
@@ -683,18 +787,65 @@ describe('WorkspacesService', () => {
       await expect(svc.removeMember(owner, WS, 'kc-owner')).rejects.toThrow(BadRequestException);
     });
 
-    it('removes a regular member', async () => {
-      const { svc, prisma } = make({
+    it('removes a regular member: the row stays as a REVOKED tombstone, never deleted', async () => {
+      const { svc, prisma, membershipByKey } = make({
         membershipByKey: {
           'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
-          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+          'kc-member': { ...membershipRow(WorkspaceRole.MEMBER, 'kc-member'), isDefault: true },
         },
       });
       const res = await svc.removeMember(owner, WS, 'kc-member');
       expect(res.removed).toBe(true);
       expect(res.tokensRevoked).toBe(0);
-      expect((prisma.membership as any).deleteMany).toHaveBeenCalledWith({
-        where: { userKey: 'kc-member', workspaceId: WS },
+      // REM-1: the row is NOT deleted — it becomes a REVOKED tombstone and
+      // stops being the user's default, so no sign-in path can re-grant it.
+      // POREM-R3-1: the tombstone write is one raw statement that also stamps
+      // revokedAt with the database clock.
+      expect((prisma.membership as any).deleteMany).not.toHaveBeenCalled();
+      expect((prisma as any).$executeRaw).toHaveBeenCalled();
+      // The row itself: still present, REVOKED, no longer the default, with
+      // the moment of removal recorded.
+      expect(membershipByKey['kc-member']).toMatchObject({
+        status: MembershipStatus.REVOKED,
+        isDefault: false,
+        revokedAt: expect.any(Date),
+      });
+    });
+
+    it('a second removal of the same member answers 404, as a deleted row did', async () => {
+      const { svc } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+        },
+      });
+      await expect(svc.removeMember(owner, WS, 'kc-member')).resolves.toBeDefined();
+      // The tombstone row is still returned by findUnique; removal must still
+      // refuse it so the HTTP answer for a repeat call is unchanged (404).
+      await expect(svc.removeMember(owner, WS, 'kc-member')).rejects.toThrow(NotFoundException);
+    });
+
+    it('PO-REMOVE-4: remove then re-add by an admin flips the tombstone back to ACTIVE', async () => {
+      const { svc, membershipByKey } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+        },
+        ownerCount: 2,
+        userByEmail: { 'member@example.com': { id: 'u-member', keycloakId: 'kc-member' } },
+      });
+      await svc.removeMember(owner, WS, 'kc-member');
+      expect(membershipByKey['kc-member'].status).toBe(MembershipStatus.REVOKED);
+
+      await expect(
+        svc.addMember(owner, WS, { email: 'member@example.com', role: WorkspaceRole.MANAGER }),
+      ).resolves.toBeDefined();
+
+      // POREM-R3-1: the explicit add clears revokedAt in the same statement.
+      expect(membershipByKey['kc-member']).toMatchObject({
+        status: MembershipStatus.ACTIVE,
+        role: WorkspaceRole.MANAGER,
+        revokedAt: null,
       });
     });
 
@@ -725,6 +876,29 @@ describe('WorkspacesService', () => {
       );
     });
 
+    it('PO-REMOVE-2B: removal revokes the removed member pending invitation for this workspace', async () => {
+      const { svc, prisma, invitations } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
+        },
+        invitations: [
+          { id: 'inv-member', workspaceId: WS, email: 'member@example.com', status: 'pending' },
+          { id: 'inv-other', workspaceId: 'ws-2', email: 'member@example.com', status: 'pending' },
+        ],
+      });
+      (prisma.user as any).findFirst = jest.fn().mockResolvedValue({
+        id: 'u-member',
+        email: 'member@example.com',
+        keycloakId: 'kc-member',
+      });
+
+      await svc.removeMember(owner, WS, 'kc-member');
+
+      expect(invitations.find((i) => i.id === 'inv-member')?.status).toBe('revoked');
+      expect(invitations.find((i) => i.id === 'inv-other')?.status).toBe('pending');
+    });
+
     it('removes a pending invite', async () => {
       const { svc, prisma } = make({
         membershipByKey: {
@@ -734,14 +908,17 @@ describe('WorkspacesService', () => {
       });
       const res = await svc.removeMember(owner, WS, 'invite:tok');
       expect(res.removed).toBe(true);
-      expect((prisma.membership as any).deleteMany).toHaveBeenCalled();
+      // A revoked invite is a tombstone too: the token can never resolve again
+      // (clientSignup reads invite rows with status ACTIVE only).
+      expect((prisma.membership as any).deleteMany).not.toHaveBeenCalled();
+      expect((prisma as any).$executeRaw).toHaveBeenCalled();
     });
   });
 
   describe('every path that can remove a usable owner locks, counts and writes in one transaction', () => {
-    const lockedThenWrote = (prisma: any, write: jest.Mock) => {
+    const lockedThenWrote = (prisma: any, write: jest.Mock, locks = 1) => {
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(locks);
       expect(prisma.user.count).toHaveBeenCalledTimes(1);
       expect(write).toHaveBeenCalledTimes(1);
       const [lock] = prisma.$queryRaw.mock.invocationCallOrder;
@@ -783,7 +960,19 @@ describe('WorkspacesService', () => {
     it('remove', async () => {
       const { svc, prisma } = make({ membershipByKey: twoOwners(), ownerCount: 2 });
       await svc.removeMember(owner, WS, 'kc-owner2');
-      lockedThenWrote(prisma, (prisma.membership as any).deleteMany);
+      // POREM-R3-1: the removal write is the raw tombstone UPDATE. POREM-N1:
+      // a second lock statement, on the removed member's own row, comes
+      // after the owner-row lock and BEFORE the stamp (a stamp computed
+      // before a lock wait is older than what was committed during the wait).
+      lockedThenWrote(prisma, (prisma as any).$executeRaw, 2);
+      const locks = (prisma as any).$queryRaw as jest.Mock;
+      const [ownerLock, rowLock] = locks.mock.invocationCallOrder;
+      const [stamp] = (prisma as any).$executeRaw.mock.invocationCallOrder;
+      expect(ownerLock).toBeLessThan(rowLock);
+      expect(rowLock).toBeLessThan(stamp);
+      expect(String(locks.mock.calls[1][0])).toMatch(
+        /FROM memberships[\s\S]*"userKey" =[\s\S]*FOR UPDATE/,
+      );
     });
 
     it('the sole usable owner is refused on every one of them, with no write', async () => {
@@ -864,6 +1053,22 @@ describe('WorkspacesService', () => {
       await expect(gate.resolveAndAuthorize(member, WS)).resolves.toBe(WS);
       expect((prisma.personalAccessToken as any).updateMany).not.toHaveBeenCalled();
       expect((audit as any).log).toHaveBeenCalledTimes(2);
+    });
+
+    it('PO-REMOVE-2D: a resume that lost the race to a removal answers conflict, not ACTIVE', async () => {
+      const { svc, prisma } = make({
+        membershipByKey: {
+          'kc-owner': membershipRow(WorkspaceRole.OWNER, 'kc-owner'),
+          'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member', MembershipStatus.SUSPENDED),
+        },
+      });
+      // The read above sees SUSPENDED; by the time the conditional write runs a
+      // removal has committed REVOKED, so the SUSPENDED-conditional updateMany
+      // matches nothing. The resume must refuse rather than resurrect the row.
+      (prisma.membership as any).updateMany = jest.fn().mockResolvedValue({ count: 0 });
+      await expect(svc.setMemberPaused(owner, WS, 'kc-member', false)).rejects.toThrow(
+        ConflictException,
+      );
     });
   });
 });

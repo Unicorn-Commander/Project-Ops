@@ -81,7 +81,7 @@ describe('AuthService no-email connector sign-in (PO-CONN-1, PO-CONN-2a..2d)', (
     const config = { get: (key: string) => process.env[key] } as unknown as ConfigService;
     const prisma = {
       user: { findMany: jest.fn().mockResolvedValue([]) },
-      workspaceInvitation: { findFirst: jest.fn().mockResolvedValue(null) },
+      workspaceInvitation: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const auth = new AuthService(
       usersService as any,

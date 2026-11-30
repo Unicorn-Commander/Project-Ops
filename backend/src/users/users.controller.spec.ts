@@ -32,7 +32,14 @@ const OP = 'ws-operator';
 const A = 'ws-a';
 const B = 'ws-b';
 
-type MRow = { userKey: string; workspaceId: string; role: WorkspaceRole; status: MembershipStatus };
+type MRow = {
+  userKey: string;
+  workspaceId: string;
+  role: WorkspaceRole;
+  status: MembershipStatus;
+  isDefault?: boolean;
+  revokedAt?: Date | null;
+};
 
 function user(id: string, extra: Partial<User> = {}): User {
   return {
@@ -51,7 +58,7 @@ function user(id: string, extra: Partial<User> = {}): User {
 }
 
 /** Minimal in-memory Prisma: just the query shapes UsersService issues. */
-function fakePrisma(users: User[], memberships: MRow[]) {
+function fakePrisma(users: User[], memberships: MRow[], invitations: any[] = []) {
   const matchIn = (v: string | null, cond: any) =>
     cond?.in ? cond.in.includes(v) : cond === undefined ? true : v === cond;
   const userMatches = (u: User, w: any): boolean => {
@@ -121,14 +128,71 @@ function fakePrisma(users: User[], memberships: MRow[]) {
         }
         return { count: before - memberships.length };
       }),
+      // PO-REMOVE-2C: removeInWorkspace tombstones (REVOKED) instead of delete.
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        let count = 0;
+        for (const m of memberships) {
+          if (mMatches(m, where)) {
+            Object.assign(m, data);
+            count += 1;
+          }
+        }
+        return { count };
+      }),
       upsert: jest.fn(async ({ create }: any) => {
         memberships.push(create);
         return create;
       }),
     },
+    // PO-REMOVE-2B/2C: removal revokes the removed person's pending invitations.
+    workspaceInvitation: {
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        let count = 0;
+        for (const inv of invitations) {
+          if (
+            inv.workspaceId === where.workspaceId &&
+            inv.email === where.email &&
+            (where.status === undefined || inv.status === where.status)
+          ) {
+            Object.assign(inv, data);
+            count += 1;
+          }
+        }
+        return { count };
+      }),
+    },
     // The last-owner paths run inside one transaction behind a row lock.
     $transaction: jest.fn(async (fn: any) => fn(prisma)),
     $queryRaw: jest.fn(async () => []),
+    // POREM-R3-1/R4-1/R4-2: removeInWorkspace tombstones with a raw UPDATE that
+    // stamps revokedAt with the UTC database clock and moves the fence FORWARD
+    // (no status filter, GREATEST). The fake reads the statement SHAPE so a
+    // stamp/fence test fails if the production SQL drops the stamp, the
+    // GREATEST, or re-adds the status filter (POREM-R4-7).
+    $executeRaw: jest.fn(async (strings: any, ...values: any[]) => {
+      const sql = String.raw({ raw: strings });
+      if (!sql.includes('UPDATE memberships') || !sql.includes("'REVOKED'")) return 0;
+      const stamps = /"revokedAt"\s*=/.test(sql);
+      const usesGreatest = /GREATEST\s*\(/i.test(sql);
+      const skipsRevoked = /status\s*<>\s*'REVOKED'/i.test(sql);
+      const [userKey, workspaceId] = values;
+      const now = new Date();
+      let count = 0;
+      for (const row of memberships) {
+        if (row.userKey !== userKey || row.workspaceId !== workspaceId) continue;
+        if (skipsRevoked && row.status === MembershipStatus.REVOKED) continue;
+        row.status = MembershipStatus.REVOKED;
+        row.isDefault = false;
+        if (stamps) {
+          row.revokedAt =
+            usesGreatest && row.revokedAt && (row.revokedAt as Date) > now
+              ? (row.revokedAt as Date)
+              : now;
+        }
+        count += 1;
+      }
+      return count;
+    }),
     // findPublicOne reads inside the workspace GUC transaction.
     withWorkspace: jest.fn(async (_ws: string, _uid: string | null, fn: any) => fn(prisma)),
   };
@@ -161,7 +225,8 @@ function build() {
     m('kc-oper', OP, WorkspaceRole.OWNER),
     m('kc-opOnly', OP),
   ];
-  const prisma = fakePrisma(users, memberships);
+  const invitations: any[] = [];
+  const prisma = fakePrisma(users, memberships, invitations);
   const service = new UsersService(prisma as any);
   const authService = {
     resetUserPassword: jest.fn(async () => ({ message: 'ok' })),
@@ -171,7 +236,17 @@ function build() {
   const controller = new UsersController(service, authService as any, config);
   const operator = new OperatorUsersController(service);
   const byId = (id: string) => users.find((u) => u.id === id);
-  return { users, memberships, prisma, service, controller, operator, authService, byId };
+  return {
+    users,
+    memberships,
+    invitations,
+    prisma,
+    service,
+    controller,
+    operator,
+    authService,
+    byId,
+  };
 }
 
 const ownerA = user('ownerA');
@@ -372,7 +447,27 @@ describe('UsersController: owner of workspace A', () => {
     expect(t.byId('alice')!.isActive).toBe(true);
     await t.controller.remove(A, 'alice');
     expect(t.byId('alice')).toBeUndefined();
-    expect(t.memberships.some((x) => x.userKey === 'kc-alice')).toBe(false);
+    // PO-REMOVE-2C: the user row is gone but the membership is a REVOKED
+    // tombstone (keyed by keycloakId, which survives the delete), so a later
+    // entitled sign-in cannot silently re-grant access.
+    const aliceRow = t.memberships.find((x) => x.userKey === 'kc-alice');
+    expect(aliceRow).toBeDefined();
+    expect(aliceRow!.status).toBe(MembershipStatus.REVOKED);
+    // POREM-R3-1: the tombstone carries the moment it was revoked, so nothing
+    // issued before that moment can bring the row back.
+    expect(aliceRow!.revokedAt).toBeInstanceOf(Date);
+  });
+
+  it('deleting an A-only member revokes their pending invitation for the workspace', async () => {
+    const t = build();
+    t.invitations.push({
+      id: 'inv-alice',
+      workspaceId: A,
+      email: 'alice@example.com',
+      status: 'pending',
+    });
+    await t.controller.remove(A, 'alice');
+    expect(t.invitations.find((i) => i.id === 'inv-alice')!.status).toBe('revoked');
   });
 
   it('can rename themselves even though they are shared elsewhere', async () => {

@@ -132,6 +132,33 @@ describe('MembershipService', () => {
       expect(arg.create.userKey).toBe('kc-owner-sub'); // keyed by keycloakId/sub
     });
 
+    it('PO-REMOVE-3: never re-seeds an allow-listed user with a REVOKED row in the bootstrap workspace', async () => {
+      // Zero ACTIVE rows + a REVOKED tombstone + an allow-listed email: the
+      // allow-list is a seeding convenience, NOT an override of a removal.
+      const revoked = {
+        userKey: 'kc-owner-sub',
+        workspaceId: BOOTSTRAP,
+        role: WorkspaceRole.OWNER,
+        status: MembershipStatus.REVOKED,
+        isDefault: false,
+      };
+      const prisma = {
+        membership: {
+          findFirst: jest.fn(async ({ where }: any) =>
+            where.status === MembershipStatus.REVOKED && where.workspaceId === BOOTSTRAP
+              ? revoked
+              : null,
+          ),
+          upsert: jest.fn(),
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+        workspace: { findUnique: jest.fn().mockResolvedValue({ id: BOOTSTRAP }) },
+      };
+      const svc = make(ON, prisma);
+      await expect(svc.resolveAndAuthorize(owner, null)).rejects.toThrow(ForbiddenException);
+      expect(prisma.membership.upsert).not.toHaveBeenCalled();
+    });
+
     it('403s when the requested workspace is not one the user belongs to', async () => {
       const member = {
         userKey: 'kc-owner-sub',

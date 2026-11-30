@@ -15,16 +15,20 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import { Response } from 'express';
 import { Public } from '../common/decorators/public.decorator';
 import { SkipWorkspaceMembership } from '../common/workspace/skip-workspace-membership.decorator';
 import {
+  AddProvisionedMemberDto,
   CreateProvisionedWorkspaceDto,
   GetProvisionedWorkspaceQuery,
   PatchProvisionedWorkspaceDto,
   PatchProvisionedWorkspaceStateDto,
   ProvisionedMemberParams,
   ProvisionedWorkspaceParams,
+  RemoveProvisionedMemberDto,
 } from './dto/provision-workspace.dto';
 import { ProvisioningAccessGuard } from './provisioning-access.guard';
 import { ProvisionedWorkspace, ProvisioningService } from './provisioning.service';
@@ -44,8 +48,9 @@ import { ProvisionedWorkspace, ProvisioningService } from './provisioning.servic
  *   "owner"?: { "subject"?: string, "email"?: string }, "timezone"?, "workspace_id"?, "status"? }
  * Unknown create fields are ignored. owner.subject names the workspace owner:
  * when that subject has NO membership in the workspace one is created ACTIVE
- * as OWNER. Any existing membership row (any role, any status) is left as it
- * is: provisioning never promotes, so a delayed or retried POST cannot undo
+ * as OWNER. Any existing membership row (any role, any status — including a
+ * REVOKED tombstone) is left as it is: this create-or-update never promotes
+ * and never reactivates, so a delayed or retried POST cannot undo a removal or
  * a demotion. Promoting an existing member is an in-app owner action or an
  * operator action. owner.email is accepted but never stored.
  * A supplied Idempotency-Key must equal "<org_id>:project-ops".
@@ -55,8 +60,22 @@ import { ProvisionedWorkspace, ProvisioningService } from './provisioning.servic
  * PATCH /api/v1/provisioning/workspaces/{workspace_id} { "state" }
  * → 200 with the workspace
  *
+ * POST /api/v1/provisioning/workspaces/{workspace_id}/members/{subject}
+ * { "eventAt": ISO-8601-UTC }  (required; the instant Ops-Center decided the
+ * add; missing or more than 5 seconds in the future → 400)
+ * → 200; the explicit, ordered way back for a removed person: creates the
+ * OWNER membership when none exists, or flips a REVOKED tombstone back to
+ * ACTIVE OWNER only when eventAt is strictly later than the removal (a stale
+ * event → 409 code stale_membership_event, the row stays REVOKED). An ACTIVE
+ * or SUSPENDED row is left as it is.
+ *
  * DELETE /api/v1/provisioning/workspaces/{workspace_id}/members/{subject}
- * → 204; ends the membership and revokes that person's PATs for the workspace
+ * { "eventAt"?: ISO-8601-UTC } (optional; the tombstone stamps revokedAt with
+ * the LATER of the event and the database clock — the fence only moves
+ * forward; same future bound → 400)
+ * → 204; ends the membership (a REVOKED tombstone) and revokes that person's
+ * PATs for the workspace. A subject with no row still gets a tombstone, so a
+ * later replay of an older ADD is refused (409).
  *
  * Earlier org_id forms, unchanged:
  * GET /api/v1/provisioning/workspaces?org_id=
@@ -144,15 +163,48 @@ export class ProvisioningController {
     return toWire(await this.provisioning.setState(params.workspaceId, dto.state));
   }
 
+  @Post(':workspaceId/members/:subject')
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Explicitly (re-)add a person to a workspace as OWNER; the sanctioned way back for a removed member',
+  })
+  @ApiResponse({ status: 200, description: 'Added, reactivated, or already a member' })
+  @ApiResponse({
+    status: 409,
+    description: 'eventAt does not postdate the removal (stale_membership_event)',
+  })
+  @ApiResponse({ status: 404, description: 'Unknown workspace or provisioning disabled' })
+  async addMember(
+    @Param() params: ProvisionedMemberParams,
+    @Body() dto: AddProvisionedMemberDto,
+  ): Promise<void> {
+    await this.provisioning.addMember(
+      params.workspaceId,
+      params.subject,
+      parseEventAt(dto.eventAt, true)!,
+    );
+  }
+
   @Delete(':workspaceId/members/:subject')
   @HttpCode(204)
   @ApiOperation({
     summary: 'Remove a person from a workspace and revoke their personal access tokens for it',
   })
+  @ApiBody({ type: RemoveProvisionedMemberDto, required: false })
   @ApiResponse({ status: 204, description: 'Removed, or was not a member' })
   @ApiResponse({ status: 404, description: 'Unknown workspace or provisioning disabled' })
-  async removeMember(@Param() params: ProvisionedMemberParams): Promise<void> {
-    await this.provisioning.removeMember(params.workspaceId, params.subject);
+  async removeMember(
+    @Param() params: ProvisionedMemberParams,
+    // POREM-R5-6: untyped on purpose, so the global pipe (which refuses any
+    // field a DTO does not declare) does not see it; see removalEventAt.
+    @Body() body: unknown,
+  ): Promise<void> {
+    await this.provisioning.removeMember(
+      params.workspaceId,
+      params.subject,
+      parseEventAt(removalEventAt(body), false),
+    );
   }
 
   @Patch()
@@ -168,6 +220,49 @@ export class ProvisioningController {
       }),
     );
   }
+}
+
+/**
+ * POREM-R5-6: the ONE field a DELETE body contributes is `eventAt`. Ops-Center
+ * sends every app the same removal map, so a field this app does not know is
+ * IGNORED (a 400 here would leave the member in place: fail open) and never
+ * trusted: who is removed, and from where, comes from the path alone. A
+ * present `eventAt` is still validated strictly (400). A body that is not a
+ * JSON object is refused as before.
+ */
+function removalEventAt(body: unknown): string | undefined {
+  if (body === undefined || body === null) return undefined;
+  if (typeof body !== 'object' || Array.isArray(body)) {
+    throw new BadRequestException('The body must be empty or a JSON object.');
+  }
+  const dto = plainToInstance(RemoveProvisionedMemberDto, {
+    eventAt: (body as Record<string, unknown>).eventAt,
+  });
+  if (validateSync(dto).length > 0) {
+    throw new BadRequestException(
+      'eventAt must be an ISO 8601 instant with a Z or a ±HH:MM offset',
+    );
+  }
+  return dto.eventAt ?? undefined;
+}
+
+/**
+ * Parse an event instant (POREM-R3-2). The DTO already refuses a non-ISO-8601
+ * string (400); this refuses an unparseable value (400) and returns undefined
+ * for an absent optional event. The future bound (5 seconds) is NOT checked
+ * here: it is measured against the DATABASE clock by the service
+ * (ProvisioningService.assertEventNotAhead, POREM-R5-4), never this node's.
+ */
+function parseEventAt(value: string | undefined, required: boolean): Date | undefined {
+  if (value === undefined || value === null) {
+    if (required) throw new BadRequestException('eventAt is required.');
+    return undefined;
+  }
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new BadRequestException('eventAt must be an ISO 8601 UTC instant.');
+  }
+  return parsed;
 }
 
 export function toWire(workspace: ProvisionedWorkspace) {
