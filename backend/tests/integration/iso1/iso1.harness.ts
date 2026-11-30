@@ -9,6 +9,16 @@ import { PrismaClient, User, UserRole, WorkspaceRole } from '@prisma/client';
 import request from 'supertest';
 import { AuditService } from '../../../src/audit/audit.service';
 import { AuditController } from '../../../src/audit/audit.controller';
+import { BillableRollupService } from '../../../src/time-tracking/billing/billable-rollup.service';
+import { BillableDraftAssembler } from '../../../src/time-tracking/billing/billable-draft.assembler';
+import { InvoicePdfService } from '../../../src/time-tracking/billing/invoice-pdf.service';
+import { EntryFinancialsService } from '../../../src/time-tracking/entry-financials.service';
+import { RateResolverService } from '../../../src/time-tracking/rate-resolver.service';
+import { ReportsService } from '../../../src/time-tracking/reports.service';
+import { RoundingService } from '../../../src/time-tracking/rounding.service';
+import { TimeEntryService } from '../../../src/time-tracking/time-entry.service';
+import { TimerService } from '../../../src/time-tracking/timer.service';
+import { TimesheetService } from '../../../src/time-tracking/timesheet.service';
 import { AgentActorService } from '../../../src/auth/agent-actor.service';
 import { AuthService } from '../../../src/auth/auth.service';
 import { JwtStrategy } from '../../../src/auth/strategies/jwt.strategy';
@@ -89,6 +99,35 @@ export async function buildIso1App(prisma: PrismaService): Promise<Iso1App> {
   const documents = new DocumentsService(prisma, minio as any, audit, workspace);
   const events = { emit: jest.fn() } as any;
 
+  // The real time-tracking spine, on the same prisma/config/workspace instances
+  // as everything else in this harness (update_time_entry delegates to
+  // TimeEntryService; wiring the real deps means its RLS-scoped loadOwned is
+  // what the iso1-mcp-writes suite exercises).
+  const rounding = new RoundingService();
+  const rateResolver = new RateResolverService(prisma);
+  const financials = new EntryFinancialsService(prisma, rateResolver, rounding);
+  const timeEntryService = new TimeEntryService(
+    prisma,
+    financials,
+    audit,
+    events,
+    config,
+    workspace,
+  );
+  const timerService = new TimerService(prisma, financials, audit, events, config, workspace);
+  const timesheetService = new TimesheetService(prisma, audit, events, config, workspace);
+  const reportsService = new ReportsService(prisma, workspace);
+  const rollupService = new BillableRollupService(
+    prisma,
+    audit,
+    events,
+    config,
+    new BillableDraftAssembler(),
+    new InvoicePdfService(minio as any),
+    {} as any,
+    workspace,
+  );
+
   const module = await Test.createTestingModule({
     imports: [PassportModule.register({ defaultStrategy: 'jwt' })],
     controllers: [AuditController, WorkspacesController],
@@ -120,7 +159,14 @@ export async function buildIso1App(prisma: PrismaService): Promise<Iso1App> {
       minio as any,
       { log: () => undefined, warn: () => undefined, error: () => undefined } as any,
       undefined,
-      undefined,
+      {
+        timer: timerService,
+        timeEntry: timeEntryService,
+        timesheet: timesheetService,
+        reports: reportsService,
+        rollup: rollupService,
+        workspace,
+      },
       null,
       workspace,
       events,
@@ -248,7 +294,9 @@ export async function cleanupIso1Fixture(admin: PrismaClient, f: Iso1Fixture) {
   // Fixture users may still be referenced by rows outside the two workspaces
   // (contacts, tokens, views); delete in FK order and tolerate leftovers.
   const byUser = { userId: { in: userIds } };
-  await admin.taskComment.deleteMany({ where: { authorId: { in: userIds } } }).catch(() => undefined);
+  await admin.taskComment
+    .deleteMany({ where: { authorId: { in: userIds } } })
+    .catch(() => undefined);
   await admin.timeEntry.deleteMany({ where: byUser }).catch(() => undefined);
   await admin.personalAccessToken.deleteMany({ where: byUser }).catch(() => undefined);
   await admin.notification.deleteMany({ where: byUser }).catch(() => undefined);
