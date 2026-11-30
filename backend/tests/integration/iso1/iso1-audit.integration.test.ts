@@ -252,6 +252,34 @@ suite('ISO-1 /audit: workspace A cannot read workspace B audit rows', () => {
     expectNoOther(res.body);
   });
 
+  it('RED-ON-BREAK: with RLS off on audit_logs, A sees B rows (sandbox-only)', async () => {
+    if (process.env.ISO1_RED_PROOF !== '1') return;
+    // Sandbox-only red proof. Arm: `ALTER TABLE audit_logs NO FORCE ROW
+    // LEVEL SECURITY` (run as the superuser before this suite). With RLS
+    // off, the audit read path (findAll in audit.service.ts) has no
+    // workspaceId predicate of its own — the RLS GUC is the ONLY thing
+    // scoping rows — so A's GET /audit returns B's rows as well. On the
+    // UNBROKEN schema (RLS ON + FORCE) the same read returns only A's row.
+    // The red assertion is the leak itself: B's OTHER-marked row is in
+    // A's response. NOTE: this red proof is only observable when the
+    // connection is NOT the table owner (the project_ops_app_iso1_noforce
+    // role); a superuser connection always sees all rows regardless of
+    // the NO FORCE setting, which is why the arm must include a
+    // non-owner NOBYPASSRLS role with full grants.
+    await seedAuditRows();
+    const all = await iso1Call(
+      iso.app,
+      iso.jwt,
+      f.managerA,
+      f.wsA,
+      'get',
+      '/audit?limit=100',
+    );
+    expect(all.status).toBe(200);
+    const serialized = text(all.body);
+    expect(serialized).toContain(OTHER);
+  });
+
   it('audit rows in both workspaces are intact after every refusal', async () => {
     const rowsA = await admin.auditLog.count({ where: { workspaceId: f.wsA } });
     const rowsB = await admin.auditLog.count({ where: { workspaceId: f.wsB } });

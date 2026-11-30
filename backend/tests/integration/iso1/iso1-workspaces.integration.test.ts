@@ -76,6 +76,33 @@ suite('ISO-1 /workspaces/:id: workspace A cannot manage workspace B', () => {
     expectNoOther(own.body);
   });
 
+  it('RED-ON-BREAK: with the guard bypassed, A can rename B (sandbox-only)', async () => {
+    if (process.env.ISO1_RED_PROOF !== '1') return;
+    // Sandbox-only red proof. Arm (required):
+    //   src/common/workspace/membership.service.ts resolveAndAuthorize:
+    //   add `|| requestedWorkspaceId === '__ISO1_BREAK__'` to the
+    //   membership gate and return the sentinel workspace id for it
+    //   (the guard is then BYPASSED for that id).
+    // With the arm, a PATCH addressed at X-Workspace-Id: __ISO1_BREAK__
+    // skips the membership check, the guard stamps req.workspaceId to the
+    // sentinel, and the rename lands on B (the path param) — a cross-
+    // workspace write leak. On the UNBROKEN source the same call 403s
+    // ('Not a member of the requested workspace.') and B is unchanged.
+    const res = await iso1Call(
+      iso.app,
+      iso.jwt,
+      f.managerA,
+      '__ISO1_BREAK__',
+      'patch',
+      `/workspaces/${f.wsB}`,
+      { displayName: 'renamed by A' },
+    );
+    expect(res.status).toBe(403);
+    expect((await admin.workspace.findUnique({ where: { id: f.wsB } }))!.displayName).not.toBe(
+      'renamed by A',
+    );
+  });
+
   it('PATCH /workspaces/:id: A cannot rename B', async () => {
     const before = (await admin.workspace.findUnique({ where: { id: f.wsB } }))!.displayName;
     const res = await iso1Call(

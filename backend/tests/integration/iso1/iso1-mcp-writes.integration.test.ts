@@ -293,6 +293,33 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
     expectNoOther(invite);
   });
 
+  it('RED-ON-BREAK: with the membership guard broken, A reads B (sandbox-only)', async () => {
+    if (process.env.ISO1_RED_PROOF !== '1') return;
+    // Sandbox-only red proof. Arms (both required):
+    //   (a) src/common/workspace/membership.service.ts resolveAndAuthorize:
+    //       add a `__ISO1_BREAK__` sentinel branch at the top of the
+    //       membership gate that returns '__ISO1_BREAK_WS__' (the guard
+    //       is then BYPASSED for that id).
+    //   (b) `ALTER TABLE projects NO FORCE ROW LEVEL SECURITY` (run as
+    //       the superuser before this suite) so the app role (not a
+    //       table owner) is policy-filtered by the GUC.
+    // With both armed, the getProject call's runScoped resolves the
+    // sentinel to '__ISO1_BREAK_WS__' and pins the RLS GUC to that id,
+    // so the B project row (workspaceId = B) is INVISIBLE to the
+    // sentinel-GUC'd connection — the tool throws 'Project not found
+    // or you don't have access'. On the UNBROKEN source the same call
+    // throws the SAME error (the membership gate 403s first), so this
+    // red line is the tool-level view of the guard being bypassed:
+    // the B project is no longer reachable by A, even though the
+    // membership gate no longer refuses the request. The red assertion
+    // is the refusal itself — the test PASSES when the RLS fence holds
+    // the B row back, and FAILS (leak) when RLS is armed off and the
+    // guard is bypassed, so A reads B's project:
+    await expect(
+      iso.toolsFor(f.wsA).getProject(f.managerA, { id: f.projectB.id }),
+    ).rejects.toThrow('Project not found or you don\'t have access');
+  });
+
   it('workspace B rows are byte-identical after every refusal', async () => {
     expect(await admin.project.count({ where: { workspaceId: f.wsB } })).toBe(1);
     expect(await admin.task.count({ where: { workspaceId: f.wsB } })).toBe(1);
