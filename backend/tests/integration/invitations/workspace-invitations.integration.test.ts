@@ -41,6 +41,7 @@ import { JwtStrategy } from '../../../src/auth/strategies/jwt.strategy';
 import { JwtAuthGuard } from '../../../src/auth/guards/jwt-auth.guard';
 import { PatService } from '../../../src/auth/pat/pat.service';
 import { MembershipService } from '../../../src/common/workspace/membership.service';
+import { __resetAccessListCacheForTests } from '../../../src/auth/access-list';
 import { WorkspaceMembershipGuard } from '../../../src/common/workspace/workspace-membership.guard';
 import { WorkspaceInvitationsController } from '../../../src/workspaces/workspace-invitations.controller';
 import { WorkspaceInvitationsService } from '../../../src/workspaces/workspace-invitations.service';
@@ -1399,6 +1400,34 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
   const workspacesService = () =>
     new WorkspacesService(prisma, config, membership, {} as any, { log: jest.fn() } as any);
 
+  // PO-REMOVE-T1: make "a later seed cannot re-seat a removed person" real.
+  // ensureSeededMembership only seats when BOTH (a) the email is on the
+  // PROJECT_OPS_ACCESS_LIST allow-list and (b) the bootstrap workspace
+  // (DEFAULT_WORKSPACE_ID) exists locally. Neither held before: the seed
+  // targeted the fallback bootstrap uuid and the allow-list was empty, so it
+  // seated nobody whether or not a tombstone existed (membership.service.ts
+  // :393-410, access-list.ts:26,61). A seed service pointed at the fixture
+  // workspace plus an allow-list for the person makes the tombstone the ONLY
+  // thing that can stop the seat, so the assertion is no longer vacuous.
+  const previousAccessList = process.env.PROJECT_OPS_ACCESS_LIST;
+  const seedService = (workspaceId: string) =>
+    new MembershipService(
+      prisma,
+      new ConfigService({
+        DEFAULT_WORKSPACE_ID: workspaceId,
+        PROJECT_OPS_TENANCY_ENABLED: 'true',
+      }),
+    );
+  const allowList = (...addresses: string[]) => {
+    process.env.PROJECT_OPS_ACCESS_LIST = addresses.map((a) => `${a}:STAFF`).join(',');
+    __resetAccessListCacheForTests();
+  };
+  afterEach(() => {
+    if (previousAccessList === undefined) delete process.env.PROJECT_OPS_ACCESS_LIST;
+    else process.env.PROJECT_OPS_ACCESS_LIST = previousAccessList;
+    __resetAccessListCacheForTests();
+  });
+
   it.each([
     [
       'provisioning DELETE',
@@ -2117,9 +2146,21 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     // The other workspace is not this removal's business.
     expect((await membershipRow(who.keycloakId!, other.ws.id)).status).toBe('ACTIVE');
     expect(await invitationStatus(elsewhere.id)).toBe('pending');
-    // The tombstone does its job: the allow-list seed and an entitled sign-in leave it REVOKED.
-    await membership.ensureSeededMembership(who);
+    // The tombstone does its job, and the seed is REAL: allow-list the person
+    // and point the seed's bootstrap workspace at this fixture, so the seed
+    // WOULD seat them were it not for the tombstone.
+    const control = await person(email(), randomUUID());
+    allowList(who.email, control.email);
+    const seed = seedService(f.ws.id);
+    // WITH the tombstone: the allow-list seed leaves both keys REVOKED.
+    await seed.ensureSeededMembership(who);
     expect((await membershipRow(who.keycloakId!, f.ws.id)).status).toBe('REVOKED');
+    expect((await membershipRow(who.id, f.ws.id)).status).toBe('REVOKED');
+    // WITHOUT a tombstone (a control person, same allow-list + bootstrap
+    // workspace): the very same seed call SEATS them ACTIVE — proving the
+    // REVOKED result above is the tombstone, not a seed that seats nobody.
+    await seed.ensureSeededMembership(control);
+    expect((await membershipRow(control.keycloakId!, f.ws.id)).status).toBe('ACTIVE');
   });
 
   it('POREM-R6-F2: the operator runbook leaves a stamped REVOKED tombstone even when NO membership row exists, so a later seed cannot seat the person', async () => {
@@ -2148,13 +2189,24 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     const row = await membershipRow(who.keycloakId!, f.ws.id);
     expect(row).toMatchObject({ status: 'REVOKED', isDefault: false, role: 'GUEST' });
     expect(Math.abs(row.revokedAt!.getTime() - Date.now())).toBeLessThan(60_000);
-    // The tombstone does its job: the allow-list seed sees a row for the key and
-    // leaves it REVOKED — it never creates an ACTIVE membership.
-    await membership.ensureSeededMembership(who);
+    // The tombstone does its job, and the seed is REAL: allow-list the person
+    // and point the seed's bootstrap workspace at this fixture, so the seed
+    // WOULD seat them were it not for the tombstone.
+    const control = await person(email(), randomUUID());
+    allowList(who.email, control.email);
+    const seed = seedService(f.ws.id);
+    // WITH the tombstone: the allow-list seed sees the REVOKED row and leaves
+    // it REVOKED — it never creates an ACTIVE membership.
+    await seed.ensureSeededMembership(who);
     expect((await membershipRow(who.keycloakId!, f.ws.id)).status).toBe('REVOKED');
     expect(
       await admin.membership.count({ where: { userKey: who.keycloakId!, status: 'ACTIVE' } }),
     ).toBe(0);
+    // WITHOUT a tombstone (a control person, same allow-list + bootstrap
+    // workspace): the very same seed call SEATS them ACTIVE — proving the
+    // REVOKED result above is the tombstone, not a seed that seats nobody.
+    await seed.ensureSeededMembership(control);
+    expect((await membershipRow(control.keycloakId!, f.ws.id)).status).toBe('ACTIVE');
   });
 
   it('POREM-R6-F1: a runbook tombstone UPDATE with no WHERE is rejected before it runs, and nothing executes', async () => {
