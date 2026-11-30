@@ -127,9 +127,11 @@ suite('ISO-2 time entries: workspace A cannot read, edit, delete, or project ont
       startedAt: '2026-11-30T09:00:00Z',
       durationMinutes: 30,
     });
-    // RLS: the B project is not visible from A (time-entry.service.ts:437).
+    // RLS: the B project is not visible from A, so the create-time F2
+    // workspace check throws before any access assertion
+    // (time-entry.service.ts:69-74 logTime).
     expect(res.status).toBe(404);
-    expect(res.body.message).toBe('Project not found or no access');
+    expect(res.body.message).toBe(`Project with ID ${fx.f.projectB.id} not found`);
     expectNoOther(res.body);
     expect(
       await admin.timeEntry.findMany({
