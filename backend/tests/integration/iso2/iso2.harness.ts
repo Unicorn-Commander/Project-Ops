@@ -1,5 +1,6 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { globalValidationPipeOptions } from '../../../src/common/http/validation-pipe-options';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { PassportModule } from '@nestjs/passport';
@@ -219,20 +220,13 @@ export async function buildIso2App(
   }).compile();
 
   const app = module.createNestApplication();
-  // Mirror main.ts's global ValidationPipe (whitelist + transform): without
-  // it an invalid enum string in a POST body sails straight to Prisma and
-  // 500s instead of being rejected at the door.
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      transform: true,
-      // No implicit conversion: with it, class-validator sees the raw JSON
-      // types and the custom array validators (IsAutomationActionArray,
-      // IsAutomationConditionArray) fail on well-formed bodies, turning
-      // the 201 positive controls into 400s.
-    }),
-  );
+  // Use the EXACT global ValidationPipe options main.ts installs (the shared
+  // object, PO-VALPIPE-1). The earlier hand-copied options here omitted
+  // transformOptions.enableImplicitConversion, so this harness ran a DIFFERENT
+  // pipe than production and could not have caught the automation 400 bug.
+  // The @Type(() => Object) fix in the automation DTOs now makes the
+  // production options safe to use in the harness too.
+  app.useGlobalPipes(new ValidationPipe(globalValidationPipeOptions));
   await app.init();
 
   return { iso, app, jwt, ao };
