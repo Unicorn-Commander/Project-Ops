@@ -83,8 +83,7 @@ function adminDatabaseName(url: string): string {
 function assertDisposableAdminDatabase(url: string): void {
   const name = adminDatabaseName(url);
   const markerSet = process.env[DISPOSABLE_DB_MARKER] === '1';
-  const ok =
-    name.endsWith(DISPOSABLE_DB_SUFFIX) || (DISPOSABLE_DB_EXACT.has(name) && markerSet);
+  const ok = name.endsWith(DISPOSABLE_DB_SUFFIX) || (DISPOSABLE_DB_EXACT.has(name) && markerSet);
   if (!ok) {
     throw new Error(
       `Refusing to run the runbook suite: the admin database ${JSON.stringify(name)} is not a ` +
@@ -119,6 +118,20 @@ function extractRunbookStatements(block: string, b: RunbookBindings): string[] {
 // bound to the fixture workspace id and person. A statement that fails here is
 // never executed. This is what stops a runbook edit that drops a WHERE (or adds
 // a DELETE / DROP) from running unchecked against the writable admin connection.
+// The WHERE clause is the whole predicate that bounds a statement to the
+// fixture. PO-REMOVE-T1-3: matching the bound literals as SUBSTRINGS let a
+// statement like `... WHERE "workspaceId" = :ws AND "userKey" IN (...) OR true`
+// pass, because the bound literals were still present somewhere even though the
+// `OR true` made the predicate match every row. Extract the clause (dropping a
+// trailing FOR UPDATE lock) so it can be matched ANCHORED — nothing may precede
+// or follow the expected predicate.
+function whereClauseOf(s: string): string | null {
+  const body = s.replace(/ FOR UPDATE$/, '').trim();
+  const i = body.indexOf(' WHERE ');
+  if (i < 0) return null;
+  return body.slice(i + ' WHERE '.length).trim();
+}
+
 function assertRunbookStatementAllowed(raw: string, b: RunbookBindings): void {
   const s = raw.replace(/\s+/g, ' ').trim();
   const wsLit = quote(b.ws);
@@ -126,35 +139,45 @@ function assertRunbookStatementAllowed(raw: string, b: RunbookBindings): void {
   const subLit = quote(b.sub);
   const emailLit = quote(b.email.toUpperCase());
   const test = (re: RegExp) => re.test(s);
-  const boundWorkspace = test(new RegExp(`"workspaceId"\\s*=\\s*${reEscape(wsLit)}`));
-  const boundPersons =
-    test(
-      new RegExp(`"userKey"\\s+IN\\s*\\(\\s*${reEscape(userLit)},\\s*${reEscape(subLit)}\\s*\\)`),
-    ) || test(new RegExp(`"userKey"\\s*=\\s*${reEscape(subLit)}`));
+  // Anchored whole-clause WHERE shapes. `^...$` is what stops ` OR true` or a
+  // trailing extra predicate from riding on the bound literals.
+  const wsEq = `"workspaceId"\\s*=\\s*${reEscape(wsLit)}`;
+  const userIn = `"userKey"\\s+IN\\s*\\(\\s*${reEscape(userLit)},\\s*${reEscape(subLit)}\\s*\\)`;
+  const subEq = `"userKey"\\s*=\\s*${reEscape(subLit)}`;
+  const membershipWhere = new RegExp(`^${wsEq}\\s+AND\\s+(?:${userIn}|${subEq})$`);
+  const patWhere = new RegExp(
+    `^"userId"\\s*=\\s*${reEscape(userLit)}\\s+AND\\s+"revokedAt"\\s+IS\\s+NULL$`,
+  );
+  const invitationWhere = new RegExp(
+    `^${wsEq}\\s+AND\\s+"email"\\s*=\\s*lower\\(${reEscape(emailLit)}\\)\\s+AND\\s+"status"\\s*=\\s*'pending'$`,
+  );
+  const whereIs = (re: RegExp): boolean => {
+    const w = whereClauseOf(s);
+    return w !== null && re.test(w);
+  };
   const fail = (why: string): never => {
     throw new Error(`runbook statement rejected (${why}): ${s.slice(0, 120)}`);
   };
 
   // 1. revoke the person's still-live personal access tokens.
   if (/^UPDATE "personal_access_tokens" SET "revokedAt" = CURRENT_TIMESTAMP WHERE /.test(s)) {
-    if (!test(new RegExp(`"userId"\\s*=\\s*${reEscape(userLit)}`)))
-      fail('PAT revoke not bound to the fixture person');
-    if (!test(/"revokedAt" IS NULL/)) fail('PAT revoke must only touch un-revoked tokens');
+    if (!whereIs(patWhere))
+      fail('PAT revoke WHERE not bound to the fixture person + un-revoked only');
     return;
   }
   // 2. lock the membership row(s) before stamping.
   if (/^SELECT "userKey" FROM "memberships" WHERE /.test(s)) {
     if (!/ FOR UPDATE$/.test(s)) fail('membership lock must be FOR UPDATE');
-    if (!boundWorkspace || !boundPersons)
-      fail('membership lock not bound to the fixture workspace + person');
+    if (!whereIs(membershipWhere))
+      fail('membership lock WHERE not bound to the fixture workspace + person');
     return;
   }
   // 3. keep a REVOKED tombstone for the existing row(s).
   if (/^UPDATE "memberships" SET /.test(s)) {
     if (!test(/"status"\s*=\s*'REVOKED'/)) fail('memberships UPDATE must set status REVOKED');
     if (!/ WHERE /.test(s)) fail('memberships UPDATE must carry a WHERE');
-    if (!boundWorkspace || !boundPersons)
-      fail('memberships UPDATE not bound to the fixture workspace + person');
+    if (!whereIs(membershipWhere))
+      fail('memberships UPDATE WHERE not bound to the fixture workspace + person');
     return;
   }
   // 4. leave a stamped REVOKED tombstone when neither key had a row.
@@ -168,11 +191,8 @@ function assertRunbookStatementAllowed(raw: string, b: RunbookBindings): void {
   }
   // 5. an invitation still pending for the person is not a way back.
   if (/^UPDATE "workspace_invitations" SET "status" = 'revoked' WHERE /.test(s)) {
-    if (!boundWorkspace) fail('invitation revoke not bound to the fixture workspace');
-    if (!test(new RegExp(`"email"\\s*=\\s*lower\\(${reEscape(emailLit)}\\)`)))
-      fail('invitation revoke not bound to the fixture email');
-    if (!test(/"status"\s*=\s*'pending'/))
-      fail('invitation revoke must only touch pending invitations');
+    if (!whereIs(invitationWhere))
+      fail('invitation revoke WHERE not bound to the fixture workspace + email + pending only');
     return;
   }
   fail('unrecognised statement shape');
@@ -2372,5 +2392,54 @@ describe('PO-REMOVE-T1-2: disposable-database guard requires the CI-only marker'
     expect(() =>
       assertDisposableAdminDatabase('postgresql://u@h:5432/project_ops_prod?schema=public'),
     ).toThrow();
+  });
+});
+
+// PO-REMOVE-T1-3: the runbook statement allowlist must anchor the WHERE clause,
+// not match the bound literals as substrings. A statement that keeps the bound
+// literals but appends ` OR true` (or any trailing predicate) matches every row
+// and must be refused before it ever reaches the writable admin connection.
+describe('PO-REMOVE-T1-3: runbook statement guard anchors the WHERE clause', () => {
+  const b = {
+    ws: 'ws-11111111-1111-1111-1111-111111111111',
+    user: 'user-22222222-2222-2222-2222-222222222222',
+    sub: 'sub-33333333-3333-3333-3333-333333333333',
+    email: 'Removed@Example.COM',
+  };
+  const wsLit = quote(b.ws);
+  const userLit = quote(b.user);
+  const subLit = quote(b.sub);
+  const emailLit = quote(b.email.toUpperCase());
+  const validUpdate =
+    `UPDATE "memberships" SET "status" = 'REVOKED', "isDefault" = false, ` +
+    `"revokedAt" = GREATEST("revokedAt", (clock_timestamp() AT TIME ZONE 'UTC')) ` +
+    `WHERE "workspaceId" = ${wsLit} AND "userKey" IN (${userLit}, ${subLit})`;
+  const lock =
+    `SELECT "userKey" FROM "memberships" WHERE "workspaceId" = ${wsLit} ` +
+    `AND "userKey" IN (${userLit}, ${subLit}) FOR UPDATE`;
+  const invite =
+    `UPDATE "workspace_invitations" SET "status" = 'revoked' WHERE "workspaceId" = ${wsLit} ` +
+    `AND "email" = lower(${emailLit}) AND "status" = 'pending'`;
+
+  it('accepts the exact runbook WHERE but refuses OR true and a trailing extra predicate', () => {
+    // The exact runbook shapes are allowed.
+    expect(() => assertRunbookStatementAllowed(validUpdate, b)).not.toThrow();
+    expect(() => assertRunbookStatementAllowed(lock, b)).not.toThrow();
+    expect(() => assertRunbookStatementAllowed(invite, b)).not.toThrow();
+    // `OR true` keeps the bound literals as substrings but matches every row.
+    expect(() => assertRunbookStatementAllowed(`${validUpdate} OR true`, b)).toThrow(/WHERE/);
+    // A trailing extra predicate is not the exact bound shape either.
+    expect(() =>
+      assertRunbookStatementAllowed(`${validUpdate} AND "isDefault" = false`, b),
+    ).toThrow(/WHERE/);
+    // An OR that re-broadens to another subject is refused too.
+    expect(() =>
+      assertRunbookStatementAllowed(`${validUpdate} OR "userKey" = ${quote('someone-else')}`, b),
+    ).toThrow(/WHERE/);
+    // The same anchoring guards the membership lock and the invitation revoke.
+    expect(() =>
+      assertRunbookStatementAllowed(`${lock.replace(/ FOR UPDATE$/, '')} OR true FOR UPDATE`, b),
+    ).toThrow(/WHERE/);
+    expect(() => assertRunbookStatementAllowed(`${invite} OR true`, b)).toThrow(/WHERE/);
   });
 });
