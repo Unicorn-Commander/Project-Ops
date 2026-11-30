@@ -64,7 +64,12 @@ suite('ISO-2 billing: workspace A cannot touch workspace B billing objects', () 
     const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/billing/drafts', {
       projectId: fx.f.projectB.id,
     });
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    // RLS: A's read phase sees no B entries and no B fee projects, so the
+    // scope matches nothing (billable-rollup.service.ts:138).
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe(
+      'No approved, billable, unbilled time and no uninvoiced flat fee match this scope',
+    );
     expectNoOther(res.body);
     // No draft may have billed B's entry or minted any B-side row.
     expect(await admin.timeEntry.count({ where: { workspaceId: fx.f.wsB, billed: true } })).toBe(1);
@@ -75,8 +80,13 @@ suite('ISO-2 billing: workspace A cannot touch workspace B billing objects', () 
     const own = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/billing/drafts', {
       projectId: fx.f.projectA.id,
     });
+    // DRAFT_ONLY: the fixture AO port is not live, so the door stores the
+    // rendered PDF preview and returns the stable DISABLED reason
+    // (billable-rollup.service.ts:304-317).
     expect(own.status).toBe(201);
     expect(own.body.status).toBe('DRAFT_ONLY');
+    expect(own.body.reason).toBe('DISABLED');
+    expect(own.body.message).toBe('Live Accounting-Ops invoicing is off.');
     expectNoOther(own.body);
   });
 
@@ -84,7 +94,9 @@ suite('ISO-2 billing: workspace A cannot touch workspace B billing objects', () 
     const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/billing/drafts', {
       clientId: fx.contactB.id,
     });
+    // PO-IDOR-B: a foreign clientId must 404 (billable-rollup.service.ts:572).
     expect(res.status).toBe(404);
+    expect(res.body.message).toBe(`Client contact with ID ${fx.contactB.id} not found`);
     expectNoOther(res.body);
   });
 
