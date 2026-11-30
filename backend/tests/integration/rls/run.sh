@@ -39,6 +39,7 @@ MIGRATIONS=(
   "20260617000000_phase3_workspace_not_null" # tenanted workspaceId -> NOT NULL (PAT + audit_logs stay nullable)
   "20260916040000_manual_workspace_invitations" # invitation grants and constraints, also applied in CI
   "20261025000000_rls_for_db_push_tables"     # RLS for the 9 tables whose migrations also CREATE TABLE
+  "20261109160000_internal_approvals"         # internal_approvals RLS + grants (PO-RLS-3; db push made the table)
   "20261115180000_project_members"            # project_members RLS + grants (guarded; db push made the table)
   "20261124000000_project_number_high_water"  # project-number counter table + grants (db push made the table)
   "20261124120000_project_number_high_water_rls" # RLS fence on the counter (ENABLE + FORCE + workspace_isolation)

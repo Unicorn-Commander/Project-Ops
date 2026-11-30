@@ -127,6 +127,7 @@ jobs:
             "20260617000000_phase3_workspace_not_null"
             "20260916040000_manual_workspace_invitations"
             "20261025000000_rls_for_db_push_tables"
+            "20261109160000_internal_approvals"
             "20261115180000_project_members"
             "20261124000000_project_number_high_water"
             "20261124120000_project_number_high_water_rls"
