@@ -216,6 +216,12 @@ model Membership {
   role        WorkspaceRole    @default(MEMBER)
   status      MembershipStatus @default(ACTIVE)
   isDefault   Boolean          @default(false)
+  // POREM-R3-1: the moment a removal revoked this row (database clock). Every
+  // write that sets REVOKED stamps it in the same statement; every write that
+  // moves REVOKED -> ACTIVE clears it in the same statement. Nothing issued
+  // before this moment (a replayed provisioning ADD, an older invitation) may
+  // bring the row back.
+  revokedAt   DateTime?
   createdAt   DateTime         @default(now())
   workspace   Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
@@ -1324,7 +1330,11 @@ model WorkspaceInvitation {
   tokenHash String @unique
   status String @default("pending")
   createdByKey String
-  createdAt DateTime @default(now())
+  // POREM-R4-11: the invitation's issue instant is the DATABASE clock (UTC),
+  // the same source as membership.revokedAt, so the accept fence compares two
+  // values from one clock. dbgenerated keeps Prisma from sending an app-clock
+  // value; the column DEFAULT is set in the membership_revoked_at migration.
+  createdAt DateTime @default(dbgenerated("(now() AT TIME ZONE 'UTC')")) @db.Timestamp(3)
   expiresAt DateTime
   acceptedByKey String?
   acceptedAt DateTime?

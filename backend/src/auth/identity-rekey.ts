@@ -100,13 +100,18 @@ const PROJECT_ROLE_RANK: Record<ProjectRole, number> = {
   [ProjectRole.PROJECT_MANAGER]: 2,
 };
 
-type MembershipFacts = Pick<Membership, 'role' | 'status' | 'createdAt'>;
+type MembershipFacts = Pick<Membership, 'role' | 'status' | 'createdAt'> & {
+  revokedAt?: Date | null;
+};
 
 /**
  * The fields of the one row that survives a `(key, workspace)` collision
  * between the row already under the new key (`kept`) and the row being moved
  * (`moved`). See the conflict rule in the file comment: the more restrictive
- * status wins with its own role; two ACTIVE rows keep the stronger role.
+ * status wins with its own role; two ACTIVE rows keep the stronger role. A
+ * REVOKED survivor carries ITS OWN `revokedAt` (POREM-R3-1): a tombstone under
+ * either key wins, and the ordering every later reinstatement is checked
+ * against travels with it.
  */
 export function resolveMembershipConflict(
   kept: MembershipFacts,
@@ -116,13 +121,36 @@ export function resolveMembershipConflict(
   const byStatus = STATUS_RANK[kept.status] - STATUS_RANK[moved.status];
   if (byStatus !== 0) {
     const winner = byStatus < 0 ? kept : moved;
-    return { role: winner.role, status: winner.status, createdAt };
+    return {
+      role: winner.role,
+      status: winner.status,
+      createdAt,
+      revokedAt: winner.status === MembershipStatus.REVOKED ? (winner.revokedAt ?? null) : null,
+    };
   }
   if (kept.status !== MembershipStatus.ACTIVE) {
-    return { role: kept.role, status: kept.status, createdAt };
+    // POREM-R4-3: two tombstones under the two keys merge to the LATER
+    // revokedAt — the merge must never move the fence back. A NULL stamp counts
+    // as "now" (the latest possible instant), so if either side is unstamped
+    // the survivor stays unstamped (fails closed) rather than adopting the
+    // older stamp.
+    const mergedRevokedAt =
+      kept.status === MembershipStatus.REVOKED
+        ? kept.revokedAt == null || moved.revokedAt == null
+          ? null
+          : kept.revokedAt >= moved.revokedAt
+            ? kept.revokedAt
+            : moved.revokedAt
+        : null;
+    return {
+      role: kept.role,
+      status: kept.status,
+      createdAt,
+      revokedAt: mergedRevokedAt,
+    };
   }
   const role = ROLE_RANK[kept.role] >= ROLE_RANK[moved.role] ? kept.role : moved.role;
-  return { role, status: kept.status, createdAt };
+  return { role, status: kept.status, createdAt, revokedAt: null };
 }
 
 const zero = (): RekeyCounts => ({
@@ -144,6 +172,28 @@ export async function rekeyIdentity(
   const total = zero();
   if (oldKey === newKey) return total;
 
+  // PO-4: lock the membership rows for the rest of the transaction BEFORE
+  // reading them, so a concurrent write to one of them (role change, revoke,
+  // removal) waits for the link instead of racing the re-key. The reads below
+  // then see the committed state.
+  //
+  // POREM-R5-2: the rows under BOTH keys are locked, not only the old key's.
+  // The merge below writes the row already under the new key; with that row
+  // unlocked, a removal could commit REVOKED after the read and the merge
+  // would then write the stale ACTIVE survivor over it and clear revokedAt
+  // (a revival nobody asked for). Locked and read after the lock, a REVOKED
+  // row under either key is seen and wins (resolveMembershipConflict).
+  //
+  // This is also the first lock the re-key takes, ahead of the invitation
+  // rows below: the module order is membership row, then invitation rows,
+  // the same as every removal and as invitation accept. A row INSERTED under
+  // either key meanwhile cannot be locked; under the old key the sweep after
+  // the moves catches it, under the new key the move hits the primary key
+  // and the whole link rolls back for the next sign-in to retry.
+  await tx.$queryRaw`SELECT "userKey" FROM memberships
+    WHERE "userKey" IN (${oldKey}, ${newKey})
+    ORDER BY "workspaceId", "userKey" FOR UPDATE`;
+
   // ---- workspace_invitations (control plane, no RLS) ----------------------
   // Attribution only, so it does not depend on the user holding any
   // membership: a person who invited others and then left still invited them.
@@ -158,13 +208,6 @@ export async function rekeyIdentity(
     }),
   ]);
   total.attributions += created.count + accepted.count;
-
-  // PO-4: lock the old-key membership rows for the rest of the transaction
-  // BEFORE reading them, so a concurrent write to one of them (role change,
-  // revoke, removal) waits for the link instead of racing the re-key. The
-  // reads below then see the committed state. A row INSERTED under the old
-  // key meanwhile cannot be locked; the sweep after the moves catches it.
-  await tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "userKey" = ${oldKey} FOR UPDATE`;
 
   const [oldRows, newRows] = await Promise.all([
     tx.membership.findMany({ where: { userKey: oldKey } }),

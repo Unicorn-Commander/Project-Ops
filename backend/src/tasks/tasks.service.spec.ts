@@ -1415,11 +1415,14 @@ describe('TasksService assignee membership (AUD-PO-3)', () => {
     'kc-in|ws1': { status: 'ACTIVE' },
     'kc-out|ws-other': { status: 'ACTIVE' },
     'kc-gone|ws1': { status: 'SUSPENDED' },
+    // PO-REMOVE-5: a removal tombstone is not a member either.
+    'kc-removed|ws1': { status: 'REVOKED' },
   };
   const users: Record<string, any> = {
     'u-in': { id: 'u-in', keycloakId: 'kc-in' },
     'u-out': outsider,
     'u-gone': { id: 'u-gone', keycloakId: 'kc-gone' },
+    'u-removed': { id: 'u-removed', keycloakId: 'kc-removed' },
   };
   const tenancyOn = { PROJECT_OPS_TENANCY_ENABLED: 'true' };
   const fixture = () =>
@@ -1485,6 +1488,14 @@ describe('TasksService assignee membership (AUD-PO-3)', () => {
     await expect(svc.assignTask('ws1', user, 't1', 'u-gone')).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+
+  it('PO-REMOVE-5: refuses an assignee whose only row is a REVOKED tombstone', async () => {
+    const { svc, tx } = fixture();
+    await expect(svc.assignTask('ws1', user, 't1', 'u-removed')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(tx.task.update).not.toHaveBeenCalled();
   });
 
   it('accepts an ACTIVE member of the request workspace on all three routes', async () => {

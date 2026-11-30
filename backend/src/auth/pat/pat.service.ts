@@ -295,6 +295,23 @@ export interface EndMembershipResult {
  * are revoked only when no other active membership remains or tenancy is off.
  * Tokens bound to another workspace keep working.
  *
+ * The membership row is NOT deleted: it becomes a REVOKED tombstone (and stops
+ * being the user's default). The tombstone is what makes a removal stick —
+ * every sign-in / JIT path that could re-grant access refuses to create or
+ * reactivate a membership while a REVOKED row exists, so an Ops-Center org
+ * entitlement alone can never undo a removal. The intended way back is an
+ * explicit add (workspace admin, invitation acceptance, or Ops-Center
+ * provisioning), which flips the row back to ACTIVE.
+ *
+ * PO-REMOVE-2B: an invitation that was still pending when the person was
+ * removed is revoked too. Otherwise a link issued BEFORE the removal (and
+ * never consumed — the person may have joined by addMember, entitled sign-in
+ * or provisioning) would still be live, and accepting it would flip the fresh
+ * tombstone back to ACTIVE without any admin having re-invited them after the
+ * removal. Revoking pending invitations here means the only invitation that
+ * can reactivate the row is one issued after the removal — the intended way
+ * back.
+ *
  * `userKey` is the membership key (User.keycloakId, the identity-provider
  * subject, or User.id for a person with no subject; see
  * MembershipService.membershipKey). Tokens are revoked even if an older
@@ -305,8 +322,57 @@ export async function endWorkspaceMembership(
   tx: Prisma.TransactionClient,
   userKey: string,
   workspaceId: string,
+  eventAt?: Date,
 ): Promise<EndMembershipResult> {
-  const removed = await tx.membership.deleteMany({ where: { userKey, workspaceId } });
+  // POREM-R3-1: the tombstone stamps `revokedAt` with the DATABASE clock in the
+  // same statement — the ordering every later reinstatement is checked
+  // against. POREM-R3-2: when the caller names the instant the removal was
+  // decided, the stamp is the LATER of the event and the clock.
+  //
+  // POREM-R4-1: EVERY removal moves the fence FORWARD, including a repeat
+  // removal of an already-REVOKED row. The rule is "nothing issued before the
+  // removal may bring it back", and the LAST removal is the one that counts —
+  // so the stamp is `GREATEST("revokedAt", <utc clock>[, <eventAt>])` with NO
+  // `status <> 'REVOKED'` filter (GREATEST ignores a NULL revokedAt, so a row
+  // written by an older image is cured by the next removal). Otherwise a
+  // REMOVE, a queued ADD decided in between, and a second REMOVE would let the
+  // stale ADD through (measured on PostgreSQL). `membershipRemoved` still
+  // reports whether THIS call transitioned a live row, counted from the prior
+  // non-REVOKED rows before the write.
+  //
+  // POREM-R4-2: the columns are zone-less TIMESTAMP(3), so the clock is read
+  // with `clock_timestamp() AT TIME ZONE 'UTC'` — a plain `clock_timestamp()`
+  // is a timestamptz that PostgreSQL would render in the SESSION zone, and the
+  // fence would fail open by the offset on a non-UTC server.
+  //
+  // POREM-N1: the row lock is taken FIRST, in a statement of its own, so the
+  // stamp below is read AFTER any lock wait. PostgreSQL computes an UPDATE's
+  // SET list before it waits on a row lock and, when the holder only LOCKED
+  // the row (FOR SHARE or FOR UPDATE, no write: invitation create() on the
+  // inviter's own row, the last-owner guard on another member), does not
+  // compute it again. The UPDATE alone would then stamp the instant BEFORE
+  // the wait, and an invitation committed during the wait would be newer than
+  // the fence and bring the person back (measured). Lock order, here and in
+  // invitation accept: the membership row, then the invitation rows.
+  await tx.$queryRaw`SELECT "userKey" FROM memberships
+    WHERE "userKey" = ${userKey} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
+  const priorLive = await tx.membership.count({
+    where: { userKey, workspaceId, status: { not: MembershipStatus.REVOKED } },
+  });
+  if (eventAt) {
+    await tx.$executeRaw`UPDATE memberships
+      SET status = 'REVOKED', "isDefault" = false,
+          "revokedAt" = GREATEST("revokedAt",
+            (clock_timestamp() AT TIME ZONE 'UTC'),
+            (${eventAt}::timestamptz AT TIME ZONE 'UTC'))
+      WHERE "userKey" = ${userKey} AND "workspaceId" = ${workspaceId}`;
+  } else {
+    await tx.$executeRaw`UPDATE memberships
+      SET status = 'REVOKED', "isDefault" = false,
+          "revokedAt" = GREATEST("revokedAt", (clock_timestamp() AT TIME ZONE 'UTC'))
+      WHERE "userKey" = ${userKey} AND "workspaceId" = ${workspaceId}`;
+  }
+  const removed = { count: priorLive };
   const hasOtherActiveMembership = tenancyEnabled()
     ? Boolean(
         await tx.membership.findFirst({ where: { userKey, status: MembershipStatus.ACTIVE } }),
@@ -314,8 +380,20 @@ export async function endWorkspaceMembership(
     : false;
   const user = await tx.user.findFirst({
     where: { OR: [{ keycloakId: userKey }, { id: userKey, keycloakId: null }] },
-    select: { id: true },
+    select: { id: true, email: true },
   });
+  // A pending invitation for this person's email in THIS workspace is no
+  // longer a way back: revoke it so only a post-removal re-invite can accept.
+  if (user?.email) {
+    await tx.workspaceInvitation.updateMany({
+      where: {
+        workspaceId,
+        email: user.email.trim().toLowerCase(),
+        status: 'pending',
+      },
+      data: { status: 'revoked' },
+    });
+  }
   let tokensRevoked = 0;
   if (user) {
     const revoked = await tx.personalAccessToken.updateMany({

@@ -385,10 +385,21 @@ export class MembershipService {
    * If `user` is on the SSO allow-list but has no membership yet, seed one into
    * the bootstrap workspace at the role mapped from their access-list role.
    * Idempotent. Only runs when tenancy is enabled.
+   *
+   * PO-REMOVE-3: a user with a REVOKED row in the bootstrap workspace was
+   * REMOVED from it — the allow-list must not silently re-seed them on the
+   * next request. Only an explicit add (PO-REMOVE-4) brings them back.
    */
   async ensureSeededMembership(user: User): Promise<void> {
     if (!this.enabled) return;
     const userKey = MembershipService.membershipKey(user);
+
+    // A removal tombstone in the bootstrap workspace outranks the allow-list:
+    // no re-seed, whatever else the user's rows look like.
+    const revokedHere = await this.prisma.membership.findFirst({
+      where: { userKey, workspaceId: this.bootstrapWorkspaceId, status: MembershipStatus.REVOKED },
+    });
+    if (revokedHere) return;
 
     const existing = await this.prisma.membership.findFirst({ where: { userKey } });
     if (existing) return;
@@ -541,8 +552,18 @@ export class MembershipService {
     }
 
     // The user's FIRST workspace becomes their default; a user who already
-    // belongs somewhere keeps their existing default.
-    const hasAny = await this.prisma.membership.findFirst({ where: { userKey } });
+    // belongs somewhere keeps their existing default. PO-REMOVE-5: a REVOKED
+    // tombstone is not "somewhere they belong" — it must not suppress the
+    // default flag of a genuinely new membership elsewhere.
+    const hasAny = await this.prisma.membership.findFirst({
+      where: { userKey, status: { not: MembershipStatus.REVOKED } },
+    });
+    // PO-REMOVE-2: a REVOKED tombstone (a removal) is never created over or
+    // reactivated here. `update` writes nothing, so an existing REVOKED (or
+    // SUSPENDED) row keeps its status whatever the entitlement says; `create`
+    // only fires when NO row exists, which removal guarantees is not the case
+    // for a removed member. The entitled org therefore can never undo a
+    // removal at web or MCP sign-in; only an explicit add can (PO-REMOVE-4).
     const current = await this.prisma.membership.upsert({
       where: { userKey_workspaceId: { userKey, workspaceId: workspace.id } },
       // Authentication may create a missing membership, but only an explicit

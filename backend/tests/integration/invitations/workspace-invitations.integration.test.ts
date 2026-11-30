@@ -18,6 +18,8 @@ import { TimerService } from '../../../src/time-tracking/timer.service';
 import { McpController } from '../../../src/mcp/mcp.controller';
 import { McpService } from '../../../src/mcp/mcp.service';
 import { spawn } from 'child_process';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { WorkspacesController } from '../../../src/workspaces/workspaces.controller';
 import { WorkspacesService } from '../../../src/workspaces/workspaces.service';
 import { randomUUID, createHash, generateKeyPairSync } from 'crypto';
@@ -29,7 +31,7 @@ import { Test } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
-import { PrismaClient, User, UserRole, WorkspaceRole } from '@prisma/client';
+import { Prisma, PrismaClient, User, UserRole, WorkspaceRole } from '@prisma/client';
 import request from 'supertest';
 import { PrismaService } from '../../../src/prisma/prisma.service';
 import { UsersService } from '../../../src/users/users.service';
@@ -42,9 +44,133 @@ import { MembershipService } from '../../../src/common/workspace/membership.serv
 import { WorkspaceMembershipGuard } from '../../../src/common/workspace/workspace-membership.guard';
 import { WorkspaceInvitationsController } from '../../../src/workspaces/workspace-invitations.controller';
 import { WorkspaceInvitationsService } from '../../../src/workspaces/workspace-invitations.service';
+import { ProvisioningService } from '../../../src/provisioning/provisioning.service';
+import { revokeOtherMemberships } from '../../../scripts/seed-revoke-other-memberships';
+
+// POREM-R6-F1: the operator-runbook test below pulls SQL out of a markdown
+// runbook and runs it on a WRITABLE admin (superuser) connection. Two guards
+// keep it from ever touching a real database: (a) the admin database must be a
+// recognised disposable one, checked before any connection is opened; (b) every
+// extracted statement must match one of the runbook's own shapes, each bound to
+// the fixture workspace and person, checked before anything executes.
+
+const quote = (value: string) => `'${value.replace(/'/g, "''")}'`;
+const reEscape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// The disposable-database markers this suite accepts. CI provisions a throwaway
+// postgres:17 service container whose database is POSTGRES_DB=project_ops
+// (.github/workflows/ci.yml), and the local gate (tests/integration/rls/run.sh)
+// uses the same name in a throwaway container; a name ending in `_test` is also
+// accepted for an ad-hoc disposable database. Anything else is refused.
+const DISPOSABLE_DB_EXACT = new Set(['project_ops']);
+const DISPOSABLE_DB_SUFFIX = '_test';
+
+function adminDatabaseName(url: string): string {
+  // postgresql://user:REMOVED@host:port/DBNAME?params  ->  DBNAME
+  const m = /^[a-z][a-z0-9+.-]*:\/\/[^/]*\/([^?#]*)/i.exec(url);
+  return m ? decodeURIComponent(m[1]) : '';
+}
+
+function assertDisposableAdminDatabase(url: string): void {
+  const name = adminDatabaseName(url);
+  const ok = name.endsWith(DISPOSABLE_DB_SUFFIX) || DISPOSABLE_DB_EXACT.has(name);
+  if (!ok) {
+    throw new Error(
+      `Refusing to run the runbook suite: the admin database ${JSON.stringify(name)} is not a ` +
+        `recognised disposable database (name must end in "${DISPOSABLE_DB_SUFFIX}" or be the CI ` +
+        `throwaway "${[...DISPOSABLE_DB_EXACT].join('", "')}"). Point INVITATION_ADMIN_DATABASE_URL ` +
+        `at a throwaway database.`,
+    );
+  }
+}
+
+type RunbookBindings = { ws: string; user: string; sub: string; email: string };
+
+// Pull the SQL statements out of a runbook block, substitute the named
+// parameters with the fixture's literal values, and drop comments / BEGIN /
+// COMMIT so each remaining string is one executable statement.
+function extractRunbookStatements(block: string, b: RunbookBindings): string[] {
+  return block
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('--'))
+    .join('\n')
+    .replace(/:workspace_id\b/g, quote(b.ws))
+    .replace(/:user_id\b/g, quote(b.user))
+    .replace(/:keycloak_sub\b/g, quote(b.sub))
+    .replace(/:email\b/g, quote(b.email.toUpperCase()))
+    .split(';')
+    .map((s) => s.trim())
+    .filter((s) => s && !/^(BEGIN|COMMIT)$/i.test(s));
+}
+
+// Reject anything that is not one of the runbook's own statement shapes, each
+// bound to the fixture workspace id and person. A statement that fails here is
+// never executed. This is what stops a runbook edit that drops a WHERE (or adds
+// a DELETE / DROP) from running unchecked against the writable admin connection.
+function assertRunbookStatementAllowed(raw: string, b: RunbookBindings): void {
+  const s = raw.replace(/\s+/g, ' ').trim();
+  const wsLit = quote(b.ws);
+  const userLit = quote(b.user);
+  const subLit = quote(b.sub);
+  const emailLit = quote(b.email.toUpperCase());
+  const test = (re: RegExp) => re.test(s);
+  const boundWorkspace = test(new RegExp(`"workspaceId"\\s*=\\s*${reEscape(wsLit)}`));
+  const boundPersons =
+    test(
+      new RegExp(`"userKey"\\s+IN\\s*\\(\\s*${reEscape(userLit)},\\s*${reEscape(subLit)}\\s*\\)`),
+    ) || test(new RegExp(`"userKey"\\s*=\\s*${reEscape(subLit)}`));
+  const fail = (why: string): never => {
+    throw new Error(`runbook statement rejected (${why}): ${s.slice(0, 120)}`);
+  };
+
+  // 1. revoke the person's still-live personal access tokens.
+  if (/^UPDATE "personal_access_tokens" SET "revokedAt" = CURRENT_TIMESTAMP WHERE /.test(s)) {
+    if (!test(new RegExp(`"userId"\\s*=\\s*${reEscape(userLit)}`)))
+      fail('PAT revoke not bound to the fixture person');
+    if (!test(/"revokedAt" IS NULL/)) fail('PAT revoke must only touch un-revoked tokens');
+    return;
+  }
+  // 2. lock the membership row(s) before stamping.
+  if (/^SELECT "userKey" FROM "memberships" WHERE /.test(s)) {
+    if (!/ FOR UPDATE$/.test(s)) fail('membership lock must be FOR UPDATE');
+    if (!boundWorkspace || !boundPersons)
+      fail('membership lock not bound to the fixture workspace + person');
+    return;
+  }
+  // 3. keep a REVOKED tombstone for the existing row(s).
+  if (/^UPDATE "memberships" SET /.test(s)) {
+    if (!test(/"status"\s*=\s*'REVOKED'/)) fail('memberships UPDATE must set status REVOKED');
+    if (!/ WHERE /.test(s)) fail('memberships UPDATE must carry a WHERE');
+    if (!boundWorkspace || !boundPersons)
+      fail('memberships UPDATE not bound to the fixture workspace + person');
+    return;
+  }
+  // 4. leave a stamped REVOKED tombstone when neither key had a row.
+  if (/^INSERT INTO "memberships" /.test(s)) {
+    if (!/ ON CONFLICT \("userKey", "workspaceId"\) DO UPDATE SET /.test(s))
+      fail('membership INSERT must be ON CONFLICT ("userKey","workspaceId") DO UPDATE');
+    if (!test(/"status"\s*=\s*'REVOKED'/)) fail('membership INSERT must insert REVOKED');
+    if (!test(new RegExp(`VALUES\\s*\\(\\s*${reEscape(subLit)},\\s*${reEscape(wsLit)}[,\\s]`)))
+      fail('membership INSERT not bound to the fixture person + workspace');
+    return;
+  }
+  // 5. an invitation still pending for the person is not a way back.
+  if (/^UPDATE "workspace_invitations" SET "status" = 'revoked' WHERE /.test(s)) {
+    if (!boundWorkspace) fail('invitation revoke not bound to the fixture workspace');
+    if (!test(new RegExp(`"email"\\s*=\\s*lower\\(${reEscape(emailLit)}\\)`)))
+      fail('invitation revoke not bound to the fixture email');
+    if (!test(/"status"\s*=\s*'pending'/))
+      fail('invitation revoke must only touch pending invitations');
+    return;
+  }
+  fail('unrecognised statement shape');
+}
 
 const adminUrl = process.env.INVITATION_ADMIN_DATABASE_URL;
 const appUrl = process.env.INVITATION_APP_DATABASE_URL;
+// Guard (a): refuse to load this destructive suite against a non-disposable
+// admin database, before any PrismaClient is constructed or connects.
+if (adminUrl && appUrl) assertDisposableAdminDatabase(adminUrl);
 const suite = adminUrl && appUrl ? describe : describe.skip;
 suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreSQL', () => {
   let app: INestApplication,
@@ -1205,6 +1331,901 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       await new Promise<void>((resolve) => app.getHttpServer().close(() => resolve()));
     }
   }, 15000);
+  // ───────────────────────────────────────────────────────────────────────
+  // POREM-N1: real row locks, two real connections (the app role and the
+  // superuser pool). Nothing below is a mock: the services, the statements,
+  // the lock waits and the clock are the real ones.
+  // ───────────────────────────────────────────────────────────────────────
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  /**
+   * Resolves once PostgreSQL reports `n` sessions of this database waiting on
+   * a lock or, when `orOnce` is given, as soon as that work has settled
+   * (it finished instead of queueing). Never keeps polling after it returns.
+   */
+  async function lockWaiters(n: number, orOnce?: Promise<unknown>) {
+    let over = false;
+    const stop = () => (over = true);
+    void orOnce?.then(stop, stop);
+    for (let i = 0; i < 500 && !over; i++) {
+      const rows = await admin.$queryRaw<
+        Array<{ waiting: number }>
+      >`SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+      if (rows[0].waiting >= n) return;
+      await pause(10);
+    }
+    if (!over) throw new Error(`expected ${n} session(s) waiting on a lock`);
+  }
+  /** Take a lock from the SECOND connection and keep it until the returned function is called. */
+  async function holdLock(lock: (tx: Prisma.TransactionClient) => Promise<unknown>) {
+    let held!: () => void;
+    let release!: () => void;
+    const locked = new Promise<void>((resolve) => (held = resolve));
+    const unlock = new Promise<void>((resolve) => (release = resolve));
+    const holder = admin.$transaction(
+      async (tx) => {
+        await lock(tx);
+        held();
+        await unlock;
+      },
+      { timeout: 20000 },
+    );
+    await locked;
+    return async () => {
+      release();
+      await holder;
+    };
+  }
+  const settled = (work: Promise<unknown>) =>
+    work.then(
+      () => 'done' as const,
+      (error) => error as Error,
+    );
+  const membershipRow = (userKey: string, workspaceId: string) =>
+    admin.membership.findUniqueOrThrow({
+      where: { userKey_workspaceId: { userKey, workspaceId } },
+    });
+  const person = (address: string, keycloakId: string) =>
+    admin.user.create({
+      data: {
+        email: address,
+        username: address,
+        firstName: 'Removed',
+        lastName: 'Fixture',
+        keycloakId,
+        role: UserRole.STAFF,
+      },
+    });
+  const provisioningService = () => new ProvisioningService(prisma, { log: jest.fn() } as any);
+  const workspacesService = () =>
+    new WorkspacesService(prisma, config, membership, {} as any, { log: jest.fn() } as any);
+
+  it.each([
+    [
+      'provisioning DELETE',
+      (f: { owner: User; ws: { id: string } }, subject: string) =>
+        provisioningService().removeMember(f.ws.id, subject),
+    ],
+    [
+      'owner removes the member',
+      (f: { owner: User; ws: { id: string } }, subject: string) =>
+        workspacesService().removeMember(f.owner, f.ws.id, subject),
+    ],
+  ])(
+    'POREM-N1 (%s): a removal that waited on the membership row lock is stamped AFTER the wait, so an invitation issued during the wait cannot bring the person back',
+    async (_route, remove) => {
+      const f = await fixture();
+      await admin.workspace.update({ where: { id: f.ws.id }, data: { orgId: randomUUID() } });
+      // Seated by Ops-Center, never signed in: a membership keyed by the IdP
+      // subject and NO User row, so the removal cannot revoke an invitation by
+      // email. The revokedAt fence is the only thing that protects this row.
+      const subject = randomUUID();
+      const address = email();
+      await admin.membership.create({
+        data: { userKey: subject, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+      });
+      // The holder only LOCKS the row (the FOR SHARE that invitation create()
+      // takes on an inviter's own row); it never modifies it.
+      const release = await holdLock(
+        (tx) =>
+          tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "userKey"=${subject} AND "workspaceId"=${f.ws.id} FOR SHARE`,
+      );
+      const removal = settled(remove(f, subject));
+      let issuing!: Promise<request.Response>;
+      try {
+        await lockWaiters(1);
+        await pause(40);
+        issuing = post(f.owner, `/workspaces/${f.ws.id}/invitations`, {
+          email: address,
+          role: 'ADMIN',
+        }).then((r) => r);
+        // The owner route holds the owner rows, so create() queues behind the
+        // removal (its createdAt is still its own start, inside the wait); the
+        // provisioning route lets it commit at once.
+        await lockWaiters(2, issuing);
+        await pause(40);
+      } finally {
+        await release();
+      }
+      const outcome = await removal;
+      const issued = await issuing;
+      expect(outcome).toBe('done');
+      expect(issued.status).toBe(201);
+      const row = await membershipRow(subject, f.ws.id);
+      const stored = await admin.workspaceInvitation.findUniqueOrThrow({
+        where: { id: issued.body.id },
+      });
+      expect(row.status).toBe('REVOKED');
+      expect(stored.status).toBe('pending');
+      // The fence itself: the removal finished after this invitation was
+      // issued, so its stamp has to be the later of the two.
+      expect(row.revokedAt!.getTime()).toBeGreaterThan(stored.createdAt.getTime());
+      // End to end. The subject's first sign-in is refused at the invitation gate,
+      await expect(
+        auth.validateKeycloakUser(subject, { email: address, email_verified: true }),
+      ).rejects.toThrow();
+      // and with an account from another door the accept is refused, the row
+      // stays REVOKED and the stale invitation is committed as revoked.
+      const removed = await person(address, subject);
+      expect(
+        (await post(removed, '/workspace-invitations/accept', { token: issued.body.token })).status,
+      ).toBe(403);
+      expect((await membershipRow(subject, f.ws.id)).status).toBe('REVOKED');
+      expect(
+        (await admin.workspaceInvitation.findUniqueOrThrow({ where: { id: issued.body.id } }))
+          .status,
+      ).toBe('revoked');
+    },
+  );
+
+  it('POREM-N1 (user delete): the tombstone left by a user delete is stamped after the lock wait as well', async () => {
+    const f = await fixture();
+    const target = await person(email(), randomUUID());
+    const subject = target.keycloakId!;
+    await admin.membership.create({
+      data: { userKey: subject, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+    });
+    const release = await holdLock(
+      (tx) =>
+        tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "userKey"=${subject} AND "workspaceId"=${f.ws.id} FOR SHARE`,
+    );
+    const removal = settled(new UsersService(prisma).removeInWorkspace(f.ws.id, target.id));
+    // An invitation to ANOTHER address of the same person: the delete's
+    // revoke-by-email cannot reach it, only the fence can.
+    const other = email();
+    let issuing!: Promise<request.Response>;
+    try {
+      await lockWaiters(1);
+      await pause(40);
+      issuing = post(f.owner, `/workspaces/${f.ws.id}/invitations`, {
+        email: other,
+        role: 'ADMIN',
+      }).then((r) => r);
+      // create() queues behind the delete (which holds the owner rows); its
+      // createdAt is its own start, inside the wait.
+      await lockWaiters(2);
+      await pause(40);
+    } finally {
+      await release();
+    }
+    const outcome = await removal;
+    const issued = await issuing;
+    expect(outcome).toBe('done');
+    expect(issued.status).toBe(201);
+    const row = await membershipRow(subject, f.ws.id);
+    const stored = await admin.workspaceInvitation.findUniqueOrThrow({
+      where: { id: issued.body.id },
+    });
+    expect(row.status).toBe('REVOKED');
+    expect(row.revokedAt!.getTime()).toBeGreaterThan(stored.createdAt.getTime());
+    // The same subject coming back under the other address is refused.
+    await expect(
+      auth.validateKeycloakUser(subject, { email: other, email_verified: true }),
+    ).rejects.toThrow();
+    expect(await admin.user.count({ where: { keycloakId: subject } })).toBe(0);
+    expect((await membershipRow(subject, f.ws.id)).status).toBe('REVOKED');
+  });
+
+  it.each([
+    [
+      'provisioning DELETE',
+      true,
+      (f: { owner: User; ws: { id: string } }, who: User) =>
+        provisioningService().removeMember(f.ws.id, who.keycloakId!),
+    ],
+    [
+      'provisioning DELETE, no membership row yet',
+      false,
+      (f: { owner: User; ws: { id: string } }, who: User) =>
+        provisioningService().removeMember(f.ws.id, who.keycloakId!),
+    ],
+    [
+      'owner removes the member',
+      true,
+      (f: { owner: User; ws: { id: string } }, who: User) =>
+        workspacesService().removeMember(f.owner, f.ws.id, who.keycloakId!),
+    ],
+    [
+      'user delete',
+      true,
+      (f: { owner: User; ws: { id: string } }, who: User) =>
+        new UsersService(prisma).removeInWorkspace(f.ws.id, who.id),
+    ],
+  ])(
+    'POREM-N1 lock order (%s): an accept forced to overlap the removal of the same person ends REVOKED with no deadlock and no 500',
+    async (_route, seated, remove) => {
+      const f = await fixture();
+      await admin.workspace.update({ where: { id: f.ws.id }, data: { orgId: randomUUID() } });
+      const address = email();
+      // Invited first, then (when `seated`) given a seat through another door:
+      // a live member who still holds a pending invitation to the workspace.
+      const issued = await post(f.owner, `/workspaces/${f.ws.id}/invitations`, {
+        email: address,
+        role: 'ADMIN',
+      });
+      expect(issued.status).toBe(201);
+      const who = await person(address, randomUUID());
+      if (seated)
+        await admin.membership.create({
+          data: {
+            userKey: who.keycloakId!,
+            workspaceId: f.ws.id,
+            role: 'MEMBER',
+            status: 'ACTIVE',
+          },
+        });
+      // Force the overlap. The accept is stopped at the workspace row (its
+      // FOR SHARE waits on this lock; a foreign-key check does not), then the
+      // removal runs into whatever the accept already holds.
+      const release = await holdLock(
+        (tx) => tx.$queryRaw`SELECT id FROM workspaces WHERE id=${f.ws.id} FOR NO KEY UPDATE`,
+      );
+      const accepting = post(who, '/workspace-invitations/accept', {
+        token: issued.body.token,
+      }).then((r) => r);
+      let removal!: Promise<'done' | Error>;
+      try {
+        await lockWaiters(1);
+        removal = settled(remove(f, who));
+        // Either the removal finishes (nothing of the accept's is in its way)
+        // or it queues behind the accept: both are the overlap.
+        await lockWaiters(2, removal);
+      } finally {
+        await release();
+      }
+      const outcome = await removal;
+      const answer = await accepting;
+      // A deadlock (40P01) surfaces as a rejected removal or a 500 accept.
+      expect(outcome).toBe('done');
+      expect(answer.status).toBe(400);
+      const row = await membershipRow(who.keycloakId!, f.ws.id);
+      expect(row.status).toBe('REVOKED');
+      expect(row.revokedAt).not.toBeNull();
+      expect(
+        (await admin.workspaceInvitation.findUniqueOrThrow({ where: { id: issued.body.id } }))
+          .status,
+      ).toBe('revoked');
+    },
+  );
+
+  it.each([
+    ['role', 400],
+    ['workspace', 400],
+    ['email', 403],
+  ] as const)(
+    'POREM-N1 lock order: the LOCKED read of the invitation decides; one whose %s changed after the first, unlocked read is refused and nothing is written',
+    async (field, refusal) => {
+      // No route edits these columns; a direct write stands in for one, so the
+      // re-check under the lock is pinned and not just assumed.
+      const f = await proposal();
+      const elsewhere = await fixture();
+      const user = await login(f.invited);
+      // The accept has read the invitation and is stopped at the workspace row.
+      const release = await holdLock(
+        (tx) => tx.$queryRaw`SELECT id FROM workspaces WHERE id=${f.ws.id} FOR NO KEY UPDATE`,
+      );
+      const accepting = post(user, '/workspace-invitations/accept', {
+        token: f.invite.token,
+      }).then((r) => r);
+      try {
+        await lockWaiters(1);
+        await admin.workspaceInvitation.update({
+          where: { id: f.invite.id },
+          data:
+            field === 'role'
+              ? { role: 'ADMIN' }
+              : field === 'workspace'
+                ? { workspaceId: elsewhere.ws.id }
+                : { email: email() },
+        });
+      } finally {
+        await release();
+      }
+      expect((await accepting).status).toBe(refusal);
+      expect(await admin.membership.count({ where: { userKey: user.keycloakId! } })).toBe(0);
+      expect(
+        (await admin.workspaceInvitation.findUniqueOrThrow({ where: { id: f.invite.id } })).status,
+      ).toBe('pending');
+    },
+  );
+
+  it('POREM-FU-B: a stale newer invitation to one workspace does not shut the person out of another workspace that invited them (real DELETE, real sign-in)', async () => {
+    const stale = await fixture();
+    const good = await fixture();
+    await admin.workspace.update({ where: { id: stale.ws.id }, data: { orgId: randomUUID() } });
+    const subject = randomUUID();
+    const address = email();
+    const invite = async (f: { owner: User; ws: { id: string } }) => {
+      const response = await post(f.owner, `/workspaces/${f.ws.id}/invitations`, {
+        email: address,
+        role: 'MEMBER',
+      });
+      expect(response.status).toBe(201);
+      return response.body;
+    };
+    // The good invitation is the OLDER one; the newer one is then overtaken
+    // by a removal of the subject from its workspace (a real provisioning
+    // DELETE of a subject with no row: it leaves the stamped tombstone).
+    const kept = await invite(good);
+    await pause(20);
+    const overtaken = await invite(stale);
+    await pause(20);
+    await provisioningService().removeMember(stale.ws.id, subject);
+    expect((await membershipRow(subject, stale.ws.id)).status).toBe('REVOKED');
+    // First sign-in: admitted on the strength of the good invitation.
+    const user = await auth.validateKeycloakUser(subject, { email: address, email_verified: true });
+    expect(await membership.listActiveMemberships(user)).toEqual([]);
+    // The stale invitation is still refused at accept and the tombstone stays;
+    expect(
+      (await post(user, '/workspace-invitations/accept', { token: overtaken.token })).status,
+    ).toBe(403);
+    expect((await membershipRow(subject, stale.ws.id)).status).toBe('REVOKED');
+    // the good one seats them, in its own workspace only.
+    expect((await post(user, '/workspace-invitations/accept', { token: kept.token })).status).toBe(
+      201,
+    );
+    expect((await membership.listActiveMemberships(user)).map((x) => x.workspaceId)).toEqual([
+      good.ws.id,
+    ]);
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  // POREM-FU-A: fences whose removal no test noticed (review 2497, item A),
+  // now pinned on the real database.
+  // ───────────────────────────────────────────────────────────────────────
+  it('POREM-FU-A (R4-2): in a session whose time zone is America/Chicago every removal path still stamps revokedAt in UTC, and the fence still orders an ADD', async () => {
+    const zoned = new PrismaClient({
+      datasources: {
+        db: {
+          url: `${appUrl}${appUrl!.includes('?') ? '&' : '?'}options=-c%20TimeZone%3DAmerica%2FChicago`,
+        },
+      },
+    });
+    try {
+      // Not vacuous: this app-role connection really runs hours behind UTC.
+      const zone = await zoned.$queryRaw<Array<{ TimeZone: string }>>`SHOW TimeZone`;
+      expect(zone[0].TimeZone).toBe('America/Chicago');
+      const provisioning = new ProvisioningService(zoned as any, { log: jest.fn() } as any);
+      const offNow = (at: Date | null) => Math.abs(at!.getTime() - Date.now());
+      const f = await fixture();
+      await admin.workspace.update({ where: { id: f.ws.id }, data: { orgId: randomUUID() } });
+      const seat = async () => {
+        const subject = randomUUID();
+        await admin.membership.create({
+          data: { userKey: subject, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+        });
+        return subject;
+      };
+
+      // Provisioning DELETE without eventAt.
+      const plain = await seat();
+      const decidedBefore = new Date(Date.now() - 60_000);
+      await provisioning.removeMember(f.ws.id, plain);
+      expect(offNow((await membershipRow(plain, f.ws.id)).revokedAt)).toBeLessThan(60_000);
+      // The fence orders in that session: an ADD decided a minute BEFORE the
+      // removal is stale (409, the row stays REVOKED); one decided after it
+      // reinstates.
+      const stale = await provisioning.addMember(f.ws.id, plain, decidedBefore).then(
+        () => null,
+        (error) => error,
+      );
+      expect(stale?.getStatus?.()).toBe(409);
+      expect((await membershipRow(plain, f.ws.id)).status).toBe('REVOKED');
+      await provisioning.addMember(f.ws.id, plain, new Date(Date.now() + 1_000));
+      expect(await membershipRow(plain, f.ws.id)).toMatchObject({
+        status: 'ACTIVE',
+        role: 'OWNER',
+        revokedAt: null,
+      });
+
+      // Provisioning DELETE WITH eventAt (the other statement, two casts).
+      const dated = await seat();
+      await provisioning.removeMember(f.ws.id, dated, new Date(Date.now() - 1_000));
+      expect(offNow((await membershipRow(dated, f.ws.id)).revokedAt)).toBeLessThan(60_000);
+
+      // Provisioning DELETE of a subject with no row: the tombstone exists,
+      // lowest role, and its own createdAt is UTC too.
+      const nobody = randomUUID();
+      await provisioning.removeMember(f.ws.id, nobody);
+      const tombstone = await membershipRow(nobody, f.ws.id);
+      expect(tombstone).toMatchObject({ status: 'REVOKED', role: 'GUEST', isDefault: false });
+      expect(offNow(tombstone.revokedAt)).toBeLessThan(60_000);
+      expect(offNow(tombstone.createdAt)).toBeLessThan(60_000);
+
+      // User delete.
+      const target = await person(email(), randomUUID());
+      await admin.membership.create({
+        data: {
+          userKey: target.keycloakId!,
+          workspaceId: f.ws.id,
+          role: 'MEMBER',
+          status: 'ACTIVE',
+        },
+      });
+      await new UsersService(zoned as any).removeInWorkspace(f.ws.id, target.id);
+      const deleted = await membershipRow(target.keycloakId!, f.ws.id);
+      expect(deleted.status).toBe('REVOKED');
+      expect(offNow(deleted.revokedAt)).toBeLessThan(60_000);
+    } finally {
+      await zoned.$disconnect();
+    }
+  });
+
+  it('POREM-FU-A (R4-1): a DELETE that names an earlier eventAt never pulls back a fence that is already later, with or without a row', async () => {
+    const provisioning = provisioningService();
+    const f = await fixture();
+    await admin.workspace.update({ where: { id: f.ws.id }, data: { orgId: randomUUID() } });
+    const subject = randomUUID();
+    await admin.membership.create({
+      data: { userKey: subject, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+    });
+    const stamp = async (userKey: string) =>
+      (await membershipRow(userKey, f.ws.id)).revokedAt!.getTime();
+    // The furthest ahead an event may be is 5 seconds (database clock).
+    const ahead = new Date(Date.now() + 4_000);
+    await provisioning.removeMember(f.ws.id, subject, ahead);
+    expect(await stamp(subject)).toBe(ahead.getTime());
+    // A DELETE with eventAt for a subject with NO row leaves the tombstone,
+    // stamped with the later of the event and the clock.
+    const nobody = randomUUID();
+    await provisioning.removeMember(f.ws.id, nobody, ahead);
+    expect(await membershipRow(nobody, f.ws.id)).toMatchObject({
+      status: 'REVOKED',
+      role: 'GUEST',
+      isDefault: false,
+    });
+    expect(await stamp(nobody)).toBe(ahead.getTime());
+    // A repeat DELETE decided EARLIER (eventAt branch): the row's own stamp wins.
+    await provisioning.removeMember(f.ws.id, subject, new Date(Date.now() - 60_000));
+    expect(await stamp(subject)).toBe(ahead.getTime());
+    // A repeat DELETE with no eventAt: the same.
+    await provisioning.removeMember(f.ws.id, subject);
+    expect(await stamp(subject)).toBe(ahead.getTime());
+    // So an ADD decided before that fence is still stale.
+    const stale = await provisioning.addMember(f.ws.id, subject, new Date()).then(
+      () => null,
+      (error) => error,
+    );
+    expect(stale?.getStatus?.()).toBe(409);
+    expect((await membershipRow(subject, f.ws.id)).status).toBe('REVOKED');
+  });
+
+  it('POREM-FU-A (R4-5): an operator create over a tombstone reactivates the row and clears revokedAt in the same write', async () => {
+    const f = await fixture();
+    const subject = randomUUID();
+    await admin.membership.create({
+      data: {
+        userKey: subject,
+        workspaceId: f.ws.id,
+        role: 'MEMBER',
+        status: 'REVOKED',
+        revokedAt: new Date(Date.now() - 60_000),
+      },
+    });
+    const address = email();
+    await new UsersService(prisma).createAsOperator(f.ws.id, {
+      email: address,
+      username: address,
+      firstName: 'Operator',
+      lastName: 'Created',
+      keycloakId: subject,
+    });
+    expect(await membershipRow(subject, f.ws.id)).toMatchObject({
+      status: 'ACTIVE',
+      revokedAt: null,
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  // Round 2 (Codex review 2504): the identity re-key and the phase 2 seed are
+  // removals/merges like any other. Real database, real locks.
+  // ───────────────────────────────────────────────────────────────────────
+  it('POREM-R5-2: an SSO link (identity re-key) that overlaps a removal of the row already under the NEW key never brings it back, and nothing deadlocks', async () => {
+    // A local account (rows keyed by users.id) whose subject was also seated
+    // by Ops-Center (rows keyed by the IdP subject) in the same two workspaces.
+    const [first, second] = [await fixture(), await fixture()].sort((a, b) =>
+      a.ws.id < b.ws.id ? -1 : 1,
+    );
+    await admin.workspace.update({ where: { id: second.ws.id }, data: { orgId: randomUUID() } });
+    const address = email();
+    const local = await admin.user.create({
+      data: {
+        email: address,
+        username: address,
+        firstName: 'Local',
+        lastName: 'Fixture',
+        role: UserRole.STAFF,
+      },
+    });
+    const subject = randomUUID();
+    for (const userKey of [local.id, subject])
+      for (const f of [first, second])
+        await admin.membership.create({
+          data: { userKey, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+        });
+    // Force the overlap: the link is stopped at the new-key row of the FIRST
+    // workspace; the removal of the new-key row of the SECOND then commits.
+    const release = await holdLock(
+      (tx) =>
+        tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "userKey"=${subject} AND "workspaceId"=${first.ws.id} FOR UPDATE`,
+    );
+    const linking = auth
+      .validateKeycloakUser(subject, { email: address, email_verified: true })
+      .then(
+        (user) => user,
+        (error) => error as Error,
+      );
+    let removal!: Promise<'done' | Error>;
+    try {
+      await lockWaiters(1);
+      removal = settled(provisioningService().removeMember(second.ws.id, subject));
+      await lockWaiters(2, removal);
+    } finally {
+      await release();
+    }
+    const removed = await removal;
+    const linked = await linking;
+    // No 40P01, no 500: both finish.
+    expect(removed).toBe('done');
+    expect(linked).not.toBeInstanceOf(Error);
+    expect((linked as User).keycloakId).toBe(subject);
+    // The removal stands: the merged row is REVOKED and keeps its fence.
+    const gone = await membershipRow(subject, second.ws.id);
+    expect(gone.status).toBe('REVOKED');
+    expect(gone.revokedAt).not.toBeNull();
+    // The other workspace merged normally, and nothing is left under the old key.
+    expect((await membershipRow(subject, first.ws.id)).status).toBe('ACTIVE');
+    expect(await admin.membership.count({ where: { userKey: local.id } })).toBe(0);
+  });
+
+  const seedInvitation = (workspaceId: string, address: string, createdByKey: string) =>
+    admin.workspaceInvitation.create({
+      data: {
+        workspaceId,
+        email: address,
+        role: 'MEMBER',
+        tokenHash: createHash('sha256').update(randomUUID()).digest('hex'),
+        createdByKey,
+        expiresAt: new Date(Date.now() + 86_400_000),
+      },
+    });
+  const invitationStatus = async (id: string) =>
+    (await admin.workspaceInvitation.findUniqueOrThrow({ where: { id } })).status;
+
+  it('POREM-R5-3: the phase 2 seed revoke stamps revokedAt from the DATABASE clock (the application clock is an hour behind here) and revokes the pending invitations of the workspaces it revokes', async () => {
+    const keep = await fixture();
+    const other = await fixture();
+    const who = await person(email(), randomUUID());
+    const key = who.keycloakId!;
+    for (const f of [keep, other])
+      await admin.membership.create({
+        data: {
+          userKey: key,
+          workspaceId: f.ws.id,
+          role: 'MEMBER',
+          status: 'ACTIVE',
+          isDefault: f === other,
+        },
+      });
+    const stale = await seedInvitation(other.ws.id, who.email, other.owner.keycloakId!);
+    const kept = await seedInvitation(keep.ws.id, who.email, keep.owner.keycloakId!);
+    const stranger = await seedInvitation(other.ws.id, email(), other.owner.keycloakId!);
+    // The seed host's clock trails the database by an hour.
+    const RealDate = Date;
+    class Behind extends RealDate {
+      constructor(...args: any[]) {
+        if (args.length) super(...(args as [any]));
+        else super(RealDate.now() - 3_600_000);
+      }
+      static now() {
+        return RealDate.now() - 3_600_000;
+      }
+    }
+    let revoked: string[];
+    (globalThis as any).Date = Behind;
+    try {
+      revoked = await revokeOtherMemberships(admin, key, who.email.toUpperCase(), keep.ws.id);
+    } finally {
+      (globalThis as any).Date = RealDate;
+    }
+    expect(revoked).toEqual([other.ws.id]);
+    const row = await membershipRow(key, other.ws.id);
+    expect(row).toMatchObject({ status: 'REVOKED', isDefault: false });
+    expect(Math.abs(row.revokedAt!.getTime() - Date.now())).toBeLessThan(60_000);
+    // So the fence is later than the invitation issued before it,
+    expect(row.revokedAt!.getTime()).toBeGreaterThan(stale.createdAt.getTime());
+    // and that invitation is revoked in the same transaction; the kept
+    // workspace's invitation and another person's are not touched.
+    expect(await invitationStatus(stale.id)).toBe('revoked');
+    expect(await invitationStatus(kept.id)).toBe('pending');
+    expect(await invitationStatus(stranger.id)).toBe('pending');
+    expect((await membershipRow(key, keep.ws.id)).status).toBe('ACTIVE');
+    // Idempotent: a second run revokes nothing and moves no fence.
+    expect(await revokeOtherMemberships(admin, key, who.email, keep.ws.id)).toEqual([]);
+    expect((await membershipRow(key, other.ws.id)).revokedAt!.getTime()).toBe(
+      row.revokedAt!.getTime(),
+    );
+  });
+
+  it('POREM-R5-3: the phase 2 seed revoke that waited on a row lock is stamped after the wait', async () => {
+    const keep = await fixture();
+    const other = await fixture();
+    const who = await person(email(), randomUUID());
+    const key = who.keycloakId!;
+    for (const f of [keep, other])
+      await admin.membership.create({
+        data: { userKey: key, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+      });
+    const release = await holdLock(
+      (tx) =>
+        tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "userKey"=${key} AND "workspaceId"=${other.ws.id} FOR SHARE`,
+    );
+    const revoking = settled(revokeOtherMemberships(admin, key, who.email, keep.ws.id));
+    let during!: Date;
+    try {
+      await lockWaiters(1);
+      await pause(40);
+      // An invitation to another address of the person, issued during the wait.
+      during = (await seedInvitation(other.ws.id, email(), other.owner.keycloakId!)).createdAt;
+      await pause(40);
+    } finally {
+      await release();
+    }
+    expect(await revoking).toBe('done');
+    const row = await membershipRow(key, other.ws.id);
+    expect(row.status).toBe('REVOKED');
+    expect(row.revokedAt!.getTime()).toBeGreaterThan(during.getTime());
+  });
+
+  it('POREM-R5-4: the 5 second future bound on eventAt is measured against the DATABASE clock; moving only the application clock (a minute fast, a minute slow) changes no answer, on ADD and on DELETE', async () => {
+    const provisioning = provisioningService();
+    const f = await fixture();
+    await admin.workspace.update({ where: { id: f.ws.id }, data: { orgId: randomUUID() } });
+    const seated = randomUUID();
+    await admin.membership.create({
+      data: { userKey: seated, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+    });
+    const RealDate = Date;
+    const withAppClock = async <T>(offsetMs: number, work: () => Promise<T>): Promise<T> => {
+      class Shifted extends RealDate {
+        constructor(...args: any[]) {
+          if (args.length) super(...(args as [any]));
+          else super(RealDate.now() + offsetMs);
+        }
+        static now() {
+          return RealDate.now() + offsetMs;
+        }
+      }
+      (globalThis as any).Date = Shifted;
+      try {
+        return await work();
+      } finally {
+        (globalThis as any).Date = RealDate;
+      }
+    };
+    const status = (work: Promise<unknown>) =>
+      work.then(
+        () => 'taken',
+        (error) => error?.getStatus?.() ?? error,
+      );
+    for (const appClock of [0, 60_000, -60_000]) {
+      // 30 s ahead of the TRUE time: refused whatever this node's clock says
+      // (a node a minute fast would think it is 30 s in the past).
+      const tooFar = new RealDate(RealDate.now() + 30_000);
+      const nobody = randomUUID();
+      expect(
+        await withAppClock(appClock, () => status(provisioning.addMember(f.ws.id, nobody, tooFar))),
+      ).toBe(400);
+      expect(
+        await withAppClock(appClock, () =>
+          status(provisioning.removeMember(f.ws.id, seated, tooFar)),
+        ),
+      ).toBe(400);
+      expect(
+        await withAppClock(appClock, () =>
+          status(provisioning.removeMember(f.ws.id, nobody, tooFar)),
+        ),
+      ).toBe(400);
+      // Nothing was written: no row for the unknown subject, the member untouched.
+      expect(await admin.membership.count({ where: { userKey: nobody } })).toBe(0);
+      expect((await membershipRow(seated, f.ws.id)).status).toBe('ACTIVE');
+      // 2 s ahead of the true time: taken whatever this node's clock says
+      // (a node a minute slow would think it is 62 s ahead).
+      const near = new RealDate(RealDate.now() + 2_000);
+      const fresh = randomUUID();
+      expect(
+        await withAppClock(appClock, () => status(provisioning.addMember(f.ws.id, fresh, near))),
+      ).toBe('taken');
+      expect(
+        await withAppClock(appClock, () => status(provisioning.removeMember(f.ws.id, fresh, near))),
+      ).toBe('taken');
+      expect((await membershipRow(fresh, f.ws.id)).status).toBe('REVOKED');
+    }
+  });
+
+  it('POREM-R5-5: the operator runbook SQL for a person removal (run from docs/ops/customer-data-export-and-deletion.md) keeps a REVOKED tombstone stamped from the database clock and revokes the pending invitation', async () => {
+    const runbook = readFileSync(
+      join(process.cwd(), '..', 'docs', 'ops', 'customer-data-export-and-deletion.md'),
+      'utf8',
+    );
+    const section = runbook.slice(runbook.indexOf('### Person deletion order'));
+    const block = /```sql\n([\s\S]*?)```/.exec(section)![1];
+    const f = await fixture();
+    const other = await fixture();
+    const who = await person(email(), randomUUID());
+    // Rows under both keys the runbook names (the local id and the subject),
+    // one of them the default, plus a row in a workspace it must not touch.
+    await admin.membership.create({
+      data: {
+        userKey: who.keycloakId!,
+        workspaceId: f.ws.id,
+        role: 'ADMIN',
+        status: 'ACTIVE',
+        isDefault: true,
+      },
+    });
+    await admin.membership.create({
+      data: { userKey: who.id, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+    });
+    await admin.membership.create({
+      data: {
+        userKey: who.keycloakId!,
+        workspaceId: other.ws.id,
+        role: 'MEMBER',
+        status: 'ACTIVE',
+      },
+    });
+    const pending = await seedInvitation(f.ws.id, who.email, f.owner.keycloakId!);
+    const elsewhere = await seedInvitation(other.ws.id, who.email, other.owner.keycloakId!);
+    const bindings = { ws: f.ws.id, user: who.id, sub: who.keycloakId!, email: who.email };
+    const statements = extractRunbookStatements(block, bindings);
+    expect(statements.some((s) => /^DELETE FROM "memberships"/i.test(s))).toBe(false);
+    expect(statements.length).toBeGreaterThanOrEqual(3);
+    // Guard (b): every statement must be an allowlisted runbook shape bound to
+    // this fixture, checked before a single one runs.
+    for (const statement of statements) assertRunbookStatementAllowed(statement, bindings);
+    // The runbook's own BEGIN ... COMMIT, on one connection.
+    await admin.$transaction(async (tx) => {
+      for (const statement of statements) await tx.$executeRawUnsafe(statement);
+    });
+    for (const key of [who.keycloakId!, who.id]) {
+      const row = await membershipRow(key, f.ws.id);
+      expect(row).toMatchObject({ status: 'REVOKED', isDefault: false });
+      expect(Math.abs(row.revokedAt!.getTime() - Date.now())).toBeLessThan(60_000);
+      expect(row.revokedAt!.getTime()).toBeGreaterThan(pending.createdAt.getTime());
+    }
+    expect(await invitationStatus(pending.id)).toBe('revoked');
+    // The other workspace is not this removal's business.
+    expect((await membershipRow(who.keycloakId!, other.ws.id)).status).toBe('ACTIVE');
+    expect(await invitationStatus(elsewhere.id)).toBe('pending');
+    // The tombstone does its job: the allow-list seed and an entitled sign-in leave it REVOKED.
+    await membership.ensureSeededMembership(who);
+    expect((await membershipRow(who.keycloakId!, f.ws.id)).status).toBe('REVOKED');
+  });
+
+  it('POREM-R6-F2: the operator runbook leaves a stamped REVOKED tombstone even when NO membership row exists, so a later seed cannot seat the person', async () => {
+    const runbook = readFileSync(
+      join(process.cwd(), '..', 'docs', 'ops', 'customer-data-export-and-deletion.md'),
+      'utf8',
+    );
+    const section = runbook.slice(runbook.indexOf('### Person deletion order'));
+    const block = /```sql\n([\s\S]*?)```/.exec(section)![1];
+    const f = await fixture();
+    const who = await person(email(), randomUUID());
+    // Neither of this person's keys has a row (the fixture owner's row is not
+    // theirs): the runbook's UPDATE alone would revoke nothing.
+    expect(
+      await admin.membership.count({
+        where: { workspaceId: f.ws.id, userKey: { in: [who.id, who.keycloakId!] } },
+      }),
+    ).toBe(0);
+    const bindings = { ws: f.ws.id, user: who.id, sub: who.keycloakId!, email: who.email };
+    const statements = extractRunbookStatements(block, bindings);
+    for (const statement of statements) assertRunbookStatementAllowed(statement, bindings);
+    await admin.$transaction(async (tx) => {
+      for (const statement of statements) await tx.$executeRawUnsafe(statement);
+    });
+    // The runbook INSERTed a stamped REVOKED tombstone for the canonical (subject) key.
+    const row = await membershipRow(who.keycloakId!, f.ws.id);
+    expect(row).toMatchObject({ status: 'REVOKED', isDefault: false, role: 'GUEST' });
+    expect(Math.abs(row.revokedAt!.getTime() - Date.now())).toBeLessThan(60_000);
+    // The tombstone does its job: the allow-list seed sees a row for the key and
+    // leaves it REVOKED — it never creates an ACTIVE membership.
+    await membership.ensureSeededMembership(who);
+    expect((await membershipRow(who.keycloakId!, f.ws.id)).status).toBe('REVOKED');
+    expect(
+      await admin.membership.count({ where: { userKey: who.keycloakId!, status: 'ACTIVE' } }),
+    ).toBe(0);
+  });
+
+  it('POREM-R6-F1: a runbook tombstone UPDATE with no WHERE is rejected before it runs, and nothing executes', async () => {
+    const f = await fixture();
+    const who = await person(email(), randomUUID());
+    await admin.membership.create({
+      data: { userKey: who.keycloakId!, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+    });
+    const bindings = { ws: f.ws.id, user: who.id, sub: who.keycloakId!, email: who.email };
+    const before = await admin.membership.count();
+    // A runbook block whose tombstone UPDATE lost its WHERE clause: it would
+    // revoke every membership in the database if it ran.
+    const badBlock = [
+      'BEGIN;',
+      'UPDATE "memberships"',
+      'SET "status" = \'REVOKED\',',
+      '    "isDefault" = false,',
+      `    "revokedAt" = GREATEST("revokedAt", (clock_timestamp() AT TIME ZONE 'UTC'));`,
+      'COMMIT;',
+    ].join('\n');
+    const statements = extractRunbookStatements(badBlock, bindings);
+    expect(() => statements.forEach((s) => assertRunbookStatementAllowed(s, bindings))).toThrow(
+      /WHERE/,
+    );
+    // Nothing ran: the row is still ACTIVE and the global count is unchanged.
+    expect((await membershipRow(who.keycloakId!, f.ws.id)).status).toBe('ACTIVE');
+    expect(await admin.membership.count()).toBe(before);
+  });
+
+  it('POREM-R5-7: a provisioning ADD that loses the race to a tombstone it could not read answers 409 (stale), not 200, and the row stays REVOKED', async () => {
+    const provisioning = provisioningService();
+    const f = await fixture();
+    await admin.workspace.update({ where: { id: f.ws.id }, data: { orgId: randomUUID() } });
+    const subject = randomUUID();
+    // A removal of a subject with no row is in flight: its tombstone is
+    // written but not committed, so the ADD's read finds no row.
+    let written!: () => void;
+    let commit!: () => void;
+    const inserted = new Promise<void>((resolve) => (written = resolve));
+    const go = new Promise<void>((resolve) => (commit = resolve));
+    const removal = admin.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`INSERT INTO memberships ("userKey", "workspaceId", role, status, "isDefault", "revokedAt", "createdAt")
+          VALUES (${subject}, ${f.ws.id}, 'GUEST'::"WorkspaceRole", 'REVOKED'::"MembershipStatus", false,
+            (clock_timestamp() AT TIME ZONE 'UTC'), (clock_timestamp() AT TIME ZONE 'UTC'))`;
+        written();
+        await go;
+      },
+      { timeout: 20000 },
+    );
+    await inserted;
+    // Decided BEFORE that removal.
+    const adding = provisioning.addMember(f.ws.id, subject, new Date(Date.now() - 60_000)).then(
+      () => 'taken',
+      (error) => error?.getStatus?.() ?? error,
+    );
+    try {
+      await lockWaiters(1);
+    } finally {
+      commit();
+      await removal;
+    }
+    expect(await adding).toBe(409);
+    expect((await membershipRow(subject, f.ws.id)).status).toBe('REVOKED');
+    // And one decided after it is taken.
+    await provisioning.addMember(f.ws.id, subject, new Date());
+    expect(await membershipRow(subject, f.ws.id)).toMatchObject({
+      status: 'ACTIVE',
+      role: 'OWNER',
+    });
+  });
   (process.env.INVITATION_BROWSER_URL ? it : it.skip)(
     'actual owner and invitee browser UI uses body-only capability and real guarded routes',
     async () => {

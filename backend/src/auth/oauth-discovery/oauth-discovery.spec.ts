@@ -329,7 +329,7 @@ describe('Project Ops MCP OAuth discovery and resource-server boundary', () => {
     };
     const prisma = {
       user: { findMany: jest.fn().mockResolvedValue([]) },
-      workspaceInvitation: { findFirst: jest.fn().mockResolvedValue(null) },
+      workspaceInvitation: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const membership = { ensureEntitledWorkspace: jest.fn() };
     const auth = new AuthService(
