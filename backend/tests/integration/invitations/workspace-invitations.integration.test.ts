@@ -2131,8 +2131,13 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     const block = /```sql\n([\s\S]*?)```/.exec(section)![1];
     const f = await fixture();
     const who = await person(email(), randomUUID());
-    // Neither key has a row: the runbook's UPDATE alone would revoke nothing.
-    expect(await admin.membership.count({ where: { workspaceId: f.ws.id } })).toBe(0);
+    // Neither of this person's keys has a row (the fixture owner's row is not
+    // theirs): the runbook's UPDATE alone would revoke nothing.
+    expect(
+      await admin.membership.count({
+        where: { workspaceId: f.ws.id, userKey: { in: [who.id, who.keycloakId!] } },
+      }),
+    ).toBe(0);
     const bindings = { ws: f.ws.id, user: who.id, sub: who.keycloakId!, email: who.email };
     const statements = extractRunbookStatements(block, bindings);
     for (const statement of statements) assertRunbookStatementAllowed(statement, bindings);
