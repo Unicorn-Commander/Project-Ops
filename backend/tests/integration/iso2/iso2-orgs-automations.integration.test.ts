@@ -67,7 +67,23 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
       'get',
       `/organizations/${fx.orgB.id}`,
     );
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    // RLS: the org is only visible inside B (organizations.service.ts:263-271).
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(`Organization with ID ${fx.orgB.id} not found`);
+    expectNoOther(res.body);
+  });
+
+  it('GET /organizations/:id: A reads its own org through the same door', async () => {
+    const res = await iso2Call(
+      iso2,
+      fx.f.managerA,
+      fx.f.wsA,
+      'get',
+      `/organizations/${fx.orgA.id}`,
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe(fx.orgA.id);
+    expect(res.body.name).toBe('ISO-2 A org');
     expectNoOther(res.body);
   });
 
@@ -80,7 +96,10 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
       `/organizations/${fx.orgB.id}`,
       { name: 'renamed by A' },
     );
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    // RLS: the P2025 (record-not-visible) update maps to 404
+    // (organizations.service.ts:325-331).
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(`Organization with ID ${fx.orgB.id} not found`);
     expectNoOther(res.body);
     expect(await admin.organization.findUnique({ where: { id: fx.orgB.id } })).toEqual(beforeB.org);
   });
@@ -93,7 +112,8 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
       'delete',
       `/organizations/${fx.orgB.id}`,
     );
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(`Organization with ID ${fx.orgB.id} not found`);
     expectNoOther(res.body);
     expect(await admin.organization.findUnique({ where: { id: fx.orgB.id } })).toEqual(beforeB.org);
   });
@@ -104,7 +124,9 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
       type: 'DEPARTMENT',
       parentId: fx.orgB.id,
     });
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    // PO-IDOR-B: a foreign parent org must 404 (organizations.service.ts:77).
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(`Parent organization with ID ${fx.orgB.id} not found`);
     expectNoOther(res.body);
     expect(
       await admin.organization.findMany({
@@ -114,8 +136,10 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
   });
 
   it('GET/PATCH/DELETE /automations/:id: a B rule is invisible to A', async () => {
+    // RLS: the rule is only found inside B (automations.service.ts:77/123/148).
     const got = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'get', `/automations/${fx.ruleB.id}`);
-    expect(got.status).toBeGreaterThanOrEqual(400);
+    expect(got.status).toBe(404);
+    expect(got.body.message).toBe(`Automation rule ${fx.ruleB.id} not found`);
     expectNoOther(got.body);
 
     const patched = await iso2Call(
@@ -126,7 +150,8 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
       `/automations/${fx.ruleB.id}`,
       { name: 'renamed by A' },
     );
-    expect(patched.status).toBeGreaterThanOrEqual(400);
+    expect(patched.status).toBe(404);
+    expect(patched.body.message).toBe(`Automation rule ${fx.ruleB.id} not found`);
     expectNoOther(patched.body);
 
     const deleted = await iso2Call(
@@ -136,14 +161,15 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
       'delete',
       `/automations/${fx.ruleB.id}`,
     );
-    expect(deleted.status).toBeGreaterThanOrEqual(400);
+    expect(deleted.status).toBe(404);
+    expect(deleted.body.message).toBe(`Automation rule ${fx.ruleB.id} not found`);
     expectNoOther(deleted.body);
     expect(await admin.automationRule.findUnique({ where: { id: fx.ruleB.id } })).toEqual(
       beforeB.rule,
     );
   });
 
-  it('POST /automations: A creates its own rule; B rule count unchanged', async () => {
+  it('POST /automations: A creates its own rule; B rows unchanged', async () => {
     const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/automations', {
       name: 'ISO-2 A fresh rule',
       enabled: true,
@@ -153,9 +179,52 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
     });
     expect(res.status).toBe(201);
     expectNoOther(res.body);
-    const bRules = await admin.automationRule.findMany({ where: { workspaceId: fx.f.wsB } });
+    // Full-row compare of the B rule against the beforeAll snapshot (P2).
+    const bRules = await admin.automationRule.findMany({
+      where: { workspaceId: fx.f.wsB },
+      orderBy: { id: 'asc' },
+    });
     expect(bRules).toHaveLength(1);
-    expect(bRules[0].id).toBe(fx.ruleB.id);
+    expect(bRules[0]).toEqual(beforeB.rule);
+  });
+
+  it('PATCH/DELETE on A: A may edit and delete its own rule', async () => {
+    const own = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/automations', {
+      name: 'ISO-2 A scratch rule',
+      enabled: true,
+      trigger: 'TASK_STATUS_CHANGED',
+      conditions: [],
+      actions: [{ type: 'set_status', params: { status: 'IN_PROGRESS' } }],
+    });
+    expect(own.status).toBe(201);
+    const id = own.body.id as string;
+    const patched = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'patch', `/automations/${id}`, {
+      name: 'ISO-2 A scratch rule edited',
+    });
+    expect(patched.status).toBe(200);
+    expect(patched.body.name).toBe('ISO-2 A scratch rule edited');
+    const deleted = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'delete', `/automations/${id}`);
+    expect(deleted.status).toBe(200);
+    expect(await admin.automationRule.findUnique({ where: { id } })).toBeNull();
+  });
+
+  it('PATCH/DELETE on A: A may edit and soft-delete its own org', async () => {
+    const own = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/organizations', {
+      name: 'ISO-2 A scratch org',
+      type: 'DEPARTMENT',
+    });
+    expect(own.status).toBe(201);
+    const id = own.body.id as string;
+    const patched = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'patch', `/organizations/${id}`, {
+      name: 'ISO-2 A scratch org edited',
+    });
+    expect(patched.status).toBe(200);
+    expect(patched.body.name).toBe('ISO-2 A scratch org edited');
+    const deleted = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'delete', `/organizations/${id}`);
+    expect(deleted.status).toBe(200);
+    expect(await admin.organization.findUnique({ where: { id } })).toMatchObject({
+      isActive: false,
+    });
   });
 
   it('GET /organizations lists only A orgs; B org name never appears', async () => {
