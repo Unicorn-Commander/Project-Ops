@@ -66,7 +66,9 @@ suite('ISO-2 custom fields: workspace A cannot touch workspace B field definitio
       `/custom-fields/${fx.cfB.id}`,
       { label: 'renamed by A' },
     );
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    // RLS: the definition is only found inside A (custom-fields.service.ts:152).
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(`Custom field with ID ${fx.cfB.id} not found`);
     expectNoOther(res.body);
     expect(await admin.customFieldDefinition.findUnique({ where: { id: fx.cfB.id } })).toEqual(
       beforeB.field,
@@ -81,7 +83,8 @@ suite('ISO-2 custom fields: workspace A cannot touch workspace B field definitio
       'delete',
       `/custom-fields/${fx.cfB.id}`,
     );
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(`Custom field with ID ${fx.cfB.id} not found`);
     expectNoOther(res.body);
     expect(await admin.customFieldDefinition.findUnique({ where: { id: fx.cfB.id } })).toEqual(
       beforeB.field,
@@ -106,11 +109,13 @@ suite('ISO-2 custom fields: workspace A cannot touch workspace B field definitio
     });
     expect(res.status).toBe(201);
     expectNoOther(res.body);
+    // Full-row compare against the beforeAll snapshot (P2).
     const bFields = await admin.customFieldDefinition.findMany({
       where: { workspaceId: fx.f.wsB },
+      orderBy: { id: 'asc' },
     });
     expect(bFields).toHaveLength(1);
-    expect(bFields[0].id).toBe(fx.cfB.id);
+    expect(bFields[0]).toEqual(beforeB.field);
   });
 
   it('PATCH/DELETE on A: A may edit and delete its own definition', async () => {
@@ -133,9 +138,12 @@ suite('ISO-2 custom fields: workspace A cannot touch workspace B field definitio
   });
 
   it('workspace B rows are byte-identical after every refusal', async () => {
-    expect(await admin.customFieldDefinition.findUnique({ where: { id: fx.cfB.id } })).toEqual(
-      beforeB.field,
-    );
+    const bFields = await admin.customFieldDefinition.findMany({
+      where: { workspaceId: fx.f.wsB },
+      orderBy: { id: 'asc' },
+    });
+    expect(bFields).toHaveLength(1);
+    expect(bFields[0]).toEqual(beforeB.field);
   });
 });
 
