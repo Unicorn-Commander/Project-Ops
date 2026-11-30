@@ -89,6 +89,7 @@ export async function buildIso2App(
       PROJECT_OPS_ENTITLEMENTS_ENABLED: 'false',
       TIME_TRACKING_ENABLED: 'true',
       AUTOMATION_MAX_DEPTH: '1',
+      ALLOW_OVERLAPPING_ENTRIES: 'true',
       NODE_ENV: 'test',
     });
   const membership = shared?.membership ?? new MembershipService(prisma, config);
@@ -101,11 +102,17 @@ export async function buildIso2App(
     new AuthService(users, jwt, config, prisma, { sendEmail: jest.fn() } as any, membership);
   const agentActors =
     shared?.agentActors ?? new AgentActorService(config, prisma, membership, audit);
+  // The ISO-2 billing positive control renders a real PDF (pdfkit) through the
+  // real InvoicePdfService, so uploadObject has to take the buffer arguments
+  // (key, body, size, metadata) the service actually passes.
   const minio = shared?.minio ?? {
     getPresignedDownloadUrl: jest.fn(
       async (key: string) => `https://files.fixture.example/${encodeURIComponent(key)}`,
     ),
-    uploadObject: jest.fn(async () => undefined),
+    uploadObject: jest.fn(
+      async (_key: string, _body: Buffer, _size: number, _meta?: Record<string, string>) =>
+        undefined,
+    ),
     getBucketName: jest.fn(() => 'fixture'),
   };
   const events = shared?.events ?? ({ emit: jest.fn() } as any);
@@ -125,7 +132,9 @@ export async function buildIso2App(
   const timesheetService = new TimesheetService(prisma, audit, events, config, workspace);
   const reportsService = new ReportsService(prisma, workspace);
   const ao: AccountingOpsPort = {
-    isLive: () => false,
+    // The fixture AO port is not live (the rollup then returns the stable
+    // DRAFT_ONLY preview path); tests that need a live port flip this.
+    isLive: jest.fn(() => false),
     createInvoiceFromDraft: jest.fn(async (): Promise<AoCreateResult> => ({
       ok: false,
       reason: 'DISABLED',
@@ -244,6 +253,7 @@ export interface Iso2Fixture {
   submittedEntryB: { id: string; approvalStatus: string };
   submittedEntryA: { id: string; approvalStatus: string };
   draftEntryB: { id: string; approvalStatus: string };
+  draftEntryA: { id: string; approvalStatus: string };
   rateB: { id: string; billRate: string };
   rateA: { id: string; billRate: string };
   orgB: { id: string; name: string };
@@ -338,9 +348,10 @@ export async function createIso2Fixture(
     }),
   ]);
 
-  const draftEntryB = await makeEntry(f.wsB, f.managerB.id, f.projectB.id, {
-    approvalStatus: 'DRAFT',
-  });
+  const [draftEntryB, draftEntryA] = await Promise.all([
+    makeEntry(f.wsB, f.managerB.id, f.projectB.id, { approvalStatus: 'DRAFT' }),
+    makeEntry(f.wsA, f.managerA.id, f.projectA.id, { approvalStatus: 'DRAFT' }),
+  ]);
 
   const makeRate = (ws: string, userId: string, projectId: string, billRate: number) =>
     admin.billingRate.create({
@@ -462,6 +473,7 @@ export async function createIso2Fixture(
     submittedEntryB: { id: submittedEntryB.id, approvalStatus: submittedEntryB.approvalStatus },
     submittedEntryA: { id: submittedEntryA.id, approvalStatus: submittedEntryA.approvalStatus },
     draftEntryB: { id: draftEntryB.id, approvalStatus: draftEntryB.approvalStatus },
+    draftEntryA: { id: draftEntryA.id, approvalStatus: draftEntryA.approvalStatus },
     rateB: { id: rateB.id, billRate: rateB.billRate.toString() },
     rateA: { id: rateA.id, billRate: rateA.billRate.toString() },
     orgB: { id: orgB.id, name: orgB.name },
