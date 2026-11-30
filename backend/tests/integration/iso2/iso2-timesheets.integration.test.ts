@@ -27,7 +27,7 @@ suite('ISO-2 timesheets: workspace A cannot approve or reject workspace B time',
   let iso: Iso1App;
   let iso2: Iso2App;
   let fx: Iso2Fixture;
-  let beforeB: { entry: any; period: any };
+  let beforeB: { entry: any; period: any; draftEntry: any };
   const originalDatabaseUrl = process.env.DATABASE_URL;
 
   beforeAll(async () => {
@@ -44,6 +44,7 @@ suite('ISO-2 timesheets: workspace A cannot approve or reject workspace B time',
     beforeB = {
       entry: await admin.timeEntry.findUnique({ where: { id: fx.submittedEntryB.id } }),
       period: await admin.timesheetPeriod.findUnique({ where: { id: fx.periodB.id } }),
+      draftEntry: await admin.timeEntry.findUnique({ where: { id: fx.draftEntryB.id } }),
     };
   });
 
@@ -61,7 +62,9 @@ suite('ISO-2 timesheets: workspace A cannot approve or reject workspace B time',
     const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/timesheets/approve', {
       timesheetPeriodId: fx.periodB.id,
     });
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    // RLS: the period is only visible inside B (timesheet.service.ts:280).
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(`Timesheet period ${fx.periodB.id} not found`);
     expectNoOther(res.body);
     expect(await admin.timesheetPeriod.findUnique({ where: { id: fx.periodB.id } })).toEqual(
       beforeB.period,
@@ -82,7 +85,10 @@ suite('ISO-2 timesheets: workspace A cannot approve or reject workspace B time',
     const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/timesheets/approve', {
       timeEntryIds: [fx.submittedEntryB.id],
     });
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    // The B entry is invisible from A, so nothing is left to approve
+    // (timesheet.service.ts:136).
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe('No submitted time entries to approve');
     expectNoOther(res.body);
     expect(await admin.timeEntry.findUnique({ where: { id: fx.submittedEntryB.id } })).toEqual(
       beforeB.entry,
@@ -94,7 +100,8 @@ suite('ISO-2 timesheets: workspace A cannot approve or reject workspace B time',
       timesheetPeriodId: fx.periodB.id,
       reason: 'rejected by A',
     });
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(`Timesheet period ${fx.periodB.id} not found`);
     expectNoOther(res.body);
     expect(await admin.timesheetPeriod.findUnique({ where: { id: fx.periodB.id } })).toEqual(
       beforeB.period,
@@ -104,17 +111,44 @@ suite('ISO-2 timesheets: workspace A cannot approve or reject workspace B time',
     );
   });
 
-  it('POST /timesheets/submit: A manager submits only A drafts; B untouched', async () => {
-    // managerA has no DRAFT entry in this week (fixture drafts live in B), so
-    // the door 400s for A — and B's draft entry must remain DRAFT.
+  it('POST /timesheets/reject: A rejects its own period; B rows untouched', async () => {
+    // Positive control on the same door: A's manager rejects A's own submitted
+    // period, which moves A's entry to DRAFT (timesheet.service.ts:209-224).
+    const own = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/timesheets/reject', {
+      timeEntryIds: [fx.submittedEntryA.id],
+      reason: 'rejected by A manager',
+    });
+    expect(own.status).toBe(201);
+    expect(own.body.rejected).toBe(1);
+    expectNoOther(own.body);
+    expect(
+      await admin.timeEntry.findUnique({ where: { id: fx.submittedEntryA.id } }),
+    ).toMatchObject({ approvalStatus: 'DRAFT', rejectionReason: 'rejected by A manager' });
+    // The B period and B entry must still be exactly as snapshotted.
+    expect(await admin.timesheetPeriod.findUnique({ where: { id: fx.periodB.id } })).toEqual(
+      beforeB.period,
+    );
+    expect(await admin.timeEntry.findUnique({ where: { id: fx.submittedEntryB.id } })).toEqual(
+      beforeB.entry,
+    );
+  });
+
+  it('POST /timesheets/submit: A manager submits A drafts; B draft stays DRAFT', async () => {
+    // Positive control: managerA's own DRAFT entry is in the 2026-11-02 week,
+    // so the same door succeeds for A (timesheet.service.ts:62-99) and B's
+    // draft entry must remain DRAFT (full row, P2).
     const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/timesheets/submit', {
       periodStart: '2026-11-02T00:00:00Z',
     });
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(201);
+    expect(res.body.entryCount).toBe(1);
     expectNoOther(res.body);
-    expect(await admin.timeEntry.findUnique({ where: { id: fx.draftEntryB.id } })).toMatchObject({
-      approvalStatus: 'DRAFT',
+    expect(await admin.timeEntry.findUnique({ where: { id: fx.draftEntryA.id } })).toMatchObject({
+      approvalStatus: 'SUBMITTED',
     });
+    expect(await admin.timeEntry.findUnique({ where: { id: fx.draftEntryB.id } })).toEqual(
+      beforeB.draftEntry,
+    );
   });
 
   it('workspace B rows are byte-identical after every refusal', async () => {
