@@ -66,7 +66,23 @@ suite('ISO-2 time entries: workspace A cannot read, edit, delete, or project ont
       'get',
       `/time-entries/${fx.draftEntryB.id}`,
     );
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    // RLS: the entry is only visible inside B (time-entry.service.ts:342).
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(`Time entry ${fx.draftEntryB.id} not found`);
+    expectNoOther(res.body);
+  });
+
+  it('GET /time-entries/:id: A reads its own entry through the same door', async () => {
+    const res = await iso2Call(
+      iso2,
+      fx.f.managerA,
+      fx.f.wsA,
+      'get',
+      `/time-entries/${fx.draftEntryA.id}`,
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe(fx.draftEntryA.id);
+    expect(res.body.description).toBe('entry A');
     expectNoOther(res.body);
   });
 
@@ -79,7 +95,9 @@ suite('ISO-2 time entries: workspace A cannot read, edit, delete, or project ont
       `/time-entries/${fx.draftEntryB.id}`,
       { description: 'edited by A' },
     );
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    // RLS: loadOwned finds nothing in A (time-entry.service.ts:356).
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(`Time entry ${fx.draftEntryB.id} not found`);
     expectNoOther(res.body);
     expect(await admin.timeEntry.findUnique({ where: { id: fx.draftEntryB.id } })).toEqual(
       beforeB.draft,
@@ -94,7 +112,8 @@ suite('ISO-2 time entries: workspace A cannot read, edit, delete, or project ont
       'delete',
       `/time-entries/${fx.draftEntryB.id}`,
     );
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(`Time entry ${fx.draftEntryB.id} not found`);
     expectNoOther(res.body);
     expect(await admin.timeEntry.findUnique({ where: { id: fx.draftEntryB.id } })).toEqual(
       beforeB.draft,
@@ -108,7 +127,9 @@ suite('ISO-2 time entries: workspace A cannot read, edit, delete, or project ont
       startedAt: '2026-11-30T09:00:00Z',
       durationMinutes: 30,
     });
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    // RLS: the B project is not visible from A (time-entry.service.ts:437).
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe('Project not found or no access');
     expectNoOther(res.body);
     expect(
       await admin.timeEntry.findMany({
