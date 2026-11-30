@@ -47,8 +47,130 @@ import { WorkspaceInvitationsService } from '../../../src/workspaces/workspace-i
 import { ProvisioningService } from '../../../src/provisioning/provisioning.service';
 import { revokeOtherMemberships } from '../../../scripts/seed-revoke-other-memberships';
 
+// POREM-R6-F1: the operator-runbook test below pulls SQL out of a markdown
+// runbook and runs it on a WRITABLE admin (superuser) connection. Two guards
+// keep it from ever touching a real database: (a) the admin database must be a
+// recognised disposable one, checked before any connection is opened; (b) every
+// extracted statement must match one of the runbook's own shapes, each bound to
+// the fixture workspace and person, checked before anything executes.
+
+const quote = (value: string) => `'${value.replace(/'/g, "''")}'`;
+const reEscape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// The disposable-database markers this suite accepts. CI provisions a throwaway
+// postgres:17 service container whose database is POSTGRES_DB=project_ops
+// (.github/workflows/ci.yml), and the local gate (tests/integration/rls/run.sh)
+// uses the same name in a throwaway container; a name ending in `_test` is also
+// accepted for an ad-hoc disposable database. Anything else is refused.
+const DISPOSABLE_DB_EXACT = new Set(['project_ops']);
+const DISPOSABLE_DB_SUFFIX = '_test';
+
+function adminDatabaseName(url: string): string {
+  // postgresql://user:REMOVED@host:port/DBNAME?params  ->  DBNAME
+  const m = /^[a-z][a-z0-9+.-]*:\/\/[^/]*\/([^?#]*)/i.exec(url);
+  return m ? decodeURIComponent(m[1]) : '';
+}
+
+function assertDisposableAdminDatabase(url: string): void {
+  const name = adminDatabaseName(url);
+  const ok = name.endsWith(DISPOSABLE_DB_SUFFIX) || DISPOSABLE_DB_EXACT.has(name);
+  if (!ok) {
+    throw new Error(
+      `Refusing to run the runbook suite: the admin database ${JSON.stringify(name)} is not a ` +
+        `recognised disposable database (name must end in "${DISPOSABLE_DB_SUFFIX}" or be the CI ` +
+        `throwaway "${[...DISPOSABLE_DB_EXACT].join('", "')}"). Point INVITATION_ADMIN_DATABASE_URL ` +
+        `at a throwaway database.`,
+    );
+  }
+}
+
+type RunbookBindings = { ws: string; user: string; sub: string; email: string };
+
+// Pull the SQL statements out of a runbook block, substitute the named
+// parameters with the fixture's literal values, and drop comments / BEGIN /
+// COMMIT so each remaining string is one executable statement.
+function extractRunbookStatements(block: string, b: RunbookBindings): string[] {
+  return block
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('--'))
+    .join('\n')
+    .replace(/:workspace_id\b/g, quote(b.ws))
+    .replace(/:user_id\b/g, quote(b.user))
+    .replace(/:keycloak_sub\b/g, quote(b.sub))
+    .replace(/:email\b/g, quote(b.email.toUpperCase()))
+    .split(';')
+    .map((s) => s.trim())
+    .filter((s) => s && !/^(BEGIN|COMMIT)$/i.test(s));
+}
+
+// Reject anything that is not one of the runbook's own statement shapes, each
+// bound to the fixture workspace id and person. A statement that fails here is
+// never executed. This is what stops a runbook edit that drops a WHERE (or adds
+// a DELETE / DROP) from running unchecked against the writable admin connection.
+function assertRunbookStatementAllowed(raw: string, b: RunbookBindings): void {
+  const s = raw.replace(/\s+/g, ' ').trim();
+  const wsLit = quote(b.ws);
+  const userLit = quote(b.user);
+  const subLit = quote(b.sub);
+  const emailLit = quote(b.email.toUpperCase());
+  const test = (re: RegExp) => re.test(s);
+  const boundWorkspace = test(new RegExp(`"workspaceId"\\s*=\\s*${reEscape(wsLit)}`));
+  const boundPersons =
+    test(
+      new RegExp(`"userKey"\\s+IN\\s*\\(\\s*${reEscape(userLit)},\\s*${reEscape(subLit)}\\s*\\)`),
+    ) || test(new RegExp(`"userKey"\\s*=\\s*${reEscape(subLit)}`));
+  const fail = (why: string): never => {
+    throw new Error(`runbook statement rejected (${why}): ${s.slice(0, 120)}`);
+  };
+
+  // 1. revoke the person's still-live personal access tokens.
+  if (/^UPDATE "personal_access_tokens" SET "revokedAt" = CURRENT_TIMESTAMP WHERE /.test(s)) {
+    if (!test(new RegExp(`"userId"\\s*=\\s*${reEscape(userLit)}`)))
+      fail('PAT revoke not bound to the fixture person');
+    if (!test(/"revokedAt" IS NULL/)) fail('PAT revoke must only touch un-revoked tokens');
+    return;
+  }
+  // 2. lock the membership row(s) before stamping.
+  if (/^SELECT "userKey" FROM "memberships" WHERE /.test(s)) {
+    if (!/ FOR UPDATE$/.test(s)) fail('membership lock must be FOR UPDATE');
+    if (!boundWorkspace || !boundPersons)
+      fail('membership lock not bound to the fixture workspace + person');
+    return;
+  }
+  // 3. keep a REVOKED tombstone for the existing row(s).
+  if (/^UPDATE "memberships" SET /.test(s)) {
+    if (!test(/"status"\s*=\s*'REVOKED'/)) fail('memberships UPDATE must set status REVOKED');
+    if (!/ WHERE /.test(s)) fail('memberships UPDATE must carry a WHERE');
+    if (!boundWorkspace || !boundPersons)
+      fail('memberships UPDATE not bound to the fixture workspace + person');
+    return;
+  }
+  // 4. leave a stamped REVOKED tombstone when neither key had a row.
+  if (/^INSERT INTO "memberships" /.test(s)) {
+    if (!/ ON CONFLICT \("userKey", "workspaceId"\) DO UPDATE SET /.test(s))
+      fail('membership INSERT must be ON CONFLICT ("userKey","workspaceId") DO UPDATE');
+    if (!test(/"status"\s*=\s*'REVOKED'/)) fail('membership INSERT must insert REVOKED');
+    if (!test(new RegExp(`VALUES\\s*\\(\\s*${reEscape(subLit)},\\s*${reEscape(wsLit)}[,\\s]`)))
+      fail('membership INSERT not bound to the fixture person + workspace');
+    return;
+  }
+  // 5. an invitation still pending for the person is not a way back.
+  if (/^UPDATE "workspace_invitations" SET "status" = 'revoked' WHERE /.test(s)) {
+    if (!boundWorkspace) fail('invitation revoke not bound to the fixture workspace');
+    if (!test(new RegExp(`"email"\\s*=\\s*lower\\(${reEscape(emailLit)}\\)`)))
+      fail('invitation revoke not bound to the fixture email');
+    if (!test(/"status"\s*=\s*'pending'/))
+      fail('invitation revoke must only touch pending invitations');
+    return;
+  }
+  fail('unrecognised statement shape');
+}
+
 const adminUrl = process.env.INVITATION_ADMIN_DATABASE_URL;
 const appUrl = process.env.INVITATION_APP_DATABASE_URL;
+// Guard (a): refuse to load this destructive suite against a non-disposable
+// admin database, before any PrismaClient is constructed or connects.
+if (adminUrl && appUrl) assertDisposableAdminDatabase(adminUrl);
 const suite = adminUrl && appUrl ? describe : describe.skip;
 suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreSQL', () => {
   let app: INestApplication,
@@ -1974,20 +2096,13 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     });
     const pending = await seedInvitation(f.ws.id, who.email, f.owner.keycloakId!);
     const elsewhere = await seedInvitation(other.ws.id, who.email, other.owner.keycloakId!);
-    const quote = (value: string) => `'${value.replace(/'/g, "''")}'`;
-    const statements = block
-      .split('\n')
-      .filter((line) => !line.trim().startsWith('--'))
-      .join('\n')
-      .replace(/:workspace_id\b/g, quote(f.ws.id))
-      .replace(/:user_id\b/g, quote(who.id))
-      .replace(/:keycloak_sub\b/g, quote(who.keycloakId!))
-      .replace(/:email\b/g, quote(who.email.toUpperCase()))
-      .split(';')
-      .map((statement) => statement.trim())
-      .filter((statement) => statement && !/^(BEGIN|COMMIT)$/i.test(statement));
+    const bindings = { ws: f.ws.id, user: who.id, sub: who.keycloakId!, email: who.email };
+    const statements = extractRunbookStatements(block, bindings);
     expect(statements.some((s) => /^DELETE FROM "memberships"/i.test(s))).toBe(false);
     expect(statements.length).toBeGreaterThanOrEqual(3);
+    // Guard (b): every statement must be an allowlisted runbook shape bound to
+    // this fixture, checked before a single one runs.
+    for (const statement of statements) assertRunbookStatementAllowed(statement, bindings);
     // The runbook's own BEGIN ... COMMIT, on one connection.
     await admin.$transaction(async (tx) => {
       for (const statement of statements) await tx.$executeRawUnsafe(statement);
@@ -2005,6 +2120,33 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     // The tombstone does its job: the allow-list seed and an entitled sign-in leave it REVOKED.
     await membership.ensureSeededMembership(who);
     expect((await membershipRow(who.keycloakId!, f.ws.id)).status).toBe('REVOKED');
+  });
+
+  it('POREM-R6-F1: a runbook tombstone UPDATE with no WHERE is rejected before it runs, and nothing executes', async () => {
+    const f = await fixture();
+    const who = await person(email(), randomUUID());
+    await admin.membership.create({
+      data: { userKey: who.keycloakId!, workspaceId: f.ws.id, role: 'MEMBER', status: 'ACTIVE' },
+    });
+    const bindings = { ws: f.ws.id, user: who.id, sub: who.keycloakId!, email: who.email };
+    const before = await admin.membership.count();
+    // A runbook block whose tombstone UPDATE lost its WHERE clause: it would
+    // revoke every membership in the database if it ran.
+    const badBlock = [
+      'BEGIN;',
+      'UPDATE "memberships"',
+      'SET "status" = \'REVOKED\',',
+      '    "isDefault" = false,',
+      `    "revokedAt" = GREATEST("revokedAt", (clock_timestamp() AT TIME ZONE 'UTC'));`,
+      'COMMIT;',
+    ].join('\n');
+    const statements = extractRunbookStatements(badBlock, bindings);
+    expect(() => statements.forEach((s) => assertRunbookStatementAllowed(s, bindings))).toThrow(
+      /WHERE/,
+    );
+    // Nothing ran: the row is still ACTIVE and the global count is unchanged.
+    expect((await membershipRow(who.keycloakId!, f.ws.id)).status).toBe('ACTIVE');
+    expect(await admin.membership.count()).toBe(before);
   });
 
   it('POREM-R5-7: a provisioning ADD that loses the race to a tombstone it could not read answers 409 (stale), not 200, and the row stays REVOKED', async () => {
