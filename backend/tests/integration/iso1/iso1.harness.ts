@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test } from '@nestjs/testing';
 import { PassportModule } from '@nestjs/passport';
 import { APP_GUARD } from '@nestjs/core';
@@ -12,6 +13,11 @@ import { AuditController } from '../../../src/audit/audit.controller';
 import { BillableRollupService } from '../../../src/time-tracking/billing/billable-rollup.service';
 import { BillableDraftAssembler } from '../../../src/time-tracking/billing/billable-draft.assembler';
 import { InvoicePdfService } from '../../../src/time-tracking/billing/invoice-pdf.service';
+import {
+  ACCOUNTING_OPS_PORT,
+  AccountingOpsPort,
+  AoCreateResult,
+} from '../../../src/time-tracking/billing/accounting-ops.port';
 import { EntryFinancialsService } from '../../../src/time-tracking/entry-financials.service';
 import { RateResolverService } from '../../../src/time-tracking/rate-resolver.service';
 import { ReportsService } from '../../../src/time-tracking/reports.service';
@@ -29,7 +35,13 @@ import { WorkspaceMembershipGuard } from '../../../src/common/workspace/workspac
 import { WorkspaceContextService } from '../../../src/common/workspace/workspace-context.service';
 import { newDocumentKey } from '../../../src/documents/document-keys';
 import { DocumentsService } from '../../../src/documents/documents.service';
-import { ProjectOpsTools } from '../../../src/mcp/mcp.tools';
+import { AutomationsService } from '../../../src/automations/automations.service';
+import { AutomationContext } from '../../../src/automations/automation-context';
+import { TasksService } from '../../../src/tasks/tasks.service';
+import { NotificationsService } from '../../../src/notifications/notifications.service';
+import { EmailService } from '../../../src/email/email.service';
+import { CustomFieldsService } from '../../../src/custom-fields/custom-fields.service';
+import { ProjectOpsTools, Wave2Deps } from '../../../src/mcp/mcp.tools';
 import { PrismaService } from '../../../src/prisma/prisma.service';
 import { UsersService } from '../../../src/users/users.service';
 import { WorkspacesService } from '../../../src/workspaces/workspaces.service';
@@ -62,7 +74,28 @@ export interface Iso1Fixture {
 export interface Iso1App {
   app: INestApplication;
   jwt: JwtService;
-  toolsFor(workspaceId: string): ProjectOpsTools;
+  /** Builds the tools addressed at `workspaceId` with the harness bearer. */
+  toolsFor(workspaceId: string, bearerToken?: string | null): ProjectOpsTools;
+  /**
+   * The fixture Accounting-Ops port behind the rollup the MCP tools delegate
+   * to (not live by default, the same port the iso2 harness builds). Tests
+   * that need a live sync port flip `isLive` / `getInvoice` in place.
+   */
+  ao: AccountingOpsPort;
+  /** The real CustomFieldsService the tools delegate to (Wave 2). */
+  cfService: CustomFieldsService;
+  /** The WorkspaceContextService the harness services share. */
+  workspace: WorkspaceContextService;
+  // The shared spine instances the iso2 harness re-uses (iso2.harness.ts
+  // buildIso2App takes them to keep one real app per suite).
+  config: ConfigService;
+  membership: MembershipService;
+  audit: AuditService;
+  users: UsersService;
+  auth: AuthService;
+  agentActors: AgentActorService;
+  minio: unknown;
+  events: EventEmitter2;
 }
 
 /**
@@ -85,7 +118,7 @@ export async function buildIso1App(prisma: PrismaService): Promise<Iso1App> {
   const audit = new AuditService(prisma, workspace);
   const workspaces = new WorkspacesService(prisma, config, membership, {} as any, audit);
   const users = new UsersService(prisma);
-  const emailStub = { sendEmail: jest.fn() } as any;
+  const emailStub = { sendEmail: jest.fn() } as unknown as EmailService;
   const jwt = new JwtService({ secret: JWT_SECRET });
   const auth = new AuthService(users, jwt, config, prisma, emailStub, membership);
   const agentActors = new AgentActorService(config, prisma, membership, audit);
@@ -97,7 +130,7 @@ export async function buildIso1App(prisma: PrismaService): Promise<Iso1App> {
     getBucketName: jest.fn(() => 'fixture'),
   };
   const documents = new DocumentsService(prisma, minio as any, audit, workspace);
-  const events = { emit: jest.fn() } as any;
+  const events = { emit: jest.fn() } as unknown as EventEmitter2;
 
   // The real time-tracking spine, on the same prisma/config/workspace instances
   // as everything else in this harness (update_time_entry delegates to
@@ -117,6 +150,19 @@ export async function buildIso1App(prisma: PrismaService): Promise<Iso1App> {
   const timerService = new TimerService(prisma, financials, audit, events, config, workspace);
   const timesheetService = new TimesheetService(prisma, audit, events, config, workspace);
   const reportsService = new ReportsService(prisma, workspace);
+  // The fixture AO port is not live by default (the rollup then returns the
+  // stable DRAFT_ONLY preview path); tests that need a live port flip this in
+  // place. Real services + jest mocks only (never `any`): Wave2Deps is typed.
+  const ao: AccountingOpsPort = {
+    isLive: jest.fn(() => false),
+    createInvoiceFromDraft: jest.fn(async (): Promise<AoCreateResult> => ({
+      ok: false,
+      reason: 'DISABLED',
+      message: 'Live Accounting-Ops invoicing is off.',
+    })),
+    issueInvoice: jest.fn(),
+    getInvoice: jest.fn(async () => null),
+  };
   const rollupService = new BillableRollupService(
     prisma,
     audit,
@@ -124,9 +170,34 @@ export async function buildIso1App(prisma: PrismaService): Promise<Iso1App> {
     config,
     new BillableDraftAssembler(),
     new InvoicePdfService(minio as any),
-    {} as any,
+    ao,
     workspace,
   );
+  // The Wave 2 services the MCP tools delegate to (automations + custom
+  // fields), on the SAME prisma/config/workspace/audit instances as
+  // everything else in this harness. Reporting / capacity / approvals stay
+  // stubbed: the ISO-2B doors never touch them, and Wave2Deps accepts
+  // `null` for the fields a tool does not call (the tool surfaces a clear
+  // error if one of them is actually used).
+  const emailService = new EmailService(prisma, config);
+  const tasksService = new TasksService(
+    prisma,
+    workspace,
+    emailService,
+    config,
+    events,
+    undefined,
+    undefined,
+  );
+  const notificationsService = new NotificationsService(prisma, workspace, membership);
+  const automationsService = new AutomationsService(
+    workspace,
+    config,
+    tasksService,
+    notificationsService,
+    new AutomationContext(),
+  );
+  const cfService = new CustomFieldsService(prisma, workspace, audit);
 
   const module = await Test.createTestingModule({
     imports: [PassportModule.register({ defaultStrategy: 'jwt' })],
@@ -153,7 +224,7 @@ export async function buildIso1App(prisma: PrismaService): Promise<Iso1App> {
   const app = module.createNestApplication();
   await app.init();
 
-  const toolsFor = (workspaceId: string) =>
+  const toolsFor = (workspaceId: string, bearerToken: string | null = null) =>
     new ProjectOpsTools(
       prisma,
       minio as any,
@@ -167,10 +238,16 @@ export async function buildIso1App(prisma: PrismaService): Promise<Iso1App> {
         rollup: rollupService,
         workspace,
       },
-      null,
+      bearerToken,
       workspace,
       events,
-      undefined,
+      {
+        automations: automationsService,
+        customFields: cfService,
+        reporting: null,
+        capacity: null,
+        approvals: null,
+      } as unknown as Wave2Deps,
       workspaces,
       workspaceId,
       audit,
@@ -179,7 +256,22 @@ export async function buildIso1App(prisma: PrismaService): Promise<Iso1App> {
       documents,
     );
 
-  return { app, jwt, toolsFor };
+  return {
+    app,
+    jwt,
+    toolsFor,
+    ao,
+    cfService,
+    workspace,
+    config,
+    membership,
+    audit,
+    users,
+    auth,
+    agentActors,
+    minio,
+    events,
+  };
 }
 
 export async function createIso1Fixture(admin: PrismaClient): Promise<Iso1Fixture> {
