@@ -41,6 +41,7 @@ import { JwtStrategy } from '../../../src/auth/strategies/jwt.strategy';
 import { JwtAuthGuard } from '../../../src/auth/guards/jwt-auth.guard';
 import { PatService } from '../../../src/auth/pat/pat.service';
 import { MembershipService } from '../../../src/common/workspace/membership.service';
+import { __resetAccessListCacheForTests } from '../../../src/auth/access-list';
 import { WorkspaceMembershipGuard } from '../../../src/common/workspace/workspace-membership.guard';
 import { WorkspaceInvitationsController } from '../../../src/workspaces/workspace-invitations.controller';
 import { WorkspaceInvitationsService } from '../../../src/workspaces/workspace-invitations.service';
@@ -62,8 +63,16 @@ const reEscape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 // (.github/workflows/ci.yml), and the local gate (tests/integration/rls/run.sh)
 // uses the same name in a throwaway container; a name ending in `_test` is also
 // accepted for an ad-hoc disposable database. Anything else is refused.
+//
+// PO-REMOVE-T1-2: `project_ops` is ALSO the dogfood and production database
+// name, so the bare name is no longer proof of disposability. The exact name is
+// accepted ONLY when the CI-only marker PO_DISPOSABLE_DB=1 is set (exported by
+// the CI step and run.sh, never by an operator pointing the suite at a real
+// host). A `_test` suffix is itself an explicit disposable marker and still
+// passes without it.
 const DISPOSABLE_DB_EXACT = new Set(['project_ops']);
 const DISPOSABLE_DB_SUFFIX = '_test';
+const DISPOSABLE_DB_MARKER = 'PO_DISPOSABLE_DB';
 
 function adminDatabaseName(url: string): string {
   // postgresql://user:REMOVED@host:port/DBNAME?params  ->  DBNAME
@@ -73,13 +82,15 @@ function adminDatabaseName(url: string): string {
 
 function assertDisposableAdminDatabase(url: string): void {
   const name = adminDatabaseName(url);
-  const ok = name.endsWith(DISPOSABLE_DB_SUFFIX) || DISPOSABLE_DB_EXACT.has(name);
+  const markerSet = process.env[DISPOSABLE_DB_MARKER] === '1';
+  const ok = name.endsWith(DISPOSABLE_DB_SUFFIX) || (DISPOSABLE_DB_EXACT.has(name) && markerSet);
   if (!ok) {
     throw new Error(
       `Refusing to run the runbook suite: the admin database ${JSON.stringify(name)} is not a ` +
-        `recognised disposable database (name must end in "${DISPOSABLE_DB_SUFFIX}" or be the CI ` +
-        `throwaway "${[...DISPOSABLE_DB_EXACT].join('", "')}"). Point INVITATION_ADMIN_DATABASE_URL ` +
-        `at a throwaway database.`,
+        `recognised disposable database. A name ending in "${DISPOSABLE_DB_SUFFIX}" is accepted; ` +
+        `the shared name "${[...DISPOSABLE_DB_EXACT].join('", "')}" (also used by dogfood and ` +
+        `production) is accepted ONLY with the CI-only marker ${DISPOSABLE_DB_MARKER}=1. Point ` +
+        `INVITATION_ADMIN_DATABASE_URL at a throwaway database.`,
     );
   }
 }
@@ -107,6 +118,20 @@ function extractRunbookStatements(block: string, b: RunbookBindings): string[] {
 // bound to the fixture workspace id and person. A statement that fails here is
 // never executed. This is what stops a runbook edit that drops a WHERE (or adds
 // a DELETE / DROP) from running unchecked against the writable admin connection.
+// The WHERE clause is the whole predicate that bounds a statement to the
+// fixture. PO-REMOVE-T1-3: matching the bound literals as SUBSTRINGS let a
+// statement like `... WHERE "workspaceId" = :ws AND "userKey" IN (...) OR true`
+// pass, because the bound literals were still present somewhere even though the
+// `OR true` made the predicate match every row. Extract the clause (dropping a
+// trailing FOR UPDATE lock) so it can be matched ANCHORED — nothing may precede
+// or follow the expected predicate.
+function whereClauseOf(s: string): string | null {
+  const body = s.replace(/ FOR UPDATE$/, '').trim();
+  const i = body.indexOf(' WHERE ');
+  if (i < 0) return null;
+  return body.slice(i + ' WHERE '.length).trim();
+}
+
 function assertRunbookStatementAllowed(raw: string, b: RunbookBindings): void {
   const s = raw.replace(/\s+/g, ' ').trim();
   const wsLit = quote(b.ws);
@@ -114,35 +139,45 @@ function assertRunbookStatementAllowed(raw: string, b: RunbookBindings): void {
   const subLit = quote(b.sub);
   const emailLit = quote(b.email.toUpperCase());
   const test = (re: RegExp) => re.test(s);
-  const boundWorkspace = test(new RegExp(`"workspaceId"\\s*=\\s*${reEscape(wsLit)}`));
-  const boundPersons =
-    test(
-      new RegExp(`"userKey"\\s+IN\\s*\\(\\s*${reEscape(userLit)},\\s*${reEscape(subLit)}\\s*\\)`),
-    ) || test(new RegExp(`"userKey"\\s*=\\s*${reEscape(subLit)}`));
+  // Anchored whole-clause WHERE shapes. `^...$` is what stops ` OR true` or a
+  // trailing extra predicate from riding on the bound literals.
+  const wsEq = `"workspaceId"\\s*=\\s*${reEscape(wsLit)}`;
+  const userIn = `"userKey"\\s+IN\\s*\\(\\s*${reEscape(userLit)},\\s*${reEscape(subLit)}\\s*\\)`;
+  const subEq = `"userKey"\\s*=\\s*${reEscape(subLit)}`;
+  const membershipWhere = new RegExp(`^${wsEq}\\s+AND\\s+(?:${userIn}|${subEq})$`);
+  const patWhere = new RegExp(
+    `^"userId"\\s*=\\s*${reEscape(userLit)}\\s+AND\\s+"revokedAt"\\s+IS\\s+NULL$`,
+  );
+  const invitationWhere = new RegExp(
+    `^${wsEq}\\s+AND\\s+"email"\\s*=\\s*lower\\(${reEscape(emailLit)}\\)\\s+AND\\s+"status"\\s*=\\s*'pending'$`,
+  );
+  const whereIs = (re: RegExp): boolean => {
+    const w = whereClauseOf(s);
+    return w !== null && re.test(w);
+  };
   const fail = (why: string): never => {
     throw new Error(`runbook statement rejected (${why}): ${s.slice(0, 120)}`);
   };
 
   // 1. revoke the person's still-live personal access tokens.
   if (/^UPDATE "personal_access_tokens" SET "revokedAt" = CURRENT_TIMESTAMP WHERE /.test(s)) {
-    if (!test(new RegExp(`"userId"\\s*=\\s*${reEscape(userLit)}`)))
-      fail('PAT revoke not bound to the fixture person');
-    if (!test(/"revokedAt" IS NULL/)) fail('PAT revoke must only touch un-revoked tokens');
+    if (!whereIs(patWhere))
+      fail('PAT revoke WHERE not bound to the fixture person + un-revoked only');
     return;
   }
   // 2. lock the membership row(s) before stamping.
   if (/^SELECT "userKey" FROM "memberships" WHERE /.test(s)) {
     if (!/ FOR UPDATE$/.test(s)) fail('membership lock must be FOR UPDATE');
-    if (!boundWorkspace || !boundPersons)
-      fail('membership lock not bound to the fixture workspace + person');
+    if (!whereIs(membershipWhere))
+      fail('membership lock WHERE not bound to the fixture workspace + person');
     return;
   }
   // 3. keep a REVOKED tombstone for the existing row(s).
   if (/^UPDATE "memberships" SET /.test(s)) {
     if (!test(/"status"\s*=\s*'REVOKED'/)) fail('memberships UPDATE must set status REVOKED');
     if (!/ WHERE /.test(s)) fail('memberships UPDATE must carry a WHERE');
-    if (!boundWorkspace || !boundPersons)
-      fail('memberships UPDATE not bound to the fixture workspace + person');
+    if (!whereIs(membershipWhere))
+      fail('memberships UPDATE WHERE not bound to the fixture workspace + person');
     return;
   }
   // 4. leave a stamped REVOKED tombstone when neither key had a row.
@@ -156,11 +191,8 @@ function assertRunbookStatementAllowed(raw: string, b: RunbookBindings): void {
   }
   // 5. an invitation still pending for the person is not a way back.
   if (/^UPDATE "workspace_invitations" SET "status" = 'revoked' WHERE /.test(s)) {
-    if (!boundWorkspace) fail('invitation revoke not bound to the fixture workspace');
-    if (!test(new RegExp(`"email"\\s*=\\s*lower\\(${reEscape(emailLit)}\\)`)))
-      fail('invitation revoke not bound to the fixture email');
-    if (!test(/"status"\s*=\s*'pending'/))
-      fail('invitation revoke must only touch pending invitations');
+    if (!whereIs(invitationWhere))
+      fail('invitation revoke WHERE not bound to the fixture workspace + email + pending only');
     return;
   }
   fail('unrecognised statement shape');
@@ -1399,6 +1431,34 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
   const workspacesService = () =>
     new WorkspacesService(prisma, config, membership, {} as any, { log: jest.fn() } as any);
 
+  // PO-REMOVE-T1: make "a later seed cannot re-seat a removed person" real.
+  // ensureSeededMembership only seats when BOTH (a) the email is on the
+  // PROJECT_OPS_ACCESS_LIST allow-list and (b) the bootstrap workspace
+  // (DEFAULT_WORKSPACE_ID) exists locally. Neither held before: the seed
+  // targeted the fallback bootstrap uuid and the allow-list was empty, so it
+  // seated nobody whether or not a tombstone existed (membership.service.ts
+  // :393-410, access-list.ts:26,61). A seed service pointed at the fixture
+  // workspace plus an allow-list for the person makes the tombstone the ONLY
+  // thing that can stop the seat, so the assertion is no longer vacuous.
+  const previousAccessList = process.env.PROJECT_OPS_ACCESS_LIST;
+  const seedService = (workspaceId: string) =>
+    new MembershipService(
+      prisma,
+      new ConfigService({
+        DEFAULT_WORKSPACE_ID: workspaceId,
+        PROJECT_OPS_TENANCY_ENABLED: 'true',
+      }),
+    );
+  const allowList = (...addresses: string[]) => {
+    process.env.PROJECT_OPS_ACCESS_LIST = addresses.map((a) => `${a}:STAFF`).join(',');
+    __resetAccessListCacheForTests();
+  };
+  afterEach(() => {
+    if (previousAccessList === undefined) delete process.env.PROJECT_OPS_ACCESS_LIST;
+    else process.env.PROJECT_OPS_ACCESS_LIST = previousAccessList;
+    __resetAccessListCacheForTests();
+  });
+
   it.each([
     [
       'provisioning DELETE',
@@ -2117,9 +2177,21 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     // The other workspace is not this removal's business.
     expect((await membershipRow(who.keycloakId!, other.ws.id)).status).toBe('ACTIVE');
     expect(await invitationStatus(elsewhere.id)).toBe('pending');
-    // The tombstone does its job: the allow-list seed and an entitled sign-in leave it REVOKED.
-    await membership.ensureSeededMembership(who);
+    // The tombstone does its job, and the seed is REAL: allow-list the person
+    // and point the seed's bootstrap workspace at this fixture, so the seed
+    // WOULD seat them were it not for the tombstone.
+    const control = await person(email(), randomUUID());
+    allowList(who.email, control.email);
+    const seed = seedService(f.ws.id);
+    // WITH the tombstone: the allow-list seed leaves both keys REVOKED.
+    await seed.ensureSeededMembership(who);
     expect((await membershipRow(who.keycloakId!, f.ws.id)).status).toBe('REVOKED');
+    expect((await membershipRow(who.id, f.ws.id)).status).toBe('REVOKED');
+    // WITHOUT a tombstone (a control person, same allow-list + bootstrap
+    // workspace): the very same seed call SEATS them ACTIVE — proving the
+    // REVOKED result above is the tombstone, not a seed that seats nobody.
+    await seed.ensureSeededMembership(control);
+    expect((await membershipRow(control.keycloakId!, f.ws.id)).status).toBe('ACTIVE');
   });
 
   it('POREM-R6-F2: the operator runbook leaves a stamped REVOKED tombstone even when NO membership row exists, so a later seed cannot seat the person', async () => {
@@ -2148,13 +2220,24 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     const row = await membershipRow(who.keycloakId!, f.ws.id);
     expect(row).toMatchObject({ status: 'REVOKED', isDefault: false, role: 'GUEST' });
     expect(Math.abs(row.revokedAt!.getTime() - Date.now())).toBeLessThan(60_000);
-    // The tombstone does its job: the allow-list seed sees a row for the key and
-    // leaves it REVOKED — it never creates an ACTIVE membership.
-    await membership.ensureSeededMembership(who);
+    // The tombstone does its job, and the seed is REAL: allow-list the person
+    // and point the seed's bootstrap workspace at this fixture, so the seed
+    // WOULD seat them were it not for the tombstone.
+    const control = await person(email(), randomUUID());
+    allowList(who.email, control.email);
+    const seed = seedService(f.ws.id);
+    // WITH the tombstone: the allow-list seed sees the REVOKED row and leaves
+    // it REVOKED — it never creates an ACTIVE membership.
+    await seed.ensureSeededMembership(who);
     expect((await membershipRow(who.keycloakId!, f.ws.id)).status).toBe('REVOKED');
     expect(
       await admin.membership.count({ where: { userKey: who.keycloakId!, status: 'ACTIVE' } }),
     ).toBe(0);
+    // WITHOUT a tombstone (a control person, same allow-list + bootstrap
+    // workspace): the very same seed call SEATS them ACTIVE — proving the
+    // REVOKED result above is the tombstone, not a seed that seats nobody.
+    await seed.ensureSeededMembership(control);
+    expect((await membershipRow(control.keycloakId!, f.ws.id)).status).toBe('ACTIVE');
   });
 
   it('POREM-R6-F1: a runbook tombstone UPDATE with no WHERE is rejected before it runs, and nothing executes', async () => {
@@ -2274,4 +2357,89 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     },
     90000,
   );
+});
+
+// PO-REMOVE-T1-2: the disposable-database guard. `project_ops` is the name
+// dogfood and production also use, so the bare name must NOT be treated as
+// disposable; only the CI-only marker PO_DISPOSABLE_DB=1 (set by the CI step /
+// run.sh, never by an operator) makes it acceptable. This describe is top-level
+// so it runs even when the destructive suite above self-skips (no DB URLs).
+describe('PO-REMOVE-T1-2: disposable-database guard requires the CI-only marker', () => {
+  const PROJECT_OPS_URL = 'postgresql://postgres:REMOVED@postgres:5432/project_ops?schema=public';
+  const previousMarker = process.env.PO_DISPOSABLE_DB;
+  afterEach(() => {
+    if (previousMarker === undefined) delete process.env.PO_DISPOSABLE_DB;
+    else process.env.PO_DISPOSABLE_DB = previousMarker;
+  });
+  it('refuses project_ops without PO_DISPOSABLE_DB=1, accepts it with the marker, and still refuses a foreign name', () => {
+    // The shared name is refused without the marker, and the refusal names it.
+    delete process.env.PO_DISPOSABLE_DB;
+    expect(() => assertDisposableAdminDatabase(PROJECT_OPS_URL)).toThrow(/PO_DISPOSABLE_DB/);
+    // A marker that is present but not exactly "1" is not the CI marker.
+    process.env.PO_DISPOSABLE_DB = 'true';
+    expect(() => assertDisposableAdminDatabase(PROJECT_OPS_URL)).toThrow(/PO_DISPOSABLE_DB/);
+    // With the CI-only marker the shared name is accepted.
+    process.env.PO_DISPOSABLE_DB = '1';
+    expect(() => assertDisposableAdminDatabase(PROJECT_OPS_URL)).not.toThrow();
+    // A *_test name is its own disposable marker: accepted without the env var.
+    delete process.env.PO_DISPOSABLE_DB;
+    expect(() =>
+      assertDisposableAdminDatabase('postgresql://u@h:5432/scratch_test?schema=public'),
+    ).not.toThrow();
+    // A foreign name stays refused even WITH the marker (the marker is not a
+    // blanket "yes" — it only unlocks the one shared CI name).
+    process.env.PO_DISPOSABLE_DB = '1';
+    expect(() =>
+      assertDisposableAdminDatabase('postgresql://u@h:5432/project_ops_prod?schema=public'),
+    ).toThrow();
+  });
+});
+
+// PO-REMOVE-T1-3: the runbook statement allowlist must anchor the WHERE clause,
+// not match the bound literals as substrings. A statement that keeps the bound
+// literals but appends ` OR true` (or any trailing predicate) matches every row
+// and must be refused before it ever reaches the writable admin connection.
+describe('PO-REMOVE-T1-3: runbook statement guard anchors the WHERE clause', () => {
+  const b = {
+    ws: 'ws-11111111-1111-1111-1111-111111111111',
+    user: 'user-22222222-2222-2222-2222-222222222222',
+    sub: 'sub-33333333-3333-3333-3333-333333333333',
+    email: 'Removed@Example.COM',
+  };
+  const wsLit = quote(b.ws);
+  const userLit = quote(b.user);
+  const subLit = quote(b.sub);
+  const emailLit = quote(b.email.toUpperCase());
+  const validUpdate =
+    `UPDATE "memberships" SET "status" = 'REVOKED', "isDefault" = false, ` +
+    `"revokedAt" = GREATEST("revokedAt", (clock_timestamp() AT TIME ZONE 'UTC')) ` +
+    `WHERE "workspaceId" = ${wsLit} AND "userKey" IN (${userLit}, ${subLit})`;
+  const lock =
+    `SELECT "userKey" FROM "memberships" WHERE "workspaceId" = ${wsLit} ` +
+    `AND "userKey" IN (${userLit}, ${subLit}) FOR UPDATE`;
+  const invite =
+    `UPDATE "workspace_invitations" SET "status" = 'revoked' WHERE "workspaceId" = ${wsLit} ` +
+    `AND "email" = lower(${emailLit}) AND "status" = 'pending'`;
+
+  it('accepts the exact runbook WHERE but refuses OR true and a trailing extra predicate', () => {
+    // The exact runbook shapes are allowed.
+    expect(() => assertRunbookStatementAllowed(validUpdate, b)).not.toThrow();
+    expect(() => assertRunbookStatementAllowed(lock, b)).not.toThrow();
+    expect(() => assertRunbookStatementAllowed(invite, b)).not.toThrow();
+    // `OR true` keeps the bound literals as substrings but matches every row.
+    expect(() => assertRunbookStatementAllowed(`${validUpdate} OR true`, b)).toThrow(/WHERE/);
+    // A trailing extra predicate is not the exact bound shape either.
+    expect(() =>
+      assertRunbookStatementAllowed(`${validUpdate} AND "isDefault" = false`, b),
+    ).toThrow(/WHERE/);
+    // An OR that re-broadens to another subject is refused too.
+    expect(() =>
+      assertRunbookStatementAllowed(`${validUpdate} OR "userKey" = ${quote('someone-else')}`, b),
+    ).toThrow(/WHERE/);
+    // The same anchoring guards the membership lock and the invitation revoke.
+    expect(() =>
+      assertRunbookStatementAllowed(`${lock.replace(/ FOR UPDATE$/, '')} OR true FOR UPDATE`, b),
+    ).toThrow(/WHERE/);
+    expect(() => assertRunbookStatementAllowed(`${invite} OR true`, b)).toThrow(/WHERE/);
+  });
 });
