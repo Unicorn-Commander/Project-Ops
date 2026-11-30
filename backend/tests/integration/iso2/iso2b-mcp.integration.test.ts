@@ -485,6 +485,8 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
       where: { workspaceId: fx.f.wsB },
       orderBy: { id: 'asc' },
     });
+    // The B5 red-on-break control (host GUC temporarily dropped) re-enabled
+    // B's rule; the snapshot below proves it was restored.
     expect(bEntries).toEqual(beforeB.entries);
     expect(await admin.timesheetPeriod.findUnique({ where: { id: fx.periodB.id } })).toEqual(
       beforeB.period,
