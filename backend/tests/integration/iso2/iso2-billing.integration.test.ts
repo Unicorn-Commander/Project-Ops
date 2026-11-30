@@ -29,7 +29,13 @@ suite('ISO-2 billing: workspace A cannot touch workspace B billing objects', () 
   let iso: Iso1App;
   let iso2: Iso2App;
   let fx: Iso2Fixture;
-  let beforeB: { entry: any; billedEntry: any; project: any };
+  let beforeB: {
+    entry: any;
+    billedEntry: any;
+    project: any;
+    entries: any[];
+    billedCount: number;
+  };
   const originalDatabaseUrl = process.env.DATABASE_URL;
 
   beforeAll(async () => {
@@ -47,6 +53,11 @@ suite('ISO-2 billing: workspace A cannot touch workspace B billing objects', () 
       entry: await admin.timeEntry.findUnique({ where: { id: fx.entryB.id } }),
       billedEntry: await admin.timeEntry.findUnique({ where: { id: fx.billedEntryB.id } }),
       project: await admin.project.findUnique({ where: { id: fx.f.projectB.id } }),
+      entries: await admin.timeEntry.findMany({
+        where: { workspaceId: fx.f.wsB },
+        orderBy: { id: 'asc' },
+      }),
+      billedCount: await admin.timeEntry.count({ where: { workspaceId: fx.f.wsB, billed: true } }),
     };
   });
 
@@ -72,7 +83,9 @@ suite('ISO-2 billing: workspace A cannot touch workspace B billing objects', () 
     );
     expectNoOther(res.body);
     // No draft may have billed B's entry or minted any B-side row.
-    expect(await admin.timeEntry.count({ where: { workspaceId: fx.f.wsB, billed: true } })).toBe(1);
+    expect(await admin.timeEntry.count({ where: { workspaceId: fx.f.wsB, billed: true } })).toBe(
+      beforeB.billedCount,
+    );
     expect(await admin.timeEntry.findUnique({ where: { id: fx.entryB.id } })).toEqual(
       beforeB.entry,
     );
@@ -86,7 +99,12 @@ suite('ISO-2 billing: workspace A cannot touch workspace B billing objects', () 
     expect(own.status).toBe(201);
     expect(own.body.status).toBe('DRAFT_ONLY');
     expect(own.body.reason).toBe('DISABLED');
-    expect(own.body.message).toBe('Live Accounting-Ops invoicing is off.');
+    // The fixture AO port is not live (isLive() === false), so the rollup
+    // never calls createInvoiceFromDraft and falls through to the DEFAULT
+    // DRAFT_ONLY message (billable-rollup.service.ts:306-308).
+    expect(own.body.message).toBe(
+      'Live Accounting-Ops invoicing is off. Connect Accounting-Ops to invoice.',
+    );
     expectNoOther(own.body);
   });
 
@@ -156,9 +174,12 @@ suite('ISO-2 billing: workspace A cannot touch workspace B billing objects', () 
     expect(await admin.project.findUnique({ where: { id: fx.f.projectB.id } })).toEqual(
       beforeB.project,
     );
-    const bEntries = await admin.timeEntry.findMany({ where: { workspaceId: fx.f.wsB } });
-    expect(bEntries).toHaveLength(4);
-    expect(bEntries.every((e) => e.workspaceId === fx.f.wsB)).toBe(true);
+    // Full-row compare of every B time entry against the beforeAll snapshot.
+    const bEntries = await admin.timeEntry.findMany({
+      where: { workspaceId: fx.f.wsB },
+      orderBy: { id: 'asc' },
+    });
+    expect(bEntries).toEqual(beforeB.entries);
   });
 });
 
