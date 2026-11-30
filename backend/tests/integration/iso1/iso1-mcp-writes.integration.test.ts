@@ -229,7 +229,7 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
     );
   });
 
-  it('update_time_entry / list_time_entries: B entry refused to A', async () => {
+  it('update_time_entry: B entry refused to A', async () => {
     const entry = await admin.timeEntry.create({
       data: {
         workspaceId: f.wsB,
@@ -265,7 +265,10 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
 
     const roster: any = await iso.toolsFor(f.wsA).listMembers(f.managerA, {});
     expectNoOther(roster);
-    for (const row of roster.members ?? roster) {
+    const rows = roster.members ?? roster;
+    expect(Array.isArray(rows)).toBe(true);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
       expect(row.userKey).not.toBe(memberB!.userKey);
     }
 
