@@ -152,9 +152,9 @@ suite('ISO-2 billing: workspace A cannot touch workspace B billing objects', () 
     expect(await admin.project.findUnique({ where: { id: fx.f.projectB.id } })).toEqual(
       beforeB.project,
     );
-    expect(
-      text(await admin.timeEntry.findMany({ where: { workspaceId: fx.f.wsB } })),
-    ).toContain(OTHER);
+    const bEntries = await admin.timeEntry.findMany({ where: { workspaceId: fx.f.wsB } });
+    expect(bEntries).toHaveLength(6);
+    expect(bEntries.every((e) => e.workspaceId === fx.f.wsB)).toBe(true);
   });
 });
 

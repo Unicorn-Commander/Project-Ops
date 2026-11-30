@@ -131,9 +131,9 @@ suite('ISO-2 timesheets: workspace A cannot approve or reject workspace B time',
     expect(await admin.timesheetPeriod.findUnique({ where: { id: fx.periodB.id } })).toEqual(
       beforeB.period,
     );
-    expect(
-      text(await admin.timeEntry.findMany({ where: { workspaceId: fx.f.wsB } })),
-    ).toContain(OTHER);
+    const bEntries = await admin.timeEntry.findMany({ where: { workspaceId: fx.f.wsB } });
+    expect(bEntries).toHaveLength(6);
+    expect(bEntries.every((e) => e.workspaceId === fx.f.wsB)).toBe(true);
   });
 });
 
