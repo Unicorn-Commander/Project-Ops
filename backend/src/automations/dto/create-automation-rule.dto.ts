@@ -14,6 +14,7 @@ import {
 } from 'class-validator';
 import { ACTION_TYPES, CONDITION_OPS } from '../automation.types';
 import { IsAutomationActionArray, IsAutomationConditionArray } from './automation-validation';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 /**
  * Create an automation rule. `actions` is required and must be a non-empty
@@ -37,6 +38,7 @@ export class CreateAutomationRuleDto {
   name: string;
 
   @ApiPropertyOptional({ description: 'Defaults to true.', example: true })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   enabled?: boolean;

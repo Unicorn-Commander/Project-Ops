@@ -12,6 +12,7 @@ import {
 import { ApiProperty } from '@nestjs/swagger';
 import { CustomFieldEntity, CustomFieldType } from '@prisma/client';
 import { MAX_KEY_LENGTH } from '../custom-fields.constants';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 /**
  * Create a custom-field DEFINITION. `key` is optional — when omitted it is
@@ -58,6 +59,7 @@ export class CreateCustomFieldDto {
   options?: string[];
 
   @ApiProperty({ required: false, example: false })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   required?: boolean;

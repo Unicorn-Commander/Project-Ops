@@ -13,6 +13,7 @@ import {
   Validate,
 } from 'class-validator';
 import { IsAutomationActionArray, IsAutomationConditionArray } from './automation-validation';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 /**
  * Partial update of an automation rule. Every field is optional; only the
@@ -32,6 +33,7 @@ export class UpdateAutomationRuleDto {
   name?: string;
 
   @ApiPropertyOptional({ example: false })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   enabled?: boolean;

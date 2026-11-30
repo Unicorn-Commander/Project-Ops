@@ -10,6 +10,7 @@ import {
 import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
 import { TimeEntrySource } from '@prisma/client';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 /**
  * Manual time entry. Provide either (startedAt + endedAt) or durationMinutes.
@@ -53,6 +54,7 @@ export class CreateTimeEntryDto {
   durationMinutes?: number;
 
   @ApiProperty({ required: false, description: 'Defaults to the task/project billable policy.' })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   billable?: boolean;

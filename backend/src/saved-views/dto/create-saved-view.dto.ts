@@ -9,6 +9,7 @@ import {
 } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 import { SAVED_VIEW_SCOPES, SavedViewScope } from '../saved-views.constants';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 export class CreateSavedViewDto {
   @ApiProperty({
@@ -45,6 +46,7 @@ export class CreateSavedViewDto {
     required: false,
     description: 'When true, other members of the same workspace can see this view.',
   })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   shared?: boolean;

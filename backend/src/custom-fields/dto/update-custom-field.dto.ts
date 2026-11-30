@@ -11,6 +11,7 @@ import {
 } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 import { CustomFieldType } from '@prisma/client';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 /**
  * Patchable fields of a custom-field definition: label / type / options /
@@ -44,6 +45,7 @@ export class UpdateCustomFieldDto {
   options?: string[];
 
   @ApiProperty({ required: false, example: true })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   required?: boolean;

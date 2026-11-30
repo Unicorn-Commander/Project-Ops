@@ -1,5 +1,6 @@
 import { IsString, IsNotEmpty, IsBoolean, IsOptional, IsObject, MaxLength } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 /**
  * Patchable fields of a saved view: name / config / shared. `scope` is
@@ -26,6 +27,7 @@ export class UpdateSavedViewDto {
   config?: Record<string, any>;
 
   @ApiProperty({ example: true, required: false })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   shared?: boolean;

@@ -123,14 +123,12 @@ describe('automation DTOs under the production ValidationPipe options', () => {
     body = { conditions: [{ field: '', op: 'eq', value: 1 }] };
     await expect400(body, UpdateAutomationRuleDto, /non-empty string/);
 
-    // enabled: the production pipe's implicit conversion coerces the string
-    // 'not-a-bool' to boolean true BEFORE @IsBoolean runs, so it is accepted
-    // (a pre-existing property of enableImplicitConversion, not automation
-    // specific). Documenting that so the harness does not mistake it for a
-    // regression introduced by the @Type fix.
+    // enabled: @StrictBoolean() (PO-VALPIPE-FU-1) reads the RAW wire value, so
+    // the string 'not-a-bool' is no longer coerced to boolean true by the
+    // production pipe's enableImplicitConversion; @IsBoolean now rejects it
+    // with a 400. (Before the decorator this was silently accepted as true.)
     body = { enabled: 'not-a-bool' };
-    const ok = (await run(body, UpdateAutomationRuleDto)) as UpdateAutomationRuleDto;
-    expect(ok.enabled).toBe(true);
+    await expect400(body, UpdateAutomationRuleDto, /enabled must be a boolean value/);
 
     // a genuinely invalid update: a trigger outside the AutomationTrigger enum
     body = { trigger: 'NOT_A_TRIGGER' };

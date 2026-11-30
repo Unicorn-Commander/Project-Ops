@@ -1,5 +1,6 @@
 import { IsString, IsNotEmpty, IsBoolean, IsOptional, IsObject } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 export class CreateCommentDto {
   @ApiProperty({ example: 'project-uuid' })
@@ -13,6 +14,7 @@ export class CreateCommentDto {
   content: string;
 
   @ApiProperty({ example: false, required: false })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   isInternal?: boolean;

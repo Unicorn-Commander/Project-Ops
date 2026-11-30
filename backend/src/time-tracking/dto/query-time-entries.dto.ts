@@ -2,6 +2,7 @@ import { IsString, IsOptional, IsBoolean, IsEnum, IsDateString, IsInt, Min } fro
 import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
 import { ApprovalStatus } from '@prisma/client';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 export class QueryTimeEntriesDto {
   @ApiProperty({ required: false })
@@ -30,12 +31,14 @@ export class QueryTimeEntriesDto {
   to?: string;
 
   @ApiProperty({ required: false })
+  @StrictBoolean({ fromString: true })
   @IsBoolean()
   @Type(() => Boolean)
   @IsOptional()
   billable?: boolean;
 
   @ApiProperty({ required: false })
+  @StrictBoolean({ fromString: true })
   @IsBoolean()
   @Type(() => Boolean)
   @IsOptional()

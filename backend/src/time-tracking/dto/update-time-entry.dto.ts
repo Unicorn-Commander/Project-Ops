@@ -1,6 +1,7 @@
 import { IsString, IsOptional, IsBoolean, IsNumber, IsDateString, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 /**
  * Patch a DRAFT, unlocked, unbilled time entry. Only fields supplied are
@@ -35,6 +36,7 @@ export class UpdateTimeEntryDto {
   durationMinutes?: number;
 
   @ApiProperty({ required: false })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   billable?: boolean;
