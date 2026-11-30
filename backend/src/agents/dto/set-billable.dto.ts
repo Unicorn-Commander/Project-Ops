@@ -1,5 +1,6 @@
 import { IsBoolean } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 /**
  * Body for `PATCH /agents/activity/:id/billable` — flag (or un-flag) a single
@@ -10,6 +11,7 @@ import { ApiProperty } from '@nestjs/swagger';
  */
 export class SetBillableDto {
   @ApiProperty({ description: 'Whether this agent event should count as billable.', example: true })
+  @StrictBoolean()
   @IsBoolean()
   billable: boolean;
 }
