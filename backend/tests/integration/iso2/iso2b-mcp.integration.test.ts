@@ -22,7 +22,7 @@ import {
 const suite = RUNS ? describe : describe.skip;
 
 /**
- * Task ISO-2B — the MCP half of ISO-2: money, time, automation and
+ * Task ISO-2B - the MCP half of ISO-2: money, time, automation and
  * custom-field tools.
  *
  * A signed-in MANAGER of workspace A calls the MCP TOOL functions addressed
@@ -72,7 +72,7 @@ const suite = RUNS ? describe : describe.skip;
  *      (automations.service.ts:123, delegated at mcp.tools.ts:3960).
  *      delete_automation      mcp.tools.ts:3970 -> 'Automation rule <id> not
  *      found' (automations.service.ts:148, delegated at mcp.tools.ts:3980).
- *   B6 create_custom_field    mcp.tools.ts:4109 takes NO project id — the
+ *   B6 create_custom_field    mcp.tools.ts:4109 takes NO project id - the
  *      definition is stamped with the ADDRESSED workspace (A)
  *      (custom-fields.service.ts:101-118), so "a field addressed at A lands
  *      in A" cannot fail and is not a cross-workspace door. The cross-
@@ -83,7 +83,7 @@ const suite = RUNS ? describe : describe.skip;
  *      validator contract, tasks/custom-fields.contract.ts:20-37;
  *      validateValues, custom-fields.service.ts:266-295). Addressed at A, a
  *      value for B's TASK definition key 'other_field' is an UNDEFINED field
- *      for A and is STRIPPED (custom-fields.service.ts:281-283) — no
+ *      for A and is STRIPPED (custom-fields.service.ts:281-283) - no
  *      cross-workspace value lands, no error thrown, and B's definition is
  *      byte-identical. A required B field (a REQUIRED value on B's
  *      definition) throws in B's own scope, never in A's.
@@ -117,7 +117,7 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
     await prisma.$connect();
     iso = await buildIso1App(prisma);
     // buildIso2App keeps the shared instances when they are handed in
-    // (iso2.harness.ts:84-117) — pass the iso1 harness's config/membership/
+    // (iso2.harness.ts:84-117) - pass the iso1 harness's config/membership/
     // workspace/audit/users/auth/agentActors/minio/events so the iso2 REST
     // app and the MCP tools share one real spine.
     iso2 = await buildIso2App(prisma, iso, {
@@ -137,10 +137,10 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
     // value path works in B's own scope (the positive control): the same
     // service the MCP create_task tool delegates to (tasks.service.ts:326),
     // built on the harness's shared workspace context, events and
-    // CustomFieldsService (iso.cfService) — the exact instances the tools use.
+    // CustomFieldsService (iso.cfService) - the exact instances the tools use.
     // The same service the MCP create_task tool delegates to
     // (tasks.service.ts:326), on the harness's shared workspace context,
-    // events and CustomFieldsService (iso.cfService) — the exact instances
+    // events and CustomFieldsService (iso.cfService) - the exact instances
     // the tools use. Email is a stub (task creation sends no mail).
     const bTasks = new TasksService(
       prisma,
@@ -187,8 +187,8 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
     // managerA is a global MANAGER, so buildVisibilityFilter returns {} for
     // them (mcp.tools.ts:216-218): the ONLY fence between A's call and B's
     // project is the RLS GUC. The tool's project gate (mcp.tools.ts:1054-1059)
-    // is a PREFIX resolver — full UUIDs pass through unchanged
-    // (resolveDelegatedId, mcp.tools.ts:719) — so it throws nothing for a B
+    // is a PREFIX resolver - full UUIDs pass through unchanged
+    // (resolveDelegatedId, mcp.tools.ts:719) - so it throws nothing for a B
     // project id addressed at A. The call is refused by the ROLLUP scope:
     // the read phase runs inside A's RLS tx, sees no B entries and no B fee
     // projects, and matches nothing (billable-rollup.service.ts:138-139).
@@ -216,7 +216,7 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
     // Positive control: the SAME TOOL on A's own project. The harness wires
     // the fixture AO port (not live) into the tool's rollup, so the tool
     // walks the stable DRAFT_ONLY preview path end to end
-    // (billable-rollup.service.ts:304-317) — a successful, read-and-emit
+    // (billable-rollup.service.ts:304-317) - a successful, read-and-emit
     // path that bills nothing.
     const own: any = await iso.toolsFor(fx.f.wsA).createBillableDraft(fx.f.managerA, {
       projectId: fx.f.projectA.id,
@@ -391,7 +391,7 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
     // The tool resolves the rule id through the delegated-id resolver
     // (mcp.tools.ts:3954-3959, 3974-3979) and then delegates to the real
     // AutomationsService (mcp.tools.ts:3960, 3980). The rule id is a full
-    // UUID, so the resolver passes it through unchanged (mcp.tools.ts:719) —
+    // UUID, so the resolver passes it through unchanged (mcp.tools.ts:719) -
     // the tool layer is what this item exercises: the 404 comes from the
     // delegated service, whose read runs inside A's RLS tx where the B rule
     // is invisible (automations.service.ts:123, :148).
