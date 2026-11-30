@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import { AutomationTrigger } from '@prisma/client';
 import {
   ArrayMaxSize,
@@ -20,6 +21,13 @@ import { IsAutomationActionArray, IsAutomationConditionArray } from './automatio
  * an array of `{field, op, value}`. Both array shapes are enforced by custom
  * class-validators (see automation-validation.ts) so a malformed body is a 400,
  * never a runtime engine crash.
+ *
+ * `@Type(() => Object)` is load-bearing: with the production pipe's
+ * enableImplicitConversion, a property typed `unknown[]` has design:type=Array,
+ * so class-transformer would convert each action/condition OBJECT into a nested
+ * ARRAY before the custom validator ever sees it (PO-VALPIPE-1). Pinning the
+ * element type to Object stops that implicit conversion and hands the validator
+ * the plain objects the body actually carried.
  */
 export class CreateAutomationRuleDto {
   @ApiProperty({ example: 'Auto-assign urgent tasks to lead' })
@@ -44,6 +52,7 @@ export class CreateAutomationRuleDto {
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(50)
+  @Type(() => Object)
   @Validate(IsAutomationConditionArray)
   conditions?: unknown[];
 
@@ -53,6 +62,7 @@ export class CreateAutomationRuleDto {
   })
   @IsArray()
   @ArrayMaxSize(50)
+  @Type(() => Object)
   @Validate(IsAutomationActionArray)
   actions: unknown[];
 }

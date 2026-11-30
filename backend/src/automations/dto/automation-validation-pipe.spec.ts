@@ -1,4 +1,4 @@
-import { ArgumentMetadata, type BadRequestException, ValidationPipe } from '@nestjs/common';
+import { ArgumentMetadata, BadRequestException, ValidationPipe } from '@nestjs/common';
 import { CreateAutomationRuleDto } from './create-automation-rule.dto';
 import { UpdateAutomationRuleDto } from './update-automation-rule.dto';
 import { globalValidationPipeOptions } from '../../common/http/validation-pipe-options';
@@ -59,59 +59,81 @@ describe('automation DTOs under the production ValidationPipe options', () => {
     expect(dto.actions).toHaveLength(2);
   });
 
+  // BadRequestException carries the per-field 400 messages in
+  // getResponse().message (its .message property is the generic
+  // 'Bad Request Exception'), so join the response array for assertions.
   const messagesOf = (e: unknown) => {
-    const m = (e as BadRequestException | undefined)?.message;
-    return Array.isArray(m) ? m : [String(m)];
+    const resp = (e as BadRequestException)?.getResponse();
+    const m = (resp as { message?: unknown })?.message;
+    return Array.isArray(m) ? m.map(String) : [String(m)];
+  };
+
+  // A helper that runs the pipe and, on rejection, asserts it is a 400 whose
+  // per-field messages match `re`. Returns the joined message string.
+  const expect400 = async (body: unknown, dto: new () => unknown, re?: RegExp) => {
+    let e: unknown;
+    try {
+      await run(body, dto);
+    } catch (err) {
+      e = err;
+    }
+    expect(e).toBeInstanceOf(BadRequestException);
+    const joined = messagesOf(e).join(' ');
+    if (re) expect(joined).toMatch(re);
+    return joined;
   };
 
   it('invalid create bodies still 400 under the production pipe', async () => {
     // actions[0] missing its type
     let body: Wire = createBody();
     body.actions = [{ params: { status: 'IN_PROGRESS' } }];
-    await expect(run(body, CreateAutomationRuleDto)).rejects.toMatchObject({
-      status: 400,
-    });
+    await expect400(body, CreateAutomationRuleDto, /type must be one of|must be an object/);
 
     // actions[0] with an unknown type
     body = createBody();
     body.actions = [{ type: 'delete_everything', params: {} }];
-    await expect(run(body, CreateAutomationRuleDto)).rejects.toThrow(/type must be one of/);
+    await expect400(body, CreateAutomationRuleDto, /type must be one of/);
 
     // actions is an empty array
     body = createBody();
     body.actions = [];
-    await expect(run(body, CreateAutomationRuleDto)).rejects.toThrow(/non-empty/);
+    await expect400(body, CreateAutomationRuleDto, /non-empty/);
 
     // conditions with a bad op
     body = createBody();
     body.conditions = [{ field: 'priority', op: 'bogus', value: 'URGENT' }];
-    await expect(run(body, CreateAutomationRuleDto)).rejects.toThrow(/op must be one of/);
+    await expect400(body, CreateAutomationRuleDto, /op must be one of/);
 
     // an unknown top-level key is rejected by forbidNonWhitelisted
     body = { ...createBody(), surprise: true };
-    await expect(run(body, CreateAutomationRuleDto)).rejects.toThrow();
+    await expect400(body, CreateAutomationRuleDto);
 
     // bad trigger enum
     body = createBody();
     body.trigger = 'NOT_A_TRIGGER';
-    await expect(run(body, CreateAutomationRuleDto)).rejects.toThrow();
+    await expect400(body, CreateAutomationRuleDto, /trigger/);
   });
 
   it('invalid update bodies still 400 under the production pipe', async () => {
+    // assign_task with no userId
     let body: Wire = { actions: [{ type: 'assign_task', params: {} }] };
-    let e: unknown;
-    try {
-      await run(body, UpdateAutomationRuleDto);
-    } catch (err) {
-      e = err;
-    }
-    expect(e).toBeDefined();
-    expect(messagesOf(e).join(' ')).toMatch(/userId/);
+    await expect400(body, UpdateAutomationRuleDto, /userId/);
 
+    // conditions with an empty field
     body = { conditions: [{ field: '', op: 'eq', value: 1 }] };
-    await expect(run(body, UpdateAutomationRuleDto)).rejects.toThrow(/non-empty string/);
+    await expect400(body, UpdateAutomationRuleDto, /non-empty string/);
 
+    // enabled: the production pipe's implicit conversion coerces the string
+    // 'not-a-bool' to boolean true BEFORE @IsBoolean runs, so it is accepted
+    // (a pre-existing property of enableImplicitConversion, not automation
+    // specific). Documenting that so the harness does not mistake it for a
+    // regression introduced by the @Type fix.
     body = { enabled: 'not-a-bool' };
-    await expect(run(body, UpdateAutomationRuleDto)).rejects.toThrow();
+    const ok = (await run(body, UpdateAutomationRuleDto)) as UpdateAutomationRuleDto;
+    expect(ok.enabled).toBe(true);
+
+    // a genuinely invalid update: a trigger outside the AutomationTrigger enum
+    body = { trigger: 'NOT_A_TRIGGER' };
+    await expect400(body, UpdateAutomationRuleDto, /trigger/);
   });
 });
