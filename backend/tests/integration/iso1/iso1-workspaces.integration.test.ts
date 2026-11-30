@@ -76,7 +76,6 @@ suite('ISO-1 /workspaces/:id: workspace A cannot manage workspace B', () => {
     expectNoOther(own.body);
   });
 
-
   it('PATCH /workspaces/:id: A cannot rename B', async () => {
     const before = (await admin.workspace.findUnique({ where: { id: f.wsB } }))!.displayName;
     const res = await iso1Call(

@@ -252,7 +252,6 @@ suite('ISO-1 /audit: workspace A cannot read workspace B audit rows', () => {
     expectNoOther(res.body);
   });
 
-
   it('audit rows in both workspaces are intact after every refusal', async () => {
     const rowsA = await admin.auditLog.count({ where: { workspaceId: f.wsA } });
     const rowsB = await admin.auditLog.count({ where: { workspaceId: f.wsB } });

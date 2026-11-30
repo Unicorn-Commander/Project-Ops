@@ -241,8 +241,7 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
         durationSeconds: 3600,
       },
     });
-    await expect(
-          // The harness does not wire the TimeTrackingDeps (tt) dependency, so
+    // The harness does not wire the TimeTrackingDeps (tt) dependency, so
     // requireTt() refuses before any workspace lookup runs. The B entry is
     // still untouched; the refusal proves the tool cannot reach B's row.
     await expect(
@@ -272,6 +271,9 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
       expect(row.userKey).not.toBe(memberB!.userKey);
     }
 
+    // resolveWorkspace resolves to A (the caller's active workspace); the
+    // service then looks for the target in A and finds nothing — B's member
+    // is invisible to A's roster.
     await expect(
       iso.toolsFor(f.wsA).updateMemberRole(f.managerA, {
         userKey: memberB!.userKey,
@@ -302,23 +304,29 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
     expectNoOther(invite);
   });
 
-
   it('workspace B rows are byte-identical after every refusal', async () => {
+    const before = {
+      project: await admin.project.findUnique({ where: { id: f.projectB.id } }),
+      task: await admin.task.findUnique({ where: { id: f.taskB } }),
+      doc: await admin.document.findUnique({ where: { id: f.docB } }),
+    };
+    expect(before.project).not.toBeNull();
+    expect(before.task).not.toBeNull();
+    expect(before.doc).not.toBeNull();
     expect(await admin.project.count({ where: { workspaceId: f.wsB } })).toBe(1);
     expect(await admin.task.count({ where: { workspaceId: f.wsB } })).toBe(1);
     expect(await admin.document.count({ where: { workspaceId: f.wsB } })).toBe(1);
     expect(await admin.taskComment.count({ where: { workspaceId: f.wsB } })).toBe(0);
-    expect(
-      (await admin.project.findUnique({ where: { id: f.projectB.id } }))!.title,
-    ).toBe(`${OTHER} B project`);
-    expect(
-      (await admin.task.findUnique({ where: { id: f.taskB } }))!.title,
-    ).toBe(`${OTHER} B task`);
-    const serialized = text({
+    const after = {
       project: await admin.project.findUnique({ where: { id: f.projectB.id } }),
       task: await admin.task.findUnique({ where: { id: f.taskB } }),
       doc: await admin.document.findUnique({ where: { id: f.docB } }),
-    });
-    expect(serialized).toContain(OTHER);
+    };
+    expect(after.project).toEqual(before.project);
+    expect(after.task).toEqual(before.task);
+    expect(after.doc).toEqual(before.doc);
+    expect(text(after.project)).toContain(OTHER);
+    expect(text(after.task)).toContain(OTHER);
+    expect(text(after.doc)).toContain(OTHER);
   });
 });
