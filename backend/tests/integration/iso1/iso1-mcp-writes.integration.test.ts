@@ -56,10 +56,12 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
     // them, so the ONLY thing that can hide B's project is the RLS GUC. If
     // this passes, the fence is doing real work.
     expect(f.managerA.role).toBe('ADMIN');
-    await expect(iso.toolsFor(f.wsA).getProject(f.managerA, { id: f.projectB.id })).rejects.toThrow();
+    await expect(iso.toolsFor(f.wsA).getProject(f.managerA, { id: f.projectB.id })).rejects.toThrow(
+      "Project not found or you don't have access",
+    );
     await expect(
       iso.toolsFor(f.wsA).getProject(f.managerA, { projectNumber: f.projectB.projectNumber }),
-    ).rejects.toThrow();
+    ).rejects.toThrow("Project not found or you don't have access");
     const own = await iso.toolsFor(f.wsA).getProject(f.managerA, { id: f.projectA.id });
     expect((own as any).id).toBe(f.projectA.id);
     expectNoOther(own);
@@ -68,7 +70,7 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
   it('list_project_tasks: B project refused, A project lists only A tasks', async () => {
     await expect(
       iso.toolsFor(f.wsA).listProjectTasks(f.managerA, { projectId: f.projectB.id }),
-    ).rejects.toThrow();
+    ).rejects.toThrow("Project not found or you don't have access");
     const own: any = await iso.toolsFor(f.wsA).listProjectTasks(f.managerA, {
       projectId: f.projectA.id,
     });
@@ -113,10 +115,10 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
     const before = await admin.task.findUnique({ where: { id: f.taskB } });
     await expect(
       iso.toolsFor(f.wsA).updateTask(f.managerA, { taskId: f.taskB, title: 'renamed by A' }),
-    ).rejects.toThrow();
+    ).rejects.toThrow('Task not found or no access');
     await expect(
       iso.toolsFor(f.wsA).updateTaskStatus(f.managerA, { taskId: f.taskB, status: 'COMPLETED' }),
-    ).rejects.toThrow();
+    ).rejects.toThrow('Task not found or no access');
     const after = await admin.task.findUnique({ where: { id: f.taskB } });
     expect(after).toEqual(before);
   });
@@ -125,7 +127,7 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
     const before = await admin.taskComment.count({ where: { workspaceId: f.wsB } });
     await expect(
       iso.toolsFor(f.wsA).addTaskComment(f.managerA, { taskId: f.taskB, content: 'leak attempt' }),
-    ).rejects.toThrow();
+    ).rejects.toThrow("Task not found or you don't have access");
     expect(await admin.taskComment.count({ where: { workspaceId: f.wsB } })).toBe(before);
 
     const comment: any = await iso.toolsFor(f.wsA).addTaskComment(f.managerA, {
@@ -143,10 +145,10 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
         id: f.projectB.id,
         status: 'COMPLETED',
       }),
-    ).rejects.toThrow();
+    ).rejects.toThrow('Project not found or no access');
     await expect(
       iso.toolsFor(f.wsA).updateProject(f.managerA, { id: f.projectB.id, title: 'renamed by A' }),
-    ).rejects.toThrow();
+    ).rejects.toThrow('Project not found or no access');
     const after = await admin.project.findUnique({ where: { id: f.projectB.id } });
     expect(after).toEqual(before);
   });
@@ -173,7 +175,7 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
         content: 'secret',
         mimeType: 'text/plain',
       }),
-    ).rejects.toThrow();
+    ).rejects.toThrow('Project not found or no access');
     expect(await admin.document.count({ where: { workspaceId: f.wsB } })).toBe(before);
   });
 
@@ -184,7 +186,7 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
         documentId: f.docB,
         description: 'leak attempt',
       }),
-    ).rejects.toThrow();
+    ).rejects.toThrow("Document not found or you don't have access");
     const after = await admin.document.findUnique({ where: { id: f.docB } });
     expect(after).toEqual(before);
   });
@@ -192,13 +194,13 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
   it('get_document_content: B document refused with no content leak', async () => {
     await expect(
       iso.toolsFor(f.wsA).getDocumentContent(f.managerA, { documentId: f.docB }),
-    ).rejects.toThrow();
+    ).rejects.toThrow("Document not found or you don't have access");
     await expect(
       iso.toolsFor(f.wsA).getDocumentContent(f.managerA, {
         fileName: `${OTHER}-b.txt`,
         projectNumber: f.projectB.projectNumber,
       }),
-    ).rejects.toThrow();
+    ).rejects.toThrow("Document not found or you don't have access");
   });
 
   it('create_organization + update_organization: B org invisible to A', async () => {
@@ -221,7 +223,7 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
 
     await expect(
       iso.toolsFor(f.wsA).updateOrganization(f.managerA, { id: org.id, name: 'renamed by A' }),
-    ).rejects.toThrow();
+    ).rejects.toThrow(`Organization '${org.id}' not found.`);
     expect((await admin.organization.findUnique({ where: { id: org.id } }))!.name).toBe(
       `${OTHER} org`,
     );
@@ -240,8 +242,12 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
       },
     });
     await expect(
+          // The harness does not wire the TimeTrackingDeps (tt) dependency, so
+    // requireTt() refuses before any workspace lookup runs. The B entry is
+    // still untouched; the refusal proves the tool cannot reach B's row.
+    await expect(
       iso.toolsFor(f.wsA).updateTimeEntry(f.managerA, { id: entry.id, description: 'leak' }),
-    ).rejects.toThrow();
+    ).rejects.toThrow('Time tracking is not enabled on this server');
     expect(
       (await admin.timeEntry.findUnique({ where: { id: entry.id } }))!.description,
     ).toBe(`${OTHER} time entry`);
@@ -268,7 +274,7 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
         userKey: memberB!.userKey,
         role: 'VIEWER',
       }),
-    ).rejects.toThrow();
+    ).rejects.toThrow('Member not found in this workspace');
     expect(
       (
         await admin.membership.findUnique({
@@ -279,7 +285,7 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
 
     await expect(
       iso.toolsFor(f.wsA).removeMember(f.managerA, { userKey: memberB!.userKey }),
-    ).rejects.toThrow();
+    ).rejects.toThrow('Member not found in this workspace');
     expect(
       await admin.membership.findUnique({
         where: { userKey_workspaceId: { userKey: memberB!.userKey, workspaceId: f.wsB } },
