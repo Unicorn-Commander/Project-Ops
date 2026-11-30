@@ -1,7 +1,8 @@
 import { WorkspaceMutationGuard } from '../common/workspace/workspace-mutation.guard';
 import { Controller, Get, Post, Body, Param, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
-import { TriageService, CandidateItem } from './triage.service';
+import { TriageService } from './triage.service';
+import { IngestCandidatesDto } from './dto/ingest-candidates.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -22,7 +23,8 @@ import {
 /**
  * Approval surface for the PO-owned triage agent. Everything is propose-then-
  * approve: ingest creates proposals, nothing becomes a Task until a human acts.
- * (DTOs with class-validator are a follow-up polish; bodies are typed inline.)
+ * Bodies are class DTOs (ingest: IngestCandidatesDto) so the global
+ * ValidationPipe checks them; the other bodies are typed inline.
  *
  * Suite tenancy (Phase 2, B9): every route resolves the active workspace via
  * @CurrentWorkspace + WorkspaceMembershipGuard and passes (workspaceId, user)
@@ -62,7 +64,7 @@ export class TriageController {
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: User,
     @Req() req: { federationActor?: string | null },
-    @Body() body: { items: CandidateItem[]; sourceType?: string },
+    @Body() body: IngestCandidatesDto,
   ) {
     // This route opts out of WorkspaceMembershipGuard, so the #126 workspace
     // lock never runs for it: re-check the lifecycle here before any write.
