@@ -30,16 +30,27 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
   let prisma: PrismaService;
   let iso: Iso1App;
   let f: Iso1Fixture;
+  // Captured in beforeAll, immediately after the fixture exists, BEFORE any
+  // tool call runs — the only snapshot the final "unchanged" test may compare
+  // against.
+  let beforeB: { project: any; task: any; doc: any };
   const originalDatabaseUrl = process.env.DATABASE_URL;
 
   beforeAll(async () => {
-    admin = new PrismaClient({ datasources: { db: { url: process.env.INVITATION_ADMIN_DATABASE_URL! } } });
+    admin = new PrismaClient({
+      datasources: { db: { url: process.env.INVITATION_ADMIN_DATABASE_URL! } },
+    });
     await admin.$connect();
     process.env.DATABASE_URL = process.env.INVITATION_APP_DATABASE_URL!;
     prisma = new PrismaService();
     await prisma.$connect();
     iso = await buildIso1App(prisma);
     f = await createIso1Fixture(admin);
+    beforeB = {
+      project: await admin.project.findUnique({ where: { id: f.projectB.id } }),
+      task: await admin.task.findUnique({ where: { id: f.taskB } }),
+      doc: await admin.document.findUnique({ where: { id: f.docB } }),
+    };
   });
 
   afterAll(async () => {
@@ -229,8 +240,13 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
     );
   });
 
-  it('update_time_entry: B entry refused to A', async () => {
-    const entry = await admin.timeEntry.create({
+  it('update_time_entry: B entry not found for A; A entry still updatable', async () => {
+    // The harness wires the real TimeTrackingDeps, so updateTimeEntry runs the
+    // real service: TimeEntryService.update -> loadOwned(tx, workspaceId, ...)
+    // scopes the lookup to the addressed workspace (A). B's entry must come
+    // back as not-found — a real RLS + workspace predicate refusal, not the
+    // "time tracking not enabled" short-circuit.
+    const entryB = await admin.timeEntry.create({
       data: {
         workspaceId: f.wsB,
         userId: f.managerB.id,
@@ -241,15 +257,36 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
         durationSeconds: 3600,
       },
     });
-    // The harness does not wire the TimeTrackingDeps (tt) dependency, so
-    // requireTt() refuses before any workspace lookup runs. The B entry is
-    // still untouched; the refusal proves the tool cannot reach B's row.
+    const entryBefore = await admin.timeEntry.findUnique({ where: { id: entryB.id } });
     await expect(
-      iso.toolsFor(f.wsA).updateTimeEntry(f.managerA, { id: entry.id, description: 'leak' }),
-    ).rejects.toThrow('Time tracking is not enabled on this server');
-    expect(
-      (await admin.timeEntry.findUnique({ where: { id: entry.id } }))!.description,
-    ).toBe(`${OTHER} time entry`);
+      iso.toolsFor(f.wsA).updateTimeEntry(f.managerA, {
+        id: entryB.id,
+        description: 'leak',
+      }),
+    ).rejects.toThrow(`Time entry ${entryB.id} not found`);
+    const entryAfter = await admin.timeEntry.findUnique({ where: { id: entryB.id } });
+    expect(entryAfter).toEqual(entryBefore);
+
+    // Positive control: A's own entry is loaded and updated through the same
+    // code path, so the refusal above is the workspace fence, not a broken
+    // time-tracking dependency.
+    const entryA = await admin.timeEntry.create({
+      data: {
+        workspaceId: f.wsA,
+        userId: f.managerA.id,
+        projectId: f.projectA.id,
+        description: 'ISO-1 A time entry',
+        startedAt: new Date('2026-11-02T09:00:00Z'),
+        endedAt: new Date('2026-11-02T10:00:00Z'),
+        durationSeconds: 3600,
+      },
+    });
+    const updated: any = await iso.toolsFor(f.wsA).updateTimeEntry(f.managerA, {
+      id: entryA.id,
+      description: 'A entry updated over MCP',
+    });
+    expect(updated.id).toBe(entryA.id);
+    expect(updated.description).toBe('A entry updated over MCP');
   });
 
   it('member tools addressed at A never read or change B members', async () => {
@@ -281,11 +318,9 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
       }),
     ).rejects.toThrow('Member not found in this workspace');
     expect(
-      (
-        await admin.membership.findUnique({
-          where: { userKey_workspaceId: { userKey: memberB!.userKey, workspaceId: f.wsB } },
-        })
-      )!.role,
+      (await admin.membership.findUnique({
+        where: { userKey_workspaceId: { userKey: memberB!.userKey, workspaceId: f.wsB } },
+      }))!.role,
     ).toBe('MANAGER');
 
     await expect(
@@ -305,14 +340,9 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
   });
 
   it('workspace B rows are byte-identical after every refusal', async () => {
-    const before = {
-      project: await admin.project.findUnique({ where: { id: f.projectB.id } }),
-      task: await admin.task.findUnique({ where: { id: f.taskB } }),
-      doc: await admin.document.findUnique({ where: { id: f.docB } }),
-    };
-    expect(before.project).not.toBeNull();
-    expect(before.task).not.toBeNull();
-    expect(before.doc).not.toBeNull();
+    expect(beforeB.project).not.toBeNull();
+    expect(beforeB.task).not.toBeNull();
+    expect(beforeB.doc).not.toBeNull();
     expect(await admin.project.count({ where: { workspaceId: f.wsB } })).toBe(1);
     expect(await admin.task.count({ where: { workspaceId: f.wsB } })).toBe(1);
     expect(await admin.document.count({ where: { workspaceId: f.wsB } })).toBe(1);
@@ -322,9 +352,9 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
       task: await admin.task.findUnique({ where: { id: f.taskB } }),
       doc: await admin.document.findUnique({ where: { id: f.docB } }),
     };
-    expect(after.project).toEqual(before.project);
-    expect(after.task).toEqual(before.task);
-    expect(after.doc).toEqual(before.doc);
+    expect(after.project).toEqual(beforeB.project);
+    expect(after.task).toEqual(beforeB.task);
+    expect(after.doc).toEqual(beforeB.doc);
     expect(text(after.project)).toContain(OTHER);
     expect(text(after.task)).toContain(OTHER);
     expect(text(after.doc)).toContain(OTHER);
