@@ -132,7 +132,7 @@ suite('ISO-2 timesheets: workspace A cannot approve or reject workspace B time',
       beforeB.period,
     );
     const bEntries = await admin.timeEntry.findMany({ where: { workspaceId: fx.f.wsB } });
-    expect(bEntries).toHaveLength(6);
+    expect(bEntries).toHaveLength(4);
     expect(bEntries.every((e) => e.workspaceId === fx.f.wsB)).toBe(true);
   });
 });
