@@ -2,6 +2,7 @@ import { IsString, IsNotEmpty, IsEnum, IsOptional, IsInt, IsBoolean, IsUrl } fro
 import { ApiProperty } from '@nestjs/swagger';
 import { OrgType } from '@prisma/client';
 import { Type } from 'class-transformer';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 export class CreateOrganizationDto {
   @ApiProperty({ example: 'Acme Corp' })
@@ -78,6 +79,7 @@ export class CreateOrganizationDto {
   notes?: string;
 
   @ApiProperty({ example: true, required: false })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   portalAccessEnabled?: boolean;

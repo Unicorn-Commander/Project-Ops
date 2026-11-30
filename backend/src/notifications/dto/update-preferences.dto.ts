@@ -2,6 +2,7 @@ import { IsBoolean, IsIn, IsObject, IsOptional, ValidateNested } from 'class-val
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { ALL_PREFERENCE_KEYS, PreferenceKey } from '../notification-preferences';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 /**
  * Per-event-type enablement map for the PATCH body. Every field is optional (a
@@ -11,23 +12,56 @@ import { ALL_PREFERENCE_KEYS, PreferenceKey } from '../notification-preferences'
  * an unmapped preference.
  */
 export class UpdateEventPreferencesDto {
-  @ApiPropertyOptional({ example: true }) @IsOptional() @IsBoolean() task_assigned?: boolean;
-  @ApiPropertyOptional({ example: true }) @IsOptional() @IsBoolean() mention?: boolean;
-  @ApiPropertyOptional({ example: false }) @IsOptional() @IsBoolean() task_comment?: boolean;
-  @ApiPropertyOptional({ example: true }) @IsOptional() @IsBoolean() approval_requested?: boolean;
-  @ApiPropertyOptional({ example: false }) @IsOptional() @IsBoolean() task_status_changed?: boolean;
-  @ApiPropertyOptional({ example: false }) @IsOptional() @IsBoolean() task_completed?: boolean;
-  @ApiPropertyOptional({ example: false }) @IsOptional() @IsBoolean() task_created?: boolean;
+  @ApiPropertyOptional({ example: true })
+  @IsOptional()
+  @StrictBoolean()
+  @IsBoolean()
+  task_assigned?: boolean;
+  @ApiPropertyOptional({ example: true })
+  @IsOptional()
+  @StrictBoolean()
+  @IsBoolean()
+  mention?: boolean;
   @ApiPropertyOptional({ example: false })
   @IsOptional()
+  @StrictBoolean()
+  @IsBoolean()
+  task_comment?: boolean;
+  @ApiPropertyOptional({ example: true })
+  @IsOptional()
+  @StrictBoolean()
+  @IsBoolean()
+  approval_requested?: boolean;
+  @ApiPropertyOptional({ example: false })
+  @IsOptional()
+  @StrictBoolean()
+  @IsBoolean()
+  task_status_changed?: boolean;
+  @ApiPropertyOptional({ example: false })
+  @IsOptional()
+  @StrictBoolean()
+  @IsBoolean()
+  task_completed?: boolean;
+  @ApiPropertyOptional({ example: false })
+  @IsOptional()
+  @StrictBoolean()
+  @IsBoolean()
+  task_created?: boolean;
+  @ApiPropertyOptional({ example: false })
+  @IsOptional()
+  @StrictBoolean()
   @IsBoolean()
   project_status_changed?: boolean;
-  @ApiPropertyOptional({ example: false }) @IsOptional() @IsBoolean() project_created?: boolean;
+  @ApiPropertyOptional({ example: false })
+  @IsOptional()
+  @StrictBoolean()
+  @IsBoolean()
+  project_created?: boolean;
 }
 
 /** RESERVED forward-compat digest block. Validated but NOT consumed (immediate-send only). */
 export class UpdateDigestDto {
-  @ApiPropertyOptional({ example: false }) @IsBoolean() enabled!: boolean;
+  @ApiPropertyOptional({ example: false }) @StrictBoolean() @IsBoolean() enabled!: boolean;
   @ApiPropertyOptional({ enum: ['daily', 'weekly'], example: 'daily' })
   @IsOptional()
   @IsIn(['daily', 'weekly'])
@@ -45,6 +79,7 @@ export class UpdatePreferencesDto {
     description: 'Master email switch. When false, no notification emails are sent at all.',
   })
   @IsOptional()
+  @StrictBoolean()
   @IsBoolean()
   email?: boolean;
 

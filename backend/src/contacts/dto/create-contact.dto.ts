@@ -8,6 +8,7 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 export class CreateContactDto {
   @ApiProperty({ example: 'John' })
@@ -77,6 +78,7 @@ export class CreateContactDto {
 
   @ApiProperty({ example: true, required: false, default: true })
   @IsOptional()
+  @StrictBoolean()
   @IsBoolean()
   isActive?: boolean;
 
