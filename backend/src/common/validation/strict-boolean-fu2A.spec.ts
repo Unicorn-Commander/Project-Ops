@@ -15,14 +15,17 @@ import { globalValidationPipeOptions } from '../http/validation-pipe-options';
  * documents). The pipe is built from the SAME shared options main.ts installs
  * (common/http/validation-pipe-options.ts), so this is the production path.
  *
- * Contract per field: the strings 'true'/'false' and real booleans map to real
- * booleans; anything else (e.g. 'not-a-bool') is left as-is so @IsBoolean
- * rejects it with a 400 naming the field. The query DTO (QueryTimeEntriesDto)
- * is exercised with ArgumentMetadata.type === 'query' and must keep accepting
- * the wire strings 'true'/'false'.
+ * Body DTOs (@StrictBoolean()): a JSON body must carry REAL booleans. true/
+ * false pass; the string 'true' and any other non-boolean (e.g. 'not-a-bool')
+ * is returned unchanged so @IsBoolean rejects it with a 400 naming the field.
+ *
+ * The query DTO (@StrictBoolean({ fromString: true }), ArgumentMetadata.type
+ * === 'query'): the wire strings 'true'/'false' map to real booleans; anything
+ * else (e.g. 'not-a-bool') is still rejected with a 400.
  *
  * RED: remove the @StrictBoolean() decorators from these DTOs and the
- * 'not-a-bool' cases flip to accepted (coerced to true) -> this spec fails.
+ * 'not-a-bool' / string-'true' body cases flip to accepted (coerced to true)
+ * -> this spec fails.
  */
 describe('@StrictBoolean() on the FU-2A DTO fields under the production ValidationPipe', () => {
   const pipe = new ValidationPipe(globalValidationPipeOptions);
@@ -64,12 +67,14 @@ describe('@StrictBoolean() on the FU-2A DTO fields under the production Validati
 
   // One body DTO per module where possible, plus the query DTO. `base` carries
   // the other required fields so the only thing under test is the boolean.
+  // `fromString` mirrors the decorator: true only for the query DTO.
   const cases: Array<{
     name: string;
     field: string;
     dto: new () => unknown;
     base: Record<string, unknown>;
     type: 'body' | 'query';
+    fromString: boolean;
   }> = [
     {
       name: 'UpdateTaskStatusDto.force (tasks)',
@@ -77,6 +82,7 @@ describe('@StrictBoolean() on the FU-2A DTO fields under the production Validati
       dto: UpdateTaskStatusDto,
       base: { status: 'COMPLETED' },
       type: 'body',
+      fromString: false,
     },
     {
       name: 'CreateTimeEntryDto.billable (time-tracking)',
@@ -84,6 +90,7 @@ describe('@StrictBoolean() on the FU-2A DTO fields under the production Validati
       dto: CreateTimeEntryDto,
       base: {},
       type: 'body',
+      fromString: false,
     },
     {
       name: 'CreateCommentDto.isInternal (comments)',
@@ -91,6 +98,7 @@ describe('@StrictBoolean() on the FU-2A DTO fields under the production Validati
       dto: CreateCommentDto,
       base: { projectId: 'project-1', content: 'hello' },
       type: 'body',
+      fromString: false,
     },
     {
       name: 'CreateSavedViewDto.shared (saved-views)',
@@ -98,6 +106,7 @@ describe('@StrictBoolean() on the FU-2A DTO fields under the production Validati
       dto: CreateSavedViewDto,
       base: { scope: 'projects', name: 'My view', config: {} },
       type: 'body',
+      fromString: false,
     },
     {
       name: 'CreateCustomFieldDto.required (custom-fields)',
@@ -105,6 +114,7 @@ describe('@StrictBoolean() on the FU-2A DTO fields under the production Validati
       dto: CreateCustomFieldDto,
       base: { entity: 'TASK', label: 'Priority Tier', type: 'SELECT' },
       type: 'body',
+      fromString: false,
     },
     {
       name: 'CloneProjectDto.includeTasks (projects)',
@@ -112,6 +122,7 @@ describe('@StrictBoolean() on the FU-2A DTO fields under the production Validati
       dto: CloneProjectDto,
       base: {},
       type: 'body',
+      fromString: false,
     },
     {
       name: 'UpdateDocumentDto.isClientVisible (documents)',
@@ -119,6 +130,7 @@ describe('@StrictBoolean() on the FU-2A DTO fields under the production Validati
       dto: UpdateDocumentDto,
       base: {},
       type: 'body',
+      fromString: false,
     },
     {
       name: 'QueryTimeEntriesDto.billable (time-tracking query)',
@@ -126,20 +138,35 @@ describe('@StrictBoolean() on the FU-2A DTO fields under the production Validati
       dto: QueryTimeEntriesDto,
       base: {},
       type: 'query',
+      fromString: true,
     },
   ];
 
-  describe.each(cases)('$name', ({ field, dto, base, type }) => {
+  describe.each(cases)('$name', ({ field, dto, base, type, fromString }) => {
     it(`rejects 'not-a-bool' with 400 naming ${field}`, async () => {
       await expect400({ ...base, [field]: 'not-a-bool' }, dto, field, type);
     });
 
-    it('accepts true, false and the strings true/false as real booleans', async () => {
+    if (fromString) {
+      it('maps the strings true/false to real booleans (query wire strings)', async () => {
+        const wire: Array<[unknown, boolean]> = [
+          ['true', true],
+          ['false', false],
+        ];
+        for (const [value, expected] of wire) {
+          await expectPasses({ ...base, [field]: value }, dto, field, expected, type);
+        }
+      });
+    } else {
+      it(`rejects the string 'true' with 400 (a body must carry a real boolean)`, async () => {
+        await expect400({ ...base, [field]: 'true' }, dto, field, type);
+      });
+    }
+
+    it('accepts real booleans true and false', async () => {
       const wire: Array<[unknown, boolean]> = [
         [true, true],
         [false, false],
-        ['true', true],
-        ['false', false],
       ];
       for (const [value, expected] of wire) {
         await expectPasses({ ...base, [field]: value }, dto, field, expected, type);

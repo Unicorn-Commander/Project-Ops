@@ -31,14 +31,14 @@ export class QueryTimeEntriesDto {
   to?: string;
 
   @ApiProperty({ required: false })
-  @StrictBoolean()
+  @StrictBoolean({ fromString: true })
   @IsBoolean()
   @Type(() => Boolean)
   @IsOptional()
   billable?: boolean;
 
   @ApiProperty({ required: false })
-  @StrictBoolean()
+  @StrictBoolean({ fromString: true })
   @IsBoolean()
   @Type(() => Boolean)
   @IsOptional()

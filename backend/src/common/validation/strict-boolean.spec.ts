@@ -10,13 +10,15 @@ import { globalValidationPipeOptions } from '../http/validation-pipe-options';
  * main.ts installs (common/http/validation-pipe-options.ts), so this is the
  * production path.
  *
- * Covered fields:
+ * Covered fields (both are JSON request BODY DTOs):
  *   - UpdateAutomationRuleDto.enabled (automation DTO)
  *   - SetBillableDto.billable         (the second body DTO)
  *
- * Contract: true/false booleans and the strings 'true'/'false' map to real
- * booleans; anything else (e.g. 'not-a-bool') is left as-is so @IsBoolean
- * rejects it with a 400.
+ * Contract (body): a JSON body must carry REAL booleans. true/false pass;
+ * every string (including 'true'/'false'), number or other value is returned
+ * unchanged so @IsBoolean rejects it with a 400. (The strings 'true'/'false'
+ * are only accepted on query/multipart fields via @StrictBoolean({ fromString:
+ * true }); see strict-boolean-fu2A.spec.ts.)
  */
 describe('@StrictBoolean() under the production ValidationPipe options', () => {
   const pipe = new ValidationPipe(globalValidationPipeOptions);
@@ -50,12 +52,18 @@ describe('@StrictBoolean() under the production ValidationPipe options', () => {
       );
     });
 
-    it('accepts true, false and the strings true/false as real booleans', async () => {
+    it('rejects the string "true" with 400 (a body must carry a real boolean)', async () => {
+      await expect400(
+        { enabled: 'true' },
+        UpdateAutomationRuleDto,
+        /enabled must be a boolean value/,
+      );
+    });
+
+    it('accepts real booleans true and false', async () => {
       const cases: Array<[unknown, boolean]> = [
         [true, true],
         [false, false],
-        ['true', true],
-        ['false', false],
       ];
       for (const [wire, expected] of cases) {
         const dto = (await run(
@@ -76,12 +84,14 @@ describe('@StrictBoolean() under the production ValidationPipe options', () => {
       );
     });
 
-    it('accepts true, false and the strings true/false as real booleans', async () => {
+    it('rejects the string "true" with 400 (a body must carry a real boolean)', async () => {
+      await expect400({ billable: 'true' }, SetBillableDto, /billable must be a boolean value/);
+    });
+
+    it('accepts real booleans true and false', async () => {
       const cases: Array<[unknown, boolean]> = [
         [true, true],
         [false, false],
-        ['true', true],
-        ['false', false],
       ];
       for (const [wire, expected] of cases) {
         const dto = (await run({ billable: wire }, SetBillableDto)) as SetBillableDto;
