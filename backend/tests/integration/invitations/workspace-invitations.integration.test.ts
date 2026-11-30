@@ -2122,6 +2122,36 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     expect((await membershipRow(who.keycloakId!, f.ws.id)).status).toBe('REVOKED');
   });
 
+  it('POREM-R6-F2: the operator runbook leaves a stamped REVOKED tombstone even when NO membership row exists, so a later seed cannot seat the person', async () => {
+    const runbook = readFileSync(
+      join(process.cwd(), '..', 'docs', 'ops', 'customer-data-export-and-deletion.md'),
+      'utf8',
+    );
+    const section = runbook.slice(runbook.indexOf('### Person deletion order'));
+    const block = /```sql\n([\s\S]*?)```/.exec(section)![1];
+    const f = await fixture();
+    const who = await person(email(), randomUUID());
+    // Neither key has a row: the runbook's UPDATE alone would revoke nothing.
+    expect(await admin.membership.count({ where: { workspaceId: f.ws.id } })).toBe(0);
+    const bindings = { ws: f.ws.id, user: who.id, sub: who.keycloakId!, email: who.email };
+    const statements = extractRunbookStatements(block, bindings);
+    for (const statement of statements) assertRunbookStatementAllowed(statement, bindings);
+    await admin.$transaction(async (tx) => {
+      for (const statement of statements) await tx.$executeRawUnsafe(statement);
+    });
+    // The runbook INSERTed a stamped REVOKED tombstone for the canonical (subject) key.
+    const row = await membershipRow(who.keycloakId!, f.ws.id);
+    expect(row).toMatchObject({ status: 'REVOKED', isDefault: false, role: 'GUEST' });
+    expect(Math.abs(row.revokedAt!.getTime() - Date.now())).toBeLessThan(60_000);
+    // The tombstone does its job: the allow-list seed sees a row for the key and
+    // leaves it REVOKED — it never creates an ACTIVE membership.
+    await membership.ensureSeededMembership(who);
+    expect((await membershipRow(who.keycloakId!, f.ws.id)).status).toBe('REVOKED');
+    expect(
+      await admin.membership.count({ where: { userKey: who.keycloakId!, status: 'ACTIVE' } }),
+    ).toBe(0);
+  });
+
   it('POREM-R6-F1: a runbook tombstone UPDATE with no WHERE is rejected before it runs, and nothing executes', async () => {
     const f = await fixture();
     const who = await person(email(), randomUUID());
