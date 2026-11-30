@@ -6,6 +6,7 @@ import { HttpAdapterHost, NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
+import { globalValidationPipeOptions } from './common/http/validation-pipe-options';
 import compression from 'compression';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
@@ -59,17 +60,10 @@ async function bootstrap() {
     ],
   });
 
-  // Global validation pipe
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      transform: true,
-      transformOptions: {
-        enableImplicitConversion: true,
-      },
-    }),
-  );
+  // Global validation pipe. The options live in one place
+  // (common/http/validation-pipe-options.ts) so test apps and unit tests can
+  // build a byte-for-byte identical pipe (PO-VALPIPE-1).
+  app.useGlobalPipes(new ValidationPipe(globalValidationPipeOptions));
 
   // Sentry filter — captures uncaught exceptions surfacing through Nest.
   // Process-level uncaught/unhandled handlers are already attached by the

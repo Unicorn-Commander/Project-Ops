@@ -1,4 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import { AutomationTrigger } from '@prisma/client';
 import {
   ArrayMaxSize,
@@ -17,6 +18,10 @@ import { IsAutomationActionArray, IsAutomationConditionArray } from './automatio
  * Partial update of an automation rule. Every field is optional; only the
  * fields present are changed. `actions`/`conditions`, when present, are
  * re-validated to the same shapes as on create. `trigger` may be changed.
+ *
+ * `@Type(() => Object)` is load-bearing for the same reason as on the create
+ * DTO (PO-VALPIPE-1): it stops the production pipe's implicit conversion from
+ * turning each array element object into a nested array before validation.
  */
 export class UpdateAutomationRuleDto {
   @ApiPropertyOptional({ example: 'Auto-assign urgent tasks to lead' })
@@ -43,6 +48,7 @@ export class UpdateAutomationRuleDto {
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(50)
+  @Type(() => Object)
   @Validate(IsAutomationConditionArray)
   conditions?: unknown[];
 
@@ -53,6 +59,7 @@ export class UpdateAutomationRuleDto {
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(50)
+  @Type(() => Object)
   @Validate(IsAutomationActionArray)
   actions?: unknown[];
 }
