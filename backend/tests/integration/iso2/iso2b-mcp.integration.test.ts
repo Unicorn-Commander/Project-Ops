@@ -1,24 +1,12 @@
 import { PrismaClient } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
-import { MembershipService } from '../../../src/common/workspace/membership.service';
-import { ProjectOpsTools } from '../../../src/mcp/mcp.tools';
 import { AuditService } from '../../../src/audit/audit.service';
-import { AutomationsService } from '../../../src/automations/automations.service';
-import { AutomationContext } from '../../../src/automations/automation-context';
-import { CustomFieldsService } from '../../../src/custom-fields/custom-fields.service';
-import { NotificationsService } from '../../../src/notifications/notifications.service';
 import { PrismaService } from '../../../src/prisma/prisma.service';
 import { TasksService } from '../../../src/tasks/tasks.service';
-import { WorkspaceContextService } from '../../../src/common/workspace/workspace-context.service';
-import { BillableRollupService } from '../../../src/time-tracking/billing/billable-rollup.service';
-import { BillableDraftAssembler } from '../../../src/time-tracking/billing/billable-draft.assembler';
-import { InvoicePdfService } from '../../../src/time-tracking/billing/invoice-pdf.service';
 import {
   buildIso1App,
   createIso1Fixture,
-  cleanupIso1Fixture,
   Iso1App,
-  Iso1Fixture,
   OTHER,
   RUNS,
   text,
@@ -37,26 +25,29 @@ const suite = RUNS ? describe : describe.skip;
  * Task ISO-2B — the MCP half of ISO-2: money, time, automation and
  * custom-field tools.
  *
- * A signed-in MANAGER of workspace A calls the MCP tool functions addressed
+ * A signed-in MANAGER of workspace A calls the MCP TOOL functions addressed
  * at A (the requestWorkspaceId the guard would thread down, exactly as
  * iso1-mcp-writes.integration.test.ts does) against objects that exist ONLY
- * in workspace B. The harness wires the real TimeTrackingDeps on the
- * non-bypass application role, so the RLS GUC scope is what the suite
- * exercises. Each item pins the EXACT error the tool or its service throws
- * (cited below), proves the B rows are byte-identical against the beforeAll
- * snapshot, and carries one positive control: the same tool on A's own
- * object succeeds.
+ * in workspace B. The harness wires the real TimeTrackingDeps AND the Wave 2
+ * deps the tools delegate to (automations + custom fields, real services on
+ * the non-bypass application role), so every door in this file is exercised
+ * at the tool layer, not the service layer. Each item pins the EXACT error
+ * the tool or its delegated service throws (cited below), proves the B rows
+ * are byte-identical against the beforeAll snapshot, and carries one
+ * positive control: the same tool on A's own object succeeds.
  *
  * Error citations (exact messages):
- *   B1 create_billable_draft  mcp.tools.ts:1041 -> the project gate
- *      (mcp.tools.ts:1054-1058) throws 'Project not found or no access' when
- *      the RLS-hiding of the B row is visible to the tool's findUnique;
- *      issue_invoice (mcp.tools.ts:4157) delegates to the same tool. A B
- *      project that somehow skipped that gate would instead match nothing in
- *      the rollup scope and throw 'No approved, billable, unbilled time and
- *      no uninvoiced flat fee match this scope'
- *      (billable-rollup.service.ts:138-139), and its DRAFT_ONLY write-back
- *      only ever touches A's rows (markBilledAndMirror, :628-667).
+ *   B1 create_billable_draft  mcp.tools.ts:1041 / issue_invoice :4157. The
+ *      project gate (resolveDelegatedId, mcp.tools.ts:1054-1059) passes full
+ *      UUIDs through UNCHANGED (classifyMcpId, mcp.tools.ts:719), so for a B
+ *      project id addressed at A the gate throws NOTHING: the id reaches the
+ *      rollup, whose read phase runs inside A's RLS tx and sees no B entries
+ *      and no B fee projects. The call is refused by the ROLLOUP scope, not
+ *      by the tool gate, with the one message 'No approved, billable, unbilled
+ *      time and no uninvoiced flat fee match this scope'
+ *      (billable-rollup.service.ts:138-139). A draft can only bill the rows
+ *      that match that scope, so a refusal here means B's billed/invoiceRef
+ *      columns cannot have moved.
  *   B2 sync_invoice_status    mcp.tools.ts:1073 -> no bearer on the harness
  *      => { synced: 0 } (billable-rollup.service.ts:342). With a live bearer
  *      the scan runs inside A's RLS tx (runScopedSync, :413-421) and sees
@@ -74,14 +65,28 @@ const suite = RUNS ? describe : describe.skip;
  *      stop_timer             mcp.tools.ts:908 -> 'No running timer to stop'
  *      (timer.service.ts:151-153): A's own rows are never touched by a stop
  *      addressed at A.
- *   B5 set_automation_enabled mcp.tools.ts:3949 -> 'Automation rule <id> not
- *      found' (automations.service.ts:123).
+ *   B5 set_automation_enabled mcp.tools.ts:3949 -> the rule id is full-UUID
+ *      (delegated pass-through, mcp.tools.ts:719), so the resolver throws
+ *      nothing and the delegated AutomationsService.update 404s on the
+ *      RLS-invisible B rule: 'Automation rule <id> not found'
+ *      (automations.service.ts:123, delegated at mcp.tools.ts:3960).
  *      delete_automation      mcp.tools.ts:3970 -> 'Automation rule <id> not
- *      found' (automations.service.ts:148).
- *   B6 create_custom_field    mcp.tools.ts:4109 -> the definition is stamped
- *      with the ADDRESSED workspace (A, custom-fields.service.ts:115), so a
- *      field addressed at A never lands in B; the control creates B's own
- *      field through the same real CustomFieldsService under B's GUC.
+ *      found' (automations.service.ts:148, delegated at mcp.tools.ts:3980).
+ *   B6 create_custom_field    mcp.tools.ts:4109 takes NO project id — the
+ *      definition is stamped with the ADDRESSED workspace (A)
+ *      (custom-fields.service.ts:101-118), so "a field addressed at A lands
+ *      in A" cannot fail and is not a cross-workspace door. The cross-
+ *      workspace custom-field door that DOES exist at the tool layer is the
+ *      custom-field VALUE write on create_task (mcp.tools.ts:2564, the
+ *      customFields argument at :2587): the value is validated against the
+ *      workspace TASK definitions inside the caller's RLS tx (the CustomFields
+ *      validator contract, tasks/custom-fields.contract.ts:20-37;
+ *      validateValues, custom-fields.service.ts:266-295). Addressed at A, a
+ *      value for B's TASK definition key 'other_field' is an UNDEFINED field
+ *      for A and is STRIPPED (custom-fields.service.ts:281-283) — no
+ *      cross-workspace value lands, no error thrown, and B's definition is
+ *      byte-identical. A required B field (a REQUIRED value on B's
+ *      definition) throws in B's own scope, never in A's.
  */
 suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects', () => {
   let admin: PrismaClient;
@@ -89,9 +94,9 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
   let iso: Iso1App;
   let iso2: Iso2App;
   let fx: Iso2Fixture;
-  let workspace: WorkspaceContextService;
-  let automations: AutomationsService;
-  let cfService: CustomFieldsService;
+  let tasksFor: (
+    workspaceId: string,
+  ) => (user: any, dto: Record<string, unknown>) => Promise<unknown>;
   let beforeB: {
     project: any;
     task: any;
@@ -111,56 +116,50 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
     prisma = new PrismaService();
     await prisma.$connect();
     iso = await buildIso1App(prisma);
-    // Pass the iso1 harness's config/events/membership/workspace so the iso2
-    // app builds the same real BillableRollupService the tools use (with the
-    // live-flip-able AO port) — buildIso2App keeps the shared instances when
-    // they are handed in (iso2.harness.ts:84-117).
+    // buildIso2App keeps the shared instances when they are handed in
+    // (iso2.harness.ts:84-117) — pass the iso1 harness's config/membership/
+    // workspace/audit/users/auth/agentActors/minio/events so the iso2 REST
+    // app and the MCP tools share one real spine.
     iso2 = await buildIso2App(prisma, iso, {
-      config: (iso as any).config,
-      membership: (iso as any).membership,
-      workspace: (iso as any).workspace,
-      audit: (iso as any).audit,
-      users: (iso as any).users,
-      auth: (iso as any).auth,
-      agentActors: (iso as any).agentActors,
-      minio: (iso as any).minio,
-      events: (iso as any).events,
-    } as any);
+      config: iso.config,
+      membership: iso.membership,
+      workspace: iso.workspace,
+      audit: iso.audit,
+      users: iso.users,
+      auth: iso.auth,
+      agentActors: iso.agentActors,
+      minio: iso.minio,
+      events: iso.events,
+    });
     fx = await createIso2Fixture(admin, await createIso1Fixture(admin));
 
-    // The iso1 harness builds ProjectOpsTools WITHOUT the Wave 2 deps (the
-    // iso1 suite never needed them), so B5/B6 call the same real service
-    // methods the tools delegate to (mcp.tools.ts:3953-3995, 4137-4161) —
-    // with the same prisma and workspace context the tools would use, and
-    // addressed at either workspace (B6's positive control runs as
-    // managerB addressed at B).
-    const isoConfig = new ConfigService({
-      PROJECT_OPS_TENANCY_ENABLED: 'true',
-      TIME_TRACKING_ENABLED: 'true',
-    });
-    const membership = new MembershipService(prisma, isoConfig);
-    workspace = new WorkspaceContextService(isoConfig, prisma, membership);
-    const config = new ConfigService({
-      AUTOMATION_MAX_DEPTH: '1',
-      ALLOW_OVERLAPPING_ENTRIES: 'true',
-      NODE_ENV: 'test',
-    });
-    automations = new AutomationsService(
-      workspace,
-      config,
-      new TasksService(
-        prisma,
-        workspace,
-        { sendEmail: jest.fn() } as any,
-        config,
-        (iso as any).events,
-        undefined,
-        undefined,
-      ),
-      new NotificationsService(prisma, workspace, membership),
-      new AutomationContext(),
-    );
-    cfService = new CustomFieldsService(prisma, workspace, new AuditService(prisma, workspace));
+    // B6's value door runs as managerB INSIDE B's workspace tx to prove the
+    // value path works in B's own scope (the positive control): the same
+    // service the MCP create_task tool delegates to (tasks.service.ts:326),
+    // built on the harness's shared workspace context, events and
+    // CustomFieldsService (iso.cfService) — the exact instances the tools use.
+    // The same service the MCP create_task tool delegates to
+    // (tasks.service.ts:326), on the harness's shared workspace context,
+    // events and CustomFieldsService (iso.cfService) — the exact instances
+    // the tools use. Email is a stub (task creation sends no mail).
+    const bTasks = new TasksService(
+      prisma,
+      iso.workspace,
+      { sendEmail: jest.fn() } as any,
+      new ConfigService({
+        AUTOMATION_MAX_DEPTH: '1',
+        ALLOW_OVERLAPPING_ENTRIES: 'true',
+        NODE_ENV: 'test',
+      }),
+      iso.events,
+      iso.cfService,
+      new AuditService(prisma, iso.workspace),
+    ) as unknown as TasksService;
+    tasksFor = (workspaceId: string) =>
+      bTasks.create.bind(bTasks, workspaceId) as (
+        user: typeof fx.f.managerB,
+        dto: Record<string, unknown>,
+      ) => Promise<unknown>;
     beforeB = {
       project: await admin.project.findUnique({ where: { id: fx.f.projectB.id } }),
       task: await admin.task.findUnique({ where: { id: fx.f.taskB } }),
@@ -185,23 +184,24 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
   });
 
   it('B1 create_billable_draft + issue_invoice on B project: refused, no draft, B unbilled', async () => {
-    // A global MANAGER sees no rows by role alone (buildVisibilityFilter
-    // returns {} for them), so the only thing that can hide B's project from
-    // the tool is the RLS GUC scoped to A. The project gate at mcp.tools.ts:
-    // 1054-1058 throws only if the tool's findUnique sees the row; when RLS
-    // hides it (or no approved/billable/unbilled rows match in the rollup
-    // scope at billable-rollup.service.ts:131-140) the call is refused with
-    // either message and writes nothing.
-    const refused =
-      /Project not found or no access|No approved, billable, unbilled time and no uninvoiced flat fee match this scope/;
+    // managerA is a global MANAGER, so buildVisibilityFilter returns {} for
+    // them (mcp.tools.ts:216-218): the ONLY fence between A's call and B's
+    // project is the RLS GUC. The tool's project gate (mcp.tools.ts:1054-1059)
+    // is a PREFIX resolver — full UUIDs pass through unchanged
+    // (resolveDelegatedId, mcp.tools.ts:719) — so it throws nothing for a B
+    // project id addressed at A. The call is refused by the ROLLUP scope:
+    // the read phase runs inside A's RLS tx, sees no B entries and no B fee
+    // projects, and matches nothing (billable-rollup.service.ts:138-139).
+    const GATE_MESSAGE =
+      'No approved, billable, unbilled time and no uninvoiced flat fee match this scope';
     await expect(
       iso.toolsFor(fx.f.wsA).createBillableDraft(fx.f.managerA, {
         projectId: fx.f.projectB.id,
       }),
-    ).rejects.toThrow(refused);
+    ).rejects.toThrow(GATE_MESSAGE);
     await expect(
       iso.toolsFor(fx.f.wsA).issueInvoice(fx.f.managerA, { projectId: fx.f.projectB.id }),
-    ).rejects.toThrow(refused);
+    ).rejects.toThrow(GATE_MESSAGE);
     // No draft billed a single B entry: every B row is byte-identical to the
     // beforeAll snapshot (billed=false, no invoiceRef on any B entry).
     const bEntries = await admin.timeEntry.findMany({
@@ -213,35 +213,14 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
       beforeB.project,
     );
 
-    // Positive control: the same rollup method the tool delegates to
-    // (mcp.tools.ts:1060), with the iso2 harness's AO port (iso2.harness.ts:
-    // 137-145) in place of the iso1 harness's bare {} stub. The port is not
-    // live, so the rollup returns the stable DRAFT_ONLY preview
+    // Positive control: the SAME TOOL on A's own project. The harness wires
+    // the fixture AO port (not live) into the tool's rollup, so the tool
+    // walks the stable DRAFT_ONLY preview path end to end
     // (billable-rollup.service.ts:304-317) — a successful, read-and-emit
     // path that bills nothing.
-    const rollup = new BillableRollupService(
-      prisma,
-      new AuditService(prisma, workspace),
-      { emit: jest.fn() } as any,
-      new ConfigService({ INVOICE_FROM_NAME: 'Project Ops', INVOICE_NET_TERMS: '30' }),
-      new BillableDraftAssembler(),
-      new InvoicePdfService({
-        uploadObject: jest.fn(async () => undefined),
-        getPresignedDownloadUrl: jest.fn(async (key: string) => `https://files.fixture.example/${encodeURIComponent(key)}`),
-        getBucketName: jest.fn(() => 'fixture'),
-      } as any),
-      iso2.ao,
-      workspace,
-    );
-    const own: any = await rollup.createBillableDraft(
-      fx.f.wsA,
-      fx.f.managerA,
-      { projectId: fx.f.projectA.id } as any,
-      {
-        bearerToken: null,
-        actingUser: { id: fx.f.managerA.id, email: fx.f.managerA.email },
-      },
-    );
+    const own: any = await iso.toolsFor(fx.f.wsA).createBillableDraft(fx.f.managerA, {
+      projectId: fx.f.projectA.id,
+    });
     expect(own.status).toBe('DRAFT_ONLY');
     expect(own.reason).toBe('DISABLED');
     expect(own.message).toBe(
@@ -269,39 +248,29 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
       beforeB.project,
     );
 
-    // Positive control: with a live bearer the same service method the tool
-    // delegates to (mcp.tools.ts:1073-1076) runs its scan inside A's RLS tx
-    // (runScopedSync, billable-rollup.service.ts:413-421): it sees exactly
-    // A's distinct billed refs (:351-357), calls AO for each, and mirrors the
-    // result onto A's projects only. B's ao-inv-B-1 ref is never even seen.
-    const ao = iso2.ao as any;
+    // Positive control (the bearer control): the harness builds the tools
+    // with a bearer, so the scan path the tool delegates to
+    // (mcp.tools.ts:1073-1076) runs inside A's RLS tx (runScopedSync,
+    // billable-rollup.service.ts:413-421): it sees exactly A's distinct
+    // billed refs (:351-357), calls AO for each, and mirrors the result onto
+    // A's projects only. B's ao-inv-B-1 ref is never even seen.
+    const ao = iso.ao as any;
+    ao.isLive.mockReturnValue(true);
     ao.getInvoice.mockImplementation(async (id: string) => ({
       id,
       status: 'paid',
       total: '100',
       balanceDue: '0',
     }));
-    const rollup = new BillableRollupService(
-      prisma,
-      new AuditService(prisma, workspace),
-      { emit: jest.fn() } as any,
-      new ConfigService({ INVOICE_FROM_NAME: 'Project Ops', INVOICE_NET_TERMS: '30' }),
-      new BillableDraftAssembler(),
-      new InvoicePdfService({
-        uploadObject: jest.fn(async () => undefined),
-        getPresignedDownloadUrl: jest.fn(async (key: string) => `https://files.fixture.example/${encodeURIComponent(key)}`),
-        getBucketName: jest.fn(() => 'fixture'),
-      } as any),
-      ao,
-      workspace,
-    );
-    const synced = await rollup.syncInvoiceStatuses('iso2b-mcp-bearer', {
-      workspaceId: fx.f.wsA,
-      user: fx.f.managerA,
-    });
+    // The harness bearer is what the tool hands the rollup
+    // (mcp.tools.ts:1075); with it the scan path runs, scoped to A.
+    const synced = await iso
+      .toolsFor(fx.f.wsA, 'iso2b-mcp-bearer')
+      .syncInvoiceStatus(fx.f.managerA, {});
     expect(synced).toEqual({ synced: 1 });
     const seen = ao.getInvoice.mock.calls.map((c: unknown[]) => c[0]);
     expect(seen).toEqual(['ao-inv-A-1']);
+    ao.isLive.mockReturnValue(false);
     ao.getInvoice.mockReset();
     ao.getInvoice.mockImplementation(async () => null);
 
@@ -384,9 +353,8 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
     // start_timer on B's TASK only: the task check runs inside A's RLS tx, so
     // the foreign task is not found (timer.service.ts:86-94) and nothing is
     // written to B.
-    await expect(
-      iso.toolsFor(fx.f.wsA).startTimer(fx.f.managerA, { taskId: fx.f.taskB }),
-    ).rejects.toThrow(`Task with ID ${fx.f.taskB} not found`);
+    await expect(iso.toolsFor(fx.f.wsA).startTimer(fx.f.managerA, { taskId: fx.f.taskB })).rejects
+      .toThrow(`Task with ID ${fx.f.taskB} not found`);
     expect(await bCount()).toBe(before);
 
     // stop_timer: A has no running timer, so the stop 404s before it can
@@ -420,16 +388,21 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
   });
 
   it('B5 set_automation_enabled + delete_automation on B rule: refused, B rule unchanged', async () => {
-    // The tools resolve the rule id through the delegated-id resolver
-    // (mcp.tools.ts:3954-3959, 3978-3982) and then delegate to these exact
-    // service methods (mcp.tools.ts:3960, 3985). RLS: the B rule is
-    // invisible inside A's tx (automations.service.ts:123).
+    // The tool resolves the rule id through the delegated-id resolver
+    // (mcp.tools.ts:3954-3959, 3974-3979) and then delegates to the real
+    // AutomationsService (mcp.tools.ts:3960, 3980). The rule id is a full
+    // UUID, so the resolver passes it through unchanged (mcp.tools.ts:719) —
+    // the tool layer is what this item exercises: the 404 comes from the
+    // delegated service, whose read runs inside A's RLS tx where the B rule
+    // is invisible (automations.service.ts:123, :148).
     await expect(
-      automations.update(fx.f.wsA, fx.f.managerA, fx.ruleB.id, { enabled: false } as any),
+      iso.toolsFor(fx.f.wsA).setAutomationEnabled(fx.f.managerA, {
+        id: fx.ruleB.id,
+        enabled: false,
+      }),
     ).rejects.toThrow(`Automation rule ${fx.ruleB.id} not found`);
-    // RLS: the B rule is invisible inside A's tx (automations.service.ts:148).
     await expect(
-      automations.remove(fx.f.wsA, fx.f.managerA, fx.ruleB.id),
+      iso.toolsFor(fx.f.wsA).deleteAutomation(fx.f.managerA, { id: fx.ruleB.id }),
     ).rejects.toThrow(`Automation rule ${fx.ruleB.id} not found`);
     // B's rule set holds exactly the one snapshotted rule, byte-identical.
     const bRules = await admin.automationRule.findMany({
@@ -439,13 +412,16 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
     expect(bRules).toHaveLength(1);
     expect(bRules[0]).toEqual(beforeB.rule);
 
-    // Positive control: the same methods on A's own rule round-trip.
-    const enabled: any = await automations.update(fx.f.wsA, fx.f.managerA, fx.ruleA.id, {
+    // Positive control: the same tools on A's own rule round-trip.
+    const enabled: any = await iso.toolsFor(fx.f.wsA).setAutomationEnabled(fx.f.managerA, {
+      id: fx.ruleA.id,
       enabled: false,
-    } as any);
+    });
     expect(enabled.id).toBe(fx.ruleA.id);
     expect(enabled.enabled).toBe(false);
-    const deleted: any = await automations.remove(fx.f.wsA, fx.f.managerA, fx.ruleA.id);
+    const deleted: any = await iso.toolsFor(fx.f.wsA).deleteAutomation(fx.f.managerA, {
+      id: fx.ruleA.id,
+    });
     expect(deleted.message).toBe('Automation rule deleted successfully');
     expect(await admin.automationRule.findUnique({ where: { id: fx.ruleA.id } })).toBeNull();
     // The control deleted only A's rule; B's rule is still the snapshot.
@@ -454,44 +430,50 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
     );
   });
 
-  it('B6 create_custom_field: a field addressed at A never lands in B', async () => {
-    const bFieldsBefore = await admin.customFieldDefinition.count({
-      where: { workspaceId: fx.f.wsB },
+  it('B6 custom-field values: a B TASK field value addressed at A is stripped, B definition untouched', async () => {
+    // create_custom_field (mcp.tools.ts:4109) takes NO project id: the
+    // definition is stamped with the ADDRESSED workspace (A,
+    // custom-fields.service.ts:101-118), so "a field addressed at A lands in
+    // A" cannot fail and is not a cross-workspace door. The MCP tool layer
+    // exposes the cross-workspace custom-field door as the VALUE write on
+    // create_task (mcp.tools.ts:2564, customFields argument :2587): the value
+    // is validated against the ADDRESSED workspace's TASK definitions inside
+    // the caller's RLS tx (tasks/custom-fields.contract.ts:20-37). Addressed
+    // at A, a value for B's TASK definition key (fx.cfB.key = 'other_field')
+    // is an UNDEFINED field for A and is STRIPPED
+    // (custom-fields.service.ts:281-283): the task is created in A, the
+    // cross-workspace value never lands, no error is thrown, and B's
+    // definition is byte-identical.
+    const bDefBefore = await admin.customFieldDefinition.findUnique({ where: { id: fx.cfB.id } });
+    const created: any = await iso.toolsFor(fx.f.wsA).createTask(fx.f.managerA, {
+      projectId: fx.f.projectA.id,
+      title: 'A task with a B field value',
+      customFields: { [fx.cfB.key]: 'leak-attempt' },
     });
-    // The tool stamps the definition with the ADDRESSED workspace (A) and
-    // delegates to this exact service (mcp.tools.ts:4137-4151,
-    // custom-fields.service.ts:101-118): it lands in A, never in B.
-    const created: any = await cfService.create(fx.f.wsA, fx.f.managerA, {
-      entity: 'PROJECT',
-      label: 'A field for a B project',
-      type: 'TEXT',
-    } as any);
-    expect(created.entity).toBe('PROJECT');
+    expect(created.title).toBe('A task with a B field value');
+    expect(created.metadata?.customFields ?? {}).toEqual({});
+    // The B field value never landed on an A task.
     expectNoOther(created);
-    expect(
-      await admin.customFieldDefinition.findUnique({ where: { id: created.id } }),
-    ).toMatchObject({ workspaceId: fx.f.wsA });
-    expect(await admin.customFieldDefinition.count({ where: { workspaceId: fx.f.wsB } })).toBe(
-      bFieldsBefore,
-    );
-    // B's existing definition is byte-identical.
+    // And it never landed in B: B's definition and the B task are still the
+    // snapshots.
+    expect(bDefBefore).toEqual(beforeB.field);
     expect(await admin.customFieldDefinition.findUnique({ where: { id: fx.cfB.id } })).toEqual(
       beforeB.field,
     );
+    expect(await admin.task.findUnique({ where: { id: fx.f.taskB } })).toEqual(beforeB.task);
 
-    // Positive control: the same service run as managerB and addressed at B
-    // lands a field in B — the tool delegates to this exact service, so the
-    // control proves the happy path while the refusal above proves the B rows
-    // never move.
-    const own: any = await cfService.create(fx.f.wsB, fx.f.managerB, {
-      entity: 'PROJECT',
-      label: 'B field for B project',
-      type: 'TEXT',
-    } as any);
-    expect(own.entity).toBe('PROJECT');
-    expect(
-      await admin.customFieldDefinition.findUnique({ where: { id: own.id } }),
-    ).toMatchObject({ workspaceId: fx.f.wsB });
+    // Positive control: the SAME service the tool delegates to
+    // (tasks.service.ts:326) run as managerB INSIDE B's workspace tx: the
+    // value for B's own TASK definition key IS accepted and lands on a B
+    // task, proving the value path works in its own scope while the A-scoped
+    // call above proved it cannot cross.
+    const bTask: any = await tasksFor(fx.f.wsB)(fx.f.managerB, {
+      projectId: fx.f.projectB.id,
+      title: 'B task with its own field value',
+      customFields: { [fx.cfB.key]: 'b-own-value' },
+    });
+    expect(bTask.title).toBe('B task with its own field value');
+    expect(bTask.metadata?.customFields).toEqual({ [fx.cfB.key]: 'b-own-value' });
   });
 
   it('workspace B rows are byte-identical after every refusal', async () => {
@@ -507,20 +489,20 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
     expect(await admin.timesheetPeriod.findUnique({ where: { id: fx.periodB.id } })).toEqual(
       beforeB.period,
     );
-    // The B5 control deleted A's rule, and the B6 control added B's own
-    // field; B's rule and field definitions are the snapshots.
+    // The B5 control deleted A's rule; B's rule is the snapshot.
     const bRules = await admin.automationRule.findMany({
       where: { workspaceId: fx.f.wsB },
       orderBy: { id: 'asc' },
     });
     expect(bRules).toHaveLength(1);
     expect(bRules[0]).toEqual(beforeB.rule);
+    // The B6 control added a B task with its own field value; B's field
+    // definitions are the snapshot.
     const bFields = await admin.customFieldDefinition.findMany({
       where: { workspaceId: fx.f.wsB },
       orderBy: { id: 'asc' },
     });
     expect(bFields.find((f) => f.id === fx.cfB.id)).toEqual(beforeB.field);
-    expect(bFields.filter((f) => f.id !== fx.cfB.id).length).toBe(1);
     expect(text(bEntries)).not.toContain('A entry onto B project');
   });
 });
