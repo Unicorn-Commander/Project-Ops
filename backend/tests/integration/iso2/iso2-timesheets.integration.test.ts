@@ -1,13 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { PrismaService } from '../../../src/prisma/prisma.service';
-import {
-  buildIso1App,
-  createIso1Fixture,
-  Iso1App,
-  OTHER,
-  RUNS,
-  text,
-} from '../iso1/iso1.harness';
+import { buildIso1App, createIso1Fixture, Iso1App, OTHER, RUNS, text } from '../iso1/iso1.harness';
 import {
   buildIso2App,
   createIso2Fixture,
@@ -119,9 +112,9 @@ suite('ISO-2 timesheets: workspace A cannot approve or reject workspace B time',
     });
     expect(res.status).toBe(400);
     expectNoOther(res.body);
-    expect(
-      await admin.timeEntry.findUnique({ where: { id: fx.draftEntryB.id } }),
-    ).toMatchObject({ approvalStatus: 'DRAFT' });
+    expect(await admin.timeEntry.findUnique({ where: { id: fx.draftEntryB.id } })).toMatchObject({
+      approvalStatus: 'DRAFT',
+    });
   });
 
   it('workspace B rows are byte-identical after every refusal', async () => {

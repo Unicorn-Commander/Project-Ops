@@ -1,14 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { PrismaService } from '../../../src/prisma/prisma.service';
-import {
-  buildIso1App,
-  createIso1Fixture,
-  cleanupIso1Fixture,
-  Iso1App,
-  OTHER,
-  RUNS,
-  text,
-} from '../iso1/iso1.harness';
+import { buildIso1App, createIso1Fixture, Iso1App, OTHER, RUNS, text } from '../iso1/iso1.harness';
 import {
   buildIso2App,
   createIso2Fixture,
@@ -134,10 +126,10 @@ suite('ISO-2 billing: workspace A cannot touch workspace B billing objects', () 
     expect(await admin.project.findUnique({ where: { id: fx.f.projectB.id } })).toEqual(
       beforeB.project,
     );
-    const updated: any = await iso2.iso.toolsFor(fx.f.wsA).updateBillingFields(
-      fx.f.managerA,
-      { id: fx.f.projectA.id, billingNotes: 'A project re-annotated' },
-    );
+    const updated: any = await iso2.iso.toolsFor(fx.f.wsA).updateBillingFields(fx.f.managerA, {
+      id: fx.f.projectA.id,
+      billingNotes: 'A project re-annotated',
+    });
     expect(updated.id).toBe(fx.f.projectA.id);
     expectNoOther(updated);
   });

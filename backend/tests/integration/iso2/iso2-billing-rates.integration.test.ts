@@ -1,13 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { PrismaService } from '../../../src/prisma/prisma.service';
-import {
-  buildIso1App,
-  createIso1Fixture,
-  Iso1App,
-  OTHER,
-  RUNS,
-  text,
-} from '../iso1/iso1.harness';
+import { buildIso1App, createIso1Fixture, Iso1App, OTHER, RUNS, text } from '../iso1/iso1.harness';
 import {
   buildIso2App,
   createIso2Fixture,
@@ -124,23 +117,12 @@ suite('ISO-2 billing rates: workspace A cannot edit, delete, or scope rates onto
     });
     expect(own.status).toBe(201);
     const id = own.body.id as string;
-    const patched = await iso2Call(
-      iso2,
-      fx.f.managerA,
-      fx.f.wsA,
-      'patch',
-      `/billing-rates/${id}`,
-      { billRate: 105 },
-    );
+    const patched = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'patch', `/billing-rates/${id}`, {
+      billRate: 105,
+    });
     expect(patched.status).toBe(200);
     expect(patched.body.billRate).toBe(105);
-    const deleted = await iso2Call(
-      iso2,
-      fx.f.managerA,
-      fx.f.wsA,
-      'delete',
-      `/billing-rates/${id}`,
-    );
+    const deleted = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'delete', `/billing-rates/${id}`);
     expect(deleted.status).toBe(200);
     expect(await admin.billingRate.findUnique({ where: { id } })).toBeNull();
   });

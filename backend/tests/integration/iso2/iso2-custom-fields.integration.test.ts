@@ -1,13 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { PrismaService } from '../../../src/prisma/prisma.service';
-import {
-  buildIso1App,
-  createIso1Fixture,
-  Iso1App,
-  OTHER,
-  RUNS,
-  text,
-} from '../iso1/iso1.harness';
+import { buildIso1App, createIso1Fixture, Iso1App, OTHER, RUNS, text } from '../iso1/iso1.harness';
 import {
   buildIso2App,
   createIso2Fixture,
@@ -96,13 +89,7 @@ suite('ISO-2 custom fields: workspace A cannot touch workspace B field definitio
   });
 
   it('GET /custom-fields: A sees only its own definitions; B field never listed', async () => {
-    const res = await iso2Call(
-      iso2,
-      fx.f.managerA,
-      fx.f.wsA,
-      'get',
-      '/custom-fields?entity=TASK',
-    );
+    const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'get', '/custom-fields?entity=TASK');
     expect(res.status).toBe(200);
     expectNoOther(res.body);
     const ids = (res.body as Array<{ id: string }>).map((f) => f.id);
@@ -135,23 +122,12 @@ suite('ISO-2 custom fields: workspace A cannot touch workspace B field definitio
     });
     expect(own.status).toBe(201);
     const id = own.body.id as string;
-    const patched = await iso2Call(
-      iso2,
-      fx.f.managerA,
-      fx.f.wsA,
-      'patch',
-      `/custom-fields/${id}`,
-      { label: 'A scratch field edited' },
-    );
+    const patched = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'patch', `/custom-fields/${id}`, {
+      label: 'A scratch field edited',
+    });
     expect(patched.status).toBe(200);
     expect(patched.body.label).toBe('A scratch field edited');
-    const deleted = await iso2Call(
-      iso2,
-      fx.f.managerA,
-      fx.f.wsA,
-      'delete',
-      `/custom-fields/${id}`,
-    );
+    const deleted = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'delete', `/custom-fields/${id}`);
     expect(deleted.status).toBe(200);
     expect(await admin.customFieldDefinition.findUnique({ where: { id } })).toBeNull();
   });

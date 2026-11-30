@@ -1,13 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { PrismaService } from '../../../src/prisma/prisma.service';
-import {
-  buildIso1App,
-  createIso1Fixture,
-  Iso1App,
-  OTHER,
-  RUNS,
-  text,
-} from '../iso1/iso1.harness';
+import { buildIso1App, createIso1Fixture, Iso1App, OTHER, RUNS, text } from '../iso1/iso1.harness';
 import {
   buildIso2App,
   createIso2Fixture,
@@ -66,7 +59,13 @@ suite('ISO-2 time entries: workspace A cannot read, edit, delete, or project ont
   });
 
   it('GET /time-entries/:id: a B entry is not found for A', async () => {
-    const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'get', `/time-entries/${fx.draftEntryB.id}`);
+    const res = await iso2Call(
+      iso2,
+      fx.f.managerA,
+      fx.f.wsA,
+      'get',
+      `/time-entries/${fx.draftEntryB.id}`,
+    );
     expect(res.status).toBeGreaterThanOrEqual(400);
     expectNoOther(res.body);
   });
@@ -137,14 +136,9 @@ suite('ISO-2 time entries: workspace A cannot read, edit, delete, or project ont
     });
     expect(own.status).toBe(201);
     const id = own.body.id as string;
-    const patched = await iso2Call(
-      iso2,
-      fx.f.managerA,
-      fx.f.wsA,
-      'patch',
-      `/time-entries/${id}`,
-      { description: 'A scratch entry edited' },
-    );
+    const patched = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'patch', `/time-entries/${id}`, {
+      description: 'A scratch entry edited',
+    });
     expect(patched.status).toBe(200);
     expect(patched.body.description).toBe('A scratch entry edited');
     const deleted = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'delete', `/time-entries/${id}`);

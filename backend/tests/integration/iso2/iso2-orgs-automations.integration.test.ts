@@ -1,13 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { PrismaService } from '../../../src/prisma/prisma.service';
-import {
-  buildIso1App,
-  createIso1Fixture,
-  Iso1App,
-  OTHER,
-  RUNS,
-  text,
-} from '../iso1/iso1.harness';
+import { buildIso1App, createIso1Fixture, Iso1App, OTHER, RUNS, text } from '../iso1/iso1.harness';
 import {
   buildIso2App,
   createIso2Fixture,
@@ -67,7 +60,13 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
   });
 
   it('GET /organizations/:id: a B org is not found for A', async () => {
-    const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'get', `/organizations/${fx.orgB.id}`);
+    const res = await iso2Call(
+      iso2,
+      fx.f.managerA,
+      fx.f.wsA,
+      'get',
+      `/organizations/${fx.orgB.id}`,
+    );
     expect(res.status).toBeGreaterThanOrEqual(400);
     expectNoOther(res.body);
   });

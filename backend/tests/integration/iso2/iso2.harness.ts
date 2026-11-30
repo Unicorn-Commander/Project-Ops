@@ -81,21 +81,26 @@ export async function buildIso2App(
     events: unknown;
   },
 ): Promise<Iso2App> {
-  const config = shared?.config ?? new ConfigService({
-    JWT_SECRET: ISO2_JWT_SECRET,
-    PROJECT_OPS_TENANCY_ENABLED: 'true',
-    PROJECT_OPS_ENTITLEMENTS_ENABLED: 'false',
-    TIME_TRACKING_ENABLED: 'true',
-    AUTOMATION_MAX_DEPTH: '1',
-    NODE_ENV: 'test',
-  });
+  const config =
+    shared?.config ??
+    new ConfigService({
+      JWT_SECRET: ISO2_JWT_SECRET,
+      PROJECT_OPS_TENANCY_ENABLED: 'true',
+      PROJECT_OPS_ENTITLEMENTS_ENABLED: 'false',
+      TIME_TRACKING_ENABLED: 'true',
+      AUTOMATION_MAX_DEPTH: '1',
+      NODE_ENV: 'test',
+    });
   const membership = shared?.membership ?? new MembershipService(prisma, config);
   const workspace = shared?.workspace ?? new WorkspaceContextService(config, prisma, membership);
   const audit = shared?.audit ?? new AuditService(prisma, workspace);
   const users = shared?.users ?? new UsersService(prisma);
   const jwt = new JwtService({ secret: ISO2_JWT_SECRET });
-  const auth = shared?.auth ?? new AuthService(users, jwt, config, prisma, { sendEmail: jest.fn() } as any, membership);
-  const agentActors = shared?.agentActors ?? new AgentActorService(config, prisma, membership, audit);
+  const auth =
+    shared?.auth ??
+    new AuthService(users, jwt, config, prisma, { sendEmail: jest.fn() } as any, membership);
+  const agentActors =
+    shared?.agentActors ?? new AgentActorService(config, prisma, membership, audit);
   const minio = shared?.minio ?? {
     getPresignedDownloadUrl: jest.fn(
       async (key: string) => `https://files.fixture.example/${encodeURIComponent(key)}`,
@@ -108,7 +113,14 @@ export async function buildIso2App(
   const rounding = new RoundingService();
   const rateResolver = new RateResolverService(prisma);
   const financials = new EntryFinancialsService(prisma, rateResolver, rounding);
-  const timeEntryService = new TimeEntryService(prisma, financials, audit, events, config, workspace);
+  const timeEntryService = new TimeEntryService(
+    prisma,
+    financials,
+    audit,
+    events,
+    config,
+    workspace,
+  );
   const timerService = new TimerService(prisma, financials, audit, events, config, workspace);
   const timesheetService = new TimesheetService(prisma, audit, events, config, workspace);
   const reportsService = new ReportsService(prisma, workspace);
@@ -248,7 +260,12 @@ export async function createIso2Fixture(
   admin: import('@prisma/client').PrismaClient,
   f: Iso1Fixture,
 ): Promise<Iso2Fixture> {
-  const makeEntry = (ws: string, userId: string, projectId: string, extra: Record<string, unknown>) =>
+  const makeEntry = (
+    ws: string,
+    userId: string,
+    projectId: string,
+    extra: Record<string, unknown>,
+  ) =>
     admin.timeEntry.create({
       data: {
         workspaceId: ws,
@@ -345,10 +362,20 @@ export async function createIso2Fixture(
 
   const [orgB, orgA] = await Promise.all([
     admin.organization.create({
-      data: { workspaceId: f.wsB, name: `${OTHER} org`, type: 'BUSINESS', createdById: f.managerB.id },
+      data: {
+        workspaceId: f.wsB,
+        name: `${OTHER} org`,
+        type: 'BUSINESS',
+        createdById: f.managerB.id,
+      },
     }),
     admin.organization.create({
-      data: { workspaceId: f.wsA, name: 'ISO-2 A org', type: 'BUSINESS', createdById: f.managerA.id },
+      data: {
+        workspaceId: f.wsA,
+        name: 'ISO-2 A org',
+        type: 'BUSINESS',
+        createdById: f.managerA.id,
+      },
     }),
   ]);
 
