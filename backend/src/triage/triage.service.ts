@@ -219,7 +219,12 @@ export class TriageService {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: this.embedModel, input: texts }),
     });
-    if (!res.ok) throw new Error(`Infinity embeddings ${res.status}`);
+    if (!res.ok) {
+      this.logger.error(
+        `triage: embeddings upstream failed url=${this.embedUrl} status=${res.status}`,
+      );
+      throw new Error('Triage model unavailable');
+    }
     const data: any = await res.json();
     return (data.data ?? []).map((d: any) => d.embedding as number[]);
   }
@@ -268,7 +273,12 @@ export class TriageService {
         top_n: topN,
       }),
     });
-    if (!res.ok) throw new Error(`Infinity rerank ${res.status}`);
+    if (!res.ok) {
+      this.logger.error(
+        `triage: rerank upstream failed url=${this.rerankUrl} status=${res.status}`,
+      );
+      throw new Error('Triage model unavailable');
+    }
     const data: any = await res.json();
     return (data.results ?? []).map((r: any) => ({
       index: r.index,
@@ -314,7 +324,12 @@ export class TriageService {
         max_tokens: 1800,
       }),
     });
-    if (!res.ok) throw new Error(`Qwen ${res.status}`);
+    if (!res.ok) {
+      this.logger.error(
+        `triage: decision model upstream failed url=${this.qwenUrl} status=${res.status}`,
+      );
+      throw new Error('Triage model unavailable');
+    }
     const data: any = await res.json();
     const msg = data?.choices?.[0]?.message ?? {};
     // content holds the answer; reasoning_content is the (discarded) thinking trace

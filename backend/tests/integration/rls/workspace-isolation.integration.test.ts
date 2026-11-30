@@ -272,4 +272,35 @@ describeOrSkip('SUITE-IDENTITY §9 — RLS workspace isolation (as project_ops_a
     // B cannot read A's project even by explicit id under B's contact scope.
     expect(result.crossRead).toBeNull();
   });
+
+  // ── PO-RLS-3: internal_approvals carries the same workspace_isolation fence ──
+  // The append-only approvals table is RLS-fenced like every other scoped table.
+  // Plant one approval in MU (project_ops_app holds INSERT and the WITH CHECK
+  // passes under GUC=MU), then prove the GFL role cannot see it. ON CONFLICT
+  // keeps this idempotent across re-runs: the append-only trigger forbids DELETE,
+  // so the row is never removed and the fixed id is reused.
+  it('Invariant 8 - internal_approvals is workspace-isolated (an MU row is invisible to GFL)', async () => {
+    const APPROVAL_ID = 'rls-internal-approval-mu-1';
+    await withWorkspace(MU, (tx) =>
+      tx.$executeRaw`
+        INSERT INTO internal_approvals
+          (id, "workspaceId", "projectId", entity, "entityRef", "versionHash", decision, reason, "approverId")
+        SELECT ${APPROVAL_ID}, ${MU}, p.id,
+               ${'task'}::"InternalApprovalEntity", 'rls-fixture', 'rls-hash',
+               ${'APPROVE'}::"InternalApprovalDecision", 'PO-RLS-3 isolation proof',
+               (SELECT id FROM users LIMIT 1)
+          FROM projects p WHERE p."workspaceId" = ${MU} LIMIT 1
+        ON CONFLICT (id) DO NOTHING`,
+    );
+
+    const seenByMu = await withWorkspace<{ n: number }[]>(MU, (tx) =>
+      tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM internal_approvals WHERE id = ${APPROVAL_ID}`,
+    );
+    expect(Number(seenByMu[0].n)).toBe(1);
+
+    const seenByGfl = await withWorkspace<{ n: number }[]>(GFL, (tx) =>
+      tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM internal_approvals WHERE id = ${APPROVAL_ID}`,
+    );
+    expect(Number(seenByGfl[0].n)).toBe(0);
+  });
 });

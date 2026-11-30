@@ -39,6 +39,7 @@ MIGRATIONS=(
   "20260617000000_phase3_workspace_not_null" # tenanted workspaceId -> NOT NULL (PAT + audit_logs stay nullable)
   "20260916040000_manual_workspace_invitations" # invitation grants and constraints, also applied in CI
   "20261025000000_rls_for_db_push_tables"     # RLS for the 9 tables whose migrations also CREATE TABLE
+  "20261109160000_internal_approvals"         # internal_approvals RLS + grants (PO-RLS-3; db push made the table)
   "20261115180000_project_members"            # project_members RLS + grants (guarded; db push made the table)
   "20261124000000_project_number_high_water"  # project-number counter table + grants (db push made the table)
   "20261124120000_project_number_high_water_rls" # RLS fence on the counter (ENABLE + FORCE + workspace_isolation)
@@ -104,8 +105,22 @@ for m in "${MIGRATIONS[@]}"; do
     exit 1
   fi
   echo "[run.sh] Applying migration: ${m}"
-  docker exec -i "${CONTAINER}" \
-    psql -v ON_ERROR_STOP=1 -U postgres -d "${PG_DB}" -f - < "${file}"
+  if [ "${m}" = "20261109160000_internal_approvals" ]; then
+    # db push already created the enum types, table, indexes and FKs that sit
+    # ABOVE the "-- Custom migration additions" marker, so feeding the whole
+    # file to psql fails (type "InternalApprovalType" already exists). Apply
+    # only the RLS + trigger + grants tail below the marker, which db push
+    # never creates. Fail loudly if the marker is ever removed.
+    if ! grep -q '^-- Custom migration additions' "${file}"; then
+      echo "[run.sh] ERROR: marker '-- Custom migration additions' missing from ${file}" >&2
+      exit 1
+    fi
+    sed -n '/^-- Custom migration additions/,$p' "${file}" | docker exec -i "${CONTAINER}" \
+      psql -v ON_ERROR_STOP=1 -U postgres -d "${PG_DB}" -f -
+  else
+    docker exec -i "${CONTAINER}" \
+      psql -v ON_ERROR_STOP=1 -U postgres -d "${PG_DB}" -f - < "${file}"
+  fi
 done
 
 # --- 5. Seed: base users -> phase2 workspaces/memberships -> §9 fixtures -------

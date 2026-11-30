@@ -658,3 +658,50 @@ describe('PO-INJ-1b sanitizeTriageTitle', () => {
     expect(stored.length).toBeLessThanOrEqual(MAX_PROPOSED_TITLE_CHARS);
   });
 });
+
+// PO-154-P3: an upstream inference failure must surface a fixed message to the
+// MCP caller (no embedding/model vendor name, no upstream HTTP status). The
+// detail is logged internally instead.
+describe('TriageService upstream error wording (PO-154-P3)', () => {
+  function makeService() {
+    const config = {
+      get: jest.fn((key: string, fallback?: unknown) => {
+        const map: Record<string, string> = {
+          PROJECT_OPS_USE_ORG_ROUTE: 'false',
+          INFINITY_EMBEDDINGS_URL: 'http://embed.test:8080',
+          INFINITY_RERANK_URL: 'http://rerank.test:8080',
+          QWEN_URL: 'http://qwen.test:8080/v1/chat/completions',
+        };
+        return map[key] ?? fallback;
+      }),
+    } as any;
+    return new TriageService(config, {} as any, {} as any, {} as any, {} as any);
+  }
+
+  const upstreamDown = { ok: false, status: 503, json: async () => ({}) } as Response;
+
+  it.each([
+    ['embed', (s: any) => s.embed(['x'])],
+    ['rerank', (s: any) => s.rerank('q', ['d'], 1)],
+    ['qwenDecide', (s: any) => s.qwenDecide('u')],
+  ])('%s throws a fixed message with no vendor name or status code', async (_label, call) => {
+    const service = makeService();
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(upstreamDown);
+    const error = jest.spyOn((service as any).logger, 'error');
+    try {
+      const err: Error = await call(service).then(
+        () => {
+          throw new Error('expected rejection');
+        },
+        (e: Error) => e,
+      );
+      expect(err.message).toBe('Triage model unavailable');
+      // No vendor name and no upstream HTTP status leak to the caller.
+      expect(err.message).not.toMatch(/Infinity|Qwen|embed|rerank|\d{3}/i);
+      // The detail (status) is logged internally instead.
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('503'));
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+});
