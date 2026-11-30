@@ -121,10 +121,14 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
   it('POST /organizations naming a B parent: refused; no child minted in B', async () => {
     const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/organizations', {
       name: 'A child of B org',
-      type: 'DEPARTMENT',
-      parentId: fx.orgB.id,
+      type: 'BUSINESS',
+      parentOrgId: fx.orgB.id,
     });
     // PO-IDOR-B: a foreign parent org must 404 (organizations.service.ts:77).
+    // G6: the test app mirrors main.ts's ValidationPipe (whitelist +
+    // forbidNonWhitelisted), so the body must name the field the DTO
+    // actually reads (parentOrgId, create-organization.dto.ts:19). A foreign
+    // parent org must 404 (organizations.service.ts:77).
     expect(res.status).toBe(404);
     expect(res.body.message).toBe(`Parent organization with ID ${fx.orgB.id} not found`);
     expectNoOther(res.body);
@@ -211,7 +215,7 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
   it('PATCH/DELETE on A: A may edit and soft-delete its own org', async () => {
     const own = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/organizations', {
       name: 'ISO-2 A scratch org',
-      type: 'DEPARTMENT',
+      type: 'BUSINESS',
     });
     expect(own.status).toBe(201);
     const id = own.body.id as string;
@@ -225,6 +229,15 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
     expect(await admin.organization.findUnique({ where: { id } })).toMatchObject({
       isActive: false,
     });
+  });
+
+  it('GET /automations/:id: A reads its own rule through the same door', async () => {
+    const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'get', `/automations/${fx.ruleA.id}`);
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe(fx.ruleA.id);
+    expect(res.body.name).toBe('ISO-2 A rule');
+    expect(res.body.enabled).toBe(true);
+    expectNoOther(res.body);
   });
 
   it('GET /organizations lists only A orgs; B org name never appears', async () => {
