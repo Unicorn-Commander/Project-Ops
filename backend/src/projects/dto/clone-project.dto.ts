@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsBoolean, IsDateString, IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 export enum CloneDueDateMode {
   KEEP = 'keep',
@@ -20,11 +21,13 @@ export class CloneProjectDto {
   title?: string;
 
   @ApiProperty({ required: false, default: true })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   includeTasks?: boolean;
 
   @ApiProperty({ required: false, default: true })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   resetStatus?: boolean;

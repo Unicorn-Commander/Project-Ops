@@ -1,6 +1,7 @@
 import { PartialType, OmitType, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsBoolean, IsOptional } from 'class-validator';
 import { CreateTaskDto } from './create-task.dto';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 /**
  * Update payload. Every CreateTaskDto field is optional here EXCEPT
@@ -16,6 +17,7 @@ export class UpdateTaskDto extends PartialType(OmitType(CreateTaskDto, ['parentT
     description:
       'Complete a task despite open FINISH_TO_START blockers. Only workspace OWNER, ADMIN, or MANAGER may use this override.',
   })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   force?: boolean;
@@ -23,6 +25,7 @@ export class UpdateTaskDto extends PartialType(OmitType(CreateTaskDto, ['parentT
   @ApiPropertyOptional({
     description: 'Alias for force. Only workspace OWNER, ADMIN, or MANAGER may use this override.',
   })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   overrideDependencies?: boolean;

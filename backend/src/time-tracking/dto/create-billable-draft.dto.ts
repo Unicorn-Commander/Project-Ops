@@ -1,5 +1,6 @@
 import { IsString, IsOptional, IsEnum, IsDateString, IsBoolean } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 export enum BillableGroupBy {
   TASK = 'TASK',
@@ -44,6 +45,7 @@ export class CreateBillableDraftDto {
     default: false,
     description: 'Ask AO to issue (status=sent) instead of draft.',
   })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   autoSend?: boolean;
@@ -54,6 +56,7 @@ export class CreateBillableDraftDto {
     description:
       'Create the draft, then issue it (post the journal). A preview leaves this false and does not stamp the fee as invoiced.',
   })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   issue?: boolean;

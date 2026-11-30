@@ -1,6 +1,7 @@
 import { IsBoolean, IsEnum, IsNotEmpty, IsOptional } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { TaskStatus } from '@prisma/client';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 export class UpdateTaskStatusDto {
   @ApiProperty({
@@ -15,6 +16,7 @@ export class UpdateTaskStatusDto {
     description:
       'Complete a task despite open FINISH_TO_START blockers. Only workspace OWNER, ADMIN, or MANAGER may use this override.',
   })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   force?: boolean;
@@ -22,6 +24,7 @@ export class UpdateTaskStatusDto {
   @ApiPropertyOptional({
     description: 'Alias for force. Only workspace OWNER, ADMIN, or MANAGER may use this override.',
   })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   overrideDependencies?: boolean;
@@ -33,6 +36,7 @@ export class TaskCompletionOverrideDto {
     description:
       'Complete a task despite open FINISH_TO_START blockers. Only workspace OWNER, ADMIN, or MANAGER may use this override.',
   })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   force?: boolean;
@@ -40,6 +44,7 @@ export class TaskCompletionOverrideDto {
   @ApiPropertyOptional({
     description: 'Alias for force. Only workspace OWNER, ADMIN, or MANAGER may use this override.',
   })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   overrideDependencies?: boolean;
