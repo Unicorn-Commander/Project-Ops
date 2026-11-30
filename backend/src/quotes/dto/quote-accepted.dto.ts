@@ -24,6 +24,7 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiHideProperty, ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 /**
  * `quote.accepted` federation payload (QUOTES-CONTRACT-v1 §3 + Amendment 01).
@@ -224,6 +225,7 @@ export class QuoteLineDto {
       "The client's choice for option-group lines (A16). Default true. A line with selected=false never becomes a task.",
   })
   @IsOptional()
+  @StrictBoolean()
   @IsBoolean()
   selected?: boolean;
 

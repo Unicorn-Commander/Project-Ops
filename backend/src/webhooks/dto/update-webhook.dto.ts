@@ -1,6 +1,7 @@
 import { ArrayNotEmpty, IsArray, IsBoolean, IsOptional, IsString, IsUrl } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 import { WEBHOOK_EVENTS } from '../webhook-events';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 export class UpdateWebhookDto {
   @ApiProperty({ required: false, example: 'https://hooks.example.com/project-ops' })
@@ -16,6 +17,7 @@ export class UpdateWebhookDto {
   events?: string[];
 
   @ApiProperty({ required: false, description: 'Enable/disable delivery to this endpoint.' })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   enabled?: boolean;
@@ -30,6 +32,7 @@ export class UpdateWebhookDto {
     description:
       'Set true to rotate the signing secret. The NEW secret is returned ONCE in the response; subsequent reads only ever show a masked hint.',
   })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   rotateSecret?: boolean;

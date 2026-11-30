@@ -2,6 +2,7 @@ import { IsBoolean, IsEnum, IsOptional, IsString, MinLength } from 'class-valida
 import { ApiProperty } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { CreateUserDto } from './create-user.dto';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 /**
  * Body of `POST /operator/users` (InstanceOperatorGuard): the instance operator
@@ -23,6 +24,7 @@ export class OperatorCreateUserDto extends CreateUserDto {
   keycloakId?: string;
 
   @ApiProperty({ example: true, required: false, default: true })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   isActive?: boolean;
@@ -39,6 +41,7 @@ export class OperatorCreateUserDto extends CreateUserDto {
    * was supplied. Every other SSO-linked row signs in through SSO only.
    */
   @ApiProperty({ required: false, default: false })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   localLoginAllowed?: boolean;

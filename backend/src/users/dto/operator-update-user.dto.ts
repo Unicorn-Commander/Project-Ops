@@ -9,6 +9,7 @@ import {
 } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 /**
  * Body of `PATCH /operator/users/:id` (InstanceOperatorGuard): global account
@@ -49,6 +50,7 @@ export class OperatorUpdateUserDto {
   role?: UserRole;
 
   @ApiProperty({ required: false })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   isActive?: boolean;
@@ -59,6 +61,7 @@ export class OperatorUpdateUserDto {
    * single exception to "SSO-linked accounts sign in through SSO".
    */
   @ApiProperty({ required: false })
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   localLoginAllowed?: boolean;

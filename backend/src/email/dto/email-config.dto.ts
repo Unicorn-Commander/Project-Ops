@@ -9,6 +9,7 @@ import {
   MinLength,
 } from 'class-validator';
 import { Transform } from 'class-transformer';
+import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 export class CreateEmailConfigDto {
   @IsString()
@@ -62,6 +63,7 @@ export class CreateEmailConfigDto {
   provider?: string;
 
   // Frontend field aliases (optional, for documentation)
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   useTLS?: boolean;
@@ -75,6 +77,7 @@ export class CreateEmailConfigDto {
   @IsOptional()
   password?: string;
 
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   enabled?: boolean;
@@ -91,6 +94,7 @@ export class UpdateEmailConfigDto {
   @IsOptional()
   smtpPort?: number;
 
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   smtpSecure?: boolean;
@@ -112,6 +116,7 @@ export class UpdateEmailConfigDto {
   @IsOptional()
   fromEmail?: string;
 
+  @StrictBoolean()
   @IsBoolean()
   @IsOptional()
   isEnabled?: boolean;
