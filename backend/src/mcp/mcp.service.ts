@@ -1934,7 +1934,6 @@ function wrap(payload: unknown) {
   };
 }
 
-/** Never expose Prisma's generated query/invocation text over MCP. */
 /**
  * F86: is this a message a tool wrote for the caller? Tools signal a refusal
  * with a bare `new Error('Project not found or no access')`. Anything else
@@ -1949,6 +1948,7 @@ export function isToolAuthoredError(error: unknown): boolean {
   return sys.code === undefined && sys.errno === undefined && sys.syscall === undefined;
 }
 
+/** Never expose Prisma's generated query/invocation text over MCP. */
 function sanitizePrismaError(error: unknown): string | null {
   const name = error && typeof error === 'object' ? (error as { name?: unknown }).name : undefined;
   if (name === 'PrismaClientKnownRequestError' || name === 'PrismaClientValidationError') {
