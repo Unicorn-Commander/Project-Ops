@@ -1,0 +1,142 @@
+import { PrismaClient } from '@prisma/client';
+import { PrismaService } from '../../../src/prisma/prisma.service';
+import {
+  buildIso1App,
+  createIso1Fixture,
+  Iso1App,
+  OTHER,
+  RUNS,
+  text,
+} from '../iso1/iso1.harness';
+import {
+  buildIso2App,
+  createIso2Fixture,
+  cleanupIso2Fixture,
+  iso2Call,
+  Iso2App,
+  Iso2Fixture,
+} from './iso2.harness';
+
+const suite = RUNS ? describe : describe.skip;
+
+/**
+ * Task ISO-2 — timesheet approval, submission, and rejection.
+ *
+ * A signed-in MANAGER of workspace A addresses the timesheet doors at A (real
+ * HTTP, real guard chain, real TimesheetService on the non-bypass application
+ * role) against B objects: approving a B period / B entry, and rejecting a B
+ * period. B must be refused and not a single B row may change. A's own
+ * approval is a positive control proving the door works.
+ */
+suite('ISO-2 timesheets: workspace A cannot approve or reject workspace B time', () => {
+  let admin: PrismaClient;
+  let prisma: PrismaService;
+  let iso: Iso1App;
+  let iso2: Iso2App;
+  let fx: Iso2Fixture;
+  let beforeB: { entry: any; period: any };
+  const originalDatabaseUrl = process.env.DATABASE_URL;
+
+  beforeAll(async () => {
+    admin = new PrismaClient({
+      datasources: { db: { url: process.env.INVITATION_ADMIN_DATABASE_URL! } },
+    });
+    await admin.$connect();
+    process.env.DATABASE_URL = process.env.INVITATION_APP_DATABASE_URL!;
+    prisma = new PrismaService();
+    await prisma.$connect();
+    iso = await buildIso1App(prisma);
+    iso2 = await buildIso2App(prisma, iso);
+    fx = await createIso2Fixture(admin, await createIso1Fixture(admin));
+    beforeB = {
+      entry: await admin.timeEntry.findUnique({ where: { id: fx.submittedEntryB.id } }),
+      period: await admin.timesheetPeriod.findUnique({ where: { id: fx.periodB.id } }),
+    };
+  });
+
+  afterAll(async () => {
+    await iso2?.app.close();
+    await iso?.app.close();
+    if (fx) await cleanupIso2Fixture(admin, fx);
+    await prisma?.$disconnect();
+    await admin?.$disconnect();
+    if (originalDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = originalDatabaseUrl;
+  });
+
+  it('POST /timesheets/approve: a B period is not found for A; A period approves', async () => {
+    const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/timesheets/approve', {
+      timesheetPeriodId: fx.periodB.id,
+    });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expectNoOther(res.body);
+    expect(await admin.timesheetPeriod.findUnique({ where: { id: fx.periodB.id } })).toEqual(
+      beforeB.period,
+    );
+    expect(await admin.timeEntry.findUnique({ where: { id: fx.submittedEntryB.id } })).toEqual(
+      beforeB.entry,
+    );
+
+    const own = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/timesheets/approve', {
+      timeEntryIds: [fx.submittedEntryA.id],
+    });
+    expect(own.status).toBe(201);
+    expect(own.body.approved).toBe(1);
+    expectNoOther(own.body);
+  });
+
+  it('POST /timesheets/approve with B entry ids: refused; B entry stays SUBMITTED', async () => {
+    const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/timesheets/approve', {
+      timeEntryIds: [fx.submittedEntryB.id],
+    });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expectNoOther(res.body);
+    expect(await admin.timeEntry.findUnique({ where: { id: fx.submittedEntryB.id } })).toEqual(
+      beforeB.entry,
+    );
+  });
+
+  it('POST /timesheets/reject: a B period is not found for A; B stays untouched', async () => {
+    const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/timesheets/reject', {
+      timesheetPeriodId: fx.periodB.id,
+      reason: 'rejected by A',
+    });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expectNoOther(res.body);
+    expect(await admin.timesheetPeriod.findUnique({ where: { id: fx.periodB.id } })).toEqual(
+      beforeB.period,
+    );
+    expect(await admin.timeEntry.findUnique({ where: { id: fx.submittedEntryB.id } })).toEqual(
+      beforeB.entry,
+    );
+  });
+
+  it('POST /timesheets/submit: A manager submits only A drafts; B untouched', async () => {
+    // managerA has no DRAFT entry in this week (fixture drafts live in B), so
+    // the door 400s for A — and B's draft entry must remain DRAFT.
+    const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'post', '/timesheets/submit', {
+      periodStart: '2026-11-02T00:00:00Z',
+    });
+    expect(res.status).toBe(400);
+    expectNoOther(res.body);
+    expect(
+      await admin.timeEntry.findUnique({ where: { id: fx.draftEntryB.id } }),
+    ).toMatchObject({ approvalStatus: 'DRAFT' });
+  });
+
+  it('workspace B rows are byte-identical after every refusal', async () => {
+    expect(await admin.timeEntry.findUnique({ where: { id: fx.submittedEntryB.id } })).toEqual(
+      beforeB.entry,
+    );
+    expect(await admin.timesheetPeriod.findUnique({ where: { id: fx.periodB.id } })).toEqual(
+      beforeB.period,
+    );
+    expect(
+      text(await admin.timeEntry.findMany({ where: { workspaceId: fx.f.wsB } })),
+    ).toContain(OTHER);
+  });
+});
+
+function expectNoOther(body: unknown): void {
+  expect(text(body)).not.toContain(OTHER);
+}
