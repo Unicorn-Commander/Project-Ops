@@ -63,7 +63,10 @@ suite('ISO-2 billing rates: workspace A cannot edit, delete, or scope rates onto
       `/billing-rates/${fx.rateB.id}`,
       { billRate: 999 },
     );
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    // RLS: findFirst({ id, workspaceId }) sees nothing in A
+    // (billing-rate.service.ts:120).
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(`Billing rate ${fx.rateB.id} not found`);
     expectNoOther(res.body);
     expect(await admin.billingRate.findUnique({ where: { id: fx.rateB.id } })).toEqual(
       beforeB.rate,
@@ -78,7 +81,8 @@ suite('ISO-2 billing rates: workspace A cannot edit, delete, or scope rates onto
       'delete',
       `/billing-rates/${fx.rateB.id}`,
     );
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(`Billing rate ${fx.rateB.id} not found`);
     expectNoOther(res.body);
     expect(await admin.billingRate.findUnique({ where: { id: fx.rateB.id } })).toEqual(
       beforeB.rate,
@@ -91,7 +95,10 @@ suite('ISO-2 billing rates: workspace A cannot edit, delete, or scope rates onto
       projectId: fx.f.projectB.id,
       billRate: 120,
     });
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    // PO-IDOR-B: the PROJECT scope id must name a row of A
+    // (billing-rate.service.ts:88).
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(`Billing rate scope project ${fx.f.projectB.id} not found`);
     expectNoOther(res.body);
     expect(
       await admin.billingRate.findFirst({
@@ -128,12 +135,14 @@ suite('ISO-2 billing rates: workspace A cannot edit, delete, or scope rates onto
   });
 
   it('workspace B rows are byte-identical after every refusal', async () => {
-    expect(await admin.billingRate.findUnique({ where: { id: fx.rateB.id } })).toEqual(
-      beforeB.rate,
-    );
-    const bRates = await admin.billingRate.findMany({ where: { workspaceId: fx.f.wsB } });
+    // Full-row compare against the beforeAll snapshot (P2): not just the
+    // count or the id.
+    const bRates = await admin.billingRate.findMany({
+      where: { workspaceId: fx.f.wsB },
+      orderBy: { id: 'asc' },
+    });
     expect(bRates).toHaveLength(1);
-    expect(bRates[0].id).toBe(fx.rateB.id);
+    expect(bRates[0]).toEqual(beforeB.rate);
   });
 });
 
