@@ -1,9 +1,12 @@
 /**
  * Tests for the boot controls summary (PO-CONFIG-A2): the dict carries only
- * booleans/numbers/enum words (no "://" anywhere), and an unrecognized
- * boolean-style value produces a WARN (naming the setting, never the value)
- * and resolves to that setting's default.
+ * booleans/numbers/enum words (no "://" anywhere), an unrecognized
+ * boolean-style value produces a WARN (naming the setting, never the value,
+ * and the value the app RESOLVED to), and each boolean field equals the REAL
+ * runtime reader's answer for the same env.
  */
+import { entitlementsEnabled, entitlementsFailOpen } from '../auth/entitlements.client';
+import { timeTrackingEnabled } from '../common/workspace/feature-flags';
 import {
   buildProjectOpsControls,
   logProjectOpsControls,
@@ -150,7 +153,7 @@ describe('logProjectOpsControls', () => {
     logProjectOpsControls(env({ ...FULL_PROD, PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN: 'plz' }), logger);
     expect(warns).toHaveLength(1);
     expect(warns[0]).toContain('PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN');
-    expect(warns[0]).toContain('default false');
+    expect(warns[0]).toContain('resolved to false');
     expect(warns[0]).not.toContain('plz');
     const line = logs.find((m) => m.startsWith('project_ops_controls'));
     expect(line).toBeDefined();
@@ -158,13 +161,51 @@ describe('logProjectOpsControls', () => {
     expect(parsed.entitlements_fail_open).toBe(false);
   });
 
-  it('unrecognized TIME_TRACKING_ENABLED: WARNs the setting name and resolves true', () => {
-    const { logger, warns } = fakeLogger();
+  it('unrecognized TIME_TRACKING_ENABLED: dict false and the WARN says false', () => {
+    const { logger, logs, warns } = fakeLogger();
     logProjectOpsControls(env({ ...FULL_PROD, TIME_TRACKING_ENABLED: 'maybe' }), logger);
     expect(warns).toHaveLength(1);
     expect(warns[0]).toContain('TIME_TRACKING_ENABLED');
-    expect(warns[0]).toContain('default true');
+    expect(warns[0]).toContain('resolved to false');
     expect(warns[0]).not.toContain('maybe');
+    const line = logs.find((m) => m.startsWith('project_ops_controls'));
+    expect(line).toBeDefined();
+    const parsed = JSON.parse((line as string).slice('project_ops_controls '.length));
+    expect(parsed.time_tracking_enabled).toBe(false);
+  });
+
+  it('TIME_TRACKING_ENABLED with a leading space matches timeTrackingEnabled()', () => {
+    const e = env({ ...FULL_PROD, TIME_TRACKING_ENABLED: ' true' });
+    expect(buildProjectOpsControls(e).time_tracking_enabled).toBe(timeTrackingEnabled(e));
+  });
+
+  it('each boolean field equals its runtime reader for a table of raw values', () => {
+    const table = [
+      'true',
+      'false',
+      'maybe',
+      '1',
+      '0',
+      'yes',
+      'no',
+      'on',
+      'off',
+      ' true',
+      '',
+      'TRUe',
+      'No',
+    ];
+    for (const value of table) {
+      const e = env({
+        ...FULL_PROD,
+        TIME_TRACKING_ENABLED: value,
+        PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN: value,
+      });
+      const controls = buildProjectOpsControls(e);
+      expect(controls.time_tracking_enabled).toBe(timeTrackingEnabled(e));
+      expect(controls.entitlements_fail_open).toBe(entitlementsFailOpen(e));
+      expect(controls.entitlements_enforced).toBe(entitlementsEnabled(e));
+    }
   });
 
   it('warns once per unrecognized setting when both are junk', () => {
@@ -172,14 +213,27 @@ describe('logProjectOpsControls', () => {
     logProjectOpsControls(
       env({
         ...FULL_PROD,
-        PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN: 'a',
-        TIME_TRACKING_ENABLED: 'b',
+        PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN: 'maybe',
+        TIME_TRACKING_ENABLED: 'nope',
       }),
       logger,
     );
     expect(warns).toHaveLength(2);
     expect(warns.some((m) => m.includes('PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN'))).toBe(true);
     expect(warns.some((m) => m.includes('TIME_TRACKING_ENABLED'))).toBe(true);
+  });
+
+  it('is quiet for false-word values (recognized by the reader, dict false)', () => {
+    const { logger, warns } = fakeLogger();
+    logProjectOpsControls(
+      env({
+        ...FULL_PROD,
+        PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN: 'false',
+        TIME_TRACKING_ENABLED: 'off',
+      }),
+      logger,
+    );
+    expect(warns).toEqual([]);
   });
 
   it('stays quiet when the settings are unset (the default applies silently)', () => {

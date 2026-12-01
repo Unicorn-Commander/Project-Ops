@@ -6,21 +6,22 @@
  * words ONLY: no secret, no URL, no actor name. The dict is built by a pure
  * function (buildProjectOpsControls) so a unit test can drive it with a fake
  * env, and logProjectOpsControls logs it plus one WARN per boolean-style
- * setting whose value is set but is not a recognized true/false word (the
- * setting name is named, never the value, and the warning says which default
- * was applied).
+ * setting among PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN and TIME_TRACKING_ENABLED
+ * whose value is set but is not a recognized true/false word.
  *
- * The recognition rules mirror the runtime readers, NOT the boot validator:
- * entitlementsFailOpen (auth/entitlements.client.ts) and timeTrackingEnabled
- * (common/workspace/feature-flags.ts) both read with a lenient truthy() that
- * falls back to their default for ANY unrecognized word, so a typo like
- * "plz" silently resolves to the default. This module reports that. It must not
- * be tightened to the env.validation.ts toBool word set: that validator only
- * knows the vars it declares, so a "maybe" FAIL_OPEN passes boot validation and
- * reaches the lenient reader; flagging it here as unrecognized would contradict
- * the dict (which resolves it to false via the same lenient rule) and, if ever
- * made to abort boot, would be a behaviour change this item forbids.
+ * The boolean fields do NOT copy the runtime readers' rules; they CALL them
+ * (entitlementsEnabled, entitlementsFailOpen, timeTrackingEnabled). The readers
+ * are lenient: any non-empty value that is not a recognized true word
+ * ("1", "true", "yes", "on") resolves to FALSE, not to the setting's default,
+ * and timeTrackingEnabled does not trim (' true' is false). So the dict reports
+ * exactly what the app resolves, and the WARN names the setting (never the
+ * value) and the value the app RESOLVED to. The recognition word set used only
+ * for the WARN is the union of the readers' true and false words, so a value
+ * the reader accepts never triggers a warning.
  */
+
+import { entitlementsEnabled, entitlementsFailOpen } from '../auth/entitlements.client';
+import { timeTrackingEnabled } from '../common/workspace/feature-flags';
 
 export type EnvGetter = (key: string) => string | undefined;
 
@@ -40,13 +41,12 @@ const consoleLogger: BootControlsLogger = {
 /**
  * The boot controls dict: booleans, numbers and enum words only.
  *
- * - entitlements_enforced: the Ops-Center entitlements gate is ARMED (flag on
- *   AND a URL set), same rule as entitlementsEnabled.
- * - entitlements_fail_open: on an indeterminate entitlements result, degrade to
- *   the allowlist (true) instead of denying (false, default); unrecognized
- *   words resolve to the default (see parseRecognizedBoolean below).
- * - time_tracking_enabled: master switch, default ON; unrecognized words
- *   resolve to the default.
+ * - entitlements_enforced: the value the app actually resolves
+ *   (entitlementsEnabled: flag on AND a URL set, the reader's own rule).
+ * - entitlements_fail_open: the value the app actually resolves
+ *   (entitlementsFailOpen; default false).
+ * - time_tracking_enabled: the value the app actually resolves
+ *   (timeTrackingEnabled; default ON).
  * - federation_actor_count: how many actors the federation allow-list CSV
  *   parsed to (count only, never the actor names); blank/unset is 0.
  * - minio_configured: whether the MinIO credential pair is set (the same rule
@@ -67,31 +67,23 @@ export interface ProjectOpsControls {
 
 /**
  * Recognized boolean words (case-insensitive, surrounding whitespace ignored):
- * the same set the lenient runtime readers treat as true ("1", "true", "yes",
- * "on") or false ("0", "false", "no", "off"). Anything else is unrecognized:
- * it resolves to the setting's default (matching the runtime readers) and gets
- * a WARN at boot (see logProjectOpsControls).
+ * the union of the words the runtime readers resolve to true ("1", "true",
+ * "yes", "on") or false ("0", "false", "no", "off"). Anything else is
+ * unrecognized: the runtime reader resolves it to FALSE (not to a default), so
+ * it gets a WARN at boot (see logProjectOpsControls) naming the setting and
+ * the value the app resolved to.
  */
-export function parseRecognizedBoolean(
-  raw: string | undefined,
-  fallback: boolean,
-): { value: boolean; recognized: boolean } {
-  if (raw == null || raw.trim() === '') return { value: fallback, recognized: true };
+const TRUE_WORDS = ['true', '1', 'yes', 'on'];
+const FALSE_WORDS = ['false', '0', 'no', 'off'];
+
+export function isRecognizedBoolean(raw: string | undefined): boolean {
+  if (raw == null || raw.trim() === '') return true;
   const s = raw.trim().toLowerCase();
-  if (['true', '1', 'yes', 'on'].includes(s)) return { value: true, recognized: true };
-  if (['false', '0', 'no', 'off'].includes(s)) return { value: false, recognized: true };
-  return { value: fallback, recognized: false };
+  return TRUE_WORDS.includes(s) || FALSE_WORDS.includes(s);
 }
 
 export function buildProjectOpsControls(getEnv: EnvGetter = defaultGetter): ProjectOpsControls {
   const production = (getEnv('NODE_ENV') ?? 'production') === 'production';
-  const entitlementsUrl = (getEnv('UC_ENTITLEMENTS_URL') ?? '').trim();
-  const flagOn = (raw: string | undefined) => {
-    const s = (raw ?? '').trim().toLowerCase();
-    return s === '1' || s === 'true' || s === 'yes' || s === 'on';
-  };
-  const failOpen = parseRecognizedBoolean(getEnv('PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN'), false);
-  const timeTracking = parseRecognizedBoolean(getEnv('TIME_TRACKING_ENABLED'), true);
   const actors = (getEnv('PROJECT_OPS_FEDERATION_ACTORS') ?? '')
     .split(',')
     .map((part) => part.trim())
@@ -100,10 +92,10 @@ export function buildProjectOpsControls(getEnv: EnvGetter = defaultGetter): Proj
   const minioSecretSet = Boolean((getEnv('MINIO_SECRET_KEY') ?? '').trim());
   const emailKey = (getEnv('EMAIL_ENCRYPTION_KEY') ?? '').trim();
   return {
-    entitlements_enforced:
-      flagOn(getEnv('PROJECT_OPS_ENTITLEMENTS_ENABLED')) && entitlementsUrl !== '',
-    entitlements_fail_open: failOpen.value,
-    time_tracking_enabled: timeTracking.value,
+    // The REAL runtime readers, so the line can never disagree with the app.
+    entitlements_enforced: entitlementsEnabled(getEnv),
+    entitlements_fail_open: entitlementsFailOpen(getEnv),
+    time_tracking_enabled: timeTrackingEnabled(getEnv),
     federation_actor_count: actors.length,
     // Mirrors resolveMinioCredentials: in production both keys must be set;
     // outside production the client's minioadmin default keeps it configured.
@@ -116,8 +108,9 @@ export function buildProjectOpsControls(getEnv: EnvGetter = defaultGetter): Proj
 /**
  * Logs the controls dict as ONE INFO line, then one WARN per boolean-style
  * setting among PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN and TIME_TRACKING_ENABLED
- * whose value is set but is not a recognized true/false word. Each warning names
- * the setting (never the value) and the default that was applied.
+ * whose value is set but is not a recognized true/false word. Each warning
+ * names the setting (never the value) and the value the app RESOLVED to via
+ * its own reader (an unrecognized value resolves to false in both readers).
  */
 export function logProjectOpsControls(
   getEnv: EnvGetter = defaultGetter,
@@ -125,19 +118,14 @@ export function logProjectOpsControls(
 ): ProjectOpsControls {
   const controls = buildProjectOpsControls(getEnv);
   const flags = [
-    {
-      name: 'PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN',
-      raw: getEnv('PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN'),
-      fallback: false,
-    },
-    { name: 'TIME_TRACKING_ENABLED', raw: getEnv('TIME_TRACKING_ENABLED'), fallback: true },
+    { name: 'PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN', resolved: controls.entitlements_fail_open },
+    { name: 'TIME_TRACKING_ENABLED', resolved: controls.time_tracking_enabled },
   ];
-  for (const { name, raw, fallback } of flags) {
-    const { recognized } = parseRecognizedBoolean(raw, fallback);
-    if (!recognized) {
+  for (const { name, resolved } of flags) {
+    if (!isRecognizedBoolean(getEnv(name))) {
       logger.warn(
         `project_ops_controls: unrecognized value for ${name}; ` +
-          `default ${String(fallback)} applied`,
+          `resolved to ${String(resolved)}`,
       );
     }
   }
