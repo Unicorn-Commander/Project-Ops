@@ -117,30 +117,54 @@ export default function DashboardPage() {
   }, []);
 
   const fetchDashboardData = async () => {
+    // Marker a failed part returns from its own catch so Promise.all still
+    // resolves; checked with `in` below. No API payload carries `failed`.
+    const LOAD_FAILED = { failed: true } as const;
     try {
       // Fetch real dashboard data from API. The full-list pull (`limit=1000`)
       // backs the Project Status + Priority charts — `recentProjects` is the
       // first 5 of the same set, used for the Recent Projects panel. Keep the
       // KPI tiles on this same workspace-scoped response so they cannot disagree
       // with the charts while the first-run onboarding surface is open.
-      // Neither call may carry an inner catch: swallowing the failure here made
-      // an outage render as zero KPIs and empty lists (PO-SILENT-1). A rejected
-      // fetch must reach the outer handler below and show the error toast.
+      // Each call is independently caught so one failing widget can't blank
+      // the whole dashboard. A failed part is marked with LOAD_FAILED and
+      // reported through the error toast below, never rendered as empty
+      // (PO-SILENT-1).
       // (sort is the backend's split sortBy/sortDir contract — the legacy
       // `sort=field:dir` param is rejected by the strict validator.)
-      const [projectsResponse, tasksResponse] = await Promise.all([
-        api.get("/projects?page=1&limit=1000&sortBy=createdAt&sortDir=desc"),
-        getMyTasks({ take: 5, status: TaskStatus.PENDING }),
+      const [projectsResult, tasksResult] = await Promise.all([
+        api
+          .get("/projects?page=1&limit=1000&sortBy=createdAt&sortDir=desc")
+          .catch(() => LOAD_FAILED),
+        getMyTasks({ take: 5, status: TaskStatus.PENDING }).catch(() => LOAD_FAILED),
       ]);
 
-      const allProjects = projectsResponse.data.data || [];
-      setStats(statsFromProjects(allProjects));
-      setAllProjects(allProjects);
-      setRecentProjects(allProjects.slice(0, 5));
+      const failedParts: string[] = [];
+
+      if ("failed" in projectsResult) {
+        failedParts.push("Couldn't load your projects.");
+      } else {
+        const allProjects = projectsResult.data.data || [];
+        setStats(statsFromProjects(allProjects));
+        setAllProjects(allProjects);
+        setRecentProjects(allProjects.slice(0, 5));
+      }
 
       // Handle both response formats: array directly or { data: [...] }
-      const tasksData = Array.isArray(tasksResponse) ? tasksResponse : (tasksResponse.data || []);
-      setMyTasks(tasksData);
+      if ("failed" in tasksResult) {
+        failedParts.push("Couldn't load your tasks.");
+      } else {
+        const tasksData = Array.isArray(tasksResult) ? tasksResult : (tasksResult.data || []);
+        setMyTasks(tasksData);
+      }
+
+      if (failedParts.length > 0) {
+        toast({
+          title: "Error",
+          description: failedParts.join(" "),
+          variant: "destructive",
+        });
+      }
       setLoading(false);
     } catch (error) {
       console.error("Error fetching dashboard data:", error);
