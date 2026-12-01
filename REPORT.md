@@ -33,8 +33,7 @@ real booleans accepted, under the shared production pipe options.
   strict-boolean-fu3.spec.ts -> Suites 1 passed, Tests 9 passed, 9 total.
   strict-boolean + fu2A + fu2B + automation-validation-pipe -> Suites 4
   passed, Tests 56 passed, 56 total.
-- npx eslint <changed files> --max-warnings 0: clean.
-- npx tsc --noEmit -p tsconfig.json: clean.
+- npx eslint <changed files> --max-warnings 0: clean. npx tsc --noEmit: clean.
 
 ## Left for Kit
 
