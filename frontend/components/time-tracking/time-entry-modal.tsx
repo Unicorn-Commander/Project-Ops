@@ -80,10 +80,17 @@ export function TimeEntryModal({
     if (isOpen && !projectsLoaded) {
       getProjectOptions()
         .then(setProjects)
-        .catch(() => setProjects([]))
+        .catch(() => {
+          setProjects([]);
+          toast({
+            title: "Couldn't load projects",
+            description: "Try again.",
+            variant: "destructive",
+          });
+        })
         .finally(() => setProjectsLoaded(true));
     }
-  }, [isOpen, projectsLoaded]);
+  }, [isOpen, projectsLoaded, toast]);
 
   // Seed fields when opening.
   useEffect(() => {

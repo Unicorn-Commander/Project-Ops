@@ -43,10 +43,17 @@ export function TimerWidget() {
     if (open && !projectsLoaded) {
       getProjectOptions()
         .then(setProjects)
-        .catch(() => setProjects([]))
+        .catch(() => {
+          setProjects([]);
+          toast({
+            title: "Couldn't load projects",
+            description: "Try again.",
+            variant: "destructive",
+          });
+        })
         .finally(() => setProjectsLoaded(true));
     }
-  }, [open, projectsLoaded]);
+  }, [open, projectsLoaded, toast]);
 
   // Close popover on outside click / Escape.
   useEffect(() => {
