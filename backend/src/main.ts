@@ -17,6 +17,7 @@ import { SentryFilter } from './common/filters/sentry.filter';
 import { PublicUserInterceptor } from './common/serialization/public-user.interceptor';
 import { createBodyParserMiddleware } from './common/http/body-limits';
 import { createMcpCorsMiddleware } from './auth/oauth-discovery/mcp-cors';
+import { logProjectOpsControls } from './config/boot-controls';
 
 async function bootstrap() {
   // Initialize OpenTelemetry
@@ -28,6 +29,11 @@ async function bootstrap() {
   });
 
   const configService = app.get(ConfigService);
+
+  // Boot controls summary: ONE info line with booleans/counts/enum words only
+  // (no secret, no URL, no actor name), plus a WARN per boolean-style setting
+  // whose value is set but unrecognized (PO-CONFIG-A2).
+  logProjectOpsControls((key) => configService.get(key));
 
   // Security
   app.use(helmet());
