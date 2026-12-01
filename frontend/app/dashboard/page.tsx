@@ -123,12 +123,14 @@ export default function DashboardPage() {
       // first 5 of the same set, used for the Recent Projects panel. Keep the
       // KPI tiles on this same workspace-scoped response so they cannot disagree
       // with the charts while the first-run onboarding surface is open.
-      // Each call is independently caught so one failing widget can't blank the
-      // whole dashboard. (sort is the backend's split sortBy/sortDir contract —
-      // the legacy `sort=field:dir` param is rejected by the strict validator.)
+      // Neither call may carry an inner catch: swallowing the failure here made
+      // an outage render as zero KPIs and empty lists (PO-SILENT-1). A rejected
+      // fetch must reach the outer handler below and show the error toast.
+      // (sort is the backend's split sortBy/sortDir contract — the legacy
+      // `sort=field:dir` param is rejected by the strict validator.)
       const [projectsResponse, tasksResponse] = await Promise.all([
-        api.get("/projects?page=1&limit=1000&sortBy=createdAt&sortDir=desc").catch(() => ({ data: { data: [] } })),
-        getMyTasks({ take: 5, status: TaskStatus.PENDING }).catch(() => ({ data: [], total: 0, skip: 0, take: 0 })),
+        api.get("/projects?page=1&limit=1000&sortBy=createdAt&sortDir=desc"),
+        getMyTasks({ take: 5, status: TaskStatus.PENDING }),
       ]);
 
       const allProjects = projectsResponse.data.data || [];
