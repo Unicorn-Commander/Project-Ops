@@ -38,9 +38,11 @@ import {
 export const SMTP_HOST_REFUSED = 'SMTP host must be a public internet host';
 
 /**
- * One failure text for every send path (PO-SMTP-1). The raw SMTP error can
- * carry the relay host and the account name, so it goes to the log (redacted)
- * only; the caller gets this fixed text plus `success: false`.
+ * One failure text for every send path (PO-SMTP-1). The SMTP error can carry
+ * the relay host and the account name, so it reaches the log only, and only
+ * after the redactError() pass (URL userinfo and secret params replaced with
+ * the [REDACTED] marker); the caller gets this fixed text plus
+ * `success: false`. No error text is ever returned to the caller.
  */
 export const EMAIL_SEND_FAILED = 'Email could not be sent';
 
@@ -214,7 +216,7 @@ export class EmailService {
       this.logger.warn('No email configuration found in database or environment');
       return null;
     } catch (error) {
-      this.logger.error('Failed to create email transporter', error);
+      this.logger.error(`Failed to create email transporter: ${redactError(error)}`);
       return null;
     }
   }
@@ -426,7 +428,7 @@ export class EmailService {
         message: `Invitation email sent to ${clientEmail}`,
       };
     } catch (error) {
-      this.logger.error(`Failed to send invitation email to ${clientEmail}`, error);
+      this.logger.error(`Failed to send invitation email to ${clientEmail}: ${redactError(error)}`);
       return {
         success: false,
         message: EMAIL_SEND_FAILED,
@@ -470,7 +472,7 @@ export class EmailService {
         message: `Password reset email sent to ${email}`,
       };
     } catch (error) {
-      this.logger.error(`Failed to send password reset email to ${email}`, error);
+      this.logger.error(`Failed to send password reset email to ${email}: ${redactError(error)}`);
       return {
         success: false,
         message: EMAIL_SEND_FAILED,
@@ -524,7 +526,7 @@ export class EmailService {
         message: `Project assigned email sent to ${email}`,
       };
     } catch (error) {
-      this.logger.error(`Failed to send project assigned email to ${email}`, error);
+      this.logger.error(`Failed to send project assigned email to ${email}: ${redactError(error)}`);
       return {
         success: false,
         message: EMAIL_SEND_FAILED,
@@ -578,7 +580,7 @@ export class EmailService {
         message: `Task reminder email sent to ${email}`,
       };
     } catch (error) {
-      this.logger.error(`Failed to send task reminder email to ${email}`, error);
+      this.logger.error(`Failed to send task reminder email to ${email}: ${redactError(error)}`);
       return {
         success: false,
         message: EMAIL_SEND_FAILED,
@@ -630,7 +632,7 @@ export class EmailService {
       this.logger.log(`Task assigned email sent to ${email}. Message ID: ${info.messageId}`);
       return { success: true, message: `Task assigned email sent to ${email}` };
     } catch (error) {
-      this.logger.error(`Failed to send task assigned email to ${email}`, error);
+      this.logger.error(`Failed to send task assigned email to ${email}: ${redactError(error)}`);
       return { success: false, message: EMAIL_SEND_FAILED };
     }
   }
@@ -681,7 +683,7 @@ export class EmailService {
         message: `Document upload email sent to ${email}`,
       };
     } catch (error) {
-      this.logger.error(`Failed to send document upload email to ${email}`, error);
+      this.logger.error(`Failed to send document upload email to ${email}: ${redactError(error)}`);
       return {
         success: false,
         message: EMAIL_SEND_FAILED,
@@ -741,7 +743,9 @@ export class EmailService {
         message: `Project status update email sent to ${email}`,
       };
     } catch (error) {
-      this.logger.error(`Failed to send project status update email to ${email}`, error);
+      this.logger.error(
+        `Failed to send project status update email to ${email}: ${redactError(error)}`,
+      );
       return {
         success: false,
         message: EMAIL_SEND_FAILED,
@@ -823,7 +827,7 @@ export class EmailService {
       this.logger.log(`Notification email sent to ${to}. Message ID: ${info.messageId}`);
       return { success: true, message: `Notification email sent to ${to}` };
     } catch (error) {
-      this.logger.error(`Failed to send notification email to ${to}`, error);
+      this.logger.error(`Failed to send notification email to ${to}: ${redactError(error)}`);
       return { success: false, message: EMAIL_SEND_FAILED };
     }
   }

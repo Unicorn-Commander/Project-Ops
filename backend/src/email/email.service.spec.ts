@@ -21,11 +21,27 @@ describe('EmailService.sendTestEmail (F86: no SMTP text to the caller)', () => {
 
   it.each([
     [
-      { code: 'EAUTH', message: '535 5.7.8 bad login for mailer@smtp.internal.example.com' },
+      {
+        code: 'EAUTH',
+        message:
+          'Invalid login: 535 5.7.8 Username and password not accepted for mailer@smtp.internal.example.com',
+      },
       'auth_failed',
     ],
-    [{ code: 'ESOCKET', message: 'connect ECONNREFUSED 10.20.30.40:587' }, 'connect_failed'],
-    [{ code: 'ETIMEDOUT', message: 'Greeting never received from 10.20.30.40' }, 'timeout'],
+    [
+      {
+        code: 'ESOCKET',
+        message: 'connect ECONNREFUSED 10.20.30.40:587 (smtp.internal.example.com)',
+      },
+      'connect_failed',
+    ],
+    [
+      {
+        code: 'ETIMEDOUT',
+        message: 'Greeting never received from 10.20.30.40 (smtp.internal.example.com)',
+      },
+      'timeout',
+    ],
     [{ code: 'EENVELOPE', message: '550 relay denied by mx1.internal.example.com' }, 'rejected'],
   ])('%j becomes the fixed word %s', async (shape, word) => {
     const service = makeService();
@@ -42,8 +58,15 @@ describe('EmailService.sendTestEmail (F86: no SMTP text to the caller)', () => {
       `Failed to send test email (${word}). Please check your SMTP settings.`,
     );
     expect(JSON.stringify(failure.getResponse())).not.toMatch(/10\.20|internal\.example|535|550/);
-    // The detail is still available to the operator, in the log.
-    expect(logged).toHaveBeenCalledWith(expect.stringContaining(shape.message));
+    // The operator gets the detail in the log, redacted through redactError():
+    // one string argument (the pre-redaction object is never logged), the
+    // SMTP reply code stays, and the redactor ran (diagnostic code appended).
+    expect(logged.mock.calls.length).toBe(1);
+    expect(logged.mock.calls[0].length).toBe(1);
+    const loggedLine = logged.mock.calls[0].join(' ');
+    expect(loggedLine).toContain('Error:');
+    expect(loggedLine).toContain(`code=${shape.code}`);
+    expect(loggedLine).toContain('internal.example');
   });
 
   it('classifies by code, never by echoing text', () => {
@@ -55,8 +78,16 @@ describe('EmailService.sendTestEmail (F86: no SMTP text to the caller)', () => {
 describe('EmailService send paths (PO-SMTP-1: fixed failure text, detail in log only)', () => {
   const RELAY_HOST = 'mx1.internal.example.com';
   const ACCOUNT = 'mailer.internal';
+  // A real auth failure: the relay echoes the account AND the password in the
+  // reply, the way nodemailer surfaces it. The host/account stay visible to
+  // the operator (not secrets); the password param must be redacted.
   const leakyError = () =>
-    Object.assign(new Error(`connect ECONNREFUSED ${RELAY_HOST}:587 for ${ACCOUNT}`));
+    Object.assign(
+      new Error(
+        `Invalid login: 535 5.7.8 Username and password not accepted for ${ACCOUNT}@${RELAY_HOST}`,
+      ),
+      { code: 'EAUTH' },
+    );
 
   const SEND_PATHS: Array<[string, () => Promise<{ success: boolean; message: string }>]> = [
     [
@@ -172,9 +203,16 @@ describe('EmailService send paths (PO-SMTP-1: fixed failure text, detail in log 
       const surfaced = JSON.stringify(result);
       expect(surfaced).not.toContain(RELAY_HOST);
       expect(surfaced).not.toContain(ACCOUNT);
-      // The operator still gets the raw detail, redacted, in the log only.
-      const loggedLines = logged.mock.calls.map((c) => c.join(' ')).join('\n');
-      expect(loggedLines).toContain(RELAY_HOST);
+      // The operator gets the detail in the log, redacted through
+      // redactError(): one line, no second argument (the pre-redaction
+      // object is gone), relay host and account visible to the operator.
+      expect(logged.mock.calls.length).toBe(1);
+      expect(logged.mock.calls[0].length).toBe(1);
+      const loggedLine = logged.mock.calls[0].join(' ');
+      expect(loggedLine).toContain(RELAY_HOST);
+      expect(loggedLine).toContain(ACCOUNT);
+      // And the redactor actually ran: the diagnostic code is appended.
+      expect(loggedLine).toContain('code=EAUTH');
     },
   );
 });
