@@ -680,6 +680,39 @@ describe('TriageService upstream error wording (PO-154-P3)', () => {
 
   const upstreamDown = { ok: false, status: 503, json: async () => ({}) } as Response;
 
+  // F88: the direct upstream fetches carry an AbortSignal.timeout, so a wedged
+  // model aborts at the deadline and the call fails with the SAME fixed message
+  // a network failure produces today.
+  it('aborts a never-resolving upstream fetch at the timeout (same error as a network failure)', async () => {
+    const config = {
+      get: jest.fn((key: string, fallback?: unknown) => {
+        const map: Record<string, string | number> = {
+          PROJECT_OPS_USE_ORG_ROUTE: 'false',
+          INFINITY_CALL_TIMEOUT_MS: 40,
+        };
+        return map[key] ?? fallback;
+      }),
+    } as any;
+    const service = new TriageService(config, {} as any, {} as any, {} as any, {} as any);
+    // A fetch that never resolves on its own but honors the AbortSignal, so the
+    // test fails if the service does NOT pass a signal (the deadline is then
+    // unasserted).
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(
+      (_input: unknown, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          const signal = init?.signal;
+          if (signal) signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }),
+    );
+    try {
+      await expect(service['embed'](['x'])).rejects.toThrow('Triage model unavailable');
+      const signal = fetchMock.mock.calls[0][1]?.signal;
+      expect(signal).toBeInstanceOf(AbortSignal);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
   it.each([
     ['embed', (s: any) => s.embed(['x'])],
     ['rerank', (s: any) => s.rerank('q', ['d'], 1)],

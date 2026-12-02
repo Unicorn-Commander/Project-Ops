@@ -68,12 +68,17 @@ export class OpsCenterOrgGatewayKeyProvider implements OrgGatewayKeyProvider {
     )}/gateway-key`;
     let response: Response;
     try {
+      // F88: the key lookup has no deadline; a wedged Ops-Center would hang
+      // every triage run. Abort after the timeout (config OPS_CENTER_KEY_TIMEOUT_MS,
+      // default 30 s). The AbortError is caught below and maps to the SAME
+      // "request failed" error path a network failure already takes.
       response = await fetch(endpoint, {
         method: 'GET',
         headers: {
           Accept: 'application/json',
           Authorization: `Bearer ${serviceToken}`,
         },
+        signal: this.keyTimeoutSignal(),
       });
     } catch {
       throw new OrgGatewayError('Project-Ops gateway key unavailable: Ops-Center request failed');
@@ -105,6 +110,14 @@ export class OpsCenterOrgGatewayKeyProvider implements OrgGatewayKeyProvider {
     const value = { key, expiresAt };
     this.cache.set(normalizedOrgId, { value, cachedAt: now });
     return value;
+  }
+
+  /** F88: deadline for the Ops-Center key lookup (config OPS_CENTER_KEY_TIMEOUT_MS, default 30 s). */
+  private keyTimeoutSignal(): AbortSignal {
+    const raw = this.config.get<string | number>('OPS_CENTER_KEY_TIMEOUT_MS', 30_000);
+    const value = typeof raw === 'number' ? raw : Number(raw);
+    const timeoutMs = Number.isFinite(value) && value > 0 ? value : 30_000;
+    return AbortSignal.timeout(timeoutMs);
   }
 
   private expiresAfter(value: string | number, now: number): boolean {

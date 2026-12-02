@@ -151,6 +151,25 @@ export class TriageService {
   private static readonly INDEX_TTL_MS = 10 * 60 * 1000;
   private static readonly DEDUP_THRESHOLD = 0.82; // within-batch near-dup backstop
 
+  /**
+   * F88: direct upstream inference calls (embed/rerank/qwen) have no deadline.
+   * A wedged LAN model hangs the ingest forever, so every direct fetch carries
+   * this timeout (config INFINITY_CALL_TIMEOUT_MS, default 30 s). A timeout is
+   * mapped to the SAME error path a network failure takes today: a thrown
+   * AbortError rejects the fetch, which the caller logs and turns into the
+   * fixed "Triage model unavailable" message (no vendor name, no status).
+   */
+  private get upstreamTimeoutMs(): number {
+    const raw = this.config.get<string | number>('INFINITY_CALL_TIMEOUT_MS', 30_000);
+    const value = typeof raw === 'number' ? raw : Number(raw);
+    return Number.isFinite(value) && value > 0 ? value : 30_000;
+  }
+
+  /** F88: an AbortSignal that aborts after the upstream timeout. */
+  private upstreamTimeoutSignal(): AbortSignal {
+    return AbortSignal.timeout(this.upstreamTimeoutMs);
+  }
+
   constructor(
     private readonly config: ConfigService,
     private readonly prisma: PrismaService,
@@ -215,11 +234,22 @@ export class TriageService {
       return embeddings;
     }
 
-    const res = await fetch(`${this.embedUrl}/embeddings`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: this.embedModel, input: texts }),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${this.embedUrl}/embeddings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: this.embedModel, input: texts }),
+        signal: this.upstreamTimeoutSignal(),
+      });
+    } catch {
+      // F88: a timeout (AbortError) or a network failure both take this path,
+      // the SAME fixed message a network failure produced before the timeout.
+      this.logger.error(
+        `triage: embeddings upstream failed url=${redactText(this.embedUrl)} (timeout or network)`,
+      );
+      throw new Error('Triage model unavailable');
+    }
     if (!res.ok) {
       this.logger.error(
         `triage: embeddings upstream failed url=${redactText(this.embedUrl)} status=${res.status}`,
@@ -264,16 +294,26 @@ export class TriageService {
       return results;
     }
 
-    const res = await fetch(`${this.rerankUrl}/rerank`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: this.rerankModel,
-        query,
-        documents: docs,
-        top_n: topN,
-      }),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${this.rerankUrl}/rerank`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: this.rerankModel,
+          query,
+          documents: docs,
+          top_n: topN,
+        }),
+        signal: this.upstreamTimeoutSignal(),
+      });
+    } catch {
+      // F88: a timeout (AbortError) or a network failure both take this path.
+      this.logger.error(
+        `triage: rerank upstream failed url=${redactText(this.rerankUrl)} (timeout or network)`,
+      );
+      throw new Error('Triage model unavailable');
+    }
     if (!res.ok) {
       this.logger.error(
         `triage: rerank upstream failed url=${redactText(this.rerankUrl)} status=${res.status}`,
@@ -312,19 +352,29 @@ export class TriageService {
       return this.firstJsonObject(text);
     }
 
-    const res = await fetch(this.qwenUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: this.qwenModel,
-        messages: [
-          { role: 'system', content: TriageService.SYSTEM },
-          { role: 'user', content: userMsg },
-        ],
-        temperature: 0.1,
-        max_tokens: 1800,
-      }),
-    });
+    let res: Response;
+    try {
+      res = await fetch(this.qwenUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: this.qwenModel,
+          messages: [
+            { role: 'system', content: TriageService.SYSTEM },
+            { role: 'user', content: userMsg },
+          ],
+          temperature: 0.1,
+          max_tokens: 1800,
+        }),
+        signal: this.upstreamTimeoutSignal(),
+      });
+    } catch {
+      // F88: a timeout (AbortError) or a network failure both take this path.
+      this.logger.error(
+        `triage: decision model upstream failed url=${redactText(this.qwenUrl)} (timeout or network)`,
+      );
+      throw new Error('Triage model unavailable');
+    }
     if (!res.ok) {
       this.logger.error(
         `triage: decision model upstream failed url=${redactText(this.qwenUrl)} status=${res.status}`,

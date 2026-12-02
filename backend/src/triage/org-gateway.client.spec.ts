@@ -35,4 +35,34 @@ describe('OpsCenterOrgGatewayKeyProvider', () => {
       fetchMock.mockRestore();
     }
   });
+
+  it('aborts a never-resolving key lookup at the timeout with the request-failed error (F88)', async () => {
+    const config = {
+      get: jest.fn(
+        (key: string) =>
+          ({
+            OPS_CENTER_INTERNAL_URL: 'https://ops-center.fictional.example',
+            OPS_CENTER_SERVICE_TOKEN: 'fictional-service-token',
+            OPS_CENTER_KEY_TIMEOUT_MS: 40,
+          })[key],
+      ),
+    } as any;
+    // A fetch that never resolves on its own but honors the AbortSignal, so the
+    // test fails if the provider does NOT pass a signal.
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(
+      (_input: unknown, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          const signal = init?.signal;
+          if (signal) signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }),
+    );
+
+    try {
+      const provider = new OpsCenterOrgGatewayKeyProvider(config);
+      await expect(provider.getKey('org/fictional')).rejects.toThrow(/Ops-Center request failed/);
+      expect(fetchMock.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
 });
