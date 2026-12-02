@@ -21,6 +21,9 @@ import {
 import { assertPatMayCall } from './pat-scope.guard';
 import { NoWorkspaceAccessException } from '../no-workspace-access.exception';
 
+export const PAT_NO_WORKSPACE_MESSAGE =
+  'This token is not bound to a workspace. Create a new token.';
+
 /**
  * Auth chokepoint for every protected route.
  *
@@ -116,24 +119,26 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       // Enforce PAT workspace scoping (acceptance 9.6: a PAT for W1 cannot act
       // on W2). D4 precedence: an explicit path param / X-Workspace-Id header
       // is the addressed workspace; it MUST equal the PAT's bound workspace.
-      // When the PAT carries no workspace (legacy token minted before scoping
-      // landed) there is nothing to fence against — preserve prior behavior.
+      // A PAT with no workspace (legacy token minted before scoping landed)
+      // has nothing to fence against, so it is refused outright.
       const patWorkspaceId = resolved.workspaceId;
-      if (patWorkspaceId) {
-        const requested = explicitRequestedWorkspaceId(request);
-        if (requested && requested !== patWorkspaceId) {
-          this.logger.warn(
-            `403 PAT workspace scope: token bound to ${patWorkspaceId} but request addressed ${requested} (user=${resolved.user.email})`,
-          );
-          throw new ForbiddenException('This token is not scoped to the requested workspace.');
-        }
-        // Make the PAT's workspace the request's effective claim so the GUC
-        // chokepoint + @CurrentWorkspace resolve to it (a PAT has no JWT
-        // claim of its own), and stash it where WorkspaceMembershipGuard
-        // publishes the resolved workspace.
-        (resolved.user as any).__workspaceClaim = patWorkspaceId;
-        (request as any).workspaceId = patWorkspaceId;
+      if (!patWorkspaceId) {
+        this.logger.warn(`401 PAT without workspace binding (user=${resolved.user.email})`);
+        throw new UnauthorizedException(PAT_NO_WORKSPACE_MESSAGE);
       }
+      const requested = explicitRequestedWorkspaceId(request);
+      if (requested && requested !== patWorkspaceId) {
+        this.logger.warn(
+          `403 PAT workspace scope: token bound to ${patWorkspaceId} but request addressed ${requested} (user=${resolved.user.email})`,
+        );
+        throw new ForbiddenException('This token is not scoped to the requested workspace.');
+      }
+      // Make the PAT's workspace the request's effective claim so the GUC
+      // chokepoint + @CurrentWorkspace resolve to it (a PAT has no JWT
+      // claim of its own), and stash it where WorkspaceMembershipGuard
+      // publishes the resolved workspace.
+      (resolved.user as any).__workspaceClaim = patWorkspaceId;
+      (request as any).workspaceId = patWorkspaceId;
 
       // PO-TOK-1: a read-only PAT may not use a mutating method on REST.
       assertPatMayCall(context, request, resolved.token);
