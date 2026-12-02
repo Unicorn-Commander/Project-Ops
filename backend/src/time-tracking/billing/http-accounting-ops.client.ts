@@ -47,10 +47,24 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
     return this.config.get<string>('ACCOUNTING_OPS_ENTITY_ID');
   }
 
-  /** Hard cap on one AO call (P1-B); ACCOUNTING_OPS_TIMEOUT_MS, default 60 s. */
+  private clampWarned = false;
+
+  /**
+   * Hard cap on one AO call (P1-B); ACCOUNTING_OPS_TIMEOUT_MS, default 60 s,
+   * clamped to 1 s .. 120 s (P3-3); a clamp is logged once.
+   */
   private get timeoutMs(): number {
-    const n = Number(this.config.get<string>('ACCOUNTING_OPS_TIMEOUT_MS'));
-    return Number.isFinite(n) && n > 0 ? n : 60_000;
+    const raw = this.config.get<string>('ACCOUNTING_OPS_TIMEOUT_MS');
+    const n = Number(raw);
+    if (raw === undefined || raw === null || raw === '' || !Number.isFinite(n) || n <= 0) {
+      return 60_000;
+    }
+    const clamped = Math.min(120_000, Math.max(1_000, n));
+    if (clamped !== n && !this.clampWarned) {
+      this.clampWarned = true;
+      this.logger.warn(`ACCOUNTING_OPS_TIMEOUT_MS=${n} is outside 1000..120000; using ${clamped}`);
+    }
+    return clamped;
   }
 
   private isTimeout(err: unknown): boolean {

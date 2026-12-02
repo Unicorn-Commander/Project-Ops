@@ -1,8 +1,9 @@
 import { HttpAccountingOpsClient } from './http-accounting-ops.client';
 import { isAoInvoiceDenied } from './accounting-ops.port';
 
-function makeClient() {
+function makeClient(extra: Record<string, string> = {}) {
   const cfg: Record<string, string> = {
+    ...extra,
     ACCOUNTING_OPS_BASE_URL: 'https://ao.example.com',
     ACCOUNTING_OPS_WORKSPACE_ID: 'ws-ao',
     ACCOUNTING_OPS_ENTITY_ID: 'ent',
@@ -96,5 +97,19 @@ describe('HttpAccountingOpsClient responses', () => {
     expect(await client.getInvoice('i', { bearerToken: 't' })).toEqual({ unavailable: true });
     respond(404, 'gone');
     expect(await client.getInvoice('i', { bearerToken: 't' })).toBeNull();
+  });
+
+  it('P3-3: ACCOUNTING_OPS_TIMEOUT_MS is clamped to 1s..120s and the clamp is logged once', () => {
+    const t = (v: string | undefined) => {
+      const { client } = makeClient(v === undefined ? {} : { ACCOUNTING_OPS_TIMEOUT_MS: v });
+      const warn = jest.spyOn((client as any).logger, 'warn').mockImplementation(() => undefined);
+      const a = (client as any).timeoutMs;
+      const b = (client as any).timeoutMs;
+      return { a, b, warns: warn.mock.calls.length };
+    };
+    expect(t(undefined)).toMatchObject({ a: 60_000, warns: 0 });
+    expect(t('30000')).toMatchObject({ a: 30_000, warns: 0 });
+    expect(t('9999999')).toMatchObject({ a: 120_000, b: 120_000, warns: 1 });
+    expect(t('5')).toMatchObject({ a: 1_000, warns: 1 });
   });
 });
