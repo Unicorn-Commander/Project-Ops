@@ -1484,21 +1484,19 @@ describe('provisioning workspaces API', () => {
       process.env.PROJECT_OPS_TENANCY_ENABLED = 'true';
 
       await remove(id, DANA_SUBJECT).expect(204);
+      // The removal still keeps the row (revocation logic unchanged).
       expect(row.revokedAt).toBeNull();
-      expect(
-        (
-          await request(server())
-            .get(`/api/v1/probe/workspaces/${id}`)
-            .set('Authorization', `Bearer ${legacy.plaintext}`)
-        ).status,
-      ).toBe(403);
-      expect(
-        (
-          await request(server())
-            .get(`/api/v1/probe/workspaces/${OTHER_WORKSPACE}`)
-            .set('Authorization', `Bearer ${legacy.plaintext}`)
-        ).status,
-      ).toBe(200);
+      // PO-TOK-2: a token bound to no workspace is refused (401) on every
+      // workspace, so it can no longer reach the other membership either.
+      for (const ws of [id, OTHER_WORKSPACE]) {
+        expect(
+          (
+            await request(server())
+              .get(`/api/v1/probe/workspaces/${ws}`)
+              .set('Authorization', `Bearer ${legacy.plaintext}`)
+          ).status,
+        ).toBe(401);
+      }
       expect(db.tokens.find((t) => t.id === elsewhere.id)?.revokedAt).toBeNull();
     });
 
