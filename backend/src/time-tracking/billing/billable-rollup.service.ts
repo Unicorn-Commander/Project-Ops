@@ -41,6 +41,13 @@ import { ObjectStorageNotConfiguredException } from '../../documents/object-stor
 import { CONTACT_READ_SCALAR_SELECT } from '../../contacts/contacts.service';
 import { businessDateForInstant, dateOnlyToUtcDate } from '../../common/time/business-time';
 
+/** Thrown inside the mark-billed tx when fewer entries than claimed were updated. */
+class ClaimLostError extends Error {
+  constructor(readonly count: number) {
+    super('billing claim lost');
+  }
+}
+
 function mapPaymentStatus(aoStatus?: string | null): PaymentStatus {
   switch ((aoStatus || '').toLowerCase()) {
     case 'paid':
@@ -519,43 +526,109 @@ export class BillableRollupService {
 
   /**
    * ADMIN only: settle a stuck claim. `release` puts the entries back to unbilled;
-   * `attach` records the AO invoice id the admin found (entries become invoiced).
-   * Only claims older than 15 minutes in THIS workspace are touched. Audit-logged.
+   * `attach` links the verified AO invoice (entries become invoiced and the project
+   * mirror is stamped exactly like a normal invoice). Only claims older than 15
+   * minutes in THIS workspace are touched. Audit-logged; matching 0 entries is a 409.
    */
   async resolveStuckClaim(
     workspaceId: string,
     user: User,
     input: { claimRef: string; action: 'release' | 'attach'; aoInvoiceId?: string },
+    ctx: AoCallContext = {},
   ) {
     this.assertAdmin(user);
     if (!isClaimRef(input.claimRef)) throw new BadRequestException('claimRef is not a claim token');
     if (input.action !== 'release' && input.action !== 'attach') {
       throw new BadRequestException('action must be release or attach');
     }
-    const aoId = input.action === 'attach' ? input.aoInvoiceId?.trim() : undefined;
-    if (input.action === 'attach' && (!aoId || isClaimRef(aoId))) {
-      throw new BadRequestException('attach needs the Accounting-Ops invoice id');
-    }
     const cutoff = new Date(Date.now() - BillableRollupService.STUCK_CLAIM_MS);
-    const count = await this.workspaceContext.runForUser(
-      user,
-      async (tx) => {
-        const res = await tx.timeEntry.updateMany({
-          where: {
-            workspaceId,
-            billed: true,
-            invoiceRef: input.claimRef,
-            updatedAt: { lt: cutoff },
-          },
-          data:
-            input.action === 'release'
-              ? { billed: false, invoiceRef: null }
-              : { billed: true, invoiceRef: aoId as string, lockedAt: new Date() },
-        });
-        return res.count;
-      },
+    const stuckWhere: Prisma.TimeEntryWhereInput = {
       workspaceId,
-    );
+      billed: true,
+      invoiceRef: input.claimRef,
+      updatedAt: { lt: cutoff },
+    };
+    const noMatch = () =>
+      new ConflictException('No stuck claim matches (already settled, too recent, or not found)');
+    let count: number;
+    let aoId: string | null = null;
+
+    if (input.action === 'release') {
+      count = await this.workspaceContext.runForUser(
+        user,
+        async (tx) =>
+          (
+            await tx.timeEntry.updateMany({
+              where: stuckWhere,
+              data: { billed: false, invoiceRef: null },
+            })
+          ).count,
+        workspaceId,
+      );
+      if (count === 0) throw noMatch();
+    } else {
+      const rows = await this.workspaceContext.runForUser(
+        user,
+        (tx) => tx.timeEntry.findMany({ where: stuckWhere, select: { id: true, projectId: true } }),
+        workspaceId,
+      );
+      if (rows.length === 0) throw noMatch();
+      const known = aoIdFromClaimRef(input.claimRef);
+      const given = input.aoInvoiceId?.trim() || null;
+      if (given && isClaimRef(given)) {
+        throw new BadRequestException('attach needs the Accounting-Ops invoice id');
+      }
+      if (known && given && given !== known) {
+        throw new BadRequestException(
+          'This claim already records its Accounting-Ops invoice id; a different one is refused',
+        );
+      }
+      aoId = known ?? given;
+      if (!aoId) throw new BadRequestException('attach needs the Accounting-Ops invoice id');
+
+      const reused = await this.workspaceContext.runForUser(
+        user,
+        (tx) =>
+          tx.timeEntry.findFirst({
+            where: {
+              workspaceId,
+              invoiceRef: aoId,
+              NOT: { invoiceRef: { startsWith: CLAIM_PREFIX } },
+            },
+            select: { id: true },
+          }),
+        workspaceId,
+      );
+      if (reused) {
+        throw new ConflictException('That invoice id is already attached to other time entries');
+      }
+      const invoice = await this.ao.getInvoice(aoId, ctx);
+      if (!invoice) throw new NotFoundException('Accounting-Ops has no such invoice');
+      if (isAoInvoiceDenied(invoice)) {
+        throw new BadGatewayException(
+          `Accounting-Ops refused the token (${invoice.status}); cannot verify the invoice`,
+        );
+      }
+      const source = (invoice.raw as any)?.external_source;
+      if (invoice.id !== aoId || (source != null && source !== 'project-ops')) {
+        throw new BadRequestException('That invoice does not belong to Project-Ops billing');
+      }
+      const projectIds = Array.from(
+        new Set(rows.map((r) => r.projectId).filter(Boolean)),
+      ) as string[];
+      await this.markBilledAndMirror(
+        user,
+        workspaceId,
+        rows.map((r) => r.id),
+        [],
+        projectIds,
+        projectIds.length === 1 ? projectIds[0] : null,
+        { ok: true, invoice },
+        invoice.total ?? '0',
+        input.claimRef,
+      );
+      count = rows.length;
+    }
     await this.audit.log({
       workspaceId,
       userId: user.id,
@@ -565,7 +638,7 @@ export class BillableRollupService {
         action: 'reconcile_billing_claim',
         result: input.action,
         claimRef: input.claimRef,
-        aoInvoiceId: aoId ?? null,
+        aoInvoiceId: aoId,
         entryCount: count,
       },
     });
@@ -857,15 +930,62 @@ export class BillableRollupService {
     // RLS GUC under the NOBYPASSRLS runtime role. Rewritten as an interactive
     // runForUser callback: same atomicity (single tx, all-or-nothing) AND the
     // GUC is pinned for the duration.
+    try {
+      await this.markBilledTx(
+        user,
+        workspaceId,
+        now,
+        timeEntryIds,
+        fixedTaskIds,
+        flatFeeProjectIds,
+        projectIds,
+        singleProjectId,
+        invoice,
+        total,
+        paymentStatus,
+        businessDate,
+        claimToken,
+      );
+    } catch (err) {
+      if (!(err instanceof ClaimLostError)) throw err;
+      // P1-B: the claim was released or changed mid-flight (e.g. reconcile). The tx
+      // rolled back: no fee stamp, no mirror. The AO invoice exists, so do not say INVOICED.
+      this.logger.error(
+        `billing claim ${claimToken} lost mid-flight (${err.count}/${timeEntryIds.length} entries still held); ` +
+          `AO invoice ${invoice.id} exists. Reconcile: attach it or void it.`,
+      );
+      throw new BadGatewayException(
+        'The invoice was created in Accounting-Ops but the time entries could not be marked ' +
+          'billed (their reservation changed). Reconcile before retrying.',
+      );
+    }
+  }
+
+  private async markBilledTx(
+    user: User,
+    workspaceId: string,
+    now: Date,
+    timeEntryIds: string[],
+    fixedTaskIds: string[],
+    flatFeeProjectIds: string[],
+    projectIds: string[],
+    singleProjectId: string | null,
+    invoice: AoInvoice,
+    total: string,
+    paymentStatus: PaymentStatus,
+    businessDate: Date,
+    claimToken: string,
+  ) {
     await this.workspaceContext.runForUser(
       user,
       async (tx) => {
         if (timeEntryIds.length) {
           // Only entries THIS run claimed (invoiceRef holds the claim token).
-          await tx.timeEntry.updateMany({
+          const res = await tx.timeEntry.updateMany({
             where: { id: { in: timeEntryIds }, workspaceId, billed: true, invoiceRef: claimToken },
             data: { billed: true, invoiceRef: invoice.id, lockedAt: now },
           });
+          if (res.count !== timeEntryIds.length) throw new ClaimLostError(res.count);
         }
         if (fixedTaskIds.length) {
           await tx.task.updateMany({

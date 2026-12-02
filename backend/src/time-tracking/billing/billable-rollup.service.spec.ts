@@ -478,24 +478,138 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       );
     });
 
-    it('attach records the AO invoice id; a claim-like id is refused', async () => {
-      const { svc, tx } = makeService({ createResult: draftInvoice });
-      await svc.resolveStuckClaim('ws-1', user, {
-        claimRef: 'claim:a',
-        action: 'attach',
-        aoInvoiceId: 'ao-77',
-      });
-      expect((tx.timeEntry.updateMany.mock.calls[0] as any[])[0].data).toMatchObject({
-        billed: true,
-        invoiceRef: 'ao-77',
-      });
+    const stuckRows = [{ id: 'e1', projectId: 'p1' }];
+    function attachSetup(
+      claimRef = 'claim:a',
+      invoice: any = {
+        id: 'ao-77',
+        invoiceNumber: 'INV-77',
+        status: 'sent',
+        total: '250.00',
+        raw: { external_source: 'project-ops' },
+      },
+    ) {
+      const parts = makeService({ createResult: draftInvoice });
+      parts.tx.timeEntry.findMany.mockImplementation((async () => stuckRows) as any);
+      (parts.tx.timeEntry as any).findFirst = jest.fn(async () => null);
+      parts.ao.getInvoice.mockResolvedValue(invoice);
+      return { ...parts, claimRef };
+    }
+
+    it('P1-A/P2-B: attach verifies the invoice live, then stamps entries and the project mirror', async () => {
+      const { svc, tx, ao } = attachSetup();
+      const out = await svc.resolveStuckClaim(
+        'ws-1',
+        user,
+        { claimRef: 'claim:a', action: 'attach', aoInvoiceId: 'ao-77' },
+        { bearerToken: 't' },
+      );
+      expect(ao.getInvoice).toHaveBeenCalledWith('ao-77', { bearerToken: 't' });
+      expect(out.entryCount).toBe(1);
+      const upd = (tx.timeEntry.updateMany.mock.calls as any[]).find(
+        (c) => c[0].data.invoiceRef === 'ao-77',
+      );
+      expect(upd[0].where).toMatchObject({ invoiceRef: 'claim:a', billed: true });
+      expect(tx.project.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'p1' },
+          data: expect.objectContaining({
+            invoiceNumber: 'INV-77',
+            billingAmount: '250.00',
+            paymentStatus: 'UNPAID',
+          }),
+        }),
+      );
+    });
+
+    it('P1-A: a claim that records its AO id refuses a different id and defaults to its own', async () => {
+      const { svc, ao } = attachSetup();
+      await expect(
+        svc.resolveStuckClaim('ws-1', user, {
+          claimRef: 'claim:a:ao:ao-5',
+          action: 'attach',
+          aoInvoiceId: 'ao-other',
+        }),
+      ).rejects.toThrow(/different one is refused/);
+      expect(ao.getInvoice).not.toHaveBeenCalled();
+      ao.getInvoice.mockResolvedValue({ id: 'ao-5', raw: {} } as any);
+      await svc.resolveStuckClaim('ws-1', user, { claimRef: 'claim:a:ao:ao-5', action: 'attach' });
+      expect(ao.getInvoice.mock.calls[0][0]).toBe('ao-5');
+    });
+
+    it('P1-A: an unknown, denied, foreign or claim-like invoice id is refused, nothing written', async () => {
+      const { svc, tx, ao } = attachSetup();
+      const run = (id: string) =>
+        svc.resolveStuckClaim('ws-1', user, {
+          claimRef: 'claim:a',
+          action: 'attach',
+          aoInvoiceId: id,
+        });
+      ao.getInvoice.mockResolvedValue(null);
+      await expect(run('nope')).rejects.toThrow(/no such invoice/);
+      ao.getInvoice.mockResolvedValue({ denied: true, status: 403 } as any);
+      await expect(run('x')).rejects.toThrow(/refused the token/);
+      ao.getInvoice.mockResolvedValue({ id: 'x', raw: { external_source: 'other' } } as any);
+      await expect(run('x')).rejects.toThrow(/does not belong/);
+      await expect(run('claim:b')).rejects.toThrow(/invoice id/);
+      await expect(run('')).rejects.toThrow(/invoice id/);
+      expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('P1-A: an id already used by other entries is refused', async () => {
+      const { svc, tx, ao } = attachSetup();
+      (tx.timeEntry as any).findFirst.mockResolvedValue({ id: 'other' });
       await expect(
         svc.resolveStuckClaim('ws-1', user, {
           claimRef: 'claim:a',
           action: 'attach',
-          aoInvoiceId: 'claim:b',
+          aoInvoiceId: 'ao-77',
         }),
-      ).rejects.toThrow(/invoice id/);
+      ).rejects.toThrow(/already attached/);
+      expect(ao.getInvoice).not.toHaveBeenCalled();
+      expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('P3-A: resolve that matches 0 entries is a 409 with no audit row', async () => {
+      const { svc, tx, audit } = makeService({ createResult: draftInvoice });
+      tx.timeEntry.updateMany.mockResolvedValue({ count: 0 } as any);
+      tx.timeEntry.findMany.mockResolvedValue([] as any);
+      await expect(
+        svc.resolveStuckClaim('ws-1', user, { claimRef: 'claim:a', action: 'release' }),
+      ).rejects.toMatchObject({ status: 409 });
+      await expect(
+        svc.resolveStuckClaim('ws-1', user, {
+          claimRef: 'claim:a',
+          action: 'attach',
+          aoInvoiceId: 'x',
+        }),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(audit.log).not.toHaveBeenCalled();
+    });
+
+    it('P1-B: claim released mid-flight -> no INVOICED, no mirror or fee write, 502', async () => {
+      const parts = makeService({
+        createResult: draftInvoice,
+        issueResult: { ok: true, invoice: { ...draftInvoice.invoice, status: 'sent' } },
+        entries: [entry],
+      });
+      const errSpy = jest
+        .spyOn((parts.svc as any).logger, 'error')
+        .mockImplementation(() => undefined);
+      // claim succeeds (count 1), the mark-billed update finds nothing (released meanwhile)
+      parts.tx.timeEntry.updateMany
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 0 });
+      await expect(
+        parts.svc.createBillableDraft('ws-1', user, { projectId: 'p1', issue: true } as any, {
+          bearerToken: 't',
+        }),
+      ).rejects.toMatchObject({ status: 502 });
+      expect(parts.tx.project.update).not.toHaveBeenCalled();
+      expect(parts.tx.project.updateMany).not.toHaveBeenCalled();
+      expect(parts.tx.task.updateMany).not.toHaveBeenCalled();
+      expect(parts.events.emit).not.toHaveBeenCalled();
+      expect(errSpy).toHaveBeenCalledWith(expect.stringMatching(/claim:.*ao-invoice-1/));
     });
 
     it('list is workspace-scoped and groups by claim', async () => {

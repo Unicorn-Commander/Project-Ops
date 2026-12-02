@@ -87,7 +87,11 @@ export class BillingController {
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: User,
     @Body() body: ResolveStuckClaimDto,
+    @Headers('authorization') auth?: string,
   ) {
-    return this.rollup.resolveStuckClaim(workspaceId, user, body);
+    return this.rollup.resolveStuckClaim(workspaceId, user, body, {
+      bearerToken: bearerFrom(auth),
+      actingUser: { id: user.id, email: user.email },
+    });
   }
 }
