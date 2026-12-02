@@ -74,7 +74,7 @@ const taskAssigned = (over: Partial<any> = {}) => ({
   taskId: 't1',
   assignedToId: 'u-assignee',
   actorId: 'u-actor',
-  task: { title: 'Wire the API', projectId: 'p1' },
+  task: { title: 'Wire the API', projectId: 'p1', updatedAt: '2026-10-23T06:00:00.000Z' },
   ...over,
 });
 
@@ -99,9 +99,45 @@ describe('NotificationEmailListener — task.assigned gate', () => {
     const [, , , routing] = send.mock.calls[0];
     expect(routing).toEqual({
       workspaceId: 'ws1',
-      externalRef: 'task.assigned:t1:u-assignee',
+      // F92: the key carries the task.updatedAt occurrence so a RETRIED
+      // assignment event (same updatedAt) dedupes while a later re-assignment
+      // (new updatedAt) is distinct.
+      externalRef: 'task.assigned:t1:u-assignee:2026-10-23T06:00:00.000Z',
       mode: 'send',
     });
+  });
+
+  it('dedupes a retried task.assigned event (same updatedAt) to one send (F92)', async () => {
+    const { listener, send } = makeListener({});
+    // The same event is emitted twice (e.g. an event-bus retry after the
+    // original delivery succeeded). It carries the same task row, so the same
+    // updatedAt, and must produce the SAME idempotency key.
+    await listener.onTaskAssigned(taskAssigned());
+    await listener.onTaskAssigned(taskAssigned());
+
+    expect(send).toHaveBeenCalledTimes(2);
+    const refs = send.mock.calls.map((call) => call[3].externalRef);
+    expect(refs).toEqual([
+      'task.assigned:t1:u-assignee:2026-10-23T06:00:00.000Z',
+      'task.assigned:t1:u-assignee:2026-10-23T06:00:00.000Z',
+    ]);
+    // The two retries share ONE idempotency key, so Email-Ops delivers once.
+    expect(new Set(refs).size).toBe(1);
+  });
+
+  it('sends again when the assignee is re-assigned (new updatedAt) (F92)', async () => {
+    const { listener, send } = makeListener({});
+    await listener.onTaskAssigned(taskAssigned());
+    await listener.onTaskAssigned(
+      taskAssigned({
+        task: { title: 'Wire the API', projectId: 'p1', updatedAt: '2026-10-23T07:00:00.000Z' },
+      }),
+    );
+
+    expect(send).toHaveBeenCalledTimes(2);
+    const refs = send.mock.calls.map((call) => call[3].externalRef);
+    // Distinct occurrence => distinct key => the re-assignment still delivers.
+    expect(new Set(refs).size).toBe(2);
   });
 
   it.each([UserRole.STAFF, UserRole.MANAGER, UserRole.ADMIN])(
