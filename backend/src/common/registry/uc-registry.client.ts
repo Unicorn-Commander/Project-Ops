@@ -33,6 +33,8 @@
  * the non-DI seed scripts with no new dependency and no NestJS coupling.
  */
 
+import { redactText } from '../logging/redact-error';
+
 /** Default request timeout (ms). Override via UC_REGISTRY_TIMEOUT_MS. */
 export const UC_REGISTRY_DEFAULT_TIMEOUT_MS = 5_000;
 
@@ -159,7 +161,7 @@ export async function registerWorkspaceWithRegistry(
       signal: controller.signal,
     });
   } catch (err) {
-    const message = `uc-registry unreachable at ${url}: ${(err as Error).message}`;
+    const message = `uc-registry unreachable at ${redactText(url)}: ${(err as Error).message}`;
     logger.error(message);
     return { ok: false, reason: 'unreachable', message };
   } finally {

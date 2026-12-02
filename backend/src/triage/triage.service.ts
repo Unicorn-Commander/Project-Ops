@@ -50,6 +50,7 @@ import {
 } from '../common/workspace/project-visibility';
 import { ProjectsService } from '../projects/projects.service';
 import { TasksService } from '../tasks/tasks.service';
+import { redactText } from '../common/logging/redact-error';
 import {
   TRIAGE_LIST_STATUS_VALUES,
   TriageAction,
@@ -221,7 +222,7 @@ export class TriageService {
     });
     if (!res.ok) {
       this.logger.error(
-        `triage: embeddings upstream failed url=${this.embedUrl} status=${res.status}`,
+        `triage: embeddings upstream failed url=${redactText(this.embedUrl)} status=${res.status}`,
       );
       throw new Error('Triage model unavailable');
     }
@@ -275,7 +276,7 @@ export class TriageService {
     });
     if (!res.ok) {
       this.logger.error(
-        `triage: rerank upstream failed url=${this.rerankUrl} status=${res.status}`,
+        `triage: rerank upstream failed url=${redactText(this.rerankUrl)} status=${res.status}`,
       );
       throw new Error('Triage model unavailable');
     }
@@ -326,7 +327,7 @@ export class TriageService {
     });
     if (!res.ok) {
       this.logger.error(
-        `triage: decision model upstream failed url=${this.qwenUrl} status=${res.status}`,
+        `triage: decision model upstream failed url=${redactText(this.qwenUrl)} status=${res.status}`,
       );
       throw new Error('Triage model unavailable');
     }
@@ -590,7 +591,7 @@ export class TriageService {
           if (!embeddingDegraded) {
             embeddingDegraded = true;
             this.logger.warn(
-              `triage: embeddings degraded host=${this.embedUrl} error=${(e as Error).message}`,
+              `triage: embeddings degraded host=${redactText(this.embedUrl)} error=${(e as Error).message}`,
             );
           }
           return texts.map(() => [] as number[]);
@@ -627,7 +628,7 @@ export class TriageService {
           order = rr.map((r) => scored[r.index].p);
         } catch (error) {
           if (this.useOrgRoute) throw error;
-          this.logger.warn(`triage: rerank degraded host=${this.rerankUrl} item=${i}`);
+          this.logger.warn(`triage: rerank degraded host=${redactText(this.rerankUrl)} item=${i}`);
           order = scored.slice(0, 4).map((s) => s.p);
         }
 
@@ -643,7 +644,7 @@ export class TriageService {
         } catch (e) {
           if (this.useOrgRoute) throw e;
           this.logger.warn(
-            `triage: qwen degraded host=${this.qwenUrl} item=${i} error=${(e as Error).message}`,
+            `triage: qwen degraded host=${redactText(this.qwenUrl)} item=${i} error=${(e as Error).message}`,
           );
         }
 
