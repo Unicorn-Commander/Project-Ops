@@ -159,3 +159,92 @@ describe('AuditService.log lost-row signalling (PO-SILENT-4)', () => {
     expect(AUDIT_LOG_FAILURES).toBe(0);
   });
 });
+
+describe('AuditService.findAll (PO-B93-3: workspaceId pinned)', () => {
+  it('pins workspaceId in the where clause even when the caller omits it', async () => {
+    const findMany = jest.fn(async () => []);
+    const count = jest.fn(async () => 0);
+    const runForUser = jest.fn(async (_user: any, fn: (t: any) => any, _ws: string) =>
+      fn({
+        auditLog: {
+          findMany,
+          count,
+        },
+      }),
+    );
+    const svc = new AuditService({} as any, { runForUser } as any);
+
+    await svc.findAll('ws1', { id: 'u1' } as any);
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ workspaceId: 'ws1' }),
+      }),
+    );
+    expect(count).toHaveBeenCalledWith({
+      where: expect.objectContaining({ workspaceId: 'ws1' }),
+    });
+  });
+
+  it('keeps caller-supplied where filters and still pins workspaceId', async () => {
+    const findMany = jest.fn(async () => []);
+    const count = jest.fn(async () => 0);
+    const runForUser = jest.fn(async (_user: any, fn: (t: any) => any, _ws: string) =>
+      fn({
+        auditLog: {
+          findMany,
+          count,
+        },
+      }),
+    );
+    const svc = new AuditService({} as any, { runForUser } as any);
+
+    await svc.findAll('ws1', { id: 'u1' } as any, {
+      where: { action: AuditAction.CREATE },
+    });
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          workspaceId: 'ws1',
+          action: AuditAction.CREATE,
+        }),
+      }),
+    );
+  });
+
+  it('the pinned workspaceId wins when the caller passes a different one in where', async () => {
+    // A caller who passes `where: { workspaceId: 'other' }` must not widen the
+    // RLS scope: the pinned workspaceId (the one the route resolved for the
+    // authenticated user) overwrites whatever the caller supplied.
+    const findMany = jest.fn(async (_args: any) => []);
+    const count = jest.fn(async (_args: any) => 0);
+    const runForUser = jest.fn(async (_user: any, fn: (t: any) => any, _ws: string) =>
+      fn({
+        auditLog: {
+          findMany,
+          count,
+        },
+      }),
+    );
+    const svc = new AuditService({} as any, { runForUser } as any);
+
+    await svc.findAll('ws-pinned', { id: 'u1' } as any, {
+      where: { workspaceId: 'ws-caller-supplied' },
+    });
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          workspaceId: 'ws-pinned',
+        }),
+      }),
+    );
+    expect(count).toHaveBeenCalledWith({
+      where: expect.objectContaining({ workspaceId: 'ws-pinned' }),
+    });
+    // The caller's workspaceId must not survive into the query.
+    expect(findMany.mock.calls[0][0].where.workspaceId).toBe('ws-pinned');
+    expect(count.mock.calls[0][0].where.workspaceId).toBe('ws-pinned');
+  });
+});

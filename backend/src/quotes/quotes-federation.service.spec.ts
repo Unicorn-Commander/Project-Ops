@@ -104,7 +104,7 @@ function makeTx() {
     // anything is created (M3); by default the fixture workspace is live.
     workspaces: { [WS]: { id: WS, status: 'active' } } as Record<string, any>,
   };
-  const tx = {
+  const tx: any = {
     $executeRaw: jest.fn(async (..._a: any[]) => 1),
     project: {
       findFirst: jest.fn(async ({ where }: any) => {
@@ -181,7 +181,8 @@ function makeTx() {
       findUnique: jest.fn(async ({ where }: any) => state.workspaces[where.id] ?? null),
     },
   };
-  return { tx, state };
+  (state as any).tx = tx;
+  return { tx: tx as any, state };
 }
 
 /**
@@ -1012,6 +1013,38 @@ describe('QuotesFederationService.acceptQuote — the vouched workspace must be 
     );
     expect(state.projects).toHaveLength(0);
     expect(state.tasks).toHaveLength(0);
+  });
+
+  it('PO-SW-1: a step that fails inside the write tx reports failed, never done', async () => {
+    // The audit write is the last step of the create path, after the project,
+    // tasks and document rows exist (but are still uncommitted). A step that
+    // cannot complete aborts the whole federation: the caller gets an error
+    // (the A7 failed envelope via FederationStatusFilter), NOT a status 'done'
+    // result with missing ids.
+    const { svc, state, audit } = makeService();
+    (audit.log as jest.Mock).mockRejectedValueOnce(
+      new Error('audit write failed: connection reset'),
+    );
+
+    let err: unknown;
+    try {
+      await svc.acceptQuote(WS, federationActor, payload(), { federationActor: 'customer-ops' });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(Error);
+    const body = (err as HttpException).getResponse() as Record<string, unknown>;
+    expect(body).toMatchObject({
+      status: 'failed',
+      code: 'FEDERATION_STEP_FAILED',
+    });
+    // The peer-facing reason is fixed: no DB error text leaks to the peer.
+    expect(String(body.reason)).toBe('Federation step create failed; retry federation.');
+    expect(String(body.reason)).not.toContain('audit write failed');
+    expect(String(body.reason)).not.toContain('connection reset');
+    // Nothing is reported as done. (The fake tx does not roll back, so the
+    // in-memory row survives, but the caller never sees a `done` result.)
+    expect(state.projects).toHaveLength(1);
   });
 
   it('a suspended or archived workspace is FEDERATION_WORKSPACE_INACTIVE (409)', async () => {

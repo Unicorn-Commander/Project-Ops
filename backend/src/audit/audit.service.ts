@@ -121,11 +121,19 @@ export class AuditService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        // PO-B93-3: pin workspaceId in the where clause so a caller cannot
+        // widen the RLS scope by omitting it from the where input. The GUC
+        // still enforces the same boundary, but an explicit filter makes the
+        // intent obvious and protects against RLS misconfiguration.
+        const effectiveWhere: Prisma.AuditLogWhereInput = {
+          ...(where ?? {}),
+          workspaceId,
+        };
         const [logs, total] = await Promise.all([
           tx.auditLog.findMany({
             skip,
             take,
-            where,
+            where: effectiveWhere,
             orderBy,
             include: {
               user: {
@@ -145,7 +153,7 @@ export class AuditService {
               },
             },
           }),
-          tx.auditLog.count({ where }),
+          tx.auditLog.count({ where: effectiveWhere }),
         ]);
 
         return { logs, total };
