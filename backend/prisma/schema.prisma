@@ -1188,10 +1188,9 @@ model TriageProposal {
 // set or billed = true are immutable (enforced in service).
 //
 // INVARIANT: at most ONE running entry (endedAt IS NULL) per user. Enforced
-// in TimerService AND by a partial unique index created in PrismaService
-// (Prisma `db push` can't express `WHERE endedAt IS NULL`):
-//   CREATE UNIQUE INDEX uq_time_entry_one_running
-//     ON "time_entries"("userId") WHERE "endedAt" IS NULL;
+// in TimerService only, by a per-user pg advisory lock plus a re-check inside
+// the start transaction. There is NO partial unique index: neither this schema
+// nor any migration creates one (Prisma can't express `WHERE endedAt IS NULL`).
 model TimeEntry {
   id          String @id @default(uuid())
   workspaceId String

@@ -95,8 +95,14 @@ export class TimerService {
         const policy = await this.financials.resolveBillablePolicy(tx, dto.projectId, dto.taskId);
         await this.assertProjectAccess(tx, user, policy.projectId);
 
-        // Enforce the single-running-timer invariant (also guarded by a partial
-        // unique index). Stop the existing one, or reject, per config.
+        // PO-TWICE-F2: there is NO partial unique index (schema.prisma, migrations),
+        // so serialize starts per user with a tx-scoped advisory lock, then
+        // re-check for a running timer. A second concurrent start waits here
+        // until the first commits, then sees its running entry.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'timer_start:' + user.id}))`;
+
+        // Enforce the single-running-timer invariant. Stop the existing one, or
+        // reject, per config.
         const running = await tx.timeEntry.findFirst({
           where: { workspaceId, userId: user.id, endedAt: null },
         });
