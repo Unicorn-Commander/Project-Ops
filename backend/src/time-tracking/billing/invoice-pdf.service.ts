@@ -21,6 +21,15 @@ export interface DraftPdfHeader {
 export class InvoicePdfService {
   private readonly logger = new Logger(InvoicePdfService.name);
 
+  /**
+   * F90: the draft-invoice preview is a one-time download shown to the requester
+   * in the UI (returned in the create_billable_draft response, never emailed), so
+   * a 7-day signed URL only widens the presigned-URL exposure window. 1 hour is
+   * plenty for a human to open it; raise this only if a caller documents a longer
+   * need.
+   */
+  static readonly PREVIEW_URL_TTL_SECONDS = 3600;
+
   constructor(private readonly minio: MinioService) {}
 
   async renderAndStore(
@@ -38,7 +47,7 @@ export class InvoicePdfService {
     // as a download with application/pdf (never the stored Content-Type).
     const previewUrl = await this.minio.getPresignedDownloadUrl(
       objectKey,
-      7 * 24 * 3600,
+      InvoicePdfService.PREVIEW_URL_TTL_SECONDS,
       `${this.safe(header.externalRef)}.pdf`,
       'application/pdf',
     );
