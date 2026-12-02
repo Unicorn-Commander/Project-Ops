@@ -38,6 +38,13 @@ import {
 export const SMTP_HOST_REFUSED = 'SMTP host must be a public internet host';
 
 /**
+ * One failure text for every send path (PO-SMTP-1). The raw SMTP error can
+ * carry the relay host and the account name, so it goes to the log (redacted)
+ * only; the caller gets this fixed text plus `success: false`.
+ */
+export const EMAIL_SEND_FAILED = 'Email could not be sent';
+
+/**
  * Socket limits for every SMTP transport, so a host that accepts the TCP
  * connection and then stalls cannot hold a request (or a notification job).
  */
@@ -402,7 +409,7 @@ export class EmailService {
       this.logger.error(`Failed to send invitation email to ${clientEmail}`, error);
       return {
         success: false,
-        message: `Failed to send email: ${error.message}`,
+        message: EMAIL_SEND_FAILED,
       };
     }
   }
@@ -446,7 +453,7 @@ export class EmailService {
       this.logger.error(`Failed to send password reset email to ${email}`, error);
       return {
         success: false,
-        message: `Failed to send email: ${error.message}`,
+        message: EMAIL_SEND_FAILED,
       };
     }
   }
@@ -500,7 +507,7 @@ export class EmailService {
       this.logger.error(`Failed to send project assigned email to ${email}`, error);
       return {
         success: false,
-        message: `Failed to send email: ${error.message}`,
+        message: EMAIL_SEND_FAILED,
       };
     }
   }
@@ -554,7 +561,7 @@ export class EmailService {
       this.logger.error(`Failed to send task reminder email to ${email}`, error);
       return {
         success: false,
-        message: `Failed to send email: ${error.message}`,
+        message: EMAIL_SEND_FAILED,
       };
     }
   }
@@ -604,7 +611,7 @@ export class EmailService {
       return { success: true, message: `Task assigned email sent to ${email}` };
     } catch (error) {
       this.logger.error(`Failed to send task assigned email to ${email}`, error);
-      return { success: false, message: `Failed to send email: ${error.message}` };
+      return { success: false, message: EMAIL_SEND_FAILED };
     }
   }
 
@@ -657,7 +664,7 @@ export class EmailService {
       this.logger.error(`Failed to send document upload email to ${email}`, error);
       return {
         success: false,
-        message: `Failed to send email: ${error.message}`,
+        message: EMAIL_SEND_FAILED,
       };
     }
   }
@@ -717,7 +724,7 @@ export class EmailService {
       this.logger.error(`Failed to send project status update email to ${email}`, error);
       return {
         success: false,
-        message: `Failed to send email: ${error.message}`,
+        message: EMAIL_SEND_FAILED,
       };
     }
   }
@@ -797,7 +804,7 @@ export class EmailService {
       return { success: true, message: `Notification email sent to ${to}` };
     } catch (error) {
       this.logger.error(`Failed to send notification email to ${to}`, error);
-      return { success: false, message: `Failed to send email: ${error.message}` };
+      return { success: false, message: EMAIL_SEND_FAILED };
     }
   }
 

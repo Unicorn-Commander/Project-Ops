@@ -1,5 +1,10 @@
 import { BadRequestException, Logger } from '@nestjs/common';
-import { EmailService, SMTP_HOST_REFUSED, smtpFailureClass } from './email.service';
+import {
+  EmailService,
+  EMAIL_SEND_FAILED,
+  SMTP_HOST_REFUSED,
+  smtpFailureClass,
+} from './email.service';
 
 function makeService() {
   const prisma = { emailConfig: { findFirst: jest.fn().mockResolvedValue(null) } } as any;
@@ -45,6 +50,133 @@ describe('EmailService.sendTestEmail (F86: no SMTP text to the caller)', () => {
     expect(smtpFailureClass(undefined)).toBe('connect_failed');
     expect(smtpFailureClass('boom')).toBe('connect_failed');
   });
+});
+
+describe('EmailService send paths (PO-SMTP-1: fixed failure text, detail in log only)', () => {
+  const RELAY_HOST = 'mx1.internal.example.com';
+  const ACCOUNT = 'mailer.internal';
+  const leakyError = () =>
+    Object.assign(new Error(`connect ECONNREFUSED ${RELAY_HOST}:587 for ${ACCOUNT}`));
+
+  const SEND_PATHS: Array<[string, () => Promise<{ success: boolean; message: string }>]> = [
+    [
+      'sendInvitationEmail',
+      () => service.sendInvitationEmail('ada@example.com', 'Ada', 'https://example.com/invite'),
+    ],
+    [
+      'sendPasswordResetEmail',
+      () => service.sendPasswordResetEmail('ada@example.com', 'Ada', 'https://example.com/reset'),
+    ],
+    [
+      'sendProjectAssignedEmail',
+      () =>
+        service.sendProjectAssignedEmail(
+          'ada@example.com',
+          'Ada',
+          'P-00001',
+          'Demo',
+          'carl@example.com',
+          'https://example.com/projects/1',
+        ),
+    ],
+    [
+      'sendTaskReminderEmail',
+      () =>
+        service.sendTaskReminderEmail(
+          'ada@example.com',
+          'Ada',
+          'Ship it',
+          '2026-12-02',
+          'P-00001',
+          'https://example.com/tasks/1',
+        ),
+    ],
+    [
+      'sendTaskAssignedEmail',
+      () =>
+        service.sendTaskAssignedEmail(
+          'ada@example.com',
+          'Ada',
+          'Ship it',
+          'P-00001',
+          'Demo',
+          'carl@example.com',
+          null,
+          'https://example.com/tasks/1',
+        ),
+    ],
+    [
+      'sendDocumentUploadEmail',
+      () =>
+        service.sendDocumentUploadEmail(
+          'ada@example.com',
+          'Ada',
+          'spec.pdf',
+          'P-00001',
+          'carl@example.com',
+          'https://example.com/docs/1',
+        ),
+    ],
+    [
+      'sendProjectStatusUpdateEmail',
+      () =>
+        service.sendProjectStatusUpdateEmail(
+          'ada@example.com',
+          'Ada',
+          'P-00001',
+          'Demo',
+          'NEW',
+          'IN_PROGRESS',
+          'carl@example.com',
+          'https://example.com/projects/1',
+        ),
+    ],
+    [
+      'sendNotificationEmail',
+      () =>
+        service.sendNotificationEmail('ada@example.com', 'Ada', {
+          subject: 'Hello',
+          headline: 'Task assigned',
+          body: 'A task was assigned to you.',
+          url: 'https://example.com/tasks/1',
+          cta: 'View task',
+        }),
+    ],
+  ];
+
+  let service: EmailService;
+
+  beforeEach(() => {
+    const prisma = { emailConfig: { findFirst: jest.fn().mockResolvedValue(null) } } as any;
+    const config = {
+      get: (key: string, fallback?: unknown) => (key === 'NODE_ENV' ? 'test' : fallback),
+    } as any;
+    service = new EmailService(prisma, config);
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    jest
+      .spyOn(service as any, 'createTransporter')
+      .mockResolvedValue({ sendMail: jest.fn().mockRejectedValue(leakyError()) });
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each(SEND_PATHS)(
+    '%s returns the fixed text and hides the relay host and account',
+    async (name, send) => {
+      const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      const result = await send();
+
+      expect(result).toEqual({ success: false, message: EMAIL_SEND_FAILED });
+      const surfaced = JSON.stringify(result);
+      expect(surfaced).not.toContain(RELAY_HOST);
+      expect(surfaced).not.toContain(ACCOUNT);
+      // The operator still gets the raw detail, redacted, in the log only.
+      const loggedLines = logged.mock.calls.map((c) => c.join(' ')).join('\n');
+      expect(loggedLines).toContain(RELAY_HOST);
+    },
+  );
 });
 
 describe('EmailService SMTP host guard + socket timeout (F88)', () => {
