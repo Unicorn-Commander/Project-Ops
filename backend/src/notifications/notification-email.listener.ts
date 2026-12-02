@@ -53,7 +53,7 @@ export class NotificationEmailListener {
     taskId?: string;
     assignedToId?: string;
     actorId?: string | null;
-    task?: { title?: string | null; projectId?: string | null };
+    task?: { title?: string | null; projectId?: string | null; updatedAt?: Date | string | null };
   }): Promise<void> {
     await this.guard('task.assigned', async () => {
       if (!payload?.assignedToId || !payload?.taskId) return;
@@ -64,6 +64,14 @@ export class NotificationEmailListener {
         actorUserId: payload.actorId ?? null,
         workspaceId: payload.workspaceId ?? null,
         entityId: payload.taskId ?? null,
+        // F92: no instanceId meant a RETRIED task.assigned event shared the
+        // Email-Ops idempotency key and the email sent twice. The assignee
+        // change stamps task.updatedAt, so re-emitting the SAME assignment
+        // carries the SAME updatedAt and dedupes, while a later re-assignment
+        // (new updatedAt) is a distinct key and still delivers. Same
+        // occurrenceId() the status_changed / project.status_changed handlers
+        // use.
+        instanceId: this.occurrenceId(undefined, payload.task?.updatedAt),
         content: (actorName) => ({
           subject: `New task assigned: ${title}`,
           headline: 'New task assigned',

@@ -3,11 +3,11 @@ import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { EventEmitterModule } from '@nestjs/event-emitter';
-import { ScheduleModule } from '@nestjs/schedule';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 
 import { validateEnv } from './config/env.validation';
 import { THROTTLER_TIERS } from './config/throttler.config';
+import { scheduleModuleImports } from './common/workspace/schedule-module';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
 import { WorkspaceMembershipGuard } from './common/workspace/workspace-membership.guard';
 import { GuestAccessGuard } from './common/workspace/guest-access.guard';
@@ -74,8 +74,11 @@ import { SelfSignupDisabledMiddleware } from './auth/self-signup.middleware';
     // Event emitter for internal events
     EventEmitterModule.forRoot(),
 
-    // Scheduled tasks
-    ScheduleModule.forRoot(),
+    // Scheduled tasks. F92: gated on CRON_ENABLED via the exported
+    // scheduleModuleImports() (default ON, so an unset value is unchanged) so a
+    // multi-replica deployment can run every replica WITHOUT the crons except
+    // one.
+    ...scheduleModuleImports(),
 
     // Core modules
     PrismaModule,

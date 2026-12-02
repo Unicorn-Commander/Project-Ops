@@ -76,3 +76,16 @@ export function homeSummaryEnabled(getEnv: EnvGetter = defaultGetter): boolean {
 export function selfSignupDisabled(getEnv: EnvGetter = defaultGetter): boolean {
   return truthy(getEnv('SELF_SIGNUP_DISABLED'), false);
 }
+
+/**
+ * F92: master switch for @nestjs/schedule (ScheduleModule.forRoot()).
+ *
+ * Default ON == today's behavior: every replica runs every cron. Set to 'false'
+ * to run a replica WITHOUT scheduled jobs (e.g. all but one of a multi-replica
+ * set, so a single replica owns the crons instead of every replica firing
+ * every job). Only an explicit falsey value disables it; an unset/blank value
+ * keeps crons on.
+ */
+export function cronEnabled(getEnv: EnvGetter = defaultGetter): boolean {
+  return truthy(getEnv('CRON_ENABLED'), true);
+}

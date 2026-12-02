@@ -151,6 +151,25 @@ export class TriageService {
   private static readonly INDEX_TTL_MS = 10 * 60 * 1000;
   private static readonly DEDUP_THRESHOLD = 0.82; // within-batch near-dup backstop
 
+  /**
+   * F88: direct upstream inference calls (embed/rerank/qwen) have no deadline.
+   * A wedged LAN model hangs the ingest forever, so every direct fetch carries
+   * this timeout (config INFINITY_CALL_TIMEOUT_MS, default 30 s). A timeout is
+   * mapped to the SAME error path a network failure takes today: a thrown
+   * AbortError rejects the fetch, which the caller logs and turns into the
+   * fixed "Triage model unavailable" message (no vendor name, no status).
+   */
+  private get upstreamTimeoutMs(): number {
+    const raw = this.config.get<string | number>('INFINITY_CALL_TIMEOUT_MS', 30_000);
+    const value = typeof raw === 'number' ? raw : Number(raw);
+    return Number.isFinite(value) && value > 0 ? value : 30_000;
+  }
+
+  /** F88: an AbortSignal that aborts after the upstream timeout. */
+  private upstreamTimeoutSignal(): AbortSignal {
+    return AbortSignal.timeout(this.upstreamTimeoutMs);
+  }
+
   constructor(
     private readonly config: ConfigService,
     private readonly prisma: PrismaService,
@@ -215,11 +234,22 @@ export class TriageService {
       return embeddings;
     }
 
-    const res = await fetch(`${this.embedUrl}/embeddings`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: this.embedModel, input: texts }),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${this.embedUrl}/embeddings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: this.embedModel, input: texts }),
+        signal: this.upstreamTimeoutSignal(),
+      });
+    } catch {
+      // F88: a timeout (AbortError) or a network failure both take this path,
+      // the SAME fixed message a network failure produced before the timeout.
+      this.logger.error(
+        `triage: embeddings upstream failed url=${redactText(this.embedUrl)} (timeout or network)`,
+      );
+      throw new Error('Triage model unavailable');
+    }
     if (!res.ok) {
       this.logger.error(
         `triage: embeddings upstream failed url=${redactText(this.embedUrl)} status=${res.status}`,
@@ -264,16 +294,26 @@ export class TriageService {
       return results;
     }
 
-    const res = await fetch(`${this.rerankUrl}/rerank`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: this.rerankModel,
-        query,
-        documents: docs,
-        top_n: topN,
-      }),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${this.rerankUrl}/rerank`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: this.rerankModel,
+          query,
+          documents: docs,
+          top_n: topN,
+        }),
+        signal: this.upstreamTimeoutSignal(),
+      });
+    } catch {
+      // F88: a timeout (AbortError) or a network failure both take this path.
+      this.logger.error(
+        `triage: rerank upstream failed url=${redactText(this.rerankUrl)} (timeout or network)`,
+      );
+      throw new Error('Triage model unavailable');
+    }
     if (!res.ok) {
       this.logger.error(
         `triage: rerank upstream failed url=${redactText(this.rerankUrl)} status=${res.status}`,
@@ -312,19 +352,29 @@ export class TriageService {
       return this.firstJsonObject(text);
     }
 
-    const res = await fetch(this.qwenUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: this.qwenModel,
-        messages: [
-          { role: 'system', content: TriageService.SYSTEM },
-          { role: 'user', content: userMsg },
-        ],
-        temperature: 0.1,
-        max_tokens: 1800,
-      }),
-    });
+    let res: Response;
+    try {
+      res = await fetch(this.qwenUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: this.qwenModel,
+          messages: [
+            { role: 'system', content: TriageService.SYSTEM },
+            { role: 'user', content: userMsg },
+          ],
+          temperature: 0.1,
+          max_tokens: 1800,
+        }),
+        signal: this.upstreamTimeoutSignal(),
+      });
+    } catch {
+      // F88: a timeout (AbortError) or a network failure both take this path.
+      this.logger.error(
+        `triage: decision model upstream failed url=${redactText(this.qwenUrl)} (timeout or network)`,
+      );
+      throw new Error('Triage model unavailable');
+    }
     if (!res.ok) {
       this.logger.error(
         `triage: decision model upstream failed url=${redactText(this.qwenUrl)} status=${res.status}`,
@@ -379,6 +429,11 @@ export class TriageService {
 
     let response: Response;
     try {
+      // F88: the org-route fetch (embed/rerank/decide through the gateway) has
+      // no deadline; a wedged gateway would hang every triage run. Abort after
+      // the same upstream timeout as the direct calls (INFINITY_CALL_TIMEOUT_MS,
+      // default 30 s). The AbortError is caught below and maps to the SAME
+      // "request failed" error path a network failure already takes.
       response = await fetch(`${this.orgGatewayBaseUrl}${path}`, {
         method: 'POST',
         headers: {
@@ -390,6 +445,7 @@ export class TriageService {
           ...(route.userId ? { 'X-UC-User-Id': route.userId } : {}),
         },
         body: JSON.stringify(body),
+        signal: this.upstreamTimeoutSignal(),
       });
     } catch {
       throw new OrgGatewayError('Project-Ops gateway unavailable: request failed');
@@ -863,6 +919,25 @@ export class TriageService {
    * (B2 landed), so it is created inside THIS workspace tx — one transaction,
    * one membership authorization, and the row is stamped with the active
    * workspaceId rather than inheriting a default.
+   *
+   * PO-TWICE-F3: the PENDING_REVIEW -> APPLIED transition is a CONDITIONAL
+   * updateMany({ where: { id, status: 'PENDING_REVIEW' } }), not a
+   * check-then-update. A second approver (or a retried decision) who read the
+   * row as PENDING_REVIEW but lost the race writes 0 rows and is treated as
+   * "already ruled" (the same answer the read-side check gives today), so a
+   * double apply never creates a second Task.
+   *
+   * PO-TWICE-F3 r2: the conditional CLAIM runs BEFORE the Task is created.
+   * The claim flips the row to APPLIED with the resolved project but no task
+   * yet; a second approver who loses the race sees 0 rows and throws
+   * "already ruled" BEFORE any Task row is written, so in `createProjectFromUnassigned`
+   * (approveInTx in a loop inside ONE shared transaction with a per-item
+   * try/catch) a lost claim can no longer leave an orphan duplicate Task
+   * committed with the project. The winner's Task is then created and its id
+   * stamped back onto the row in a second update.
+   *
+   * The read-side check stays for missing rows, non-pending statuses, and the
+   * project-resolution guard.
    */
   private async approveInTx(
     tx: WorkspaceTxClient,
@@ -882,26 +957,42 @@ export class TriageService {
       throw new BadRequestException(
         'no project resolved: assign one or use create-project-from-unassigned',
       );
-    const task = await this.tasks.createInTx(tx, workspaceId, user, {
-      projectId,
-      title: p.proposedTitle,
-      description: p.rawText,
-      priority: p.proposedPriority,
-    } as any);
-    return tx.triageProposal.update({
-      where: { id: proposalId },
+    // Claim the transition FIRST: only one caller can flip PENDING_REVIEW to
+    // APPLIED, and a loser throws here, before this call writes a Task.
+    const claim = await tx.triageProposal.updateMany({
+      where: { id: proposalId, status: 'PENDING_REVIEW' },
       data: {
         status: 'APPLIED',
         appliedAt: new Date(),
         reviewedById: user.id,
         proposedProjectId: projectId,
-        createdTaskId: task.id,
         ...(metadata.reasonPreset !== undefined ? { reasonPreset: metadata.reasonPreset } : {}),
         ...(metadata.duplicateOfTaskId !== undefined
           ? { duplicateOfTaskId: metadata.duplicateOfTaskId }
           : {}),
       },
     });
+    if (claim.count === 0) {
+      // PO-TWICE-F3: the row changed to a terminal status between the read and
+      // the write. Treat it as already ruled (same answer as the read-side
+      // check) instead of overwriting the winner's row. No Task was created
+      // for this lost claim, so a shared-transaction caller (see
+      // createProjectFromUnassigned) cannot be left with an orphan Task.
+      throw new BadRequestException('proposal is already ruled');
+    }
+    const task = await this.tasks.createInTx(tx, workspaceId, user, {
+      projectId,
+      title: p.proposedTitle,
+      description: p.rawText,
+      priority: p.proposedPriority,
+    } as any);
+    // Stamp the winner's Task id back onto the row the claim just moved to
+    // APPLIED (no status condition: the claim above is the winner's ticket).
+    await tx.triageProposal.updateMany({
+      where: { id: proposalId },
+      data: { createdTaskId: task.id },
+    });
+    return tx.triageProposal.findUnique({ where: { id: proposalId } });
   }
 
   async reject(
@@ -980,7 +1071,7 @@ export class TriageService {
           results.push({
             id: decision.proposalId,
             ok: true,
-            taskId: proposal.createdTaskId ?? undefined,
+            taskId: proposal?.createdTaskId ?? undefined,
           });
         } else if (decision.action === TriageAction.REJECT) {
           await this.reject(workspaceId, user, decision.proposalId, decision);
