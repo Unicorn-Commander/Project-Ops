@@ -1,4 +1,5 @@
-import { PrismaClient } from '@prisma/client';
+import { randomUUID } from 'crypto';
+import { PrismaClient, UserRole, WorkspaceRole } from '@prisma/client';
 import { PrismaService } from '../../../src/prisma/prisma.service';
 import { buildIso1App, createIso1Fixture, Iso1App, OTHER, RUNS, text } from '../iso1/iso1.harness';
 import {
@@ -162,6 +163,100 @@ suite('ISO-2 billing: workspace A cannot touch workspace B billing objects', () 
     });
     expect(updated.id).toBe(fx.f.projectA.id);
     expectNoOther(updated);
+  });
+
+  it('stuck claims: A lists and resolves only its own claims; B claim is invisible and untouched', async () => {
+    const old = new Date(Date.now() - 60 * 60 * 1000);
+    const start = new Date('2026-10-05T09:00:00Z');
+    const mk = (ws: string, userId: string, projectId: string, ref: string) =>
+      admin.timeEntry.create({
+        data: {
+          workspaceId: ws,
+          userId,
+          projectId,
+          description: 'stuck claim',
+          startedAt: start,
+          endedAt: new Date(start.getTime() + 3600000),
+          durationSeconds: 3600,
+          approvalStatus: 'APPROVED',
+          billed: true,
+          invoiceRef: ref,
+          updatedAt: old,
+        },
+      });
+    // NOTE: fx.f.managerA is a GLOBAL ADMIN (and workspace MANAGER), so it passes the
+    // ADMIN-only guard. The STAFF-global case below covers the refusal.
+    const claimA = await mk(fx.f.wsA, fx.f.managerA.id, fx.f.projectA.id, 'claim:iso2-a');
+    const claimB = await mk(fx.f.wsB, fx.f.managerB.id, fx.f.projectB.id, 'claim:iso2-b');
+    try {
+      const list = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'get', '/billing/stuck-claims');
+      expect(list.status).toBe(200);
+      const refs = list.body.claims.map((c: any) => c.claimRef);
+      expect(refs).toContain('claim:iso2-a');
+      expect(refs).not.toContain('claim:iso2-b');
+      expectNoOther(list.body);
+
+      // A cannot resolve B's claim token: nothing matches in A -> 409, B row unchanged.
+      const cross = await iso2Call(
+        iso2,
+        fx.f.managerA,
+        fx.f.wsA,
+        'post',
+        '/billing/stuck-claims/resolve',
+        { claimRef: 'claim:iso2-b', action: 'release' },
+      );
+      expect(cross.status).toBe(409);
+      expect(await admin.timeEntry.findUnique({ where: { id: claimB.id } })).toEqual(claimB);
+
+      const own = await iso2Call(
+        iso2,
+        fx.f.managerA,
+        fx.f.wsA,
+        'post',
+        '/billing/stuck-claims/resolve',
+        { claimRef: 'claim:iso2-a', action: 'release' },
+      );
+      expect(own.status).toBe(201);
+      expect(own.body.entryCount).toBe(1);
+      const released = await admin.timeEntry.findUnique({ where: { id: claimA.id } });
+      expect(released).toMatchObject({ billed: false, invoiceRef: null });
+    } finally {
+      await admin.timeEntry.deleteMany({ where: { id: { in: [claimA.id, claimB.id] } } });
+    }
+  });
+
+  it('stuck claims: a STAFF-global user who is MANAGER in the workspace is refused (403) on both routes', async () => {
+    const address = `staff-mgr-${randomUUID()}@iso1.example.com`;
+    const staffMgr = await admin.user.create({
+      data: {
+        email: address,
+        username: address,
+        firstName: 'Synthetic',
+        lastName: 'staff-mgr',
+        keycloakId: randomUUID(),
+        role: UserRole.STAFF,
+      },
+    });
+    fx.f.userKeys.add(staffMgr.id);
+    await admin.membership.create({
+      data: {
+        userKey: staffMgr.keycloakId!,
+        workspaceId: fx.f.wsA,
+        role: WorkspaceRole.MANAGER,
+        status: 'ACTIVE',
+      },
+    });
+    const list = await iso2Call(iso2, staffMgr, fx.f.wsA, 'get', '/billing/stuck-claims');
+    expect(list.status).toBe(403);
+    const resolve = await iso2Call(
+      iso2,
+      staffMgr,
+      fx.f.wsA,
+      'post',
+      '/billing/stuck-claims/resolve',
+      { claimRef: 'claim:iso2-a', action: 'release' },
+    );
+    expect(resolve.status).toBe(403);
   });
 
   it('workspace B rows are byte-identical after every refusal', async () => {

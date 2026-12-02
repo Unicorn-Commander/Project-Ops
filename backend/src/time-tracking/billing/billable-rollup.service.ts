@@ -5,11 +5,14 @@ import {
   ForbiddenException,
   BadRequestException,
   NotFoundException,
+  ConflictException,
+  BadGatewayException,
 } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma, User, PaymentStatus } from '@prisma/client';
-import { isEffectiveManagerOrAdmin } from '../../common/workspace/effective-role';
+import { isEffectiveAdmin, isEffectiveManagerOrAdmin } from '../../common/workspace/effective-role';
 import { Decimal } from '@prisma/client/runtime/library';
 import { PrismaService, WorkspaceTxClient } from '../../prisma/prisma.service';
 import { WorkspaceContextService } from '../../common/workspace/workspace-context.service';
@@ -23,12 +26,28 @@ import {
   AoCallContext,
   AoCreateResult,
   AoInvoice,
+  isAoInvoiceDenied,
+  isAoInvoiceUnavailable,
 } from './accounting-ops.port';
 import { CreateBillableDraftDto, BillableGroupBy } from '../dto/create-billable-draft.dto';
 import { buildExternalRef } from './external-ref.util';
+import {
+  CLAIM_PREFIX,
+  CLAIMED_WHERE,
+  aoIdFromClaimRef,
+  claimRefWithAoId,
+  isClaimRef,
+} from './claim-ref';
 import { ObjectStorageNotConfiguredException } from '../../documents/object-storage.exception';
 import { CONTACT_READ_SCALAR_SELECT } from '../../contacts/contacts.service';
 import { businessDateForInstant, dateOnlyToUtcDate } from '../../common/time/business-time';
+
+/** Thrown inside the mark-billed tx when fewer entries than claimed were updated. */
+class ClaimLostError extends Error {
+  constructor(readonly count: number) {
+    super('billing claim lost');
+  }
+}
 
 function mapPaymentStatus(aoStatus?: string | null): PaymentStatus {
   switch ((aoStatus || '').toLowerCase()) {
@@ -205,116 +224,159 @@ export class BillableRollupService {
       priced.length === 0 ? '' : `${priced.length} time entr${priced.length === 1 ? 'y' : 'ies'}`;
     const notes = `Generated from Project-Ops — ${[feeNote, timeNote].filter(Boolean).join(' and ')}.`;
 
-    let aoResult: AoCreateResult | null = null;
-    if (this.ao.isLive()) {
-      aoResult = await this.ao.createInvoiceFromDraft(
-        {
-          externalRef,
-          currency: draft.currency,
-          customer: aoCustomer,
-          lineItems: draft.lineItems.map((li) => ({
-            description: li.description,
-            quantity: li.quantity,
-            unitPrice: li.unitPrice,
-            amount: li.amount,
-            sourceRef: this.lineSourceRef(li.sourceRefs),
-          })),
-          netTerms,
-          poNumber: singleProject?.projectNumber ?? null,
-          notes,
-          autoSend: false,
-          postJournal: false,
-          customerOpsCustomerId: suiteCustomerId,
-          presentation,
-        },
-        ctx,
-      );
+    // PO-RACE-1: claim the exact entries to invoice BEFORE the AO call. The
+    // claim is billed=true + invoiceRef=<claim token> (no pending column exists
+    // and the schema is frozen in this batch); it is reverted on a definite
+    // failure and replaced by the AO invoice id on success.
+    const claimToken = `${CLAIM_PREFIX}${randomUUID()}`;
+    const claimIds = priced.map((e) => e.id);
+    let claimed = false;
+    if (this.ao.isLive() && claimIds.length > 0) {
+      await this.claimEntries(user, workspaceId, claimIds, claimToken);
+      claimed = true;
     }
-
-    const wantIssue = dto.issue === true || dto.autoSend === true;
-    const preview = {
-      previewUrl,
-      draft: this.draftView(draft),
-      unpricedCount,
-      externalRef,
-    };
-
-    if (wantIssue && aoResult?.ok) {
-      let invoice = aoResult.invoice;
-      if (!this.alreadyPosted(invoice)) {
-        const issued = await this.ao.issueInvoice(invoice.id, ctx);
-        if (!issued.ok) {
-          await this.auditDraft(
-            user,
-            workspaceId,
-            singleProject?.id,
-            'DRAFT',
-            issued.reason,
+    try {
+      let aoResult: AoCreateResult | null = null;
+      if (this.ao.isLive()) {
+        aoResult = await this.ao.createInvoiceFromDraft(
+          {
             externalRef,
-          );
-          return {
-            status: 'DRAFT',
-            invoice,
-            reason: issued.reason,
-            message: issued.message,
-            ...preview,
-          };
-        }
-        invoice = issued.invoice;
+            currency: draft.currency,
+            customer: aoCustomer,
+            lineItems: draft.lineItems.map((li) => ({
+              description: li.description,
+              quantity: li.quantity,
+              unitPrice: li.unitPrice,
+              amount: li.amount,
+              sourceRef: this.lineSourceRef(li.sourceRefs),
+            })),
+            netTerms,
+            poNumber: singleProject?.projectNumber ?? null,
+            notes,
+            autoSend: false,
+            postJournal: false,
+            customerOpsCustomerId: suiteCustomerId,
+            presentation,
+          },
+          ctx,
+        );
       }
-      await this.markBilledAndMirror(
+
+      if (aoResult && !aoResult.ok && aoResult.reason === 'INVALID_RESPONSE') {
+        // PO-SILENT-2: the AO invoice may exist. Keep the entries claimed.
+        claimed = false;
+        this.throwAmbiguous(claimToken, externalRef, aoResult.message);
+      }
+
+      const wantIssue = dto.issue === true || dto.autoSend === true;
+      const preview = {
+        previewUrl,
+        draft: this.draftView(draft),
+        unpricedCount,
+        externalRef,
+      };
+
+      if (wantIssue && aoResult?.ok) {
+        let invoice = aoResult.invoice;
+        if (!this.alreadyPosted(invoice)) {
+          const issued = await this.ao.issueInvoice(invoice.id, ctx);
+          if (!issued.ok) {
+            if (issued.reason === 'INVALID_RESPONSE') {
+              claimed = false; // the AO invoice may exist: stay claimed
+              // F4: the create succeeded, so the AO id is known; keep it with the claim.
+              await this.recordAoIdOnClaim(user, workspaceId, claimToken, invoice.id);
+              this.throwAmbiguous(claimToken, externalRef, issued.message);
+            }
+            await this.auditDraft(
+              user,
+              workspaceId,
+              singleProject?.id,
+              'DRAFT',
+              issued.reason,
+              externalRef,
+            );
+            return {
+              status: 'DRAFT',
+              invoice,
+              reason: issued.reason,
+              message: issued.message,
+              ...preview,
+            };
+          }
+          invoice = issued.invoice;
+        }
+        claimed = false; // the AO invoice exists: the claim now belongs to it
+        await this.markBilledAndMirror(
+          user,
+          workspaceId,
+          priced.map((e) => e.id),
+          fees.lines,
+          projectIds,
+          singleProject ? singleProject.id : null,
+          { ok: true, invoice },
+          draft.total,
+          claimToken,
+        );
+        await this.audit.log({
+          workspaceId,
+          userId: user.id,
+          projectId: singleProject?.id,
+          action: 'EXPORT',
+          resource: 'TimeEntry',
+          details: {
+            action: 'issue_invoice',
+            result: 'INVOICED',
+            invoiceId: invoice.id,
+            externalRef,
+            entryCount: draft.sourceIds.length,
+          },
+        });
+        this.events.emit('billing.invoiced', { workspaceId, projectIds, invoice });
+        this.logger.log(
+          `issue_invoice: user=${user.email} INVOICED invoice=${invoice.id} sources=${draft.sourceIds.length}`,
+        );
+        return { status: 'INVOICED', invoice, ...preview };
+      }
+
+      if (!wantIssue && aoResult?.ok) {
+        await this.auditDraft(
+          user,
+          workspaceId,
+          singleProject?.id,
+          'DRAFT',
+          'preview',
+          externalRef,
+        );
+        this.logger.log(
+          `create_billable_draft: user=${user.email} DRAFT invoice=${aoResult.invoice.id}`,
+        );
+        return { status: 'DRAFT', invoice: aoResult.invoice, ...preview };
+      }
+
+      const reason = aoResult && !aoResult.ok ? aoResult.reason : 'DISABLED';
+      const message =
+        aoResult && !aoResult.ok
+          ? aoResult.message
+          : 'Live Accounting-Ops invoicing is off. Connect Accounting-Ops to invoice.';
+      await this.auditDraft(
         user,
         workspaceId,
-        priced.map((e) => e.id),
-        fees.lines,
-        projectIds,
-        singleProject ? singleProject.id : null,
-        { ok: true, invoice },
-        draft.total,
+        singleProject?.id,
+        'DRAFT_ONLY',
+        reason,
+        externalRef,
       );
-      await this.audit.log({
-        workspaceId,
-        userId: user.id,
-        projectId: singleProject?.id,
-        action: 'EXPORT',
-        resource: 'TimeEntry',
-        details: {
-          action: 'issue_invoice',
-          result: 'INVOICED',
-          invoiceId: invoice.id,
-          externalRef,
-          entryCount: draft.sourceIds.length,
-        },
-      });
-      this.events.emit('billing.invoiced', { workspaceId, projectIds, invoice });
-      this.logger.log(
-        `issue_invoice: user=${user.email} INVOICED invoice=${invoice.id} sources=${draft.sourceIds.length}`,
-      );
-      return { status: 'INVOICED', invoice, ...preview };
+      this.logger.log(`create_billable_draft: user=${user.email} DRAFT_ONLY reason=${reason}`);
+      return {
+        status: 'DRAFT_ONLY',
+        reason,
+        message,
+        connectAccountingOps: true,
+        ...preview,
+      };
+    } finally {
+      if (claimed) await this.releaseClaim(workspaceId, user, claimToken);
     }
-
-    if (!wantIssue && aoResult?.ok) {
-      await this.auditDraft(user, workspaceId, singleProject?.id, 'DRAFT', 'preview', externalRef);
-      this.logger.log(
-        `create_billable_draft: user=${user.email} DRAFT invoice=${aoResult.invoice.id}`,
-      );
-      return { status: 'DRAFT', invoice: aoResult.invoice, ...preview };
-    }
-
-    const reason = aoResult && !aoResult.ok ? aoResult.reason : 'DISABLED';
-    const message =
-      aoResult && !aoResult.ok
-        ? aoResult.message
-        : 'Live Accounting-Ops invoicing is off. Connect Accounting-Ops to invoice.';
-    await this.auditDraft(user, workspaceId, singleProject?.id, 'DRAFT_ONLY', reason, externalRef);
-    this.logger.log(`create_billable_draft: user=${user.email} DRAFT_ONLY reason=${reason}`);
-    return {
-      status: 'DRAFT_ONLY',
-      reason,
-      message,
-      connectAccountingOps: true,
-      ...preview,
-    };
   }
 
   /**
@@ -338,7 +400,7 @@ export class BillableRollupService {
     bearerToken: string | null | undefined,
     scope?: { workspaceId: string; user?: User },
     limit = 100,
-  ): Promise<{ synced: number }> {
+  ): Promise<{ synced: number; denied?: { status: number } }> {
     if (!bearerToken) return { synced: 0 };
     if (!scope?.workspaceId) {
       // No workspace context → can't fence the query under RLS; do nothing.
@@ -350,7 +412,12 @@ export class BillableRollupService {
     // Read the distinct billed invoice refs for THIS workspace in one short tx.
     const refs = await this.runScopedSync(scope, (tx) =>
       tx.timeEntry.findMany({
-        where: { workspaceId: scope.workspaceId, billed: true, invoiceRef: { not: null } },
+        where: {
+          workspaceId: scope.workspaceId,
+          billed: true,
+          invoiceRef: { not: null },
+          NOT: { invoiceRef: { startsWith: CLAIM_PREFIX } }, // never ask AO about a claim token
+        },
         distinct: ['invoiceRef'],
         select: { invoiceRef: true },
         take: limit,
@@ -360,9 +427,15 @@ export class BillableRollupService {
     let synced = 0;
     for (const r of refs) {
       const invoiceId = r.invoiceRef as string;
+      if (isClaimRef(invoiceId)) continue; // defence in depth: a claim is not an AO id
       // Network call OUTSIDE any tx.
       const inv = await this.ao.getInvoice(invoiceId, { bearerToken });
-      if (!inv) continue;
+      if (isAoInvoiceDenied(inv)) {
+        // PO-SILENT-3: every other call would be refused too, so stop and tell the
+        // caller. The poller logs ONE ERROR per run; REST/MCP callers get an error.
+        return { synced, denied: { status: inv.status } };
+      }
+      if (!inv || isAoInvoiceUnavailable(inv)) continue;
 
       const total = inv.total != null ? Number(inv.total) : null;
       const balance = inv.balanceDue != null ? Number(inv.balanceDue) : null;
@@ -418,6 +491,196 @@ export class BillableRollupService {
       return this.workspaceContext.runForUser(scope.user, fn, scope.workspaceId);
     }
     return this.prisma.withWorkspace(scope.workspaceId, '', fn);
+  }
+
+  /** Claims older than this are treated as stuck (a live request finishes in seconds). */
+  static readonly STUCK_CLAIM_MS = 15 * 60 * 1000;
+
+  /** ADMIN only: entries whose claim is older than 15 minutes, grouped by claim token. */
+  async listStuckClaims(workspaceId: string, user: User) {
+    this.assertAdmin(user);
+    const cutoff = new Date(Date.now() - BillableRollupService.STUCK_CLAIM_MS);
+    const rows = await this.workspaceContext.runForUser(
+      user,
+      (tx) =>
+        tx.timeEntry.findMany({
+          where: { workspaceId, AND: [CLAIMED_WHERE], updatedAt: { lt: cutoff } },
+          select: { id: true, projectId: true, invoiceRef: true, updatedAt: true },
+          orderBy: { updatedAt: 'asc' },
+        }),
+      workspaceId,
+    );
+    const byClaim = new Map<string, any>();
+    for (const r of rows) {
+      const ref = r.invoiceRef as string;
+      const g = byClaim.get(ref) ?? {
+        claimRef: ref,
+        knownAoInvoiceId: aoIdFromClaimRef(ref),
+        claimedSince: r.updatedAt,
+        entryIds: [] as string[],
+      };
+      g.entryIds.push(r.id);
+      byClaim.set(ref, g);
+    }
+    return { claims: Array.from(byClaim.values()) };
+  }
+
+  /**
+   * ADMIN only: settle a stuck claim. `release` puts the entries back to unbilled;
+   * `attach` links the verified AO invoice (entries become invoiced and the project
+   * mirror is stamped exactly like a normal invoice). Only claims older than 15
+   * minutes in THIS workspace are touched. Audit-logged; matching 0 entries is a 409.
+   */
+  async resolveStuckClaim(
+    workspaceId: string,
+    user: User,
+    input: { claimRef: string; action: 'release' | 'attach'; aoInvoiceId?: string },
+    ctx: AoCallContext = {},
+  ) {
+    this.assertAdmin(user);
+    if (!isClaimRef(input.claimRef)) throw new BadRequestException('claimRef is not a claim token');
+    if (input.action !== 'release' && input.action !== 'attach') {
+      throw new BadRequestException('action must be release or attach');
+    }
+    const cutoff = new Date(Date.now() - BillableRollupService.STUCK_CLAIM_MS);
+    const stuckWhere: Prisma.TimeEntryWhereInput = {
+      workspaceId,
+      billed: true,
+      invoiceRef: input.claimRef,
+      updatedAt: { lt: cutoff },
+    };
+    const noMatch = () =>
+      new ConflictException('No stuck claim matches (already settled, too recent, or not found)');
+    let count: number;
+    let aoId: string | null = null;
+
+    if (input.action === 'release') {
+      count = await this.workspaceContext.runForUser(
+        user,
+        async (tx) =>
+          (
+            await tx.timeEntry.updateMany({
+              where: stuckWhere,
+              data: { billed: false, invoiceRef: null },
+            })
+          ).count,
+        workspaceId,
+      );
+      if (count === 0) throw noMatch();
+    } else {
+      const rows = await this.workspaceContext.runForUser(
+        user,
+        (tx) => tx.timeEntry.findMany({ where: stuckWhere, select: { id: true, projectId: true } }),
+        workspaceId,
+      );
+      if (rows.length === 0) throw noMatch();
+      const known = aoIdFromClaimRef(input.claimRef);
+      const given = input.aoInvoiceId?.trim() || null;
+      if (given && isClaimRef(given)) {
+        throw new BadRequestException('attach needs the Accounting-Ops invoice id');
+      }
+      if (known && given && given !== known) {
+        throw new BadRequestException(
+          'This claim already records its Accounting-Ops invoice id; a different one is refused',
+        );
+      }
+      aoId = known ?? given;
+      if (!aoId) throw new BadRequestException('attach needs the Accounting-Ops invoice id');
+
+      const reused = await this.workspaceContext.runForUser(
+        user,
+        (tx) =>
+          tx.timeEntry.findFirst({
+            where: {
+              workspaceId,
+              invoiceRef: aoId,
+              NOT: { invoiceRef: { startsWith: CLAIM_PREFIX } },
+            },
+            select: { id: true },
+          }),
+        workspaceId,
+      );
+      if (reused) {
+        throw new ConflictException('That invoice id is already attached to other time entries');
+      }
+      const invoice = await this.ao.getInvoice(aoId, ctx);
+      if (isAoInvoiceUnavailable(invoice)) {
+        throw new BadGatewayException('Accounting-Ops unreachable, try again');
+      }
+      if (!invoice) throw new NotFoundException('Accounting-Ops has no such invoice');
+      if (isAoInvoiceDenied(invoice)) {
+        throw new BadGatewayException(
+          `Accounting-Ops refused the token (${invoice.status}); cannot verify the invoice`,
+        );
+      }
+      // P2-1: all PO workspaces share one AO workspace, so the external ref must
+      // carry THIS workspace id. Missing source or ref = unverifiable = refused.
+      const source = (invoice.raw as any)?.external_source;
+      if (
+        invoice.id !== aoId ||
+        source !== 'project-ops' ||
+        !invoice.externalRef ||
+        !invoice.externalRef.startsWith(`po:${workspaceId}:`)
+      ) {
+        throw new BadRequestException(
+          'That invoice cannot be verified as a Project-Ops invoice of this workspace',
+        );
+      }
+      const projectIds = Array.from(
+        new Set(rows.map((r) => r.projectId).filter(Boolean)),
+      ) as string[];
+      await this.markBilledAndMirror(
+        user,
+        workspaceId,
+        rows.map((r) => r.id),
+        [],
+        projectIds,
+        projectIds.length === 1 ? projectIds[0] : null,
+        { ok: true, invoice },
+        invoice.total ?? '0',
+        input.claimRef,
+      );
+      count = rows.length;
+    }
+    await this.audit.log({
+      workspaceId,
+      userId: user.id,
+      action: 'UPDATE',
+      resource: 'TimeEntry',
+      details: {
+        action: 'reconcile_billing_claim',
+        result: input.action,
+        claimRef: input.claimRef,
+        aoInvoiceId: aoId,
+        entryCount: count,
+      },
+    });
+    return { action: input.action, entryCount: count };
+  }
+
+  private assertAdmin(user: User) {
+    if (!isEffectiveAdmin(user)) {
+      throw new ForbiddenException('Only ADMIN can reconcile billing claims');
+    }
+  }
+
+  /** F4: keep the known AO invoice id with a claim that stays reserved (best effort). */
+  private async recordAoIdOnClaim(user: User, workspaceId: string, token: string, aoId: string) {
+    try {
+      await this.workspaceContext.runForUser(
+        user,
+        (tx) =>
+          tx.timeEntry.updateMany({
+            where: { workspaceId, billed: true, invoiceRef: token },
+            data: { invoiceRef: claimRefWithAoId(token, aoId) },
+          }),
+        workspaceId,
+      );
+    } catch (err) {
+      this.logger.error(
+        `billing claim ${token} could not record AO invoice ${aoId}: ${(err as Error).message}`,
+      );
+    }
   }
 
   // ── internals ────────────────────────────────────────────
@@ -594,6 +857,66 @@ export class BillableRollupService {
     return joined.length <= 256 ? joined : `${refs[0]}+${refs.length - 1}`;
   }
 
+  /**
+   * PO-RACE-1: claim exactly the entries about to be invoiced, atomically.
+   * The conditional update (billed=false) means a concurrent run cannot claim
+   * the same entry; if fewer rows are claimed than requested the partial claim
+   * is rolled back with the tx and the caller gets a 409.
+   */
+  private async claimEntries(user: User, workspaceId: string, ids: string[], token: string) {
+    await this.workspaceContext.runForUser(
+      user,
+      async (tx) => {
+        const res = await tx.timeEntry.updateMany({
+          where: {
+            id: { in: ids },
+            workspaceId,
+            billed: false,
+            approvalStatus: 'APPROVED',
+            billable: true,
+            endedAt: { not: null },
+          },
+          data: { billed: true, invoiceRef: token },
+        });
+        if (res.count !== ids.length) {
+          throw new ConflictException(
+            'Some of these time entries are being invoiced by another request. Retry shortly.',
+          );
+        }
+      },
+      workspaceId,
+    );
+  }
+
+  /** Release a claim after a definite failure (AO said no / never created one). */
+  private async releaseClaim(workspaceId: string, user: User, token: string) {
+    try {
+      await this.workspaceContext.runForUser(
+        user,
+        (tx) =>
+          tx.timeEntry.updateMany({
+            where: { workspaceId, billed: true, invoiceRef: token },
+            data: { billed: false, invoiceRef: null },
+          }),
+        workspaceId,
+      );
+    } catch (err) {
+      this.logger.error(
+        `billing claim ${token} could not be released: ${(err as Error).message}; entries stay claimed`,
+      );
+    }
+  }
+
+  private throwAmbiguous(token: string, externalRef: string, message: string): never {
+    this.logger.error(
+      `billing claim ${token} kept (externalRef=${externalRef}): ${message} Reconcile in Accounting-Ops before retrying.`,
+    );
+    throw new BadGatewayException(
+      'Accounting-Ops returned an unreadable answer; the invoice may exist. The entries stay ' +
+        'reserved. Check Accounting-Ops before retrying.',
+    );
+  }
+
   private async markBilledAndMirror(
     user: User,
     workspaceId: string,
@@ -603,6 +926,7 @@ export class BillableRollupService {
     singleProjectId: string | null,
     aoResult: Extract<AoCreateResult, { ok: true }>,
     total: string,
+    claimToken: string,
   ) {
     const now = new Date();
     const businessDate = dateOnlyToUtcDate(businessDateForInstant(now));
@@ -619,14 +943,86 @@ export class BillableRollupService {
     // RLS GUC under the NOBYPASSRLS runtime role. Rewritten as an interactive
     // runForUser callback: same atomicity (single tx, all-or-nothing) AND the
     // GUC is pinned for the duration.
+    try {
+      await this.markBilledTx(
+        user,
+        workspaceId,
+        now,
+        timeEntryIds,
+        fixedTaskIds,
+        flatFeeProjectIds,
+        projectIds,
+        singleProjectId,
+        invoice,
+        total,
+        paymentStatus,
+        businessDate,
+        claimToken,
+      );
+    } catch (err) {
+      if (!(err instanceof ClaimLostError)) throw err;
+      // P1-B: the claim was released or changed mid-flight (e.g. reconcile). The tx
+      // rolled back: no fee stamp, no mirror. The AO invoice exists, so do not say INVOICED.
+      this.logger.error(
+        `billing claim ${claimToken} lost mid-flight (${err.count}/${timeEntryIds.length} entries still held); ` +
+          `AO invoice ${invoice.id} exists. Reconcile: attach it or void it.`,
+      );
+      // P3-1: entries still held keep the AO id so reconcile works from the DB, and the
+      // outcome is audited.
+      if (err.count > 0 && !aoIdFromClaimRef(claimToken)) {
+        await this.recordAoIdOnClaim(user, workspaceId, claimToken, invoice.id);
+      }
+      try {
+        await this.audit.log({
+          workspaceId,
+          userId: user.id,
+          action: 'UPDATE',
+          resource: 'TimeEntry',
+          details: {
+            action: 'billing_claim_lost',
+            claimRef: claimToken,
+            aoInvoiceId: invoice.id,
+            heldEntries: err.count,
+            claimedEntries: timeEntryIds.length,
+          },
+        });
+      } catch (auditErr) {
+        this.logger.error(
+          `billing claim ${claimToken} audit failed: ${(auditErr as Error).message}`,
+        );
+      }
+      throw new BadGatewayException(
+        'The invoice was created in Accounting-Ops but the time entries could not be marked ' +
+          'billed (their reservation changed). Reconcile before retrying.',
+      );
+    }
+  }
+
+  private async markBilledTx(
+    user: User,
+    workspaceId: string,
+    now: Date,
+    timeEntryIds: string[],
+    fixedTaskIds: string[],
+    flatFeeProjectIds: string[],
+    projectIds: string[],
+    singleProjectId: string | null,
+    invoice: AoInvoice,
+    total: string,
+    paymentStatus: PaymentStatus,
+    businessDate: Date,
+    claimToken: string,
+  ) {
     await this.workspaceContext.runForUser(
       user,
       async (tx) => {
         if (timeEntryIds.length) {
-          await tx.timeEntry.updateMany({
-            where: { id: { in: timeEntryIds }, workspaceId, billed: false },
+          // Only entries THIS run claimed (invoiceRef holds the claim token).
+          const res = await tx.timeEntry.updateMany({
+            where: { id: { in: timeEntryIds }, workspaceId, billed: true, invoiceRef: claimToken },
             data: { billed: true, invoiceRef: invoice.id, lockedAt: now },
           });
+          if (res.count !== timeEntryIds.length) throw new ClaimLostError(res.count);
         }
         if (fixedTaskIds.length) {
           await tx.task.updateMany({

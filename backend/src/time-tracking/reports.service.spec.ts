@@ -86,3 +86,55 @@ describe('ReportsService.csvCell (CSV-PO-1)', () => {
     expect(csvCell(svc, '=1+1')).toBe(`'=1+1`);
   });
 });
+
+/** MONEY-A r2 F1: a claimed entry is pending, never billed. */
+describe('ReportsService claim handling (MONEY-A r2 F1)', () => {
+  const claimed = {
+    startedAt: new Date('2026-01-02T00:00:00Z'),
+    user: { firstName: 'Ada', lastName: 'Example', email: 'ada@example.com' },
+    userId: 'u1',
+    project: { projectNumber: 'P-1', title: 'T' },
+    projectId: 'p1',
+    task: null,
+    description: 'work',
+    roundingAppliedSeconds: 3600,
+    durationSeconds: 3600,
+    billable: true,
+    billRateApplied: null,
+    billableAmount: null,
+    currency: 'USD',
+    approvalStatus: 'APPROVED',
+    billed: true,
+    invoiceRef: 'claim:abc',
+  };
+
+  it('CSV shows Billed=pending and never prints the claim token', async () => {
+    const findMany = jest.fn().mockResolvedValue([claimed, { ...claimed, invoiceRef: 'inv-9' }]);
+    const ctx = { runForUser: (_u: any, cb: any) => cb({ timeEntry: { findMany } }) } as any;
+    const csv = await new ReportsService({} as any, ctx).exportCsv('ws-1', user, {});
+    const [, pending, invoiced] = csv.split('\n');
+    expect(pending).toContain('pending');
+    expect(pending).not.toContain('claim:');
+    expect(invoiced).toContain('yes');
+    expect(invoiced).toContain('inv-9');
+  });
+
+  it('realization numerator excludes claims; WIP keeps them', async () => {
+    const aggregate = jest.fn().mockResolvedValue({ _sum: { billableAmount: 0 } });
+    const groupBy = jest.fn().mockResolvedValue([]);
+    const ctx = {
+      runForUser: (_u: any, cb: any) =>
+        cb({ timeEntry: { aggregate, groupBy, findMany: jest.fn() } }),
+    } as any;
+    const svc = new ReportsService({} as any, ctx);
+    await svc.getRealization('ws-1', user, {});
+    const billedWhere = aggregate.mock.calls[1][0].where;
+    expect(JSON.stringify(billedWhere)).toContain('"startsWith":"claim:"');
+    expect(billedWhere.billed).toBeUndefined();
+    await svc.getWip('ws-1', user).catch(() => undefined);
+    const wipWhere = groupBy.mock.calls[0][0].where;
+    expect(wipWhere.billed).toBeUndefined();
+    expect(JSON.stringify(wipWhere.AND)).toContain('"billed":false');
+    expect(JSON.stringify(wipWhere.AND)).toContain('claim:');
+  });
+});

@@ -5,6 +5,8 @@ import {
   AoCallContext,
   AoCreateResult,
   AoInvoice,
+  AoInvoiceDenied,
+  AoInvoiceUnavailable,
   CreateInvoiceInput,
 } from './accounting-ops.port';
 import { billableRollupLive } from '../../common/workspace/feature-flags';
@@ -43,6 +45,31 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
   }
   private get aoEntityId(): string | undefined {
     return this.config.get<string>('ACCOUNTING_OPS_ENTITY_ID');
+  }
+
+  private clampWarned = false;
+
+  /**
+   * Hard cap on one AO call (P1-B); ACCOUNTING_OPS_TIMEOUT_MS, default 60 s,
+   * clamped to 1 s .. 120 s (P3-3); a clamp is logged once.
+   */
+  private get timeoutMs(): number {
+    const raw = this.config.get<string>('ACCOUNTING_OPS_TIMEOUT_MS');
+    const n = Number(raw);
+    if (raw === undefined || raw === null || raw === '' || !Number.isFinite(n) || n <= 0) {
+      return 60_000;
+    }
+    const clamped = Math.min(120_000, Math.max(1_000, n));
+    if (clamped !== n && !this.clampWarned) {
+      this.clampWarned = true;
+      this.logger.warn(`ACCOUNTING_OPS_TIMEOUT_MS=${n} is outside 1000..120000; using ${clamped}`);
+    }
+    return clamped;
+  }
+
+  private isTimeout(err: unknown): boolean {
+    const name = (err as Error)?.name;
+    return name === 'TimeoutError' || name === 'AbortError';
   }
 
   isLive(): boolean {
@@ -116,8 +143,10 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
           'X-Workspace-Id': this.aoWorkspaceId as string,
         },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (err) {
+      if (this.isTimeout(err)) return this.timedOut('create_invoice');
       this.logger.error(
         `Accounting-Ops unreachable at ${redactText(url)}: ${(err as Error).message}`,
       );
@@ -145,8 +174,7 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
       return { ok: false, reason: 'ERROR', message: `Accounting-Ops error ${res.status}.` };
     }
 
-    const data: any = await res.json().catch(() => ({}));
-    return { ok: true, invoice: this.mapInvoice(data) };
+    return this.readInvoice(res, 'create_invoice');
   }
 
   async issueInvoice(invoiceId: string, ctx: AoCallContext): Promise<AoCreateResult> {
@@ -171,7 +199,7 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
         message: 'Accounting-Ops did not return an invoice id.',
       };
     }
-    const url = `${this.baseUrl}/api/workspaces/${this.aoWorkspaceId}/invoices/${invoiceId}/issue`;
+    const url = `${this.baseUrl}/api/workspaces/${this.aoWorkspaceId}/invoices/${encodeURIComponent(invoiceId)}/issue`;
     let res: Response;
     try {
       res = await fetch(url, {
@@ -182,8 +210,10 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
           'X-Workspace-Id': this.aoWorkspaceId as string,
         },
         body: JSON.stringify({ send_email: true }),
+        signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (err) {
+      if (this.isTimeout(err)) return this.timedOut('issue_invoice');
       this.logger.error(
         `Accounting-Ops unreachable at ${redactText(url)}: ${(err as Error).message}`,
       );
@@ -203,26 +233,75 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
     if (!res.ok) {
       return { ok: false, reason: 'ERROR', message: `Accounting-Ops error ${res.status}.` };
     }
-    const data: any = await res.json().catch(() => ({}));
+    return this.readInvoice(res, 'issue_invoice');
+  }
+
+  /** P1-B: a timed-out write is ambiguous (AO may have created it): never a clean failure. */
+  private timedOut(op: string): AoCreateResult {
+    this.logger.error(
+      `Accounting-Ops ${op} timed out after ${this.timeoutMs} ms; the invoice may exist, reconcile before retrying.`,
+    );
+    return {
+      ok: false,
+      reason: 'INVALID_RESPONSE',
+      message: 'Accounting-Ops did not answer in time; the invoice may exist.',
+    };
+  }
+
+  /**
+   * PO-SILENT-2: a 2xx whose body is unreadable or has no invoice id is NOT a
+   * success and NOT a clean failure: the AO invoice may exist. Return a
+   * distinct INVALID_RESPONSE (never retried here) and log the status and a
+   * short, redacted excerpt so it can be reconciled by hand.
+   */
+  private async readInvoice(res: Response, op: string): Promise<AoCreateResult> {
+    const text = await res.text().catch(() => '');
+    let data: any = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = null;
+    }
+    const id = data && typeof data === 'object' ? data.id : null;
+    if (id === null || id === undefined || String(id) === '') {
+      this.logger.error(
+        `Accounting-Ops ${op} returned ${res.status} with an unusable body (no invoice id); ` +
+          `the invoice may exist, reconcile before retrying. body: ${redactText(text.slice(0, 200))}`,
+      );
+      return {
+        ok: false,
+        reason: 'INVALID_RESPONSE',
+        message: `Accounting-Ops answered ${res.status} without a usable invoice id.`,
+      };
+    }
     return { ok: true, invoice: this.mapInvoice(data) };
   }
 
-  async getInvoice(invoiceId: string, ctx: AoCallContext): Promise<AoInvoice | null> {
+  async getInvoice(
+    invoiceId: string,
+    ctx: AoCallContext,
+  ): Promise<AoInvoice | AoInvoiceDenied | AoInvoiceUnavailable | null> {
     if (!this.baseUrl || !this.aoWorkspaceId || !ctx.bearerToken) return null;
-    const url = `${this.baseUrl}/api/workspaces/${this.aoWorkspaceId}/invoices/${invoiceId}`;
+    const url = `${this.baseUrl}/api/workspaces/${this.aoWorkspaceId}/invoices/${encodeURIComponent(invoiceId)}`;
     try {
       const res = await fetch(url, {
         headers: {
           Authorization: `Bearer ${ctx.bearerToken}`,
           'X-Workspace-Id': this.aoWorkspaceId,
         },
+        signal: AbortSignal.timeout(this.timeoutMs),
       });
+      if (res.status === 401 || res.status === 403) {
+        // PO-SILENT-3: a refused token is not a missing invoice; the caller logs it.
+        return { denied: true, status: res.status };
+      }
+      if (res.status >= 500) return { unavailable: true };
       if (!res.ok) return null;
       const data: any = await res.json().catch(() => null);
       return data ? this.mapInvoice(data) : null;
     } catch (err) {
       this.logger.warn(`get_invoice failed for ${invoiceId}: ${(err as Error).message}`);
-      return null;
+      return { unavailable: true };
     }
   }
 

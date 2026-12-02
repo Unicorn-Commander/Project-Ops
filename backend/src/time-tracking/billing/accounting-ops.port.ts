@@ -58,9 +58,33 @@ export interface AoInvoice {
   raw?: any;
 }
 
+/** getInvoice answer for a 401/403: AO refused us, which is not "no such invoice". */
+export interface AoInvoiceDenied {
+  denied: true;
+  status: number;
+}
+
+/** getInvoice answer for a timeout, network error or 5xx: AO is unreachable, not "no such invoice". */
+export interface AoInvoiceUnavailable {
+  unavailable: true;
+}
+
+export function isAoInvoiceUnavailable(v: unknown): v is AoInvoiceUnavailable {
+  return !!v && (v as AoInvoiceUnavailable).unavailable === true;
+}
+
+export function isAoInvoiceDenied(v: unknown): v is AoInvoiceDenied {
+  return !!v && (v as AoInvoiceDenied).denied === true;
+}
+
 export type AoCreateResult =
   | { ok: true; invoice: AoInvoice }
-  | { ok: false; reason: 'NOT_ENTITLED' | 'UNREACHABLE' | 'DISABLED' | 'ERROR'; message: string };
+  | {
+      ok: false;
+      // INVALID_RESPONSE: AO answered 2xx but the body was unusable; the invoice may exist.
+      reason: 'NOT_ENTITLED' | 'UNREACHABLE' | 'DISABLED' | 'ERROR' | 'INVALID_RESPONSE';
+      message: string;
+    };
 
 export interface AoCallContext {
   // The acting user's bearer token, forwarded verbatim to AO. When absent or
@@ -79,5 +103,9 @@ export abstract class AccountingOpsPort {
   ): Promise<AoCreateResult>;
   /** Post a draft that already exists. Idempotent when the journal is already there. */
   abstract issueInvoice(invoiceId: string, ctx: AoCallContext): Promise<AoCreateResult>;
-  abstract getInvoice(invoiceId: string, ctx: AoCallContext): Promise<AoInvoice | null>;
+  /** null = not found / unreadable; AoInvoiceUnavailable = outage; AoInvoiceDenied = AO answered 401/403. */
+  abstract getInvoice(
+    invoiceId: string,
+    ctx: AoCallContext,
+  ): Promise<AoInvoice | AoInvoiceDenied | AoInvoiceUnavailable | null>;
 }

@@ -142,7 +142,7 @@ describe('ReportingService.getProfitability', () => {
     const tx = {
       timeEntry: {
         groupBy: jest.fn(async (args: any) => {
-          if (args.where.billed === true) {
+          if (args.where.AND) {
             // billed slice
             return [{ projectId: 'p1', _sum: { billableAmount: '500.00' } }];
           }
@@ -313,5 +313,22 @@ describe('ReportingService.getThroughput: effective role', () => {
       expect.arrayContaining([{ assignedToId: 's1' }]),
     );
     expect(tx.project.findMany.mock.calls[0][0].where.assignedToId).toBe('s1');
+  });
+});
+
+describe('ReportingService.getProfitability claims (MONEY-A r2 F1)', () => {
+  it('does not count a claimed entry as billed', async () => {
+    const groupBy = jest.fn(async () => []);
+    const tx = {
+      timeEntry: { groupBy, findMany: jest.fn(async () => []) },
+      project: { findMany: jest.fn(async () => []) },
+    };
+    const { svc } = makeService(tx);
+    await svc.getProfitability('ws1', admin, {});
+    const billedCall = (groupBy.mock.calls as any[]).map((c) => c[0].where).find((w) => w.AND);
+    expect(billedCall.billed).toBeUndefined();
+    expect(JSON.stringify(billedCall.AND)).toContain(
+      '"NOT":{"invoiceRef":{"startsWith":"claim:"}}',
+    );
   });
 });

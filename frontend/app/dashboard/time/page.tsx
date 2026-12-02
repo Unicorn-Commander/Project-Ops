@@ -539,9 +539,9 @@ export default function TimeEntriesPage() {
                           >
                             {prettyEnum(e.approvalStatus)}
                           </span>
-                          {e.billed && (
+                          {(e.billed || e.billingState === "pending") && (
                             <span className="ml-1 inline-flex items-center rounded-full bg-blue-500/15 px-2 py-0.5 text-[10px] font-semibold text-blue-700 dark:text-blue-300">
-                              Billed
+                              {e.billingState === "pending" ? "Pending" : "Billed"}
                             </span>
                           )}
                         </td>

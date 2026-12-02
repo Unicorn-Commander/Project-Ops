@@ -14,7 +14,12 @@ import type {
  */
 
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
-import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  BadGatewayException,
+  ForbiddenException,
+} from '@nestjs/common';
 import {
   ApprovalEntityType,
   AutomationTrigger,
@@ -1074,10 +1079,16 @@ export class ProjectOpsTools {
 
   async syncInvoiceStatus(user: User, _args: Record<string, never>) {
     const tt = this.requireTt();
-    return tt.rollup.syncInvoiceStatuses(this.bearerToken, {
+    const res = await tt.rollup.syncInvoiceStatuses(this.bearerToken, {
       workspaceId: await this.workspaceFor(user),
       user,
     });
+    if (res.denied) {
+      throw new BadGatewayException(
+        `Accounting-Ops refused the token (${res.denied.status}); invoice statuses were not updated`,
+      );
+    }
+    return res;
   }
 
   async listMyProjects(

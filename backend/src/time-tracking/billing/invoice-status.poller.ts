@@ -22,6 +22,7 @@ import { ACCOUNTING_OPS_PORT, AccountingOpsPort } from './accounting-ops.port';
 @Injectable()
 export class InvoiceStatusPoller {
   private readonly logger = new Logger(InvoiceStatusPoller.name);
+  private warnedNoToken = false;
 
   constructor(
     private readonly rollup: BillableRollupService,
@@ -35,7 +36,13 @@ export class InvoiceStatusPoller {
     if (!this.ao.isLive()) return;
     const token = this.config.get<string>('ACCOUNTING_OPS_SERVICE_TOKEN');
     if (!token) {
-      this.logger.debug('Invoice status poll skipped: ACCOUNTING_OPS_SERVICE_TOKEN not set');
+      // PO-SILENT-3: WARN once per process start, not DEBUG every run.
+      if (!this.warnedNoToken) {
+        this.warnedNoToken = true;
+        this.logger.warn(
+          'Invoice status poll disabled: ACCOUNTING_OPS_SERVICE_TOKEN not set; invoice statuses will not update',
+        );
+      }
       return;
     }
 
@@ -46,13 +53,25 @@ export class InvoiceStatusPoller {
     });
 
     let total = 0;
+    let deniedCount = 0;
+    let deniedStatus = 0;
     for (const ws of workspaces) {
       try {
-        const { synced } = await this.rollup.syncInvoiceStatuses(token, { workspaceId: ws.id });
-        total += synced;
+        const res = await this.rollup.syncInvoiceStatuses(token, { workspaceId: ws.id });
+        total += res.synced;
+        if (res.denied) {
+          deniedCount += 1;
+          deniedStatus = res.denied.status;
+        }
       } catch (err) {
         this.logger.warn(`Invoice status poll failed for ws=${ws.id}: ${(err as Error).message}`);
       }
+    }
+    if (deniedCount > 0) {
+      // PO-SILENT-3: ONE error per run, however many workspaces were refused.
+      this.logger.error(
+        `Invoice status poll: Accounting-Ops refused the service token (${deniedStatus}) for ${deniedCount} of ${workspaces.length} workspace(s); invoice statuses are NOT being updated`,
+      );
     }
     if (total)
       this.logger.log(

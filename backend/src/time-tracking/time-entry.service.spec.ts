@@ -351,3 +351,34 @@ describe('F2 TimeEntryService.logTime refuses foreign parent ids', () => {
     expect(created).toHaveLength(1);
   });
 });
+
+describe('TimeEntryService.list billed filter (MONEY-A r2 F1)', () => {
+  function listWith(billed: boolean) {
+    const findMany = jest.fn(async () => []);
+    const prisma = { timeEntry: { findMany, count: async () => 0 } };
+    const svc = new TimeEntryService(
+      prisma as any,
+      {} as any,
+      { log: async () => null } as any,
+      { emit: jest.fn() } as any,
+      { get: (_k: string, d?: string) => d } as any,
+      { runForUser: async (_u: any, fn: any) => fn(prisma) } as any,
+    );
+    return svc
+      .list('ws', admin, { billed } as any)
+      .then(() => (findMany.mock.calls as any[])[0][0].where);
+  }
+
+  it('billed=false includes claimed entries as pending', async () => {
+    const where = await listWith(false);
+    expect(where.billed).toBeUndefined();
+    expect(JSON.stringify(where.AND)).toContain('"billed":false');
+    expect(JSON.stringify(where.AND)).toContain('claim:');
+  });
+
+  it('billed=true excludes claimed entries', async () => {
+    const where = await listWith(true);
+    expect(where.billed).toBeUndefined();
+    expect(JSON.stringify(where.AND)).toContain('"NOT":{"invoiceRef":{"startsWith":"claim:"}}');
+  });
+});

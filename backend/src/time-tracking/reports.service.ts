@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { buildTimeEntryVisibilityFilter } from '../common/workspace/time-entry-visibility';
 import { decToNum } from './serialize';
+import { INVOICED_WHERE, NOT_INVOICED_WHERE, billedState, isClaimRef } from './billing/claim-ref';
 
 export interface Period {
   from?: string;
@@ -98,7 +99,7 @@ export class ReportsService {
             _sum: { billableAmount: true },
           }),
           tx.timeEntry.aggregate({
-            where: { ...where, billable: true, billed: true },
+            where: { ...where, billable: true, AND: [INVOICED_WHERE] },
             _sum: { billableAmount: true },
           }),
         ]),
@@ -121,7 +122,7 @@ export class ReportsService {
       ...buildTimeEntryVisibilityFilter(user, workspaceId),
       approvalStatus: 'APPROVED',
       billable: true,
-      billed: false,
+      AND: [NOT_INVOICED_WHERE],
     };
 
     const { grouped, byId } = await this.workspaceContext.runForUser(
@@ -212,8 +213,8 @@ export class ReportsService {
         decToNum(e.billableAmount),
         e.currency,
         e.approvalStatus,
-        e.billed ? 'yes' : 'no',
-        e.invoiceRef ?? '',
+        billedState(e),
+        isClaimRef(e.invoiceRef) ? '' : (e.invoiceRef ?? ''),
       ].map((c) => this.csvCell(c));
       lines.push(row.join(','));
     }
