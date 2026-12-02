@@ -22,6 +22,7 @@ import { ACCOUNTING_OPS_PORT, AccountingOpsPort } from './accounting-ops.port';
 @Injectable()
 export class InvoiceStatusPoller {
   private readonly logger = new Logger(InvoiceStatusPoller.name);
+  private warnedNoToken = false;
 
   constructor(
     private readonly rollup: BillableRollupService,
@@ -35,7 +36,13 @@ export class InvoiceStatusPoller {
     if (!this.ao.isLive()) return;
     const token = this.config.get<string>('ACCOUNTING_OPS_SERVICE_TOKEN');
     if (!token) {
-      this.logger.debug('Invoice status poll skipped: ACCOUNTING_OPS_SERVICE_TOKEN not set');
+      // PO-SILENT-3: WARN once per process start, not DEBUG every run.
+      if (!this.warnedNoToken) {
+        this.warnedNoToken = true;
+        this.logger.warn(
+          'Invoice status poll disabled: ACCOUNTING_OPS_SERVICE_TOKEN not set; invoice statuses will not update',
+        );
+      }
       return;
     }
 

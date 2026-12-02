@@ -350,3 +350,19 @@ describe('PO-RACE-1 claim before invoicing', () => {
     expect(parts.ao.issueInvoice).not.toHaveBeenCalled();
   });
 });
+
+describe('PO-SILENT-3 status sync with a refused token', () => {
+  it('logs ERROR once and stops on a 401/403 instead of skipping silently', async () => {
+    const { svc, ao, tx } = makeService({ createResult: draftInvoice });
+    tx.timeEntry.findMany.mockImplementation((async () => [
+      { invoiceRef: 'inv-1' },
+      { invoiceRef: 'inv-2' },
+    ]) as any);
+    ao.getInvoice.mockResolvedValue({ denied: true, status: 401 } as any);
+    const errorSpy = jest.spyOn((svc as any).logger, 'error').mockImplementation(() => undefined);
+    const out = await svc.syncInvoiceStatuses('tok', { workspaceId: 'ws-1', user });
+    expect(out.synced).toBe(0);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(ao.getInvoice).toHaveBeenCalledTimes(1);
+  });
+});

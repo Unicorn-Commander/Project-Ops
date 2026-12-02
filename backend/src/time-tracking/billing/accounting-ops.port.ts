@@ -58,6 +58,16 @@ export interface AoInvoice {
   raw?: any;
 }
 
+/** getInvoice answer for a 401/403: AO refused us, which is not "no such invoice". */
+export interface AoInvoiceDenied {
+  denied: true;
+  status: number;
+}
+
+export function isAoInvoiceDenied(v: AoInvoice | AoInvoiceDenied | null): v is AoInvoiceDenied {
+  return !!v && (v as AoInvoiceDenied).denied === true;
+}
+
 export type AoCreateResult =
   | { ok: true; invoice: AoInvoice }
   | {
@@ -84,5 +94,9 @@ export abstract class AccountingOpsPort {
   ): Promise<AoCreateResult>;
   /** Post a draft that already exists. Idempotent when the journal is already there. */
   abstract issueInvoice(invoiceId: string, ctx: AoCallContext): Promise<AoCreateResult>;
-  abstract getInvoice(invoiceId: string, ctx: AoCallContext): Promise<AoInvoice | null>;
+  /** null = not found / unreadable; AoInvoiceDenied = AO answered 401/403. */
+  abstract getInvoice(
+    invoiceId: string,
+    ctx: AoCallContext,
+  ): Promise<AoInvoice | AoInvoiceDenied | null>;
 }

@@ -26,6 +26,7 @@ import {
   AoCallContext,
   AoCreateResult,
   AoInvoice,
+  isAoInvoiceDenied,
 } from './accounting-ops.port';
 import { CreateBillableDraftDto, BillableGroupBy } from '../dto/create-billable-draft.dto';
 import { buildExternalRef } from './external-ref.util';
@@ -414,6 +415,13 @@ export class BillableRollupService {
       const invoiceId = r.invoiceRef as string;
       // Network call OUTSIDE any tx.
       const inv = await this.ao.getInvoice(invoiceId, { bearerToken });
+      if (isAoInvoiceDenied(inv)) {
+        // PO-SILENT-3: one ERROR per run, then stop: every other call would be refused too.
+        this.logger.error(
+          `syncInvoiceStatuses: Accounting-Ops refused the token (${inv.status}) ws=${scope.workspaceId}; invoice statuses are NOT being updated`,
+        );
+        break;
+      }
       if (!inv) continue;
 
       const total = inv.total != null ? Number(inv.total) : null;
