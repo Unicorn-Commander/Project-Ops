@@ -58,4 +58,35 @@ describe('HttpAccountingOpsClient responses', () => {
     respond(404, 'gone');
     expect(await client.getInvoice('i', { bearerToken: 't' })).toBeNull();
   });
+
+  it('P1-A: the invoice id is URL-encoded in every AO path', async () => {
+    const { client } = makeClient();
+    respond(200, '{"id":"x"}');
+    await client.getInvoice('../../admin?x=1', { bearerToken: 't' });
+    await client.issueInvoice('a/b', { bearerToken: 't' });
+    const urls = ((global as any).fetch as jest.Mock).mock.calls.map((c: any[]) => c[0]);
+    expect(urls[0]).toBe(
+      'https://ao.example.com/api/workspaces/ws-ao/invoices/..%2F..%2Fadmin%3Fx%3D1',
+    );
+    expect(urls[1]).toBe('https://ao.example.com/api/workspaces/ws-ao/invoices/a%2Fb/issue');
+  });
+
+  it('P1-B: calls carry an abort signal; a create/issue timeout is ambiguous, not UNREACHABLE', async () => {
+    const { client } = makeClient();
+    (global as any).fetch = jest.fn(async (_u: string, init: any) => {
+      expect(init.signal).toBeDefined();
+      const e = new Error('timed out');
+      e.name = 'TimeoutError';
+      throw e;
+    });
+    expect(await client.createInvoiceFromDraft(input, { bearerToken: 't' })).toMatchObject({
+      ok: false,
+      reason: 'INVALID_RESPONSE',
+    });
+    expect(await client.issueInvoice('i', { bearerToken: 't' })).toMatchObject({
+      ok: false,
+      reason: 'INVALID_RESPONSE',
+    });
+    expect(await client.getInvoice('i', { bearerToken: 't' })).toBeNull();
+  });
 });

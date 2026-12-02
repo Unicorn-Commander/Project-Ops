@@ -46,6 +46,17 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
     return this.config.get<string>('ACCOUNTING_OPS_ENTITY_ID');
   }
 
+  /** Hard cap on one AO call (P1-B); ACCOUNTING_OPS_TIMEOUT_MS, default 60 s. */
+  private get timeoutMs(): number {
+    const n = Number(this.config.get<string>('ACCOUNTING_OPS_TIMEOUT_MS'));
+    return Number.isFinite(n) && n > 0 ? n : 60_000;
+  }
+
+  private isTimeout(err: unknown): boolean {
+    const name = (err as Error)?.name;
+    return name === 'TimeoutError' || name === 'AbortError';
+  }
+
   isLive(): boolean {
     return (
       billableRollupLive((k) => this.config.get<string>(k)) &&
@@ -117,8 +128,10 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
           'X-Workspace-Id': this.aoWorkspaceId as string,
         },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (err) {
+      if (this.isTimeout(err)) return this.timedOut('create_invoice');
       this.logger.error(
         `Accounting-Ops unreachable at ${redactText(url)}: ${(err as Error).message}`,
       );
@@ -171,7 +184,7 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
         message: 'Accounting-Ops did not return an invoice id.',
       };
     }
-    const url = `${this.baseUrl}/api/workspaces/${this.aoWorkspaceId}/invoices/${invoiceId}/issue`;
+    const url = `${this.baseUrl}/api/workspaces/${this.aoWorkspaceId}/invoices/${encodeURIComponent(invoiceId)}/issue`;
     let res: Response;
     try {
       res = await fetch(url, {
@@ -182,8 +195,10 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
           'X-Workspace-Id': this.aoWorkspaceId as string,
         },
         body: JSON.stringify({ send_email: true }),
+        signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (err) {
+      if (this.isTimeout(err)) return this.timedOut('issue_invoice');
       this.logger.error(
         `Accounting-Ops unreachable at ${redactText(url)}: ${(err as Error).message}`,
       );
@@ -204,6 +219,18 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
       return { ok: false, reason: 'ERROR', message: `Accounting-Ops error ${res.status}.` };
     }
     return this.readInvoice(res, 'issue_invoice');
+  }
+
+  /** P1-B: a timed-out write is ambiguous (AO may have created it): never a clean failure. */
+  private timedOut(op: string): AoCreateResult {
+    this.logger.error(
+      `Accounting-Ops ${op} timed out after ${this.timeoutMs} ms; the invoice may exist, reconcile before retrying.`,
+    );
+    return {
+      ok: false,
+      reason: 'INVALID_RESPONSE',
+      message: 'Accounting-Ops did not answer in time; the invoice may exist.',
+    };
   }
 
   /**
@@ -240,13 +267,14 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
     ctx: AoCallContext,
   ): Promise<AoInvoice | AoInvoiceDenied | null> {
     if (!this.baseUrl || !this.aoWorkspaceId || !ctx.bearerToken) return null;
-    const url = `${this.baseUrl}/api/workspaces/${this.aoWorkspaceId}/invoices/${invoiceId}`;
+    const url = `${this.baseUrl}/api/workspaces/${this.aoWorkspaceId}/invoices/${encodeURIComponent(invoiceId)}`;
     try {
       const res = await fetch(url, {
         headers: {
           Authorization: `Bearer ${ctx.bearerToken}`,
           'X-Workspace-Id': this.aoWorkspaceId,
         },
+        signal: AbortSignal.timeout(this.timeoutMs),
       });
       if (res.status === 401 || res.status === 403) {
         // PO-SILENT-3: a refused token is not a missing invoice; the caller logs it.
