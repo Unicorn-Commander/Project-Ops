@@ -294,6 +294,7 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       unused,
       unused,
       unused,
+      projects,
     );
     const module = await Test.createTestingModule({
       imports: [PassportModule.register({ defaultStrategy: 'jwt' })],

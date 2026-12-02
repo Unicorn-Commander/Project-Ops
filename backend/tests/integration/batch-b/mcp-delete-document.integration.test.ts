@@ -49,6 +49,7 @@ suite('PO-MCP-1 MCP delete_document, real PostgreSQL', () => {
         prisma,
         minio as any,
         quiet,
+        { nextProjectNumber: async () => 'P-00001' } as any,
         undefined,
         undefined,
         null,
@@ -58,7 +59,6 @@ suite('PO-MCP-1 MCP delete_document, real PostgreSQL', () => {
         undefined,
         workspaceId,
         audit,
-        undefined,
         undefined,
         documents,
       );

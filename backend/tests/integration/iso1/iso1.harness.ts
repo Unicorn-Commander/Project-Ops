@@ -31,6 +31,7 @@ import { JwtStrategy } from '../../../src/auth/strategies/jwt.strategy';
 import { JwtAuthGuard } from '../../../src/auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../src/common/guards/roles.guard';
 import { MembershipService } from '../../../src/common/workspace/membership.service';
+import { ProjectsService } from '../../../src/projects/projects.service';
 import { WorkspaceMembershipGuard } from '../../../src/common/workspace/workspace-membership.guard';
 import { WorkspaceContextService } from '../../../src/common/workspace/workspace-context.service';
 import { newDocumentKey } from '../../../src/documents/document-keys';
@@ -131,6 +132,9 @@ export async function buildIso1App(prisma: PrismaService): Promise<Iso1App> {
   };
   const documents = new DocumentsService(prisma, minio as any, audit, workspace);
   const events = { emit: jest.fn() } as unknown as EventEmitter2;
+  // PO-155-G3: ProjectOpsTools now REQUIRES ProjectsService (create_project
+  // mints its number through the shared high-water sequence).
+  const projects = new ProjectsService(prisma, audit, workspace, events, undefined, membership);
 
   // The real time-tracking spine, on the same prisma/config/workspace instances
   // as everything else in this harness (update_time_entry delegates to
@@ -229,6 +233,7 @@ export async function buildIso1App(prisma: PrismaService): Promise<Iso1App> {
       prisma,
       minio as any,
       { log: () => undefined, warn: () => undefined, error: () => undefined } as any,
+      projects,
       undefined,
       {
         timer: timerService,
@@ -251,7 +256,6 @@ export async function buildIso1App(prisma: PrismaService): Promise<Iso1App> {
       workspaces,
       workspaceId,
       audit,
-      undefined,
       undefined,
       documents,
     );

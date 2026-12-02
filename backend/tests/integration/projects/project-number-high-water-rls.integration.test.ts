@@ -153,6 +153,26 @@ suite('project-number high-water RLS (as project_ops_app)', () => {
     ).rejects.toThrow(/row-level security/i);
   });
 
+  it('DELETE as project_ops_app => permission denied', async () => {
+    // 20261124230000 revoked DELETE from project_ops_app: the counter is
+    // read/upsert-only for the app role, so not even its OWN visible row under
+    // the GUC can be removed. The rejection is a table-grant denial (the row is
+    // visible under wsA, so RLS is not the gate here).
+    await expect(
+      withWorkspace(
+        wsA,
+        (tx) =>
+          tx.$executeRaw`
+          DELETE FROM "project_number_high_water"
+          WHERE "workspaceId" = ${wsA} AND "year" = ${year}`,
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    const a = await admin.projectNumberHighWater.findUnique({
+      where: { workspaceId_year: { workspaceId: wsA, year } },
+    });
+    expect(a?.last).toBe(42);
+  });
+
   it('no GUC set => zero rows (fail-closed read)', async () => {
     const count = await withWorkspace(null, (tx) => tx.projectNumberHighWater.count());
     expect(count).toBe(0);

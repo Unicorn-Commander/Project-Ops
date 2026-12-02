@@ -131,13 +131,16 @@ export class McpService {
     // Workspace member-management spine (invite/role/remove/list). Imported via
     // WorkspacesModule; handed to ProjectOpsTools for the member tools.
     private readonly workspaceAdmin: WorkspacesService,
+    // REQUIRED (PO-155-G3): the application imports ProjectsModule so
+    // clone_project delegates to the REST service, and create_project mints
+    // its number through the shared high-water sequence. A missing
+    // ProjectsService must fail DI wiring, not silently fall back to the
+    // unlocked P- max+1 sequence.
+    private readonly projects: ProjectsService,
     // OPTIONAL: present only when AgentsModule is imported into McpModule.
     @Optional() private readonly agentEvents?: AgentEventsService,
     // Optional so minimal MCP test harnesses can omit AuditModule.
     @Optional() private readonly audit?: AuditService,
-    // Optional for minimal MCP test harnesses; the application imports
-    // ProjectsModule so clone_project delegates to the REST service.
-    @Optional() private readonly projects?: ProjectsService,
     @Optional() private readonly internalApprovals?: InternalApprovalsService,
     // PO-MCP-1: delete_document runs DocumentsService.remove (same as REST).
     @Optional() private readonly documents?: DocumentsService,
@@ -483,6 +486,7 @@ export class McpService {
       this.prisma,
       this.minio,
       this.logger,
+      this.projects,
       this.triage,
       ttDeps,
       bearerToken ?? null,
@@ -492,7 +496,6 @@ export class McpService {
       this.workspaceAdmin,
       addressedWorkspaceId,
       this.audit,
-      this.projects,
       this.internalApprovals,
       this.documents,
     );

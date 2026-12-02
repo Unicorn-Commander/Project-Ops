@@ -163,22 +163,39 @@ function makeService(): McpService {
     assertCanWrite: async () => undefined,
   } as any;
   const svc = new McpService(
-    noop, // prisma
-    noop, // minio
-    noop, // triage
-    workspace, // workspaceContext
-    noop, // timer
-    noop, // timeEntry
-    noop, // timesheet
-    noop, // reports
-    noop, // rollup
-    noop, // events
-    noop, // reporting
-    noop, // capacity
-    noop, // automations
-    noop, // customFields
-    noop, // approvals
-    noop, // workspaceAdmin
+    noop,
+    // prisma
+    noop,
+    // minio
+    noop,
+    // triage
+    workspace,
+    // workspaceContext
+    noop,
+    // timer
+    noop,
+    // timeEntry
+    noop,
+    // timesheet
+    noop,
+    // reports
+    noop,
+    // rollup
+    noop,
+    // events
+    noop,
+    // reporting
+    noop,
+    // capacity
+    noop,
+    // automations
+    noop,
+    // customFields
+    noop,
+    // approvals
+    noop,
+    { nextProjectNumber: async () => 'P-00001' } as any,
+    // workspaceAdmin
   );
   (svc as any).logger = new Logger('test');
   return svc;

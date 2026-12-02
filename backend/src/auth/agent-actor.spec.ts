@@ -133,6 +133,7 @@ async function buildServer(user: any, resolvedWorkspace = workspaceId) {
     noop,
     noop,
     noop,
+    { nextProjectNumber: async () => 'P-00001' } as any,
   );
   await service.createServerForUser(
     user,
@@ -246,6 +247,7 @@ describe('Brigade agent-actor MCP pilot (runtime signed tokens, offline JWKS)', 
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
