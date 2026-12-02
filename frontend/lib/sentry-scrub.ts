@@ -53,6 +53,7 @@ type EventLike = {
   breadcrumbs?: BreadcrumbLike[] | null;
   contexts?: Record<string, Bag | undefined> | null;
   tags?: Bag | null;
+  spans?: Array<{ data?: Bag | null; description?: string } | null> | null;
 };
 
 /** Sentry beforeSend / beforeSendTransaction: every place a page URL lands. */
@@ -63,8 +64,27 @@ export function scrubEvent<E extends EventLike>(event: E): E {
     scrubFields(event.request.headers, ["Referer", "referer"]);
   }
   for (const breadcrumb of event.breadcrumbs ?? []) scrubBreadcrumb(breadcrumb);
-  scrubFields(event.contexts?.trace?.data as Bag | undefined, ["url", "http.url"]);
-  scrubFields(event.tags, ["url", "http.url"]);
+  // PO-157-G-1: a trace/span carries the page URL in data (http.url, url,
+  // http.target) and in description. Scrub every data value and the
+  // description so a token in an old /auth/client-signup/<token> link never
+  // leaves through a span, not just the request/breadcrumb fields.
+  scrubFields(event.contexts?.trace?.data as Bag | undefined, [
+    "url",
+    "http.url",
+    "http.target",
+    "target",
+  ]);
+  scrubFields(event.tags, ["url", "http.url", "http.target"]);
+  for (const span of event.spans ?? []) {
+    if (!span) continue;
+    scrubFields(span.data, [
+      "url",
+      "http.url",
+      "http.target",
+      "target",
+    ]);
+    span.description = scrubTokenUrl(span.description);
+  }
   return event;
 }
 

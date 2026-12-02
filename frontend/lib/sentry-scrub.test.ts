@@ -105,6 +105,30 @@ test("beforeSend: request url, referer, transaction and breadcrumbs carry no tok
   equal(event.request?.headers?.["User-Agent"], "Example");
 });
 
+test("PO-157-G-1: span data and description carry no token, names kept", () => {
+  const event = scrubEvent({
+    spans: [
+      {
+        description: `GET ${HOST}/auth/client-signup/${TOKEN}`,
+        data: {
+          "http.url": `${HOST}/auth/client-signup/${TOKEN}`,
+          "http.target": `${HOST}/auth/client-signup/${TOKEN}`,
+          url: `${HOST}/auth/client-signup/${TOKEN}`,
+        },
+      },
+      null,
+      { data: {} },
+    ],
+    contexts: { trace: { data: { "http.target": `${HOST}/auth/client-signup/${TOKEN}` } } },
+  });
+  const json = JSON.stringify(event);
+  ok(!json.includes(TOKEN));
+  ok(json.includes(SCRUBBED));
+  // Parameter NAMES are kept so the span still says which URL was hit.
+  ok(json.includes("http.target"));
+  ok(json.includes("http.url"));
+});
+
 test("PO157-R4-P3-1: the shared hooks scrub a server event for an old path link", () => {
   const event = sentryScrubHooks.beforeSend({
     transaction: `GET /auth/client-signup/${TOKEN}`,
