@@ -36,8 +36,16 @@ done
 docker compose ps
 
 echo ""
-echo "3. Applying Prisma schema (db push; stops instead of dropping data) ..."
-docker exec project-ops-backend npx prisma db push --skip-generate
+# PO-155-G2: refuse `prisma db push` on deploy. db push infers the diff from
+# the live schema and is not a migration — on a ring with an existing schema it
+# can silently drop/recreate columns and tables. Rings must apply committed
+# migrations only: `prisma migrate deploy` (see backend/prisma/migrations/README.md).
+# This step IS the migration step for a ring deploy: the backend container runs
+# node dist/main.js and does NOT run migrations on boot. Rings are baselined
+# (see backend/prisma/migrations/README.md); a ring without _prisma_migrations
+# history must be baselined first.
+echo "3. Verifying Prisma migrations (migrate deploy) ..."
+docker exec project-ops-backend npx prisma migrate deploy
 
 echo ""
 echo "=== Deployment Complete ==="

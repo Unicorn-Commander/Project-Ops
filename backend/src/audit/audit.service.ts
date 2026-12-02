@@ -1,8 +1,20 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
+import { redactError } from '../common/logging/redact-error';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { CreateAuditLogDto } from './dto/create-audit-log.dto';
 import { AuditLog, Prisma, User } from '@prisma/client';
+
+/**
+ * PO-SILENT-4: process-local count of lost (standalone) audit-log writes.
+ * Exported so a spec can assert the counter moves; reset between tests.
+ */
+export let AUDIT_LOG_FAILURES = 0;
+
+/** Test-only: clear the lost-audit-row counter between specs. */
+export function resetAuditLogFailuresForTests(): void {
+  AUDIT_LOG_FAILURES = 0;
+}
 
 /**
  * Audit log store + read surface.
@@ -73,7 +85,18 @@ export class AuditService {
 
       return auditLog;
     } catch (error) {
-      this.logger.error('Failed to create audit log', error);
+      // PO-SILENT-4: a lost audit row must be a loud, countable event, not a
+      // quiet null. ERROR with the action name and a process-local counter so
+      // an operator greps one line and sees how many rows were lost. (The repo
+      // has no generic counter for service failures; the MCP surface keeps its
+      // own metrics, so this is a process-local counter like mcp.metrics.ts.)
+      // The user's request still succeeds: the audit write is best-effort.
+      AUDIT_LOG_FAILURES++;
+      this.logger.error(
+        `Audit log write failed (lost row): action=${createAuditLogDto.action} ` +
+          `resource=${createAuditLogDto.resource} resourceId=${createAuditLogDto.resourceId} ` +
+          `lostSoFar=${AUDIT_LOG_FAILURES} ${redactError(error)}`,
+      );
       // A failed statement aborts `tx`. Swallowing it would let the caller
       // continue and then fail with "current transaction is aborted".
       if (tx) throw error;

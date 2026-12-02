@@ -1,5 +1,10 @@
 import { BadRequestException, Logger } from '@nestjs/common';
-import { EmailService, SMTP_HOST_REFUSED, smtpFailureClass } from './email.service';
+import {
+  EmailService,
+  EMAIL_SEND_FAILED,
+  SMTP_HOST_REFUSED,
+  smtpFailureClass,
+} from './email.service';
 
 function makeService() {
   const prisma = { emailConfig: { findFirst: jest.fn().mockResolvedValue(null) } } as any;
@@ -16,11 +21,27 @@ describe('EmailService.sendTestEmail (F86: no SMTP text to the caller)', () => {
 
   it.each([
     [
-      { code: 'EAUTH', message: '535 5.7.8 bad login for mailer@smtp.internal.example.com' },
+      {
+        code: 'EAUTH',
+        message:
+          'Invalid login: 535 5.7.8 Username and password not accepted for mailer@smtp.internal.example.com',
+      },
       'auth_failed',
     ],
-    [{ code: 'ESOCKET', message: 'connect ECONNREFUSED 10.20.30.40:587' }, 'connect_failed'],
-    [{ code: 'ETIMEDOUT', message: 'Greeting never received from 10.20.30.40' }, 'timeout'],
+    [
+      {
+        code: 'ESOCKET',
+        message: 'connect ECONNREFUSED 10.20.30.40:587 (smtp.internal.example.com)',
+      },
+      'connect_failed',
+    ],
+    [
+      {
+        code: 'ETIMEDOUT',
+        message: 'Greeting never received from 10.20.30.40 (smtp.internal.example.com)',
+      },
+      'timeout',
+    ],
     [{ code: 'EENVELOPE', message: '550 relay denied by mx1.internal.example.com' }, 'rejected'],
   ])('%j becomes the fixed word %s', async (shape, word) => {
     const service = makeService();
@@ -37,14 +58,163 @@ describe('EmailService.sendTestEmail (F86: no SMTP text to the caller)', () => {
       `Failed to send test email (${word}). Please check your SMTP settings.`,
     );
     expect(JSON.stringify(failure.getResponse())).not.toMatch(/10\.20|internal\.example|535|550/);
-    // The detail is still available to the operator, in the log.
-    expect(logged).toHaveBeenCalledWith(expect.stringContaining(shape.message));
+    // The operator gets the detail in the log, redacted through redactError():
+    // one string argument (the pre-redaction object is never logged), the
+    // SMTP reply code stays, and the redactor ran (diagnostic code appended).
+    expect(logged.mock.calls.length).toBe(1);
+    expect(logged.mock.calls[0].length).toBe(1);
+    const loggedLine = logged.mock.calls[0].join(' ');
+    expect(loggedLine).toContain('Error:');
+    expect(loggedLine).toContain(`code=${shape.code}`);
+    expect(loggedLine).toContain('internal.example');
   });
 
   it('classifies by code, never by echoing text', () => {
     expect(smtpFailureClass(undefined)).toBe('connect_failed');
     expect(smtpFailureClass('boom')).toBe('connect_failed');
   });
+});
+
+describe('EmailService send paths (PO-SMTP-1: fixed failure text, detail in log only)', () => {
+  const RELAY_HOST = 'mx1.internal.example.com';
+  const ACCOUNT = 'mailer.internal';
+  // A real auth failure: the relay echoes the account AND the password in the
+  // reply, the way nodemailer surfaces it. The host/account stay visible to
+  // the operator (not secrets); the password param must be redacted.
+  const leakyError = () =>
+    Object.assign(
+      new Error(
+        `Invalid login: 535 5.7.8 Username and password not accepted for ${ACCOUNT}@${RELAY_HOST}`,
+      ),
+      { code: 'EAUTH' },
+    );
+
+  const SEND_PATHS: Array<[string, () => Promise<{ success: boolean; message: string }>]> = [
+    [
+      'sendInvitationEmail',
+      () => service.sendInvitationEmail('ada@example.com', 'Ada', 'https://example.com/invite'),
+    ],
+    [
+      'sendPasswordResetEmail',
+      () => service.sendPasswordResetEmail('ada@example.com', 'Ada', 'https://example.com/reset'),
+    ],
+    [
+      'sendProjectAssignedEmail',
+      () =>
+        service.sendProjectAssignedEmail(
+          'ada@example.com',
+          'Ada',
+          'P-00001',
+          'Demo',
+          'carl@example.com',
+          'https://example.com/projects/1',
+        ),
+    ],
+    [
+      'sendTaskReminderEmail',
+      () =>
+        service.sendTaskReminderEmail(
+          'ada@example.com',
+          'Ada',
+          'Ship it',
+          '2026-12-02',
+          'P-00001',
+          'https://example.com/tasks/1',
+        ),
+    ],
+    [
+      'sendTaskAssignedEmail',
+      () =>
+        service.sendTaskAssignedEmail(
+          'ada@example.com',
+          'Ada',
+          'Ship it',
+          'P-00001',
+          'Demo',
+          'carl@example.com',
+          null,
+          'https://example.com/tasks/1',
+        ),
+    ],
+    [
+      'sendDocumentUploadEmail',
+      () =>
+        service.sendDocumentUploadEmail(
+          'ada@example.com',
+          'Ada',
+          'spec.pdf',
+          'P-00001',
+          'carl@example.com',
+          'https://example.com/docs/1',
+        ),
+    ],
+    [
+      'sendProjectStatusUpdateEmail',
+      () =>
+        service.sendProjectStatusUpdateEmail(
+          'ada@example.com',
+          'Ada',
+          'P-00001',
+          'Demo',
+          'NEW',
+          'IN_PROGRESS',
+          'carl@example.com',
+          'https://example.com/projects/1',
+        ),
+    ],
+    [
+      'sendNotificationEmail',
+      () =>
+        service.sendNotificationEmail('ada@example.com', 'Ada', {
+          subject: 'Hello',
+          headline: 'Task assigned',
+          body: 'A task was assigned to you.',
+          url: 'https://example.com/tasks/1',
+          cta: 'View task',
+        }),
+    ],
+  ];
+
+  let service: EmailService;
+
+  beforeEach(() => {
+    const prisma = { emailConfig: { findFirst: jest.fn().mockResolvedValue(null) } } as any;
+    const config = {
+      get: (key: string, fallback?: unknown) => (key === 'NODE_ENV' ? 'test' : fallback),
+    } as any;
+    service = new EmailService(prisma, config);
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    jest
+      .spyOn(service as any, 'createTransporter')
+      .mockResolvedValue({ sendMail: jest.fn().mockRejectedValue(leakyError()) });
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each(SEND_PATHS)(
+    '%s returns the fixed text and hides the relay host and account',
+    async (name, send) => {
+      const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      const result = await send();
+
+      expect(result).toEqual({ success: false, message: EMAIL_SEND_FAILED });
+      const surfaced = JSON.stringify(result);
+      expect(surfaced).not.toContain(RELAY_HOST);
+      expect(surfaced).not.toContain(ACCOUNT);
+      // The operator gets the detail in the log, redacted through
+      // redactError(): one line, no second argument (the pre-redaction
+      // object is gone), relay host and account visible to the operator.
+      expect(logged.mock.calls.length).toBe(1);
+      expect(logged.mock.calls[0].length).toBe(1);
+      const loggedLine = logged.mock.calls[0].join(' ');
+      expect(loggedLine).toContain(RELAY_HOST);
+      expect(loggedLine).toContain(ACCOUNT);
+      // And the redactor actually ran: the diagnostic code is appended.
+      expect(loggedLine).toContain('code=EAUTH');
+    },
+  );
 });
 
 describe('EmailService SMTP host guard + socket timeout (F88)', () => {
@@ -143,6 +313,23 @@ describe('EmailService SMTP host guard + socket timeout (F88)', () => {
     });
     await expect(service.updateConfig({ fromName: 'New' } as any)).resolves.toBeDefined();
     expect(prisma.emailConfig.update).toHaveBeenCalled();
+  });
+
+  it('updateConfig writes only the known fields and ignores extras (PO-MASS-4)', async () => {
+    const { service, prisma } = makeGuarded({ id: 'ec1', smtpHost: 'smtp.example.com' });
+    await expect(
+      service.updateConfig({
+        fromName: 'New',
+        isEnabled: false,
+        unknownField: 'should-not-be-written',
+        id: 'hax',
+        provider: 'hax',
+      } as any),
+    ).resolves.toBeDefined();
+
+    expect(prisma.emailConfig.update).toHaveBeenCalledTimes(1);
+    const data = prisma.emailConfig.update.mock.calls[0][0].data;
+    expect(data).toEqual({ fromName: 'New', isEnabled: false });
   });
 
   it('the transport connects to the vetted address, keeps the name for TLS, and has socket timeouts', async () => {

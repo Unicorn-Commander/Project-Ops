@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
+import { redactError } from '../common/logging/redact-error';
 import { nextOccurrenceAfter, parseRecurrenceRule } from './recurrence.util';
 import { Prisma, Task } from '@prisma/client';
 import { BUSINESS_TIME_ZONE } from '../common/time/business-time';
@@ -47,11 +48,20 @@ export class TasksRecurrenceService {
    */
   @Cron(CronExpression.EVERY_DAY_AT_1AM, { timeZone: BUSINESS_TIME_ZONE })
   async materializeDueRecurrences(now: Date = new Date()): Promise<void> {
-    // Control-plane read (NOT RLS-scoped): every active tenant workspace.
-    const workspaces = await this.prisma.workspace.findMany({
-      where: { status: 'active' },
-      select: { id: true },
-    });
+    // PO-SILENT-5 (same shape as the pending-upload sweeper): the control-plane
+    // read is inside the try, so a DB error ends the sweep run cleanly (logged
+    // at ERROR) instead of killing the whole run with an unhandled rejection.
+    let workspaces: { id: string }[];
+    try {
+      // Control-plane read (NOT RLS-scoped): every active tenant workspace.
+      workspaces = await this.prisma.workspace.findMany({
+        where: { status: 'active' },
+        select: { id: true },
+      });
+    } catch (error) {
+      this.logger.error(`Task recurrence sweep could not list workspaces: ${redactError(error)}`);
+      return;
+    }
 
     let totalCreated = 0;
     for (const ws of workspaces) {
