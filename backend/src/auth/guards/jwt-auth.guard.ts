@@ -18,6 +18,7 @@ import {
   setInsufficientScopeHeader,
   setMcpUnauthorizedHeader,
 } from '../oauth-discovery/mcp-auth-header';
+import { assertPatMayCall } from './pat-scope.guard';
 import { NoWorkspaceAccessException } from '../no-workspace-access.exception';
 
 /**
@@ -133,6 +134,9 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
         (resolved.user as any).__workspaceClaim = patWorkspaceId;
         (request as any).workspaceId = patWorkspaceId;
       }
+
+      // PO-TOK-1: a read-only PAT may not use a mutating method on REST.
+      assertPatMayCall(context, request, resolved.token);
 
       (resolved.user as any).__ucUid = resolved.user.keycloakId ?? resolved.user.id;
       (request as any).user = resolved.user;

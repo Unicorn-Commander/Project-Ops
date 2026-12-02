@@ -102,6 +102,7 @@ function makeContext(
   extra?: { headers?: Record<string, any>; params?: Record<string, any> },
 ): ExecutionContext {
   const req: any = {
+    method: 'GET',
     headers: {
       ...(authHeader ? { authorization: authHeader } : {}),
       ...(extra?.headers ?? {}),
