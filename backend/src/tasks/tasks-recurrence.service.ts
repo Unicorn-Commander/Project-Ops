@@ -64,21 +64,21 @@ export class TasksRecurrenceService {
     }
 
     let totalCreated = 0;
+    let failures = 0;
     for (const ws of workspaces) {
       try {
         totalCreated += await this.materializeForWorkspace(ws.id, now);
       } catch (err) {
-        this.logger.warn(
-          `Recurrence materialization failed for ws=${ws.id}: ${(err as Error).message}`,
-        );
+        failures += 1;
+        this.logger.error(`Recurrence materialization failed for ws=${ws.id}: ${redactError(err)}`);
       }
     }
 
-    if (totalCreated) {
-      this.logger.log(
-        `Recurrence: spawned ${totalCreated} task instance(s) across ${workspaces.length} workspace(s)`,
-      );
-    }
+    // One summary line for the sweep so a single failing tenant cannot hide
+    // behind a quiet run (PO-SW-3).
+    this.logger.log(
+      `Recurrence sweep: ${workspaces.length} workspace(s), ${totalCreated} instance(s) spawned, ${failures} failure(s)`,
+    );
   }
 
   /**
