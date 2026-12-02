@@ -667,3 +667,40 @@ describe('instance operator', () => {
     expect(t.byId('opOnly')).toMatchObject({ firstName: 'O', isActive: false });
   });
 });
+
+describe('UsersService.remove — PO-EXP-2 global delete refuses users with live memberships', () => {
+  it('409s when the user has a non-REVOKED membership in ANY workspace', async () => {
+    const t = build();
+    // alice has an ACTIVE membership in A.
+    await expect(t.service.remove('alice')).rejects.toBeInstanceOf(ConflictException);
+    // The row is untouched.
+    expect(t.byId('alice')).toBeDefined();
+  });
+
+  it('409s when the user has a SUSPENDED membership elsewhere (still B\'s user)', async () => {
+    const t = build();
+    t.memberships.push({
+      userKey: 'kc-alice',
+      workspaceId: 'ws-other',
+      role: WorkspaceRole.MEMBER,
+      status: MembershipStatus.SUSPENDED,
+    });
+    await expect(t.service.remove('alice')).rejects.toBeInstanceOf(ConflictException);
+    expect(t.byId('alice')).toBeDefined();
+  });
+
+  it('allows the delete when all memberships are REVOKED tombstones', async () => {
+    const t = build();
+    // bob has only a local-id membership in A; revoke it.
+    const bobM = t.memberships.find((x) => x.userKey === 'bob');
+    if (bobM) bobM.status = MembershipStatus.REVOKED;
+    const deleted = await t.service.remove('bob');
+    expect(deleted.id).toBe('bob');
+    expect(t.byId('bob')).toBeUndefined();
+  });
+
+  it('404s for a user that does not exist', async () => {
+    const t = build();
+    await expect(t.service.remove('ghost')).rejects.toBeInstanceOf(NotFoundException);
+  });
+});

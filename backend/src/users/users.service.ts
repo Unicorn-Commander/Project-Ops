@@ -469,6 +469,31 @@ export class UsersService {
   }
 
   async remove(id: string): Promise<User> {
+    // PO-EXP-2: refuse to hard-delete a user who is still a non-REVOKED
+    // member of ANY workspace. Deleting the row would orphan their
+    // memberships and leave dangling `assignedToId` / `createdById`
+    // references in every other tenant. Workspace-scoped removals go
+    // through removeInWorkspace (which tombstones the membership first);
+    // this global path is reserved for truly-orphaned rows. The check runs
+    // OUTSIDE the try so a legitimate 409 is not misread as a "user not
+    // found" oracle.
+    const target = await this.prisma.user.findUnique({ where: { id } });
+    if (!target) {
+      throw new NotFoundException(`User with ID ${id} not found`);
+    }
+    const liveCount = await this.prisma.membership.count({
+      where: {
+        userKey: MembershipService.membershipKey(target),
+        status: { not: MembershipStatus.REVOKED },
+      },
+    });
+    if (liveCount > 0) {
+      this.logger.warn(`Blocked global user delete: user=${id} memberships=${liveCount}`);
+      throw new ConflictException(
+        'This user still belongs to one or more workspaces; remove them from each workspace first.',
+      );
+    }
+
     try {
       const user = await this.prisma.user.delete({
         where: { id },
