@@ -60,7 +60,12 @@ export interface AoInvoice {
 
 export type AoCreateResult =
   | { ok: true; invoice: AoInvoice }
-  | { ok: false; reason: 'NOT_ENTITLED' | 'UNREACHABLE' | 'DISABLED' | 'ERROR'; message: string };
+  | {
+      ok: false;
+      // INVALID_RESPONSE: AO answered 2xx but the body was unusable; the invoice may exist.
+      reason: 'NOT_ENTITLED' | 'UNREACHABLE' | 'DISABLED' | 'ERROR' | 'INVALID_RESPONSE';
+      message: string;
+    };
 
 export interface AoCallContext {
   // The acting user's bearer token, forwarded verbatim to AO. When absent or

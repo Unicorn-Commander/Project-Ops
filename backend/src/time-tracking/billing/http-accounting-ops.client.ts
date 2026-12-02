@@ -145,8 +145,7 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
       return { ok: false, reason: 'ERROR', message: `Accounting-Ops error ${res.status}.` };
     }
 
-    const data: any = await res.json().catch(() => ({}));
-    return { ok: true, invoice: this.mapInvoice(data) };
+    return this.readInvoice(res, 'create_invoice');
   }
 
   async issueInvoice(invoiceId: string, ctx: AoCallContext): Promise<AoCreateResult> {
@@ -203,7 +202,35 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
     if (!res.ok) {
       return { ok: false, reason: 'ERROR', message: `Accounting-Ops error ${res.status}.` };
     }
-    const data: any = await res.json().catch(() => ({}));
+    return this.readInvoice(res, 'issue_invoice');
+  }
+
+  /**
+   * PO-SILENT-2: a 2xx whose body is unreadable or has no invoice id is NOT a
+   * success and NOT a clean failure: the AO invoice may exist. Return a
+   * distinct INVALID_RESPONSE (never retried here) and log the status and a
+   * short, redacted excerpt so it can be reconciled by hand.
+   */
+  private async readInvoice(res: Response, op: string): Promise<AoCreateResult> {
+    const text = await res.text().catch(() => '');
+    let data: any = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = null;
+    }
+    const id = data && typeof data === 'object' ? data.id : null;
+    if (id === null || id === undefined || String(id) === '') {
+      this.logger.error(
+        `Accounting-Ops ${op} returned ${res.status} with an unusable body (no invoice id); ` +
+          `the invoice may exist, reconcile before retrying. body: ${redactText(text.slice(0, 200))}`,
+      );
+      return {
+        ok: false,
+        reason: 'INVALID_RESPONSE',
+        message: `Accounting-Ops answered ${res.status} without a usable invoice id.`,
+      };
+    }
     return { ok: true, invoice: this.mapInvoice(data) };
   }
 

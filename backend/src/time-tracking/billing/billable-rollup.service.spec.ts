@@ -146,7 +146,11 @@ describe('BillableRollupService flat-fee issue boundary', () => {
 
     expect(result.status).toBe('DRAFT');
     expect(ao.issueInvoice).not.toHaveBeenCalled();
-    expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
+    // claim then release: nothing stays billed after a preview
+    expect(tx.timeEntry.updateMany).toHaveBeenCalledTimes(2);
+    expect((tx.timeEntry.updateMany.mock.calls as any[])[1][0].data).toMatchObject({
+      billed: false,
+    });
     expect(tx.project.update).not.toHaveBeenCalled();
   });
 
@@ -199,7 +203,11 @@ describe('BillableRollupService flat-fee issue boundary', () => {
     );
 
     expect(result.status).toBe('DRAFT');
-    expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
+    // claim then release; never marked billed with an invoice id
+    expect(tx.timeEntry.updateMany).toHaveBeenCalledTimes(2);
+    expect((tx.timeEntry.updateMany.mock.calls as any[])[1][0].data).toMatchObject({
+      billed: false,
+    });
     expect(tx.project.update).not.toHaveBeenCalled();
   });
 
@@ -220,7 +228,7 @@ describe('BillableRollupService flat-fee issue boundary', () => {
 
     expect(result.status).toBe('INVOICED');
     expect(ao.issueInvoice).not.toHaveBeenCalled();
-    expect(tx.timeEntry.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.timeEntry.updateMany).toHaveBeenCalledTimes(2); // claim + mark billed
   });
 });
 
@@ -246,5 +254,99 @@ describe('PO-IDOR-B createBillableDraft clientId must be in-workspace', () => {
     });
     await svc.createBillableDraft('ws-1', user, { clientId: 'c1' } as any, {} as any);
     expect(ao.createInvoiceFromDraft).toHaveBeenCalled();
+  });
+});
+
+describe('PO-RACE-1 claim before invoicing', () => {
+  function statefulStore(svcParts: ReturnType<typeof makeService>, ids: string[]) {
+    const rows = new Map(ids.map((id) => [id, { billed: false, invoiceRef: null as any }]));
+    const base = svcParts.tx.timeEntry.findMany;
+    const all = base.getMockImplementation() as any;
+    svcParts.tx.timeEntry.findMany = jest.fn(async () => {
+      const list: any[] = await all();
+      return list.filter((e) => rows.get(e.id)?.billed === false);
+    }) as any;
+    svcParts.tx.timeEntry.updateMany = jest.fn(async (args: any) => {
+      let count = 0;
+      for (const [id, r] of rows) {
+        const inIds = !args.where.id || args.where.id.in.includes(id);
+        const billedOk = args.where.billed === undefined || args.where.billed === r.billed;
+        const refOk = args.where.invoiceRef === undefined || args.where.invoiceRef === r.invoiceRef;
+        if (inIds && billedOk && refOk) {
+          Object.assign(r, args.data);
+          count += 1;
+        }
+      }
+      return { count };
+    }) as any;
+    return rows;
+  }
+  const mkEntry = (id: string) => ({
+    id,
+    startedAt: new Date('2026-10-01T10:00:00Z'),
+    description: id,
+    roundingAppliedSeconds: 3600,
+    durationSeconds: 3600,
+    billRateApplied: '100.00',
+    billableAmount: '100.00',
+    currency: 'USD',
+    taskId: null,
+    userId: 'u1',
+    task: null,
+    user: { role: UserRole.STAFF },
+    project: {
+      id: 'p1',
+      projectNumber: 'P-1',
+      title: 'P',
+      clientName: 'C',
+      clientEmail: null,
+      contactId: null,
+      contact: null,
+    },
+  });
+  const dto = { projectId: 'p1', issue: true } as any;
+
+  it('two concurrent drafts over the same entries invoice each entry at most once', async () => {
+    const parts = makeService({
+      createResult: draftInvoice,
+      issueResult: { ok: true, invoice: { ...draftInvoice.invoice, status: 'issued' } },
+      entries: [mkEntry('e1'), mkEntry('e2')],
+    });
+    statefulStore(parts, ['e1', 'e2']);
+    const results = await Promise.allSettled([
+      parts.svc.createBillableDraft('ws-1', user, dto, { bearerToken: 't' }),
+      parts.svc.createBillableDraft('ws-1', user, dto, { bearerToken: 't' }),
+    ]);
+    const invoiced = parts.ao.createInvoiceFromDraft.mock.calls as any[];
+    const refs = invoiced.flatMap((c) => c[0].lineItems.map((li: any) => li.sourceRef));
+    expect(new Set(refs).size).toBe(refs.length);
+    expect(invoiced).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  });
+
+  it('a definite AO failure releases the claimed entries', async () => {
+    const parts = makeService({
+      createResult: { ok: false, reason: 'UNREACHABLE', message: 'down' },
+      entries: [mkEntry('e1')],
+    });
+    const rows = statefulStore(parts, ['e1']);
+    const r = await parts.svc.createBillableDraft('ws-1', user, dto, { bearerToken: 't' });
+    expect(r.status).toBe('DRAFT_ONLY');
+    expect(rows.get('e1')).toEqual({ billed: false, invoiceRef: null });
+  });
+
+  it('PO-SILENT-2: an unreadable 2xx keeps the entries claimed and is not retried', async () => {
+    const parts = makeService({
+      createResult: { ok: false, reason: 'INVALID_RESPONSE', message: 'empty body' },
+      entries: [mkEntry('e1')],
+    });
+    const rows = statefulStore(parts, ['e1']);
+    await expect(
+      parts.svc.createBillableDraft('ws-1', user, dto, { bearerToken: 't' }),
+    ).rejects.toThrow(/may exist/);
+    expect(rows.get('e1')!.billed).toBe(true);
+    expect(rows.get('e1')!.invoiceRef).toMatch(/^claim:/);
+    expect(parts.ao.createInvoiceFromDraft).toHaveBeenCalledTimes(1);
+    expect(parts.ao.issueInvoice).not.toHaveBeenCalled();
   });
 });
