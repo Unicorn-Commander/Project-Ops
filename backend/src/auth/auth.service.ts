@@ -289,8 +289,23 @@ export class AuthService {
       forcePasswordChange: user.forcePasswordChange || false,
       lastLoginAt: user.lastLoginAt,
       createdAt: user.createdAt,
-      workspaces: await this.workspacesForUser(user),
+      workspaces: await this.profileWorkspaces(user),
     };
+  }
+
+  /**
+   * A PAT or federated token is bound to ONE workspace (`__workspaceClaim`);
+   * it must not learn the owner's other memberships. Human sessions list all.
+   */
+  private async profileWorkspaces(user: User): Promise<ActiveWorkspaceMembership[]> {
+    const all = await this.workspacesForUser(user);
+    const marked = user as User & {
+      __invitationSession?: boolean;
+      __workspaceClaim?: string | null;
+    };
+    const bound = marked.__workspaceClaim;
+    if (marked.__invitationSession || !bound) return all;
+    return all.filter((w) => w.workspaceId === bound);
   }
 
   async validateKeycloakUser(
