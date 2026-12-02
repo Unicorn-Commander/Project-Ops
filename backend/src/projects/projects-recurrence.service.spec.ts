@@ -186,4 +186,18 @@ describe('ProjectsRecurrenceService.materializeDueRecurrences (cron entry)', () 
       svc.materializeDueRecurrences(new Date('2026-06-08T09:00:00.000Z')),
     ).resolves.toBeUndefined();
   });
+
+  it('ends the run cleanly (ERROR log) when the workspace list read fails (PO-SILENT-5)', async () => {
+    const { svc, prisma, workspaceContext } = makeService({ workspaces: [] });
+    const dbError = new Error('connection reset by peer');
+    (prisma.workspace.findMany as jest.Mock).mockRejectedValueOnce(dbError);
+    const error = jest.spyOn((svc as any).logger, 'error').mockImplementation(() => undefined);
+
+    await expect(svc.materializeDueRecurrences()).resolves.toBeUndefined();
+
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('could not list workspaces'));
+    expect(error.mock.calls[0][0]).toContain('connection reset by peer');
+    // The sweep stops before any per-workspace pass.
+    expect(workspaceContext.runInWorkspace).not.toHaveBeenCalled();
+  });
 });
