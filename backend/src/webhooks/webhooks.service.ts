@@ -63,7 +63,9 @@ export class WebhooksService {
   async list(workspaceId: string, user: User): Promise<SafeWebhookEndpoint[]> {
     const rows = await this.workspaceContext.runForUser(
       user,
-      (tx) => tx.webhookEndpoint.findMany({ orderBy: { createdAt: 'desc' } }),
+      // PO-B93-3: pin workspaceId in the where clause (RLS fences the query,
+      // but the explicit filter keeps the intent obvious).
+      (tx) => tx.webhookEndpoint.findMany({ where: { workspaceId }, orderBy: { createdAt: 'desc' } }),
       workspaceId,
     );
     return rows.map((r) => this.toSafe(r));
@@ -190,14 +192,16 @@ export class WebhooksService {
       async (tx) => {
         // Ensure the endpoint exists in this workspace before listing its log.
         await this.getOrThrow(tx, id);
+        // PO-B93-3: pin workspaceId in the where clause (RLS fences the query,
+        // but the explicit filter keeps the intent obvious).
         const [data, total] = await Promise.all([
           tx.webhookDelivery.findMany({
-            where: { endpointId: id },
+            where: { workspaceId, endpointId: id },
             orderBy: { createdAt: 'desc' },
             take,
             skip,
           }),
-          tx.webhookDelivery.count({ where: { endpointId: id } }),
+          tx.webhookDelivery.count({ where: { workspaceId, endpointId: id } }),
         ]);
         return {
           // Rows written before the error classes hold raw upstream text
@@ -248,9 +252,11 @@ export class WebhooksService {
    * Postgres array-contains operator and we keep the query trivially correct.
    */
   async findEnabledTargetsForEvent(workspaceId: string, event: string): Promise<DeliveryTarget[]> {
+    // PO-B93-3: pin workspaceId in the where clause (RLS fences the query, but
+    // the explicit filter keeps the intent obvious).
     const rows = await this.workspaceContext.runInWorkspace(workspaceId, null, (tx) =>
       tx.webhookEndpoint.findMany({
-        where: { enabled: true, events: { has: event } },
+        where: { workspaceId, enabled: true, events: { has: event } },
         select: { id: true, url: true, secret: true },
       }),
     );

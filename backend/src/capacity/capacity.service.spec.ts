@@ -261,7 +261,7 @@ describe('CapacityService.aggregateWorkload', () => {
       from: new Date(2026, 5, 15),
       to: new Date(2026, 5, 21, 23, 59, 59),
     };
-    const map = await svc.aggregateWorkload(tx as any, window, ['u1', 'u2']);
+    const map = await svc.aggregateWorkload(tx as any, window, ['u1', 'u2'], 'ws1');
 
     expect(map.get('u1')).toEqual({ committedHours: 12.5, taskCount: 4, unestimatedCount: 1 });
     // u2 has no unestimated row -> count is 0, not undefined
@@ -274,7 +274,7 @@ describe('CapacityService.aggregateWorkload', () => {
       unestimatedRows: [{ assignedToId: 'u1', _count: { _all: 3 } }],
     });
     const window = { from: new Date(2026, 5, 1), to: new Date(2026, 5, 7) };
-    const map = await svc.aggregateWorkload(tx as any, window, ['u1']);
+    const map = await svc.aggregateWorkload(tx as any, window, ['u1'], 'ws1');
     expect(map.get('u1')).toEqual({ committedHours: 0, taskCount: 3, unestimatedCount: 3 });
   });
 
@@ -286,9 +286,10 @@ describe('CapacityService.aggregateWorkload', () => {
       from: new Date('2026-10-12T04:00:00.000Z'),
       to: new Date('2026-10-19T03:59:59.999Z'),
     };
-    await svc.aggregateWorkload(tx as any, window, ['u1', 'u2']);
+    await svc.aggregateWorkload(tx as any, window, ['u1', 'u2'], 'ws1');
 
     const firstCallWhere = (tx.task.groupBy as jest.Mock).mock.calls[0][0].where;
+    expect(firstCallWhere.workspaceId).toBe('ws1');
     expect(firstCallWhere.assignedToId).toEqual({ in: ['u1', 'u2'] });
     expect(firstCallWhere.status).toEqual({
       notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED, TaskStatus.BACKLOG],
@@ -305,7 +306,7 @@ describe('CapacityService.aggregateWorkload', () => {
 
   it('short-circuits to an empty map when there are no members', async () => {
     const { svc, tx } = makeService({});
-    const map = await svc.aggregateWorkload(tx as any, { from: new Date(), to: new Date() }, []);
+    const map = await svc.aggregateWorkload(tx as any, { from: new Date(), to: new Date() }, [], 'ws1');
     expect(map.size).toBe(0);
     expect(tx.task.groupBy).not.toHaveBeenCalled();
   });

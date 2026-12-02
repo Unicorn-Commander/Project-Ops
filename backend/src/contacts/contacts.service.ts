@@ -143,7 +143,11 @@ export class ContactsService {
             workspaceId,
             createdById: user.id,
           },
-          include: {
+          // PO-INVTOK-2: the read-back uses a scalar select (no
+          // invitationToken) so the live token column stays out of the API
+          // response, matching the update() / remove() read-backs.
+          select: {
+            ...CONTACT_READ_SCALAR_SELECT,
             organization: {
               select: {
                 id: true,
@@ -198,7 +202,10 @@ export class ContactsService {
   ) {
     const { skip = 0, take = 50, search, isActive } = params || {};
 
-    const where: any = {};
+    // PO-B93-3: pin workspaceId in the where clause. The RLS GUC already
+    // fences the query to this workspace, but an explicit filter keeps the
+    // intent obvious and protects against RLS misconfiguration.
+    const where: any = { workspaceId };
 
     if (isActive !== undefined) {
       where.isActive = isActive;
@@ -499,9 +506,11 @@ export class ContactsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        // Get top 5 contacts by total billing amount
+        // Get top 5 contacts by total billing amount. PO-B93-3: pin
+        // workspaceId in the where clause (RLS fences the query, but the
+        // explicit filter keeps the intent obvious).
         const allContacts = await tx.contact.findMany({
-          where: { isActive: true },
+          where: { workspaceId, isActive: true },
           // PO-INVTOK-1: whitelist scalar select excludes invitationToken.
           select: {
             ...CONTACT_READ_SCALAR_SELECT,
