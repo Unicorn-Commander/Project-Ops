@@ -70,6 +70,8 @@ export interface TimeEntry {
   source: TimeEntrySource;
   billable: boolean;
   billed: boolean;
+  /** 'pending' while an invoice is being created (billed stays false). */
+  billingState?: 'unbilled' | 'pending' | 'billed';
   invoiceRef: string | null;
   lockedAt: string | null; // ISO; set once approved/billed
   billRateApplied: number | null;
