@@ -189,3 +189,32 @@ describe('PO-TWICE-F2 TimerService.startTimer serializes per user', () => {
     expect(rows.filter((r) => r.endedAt === null)).toHaveLength(1);
   });
 });
+
+describe('PO-TWICE-F2 r2: unique index violation maps to the clean reject', () => {
+  it('turns a P2002 on insert into the same BadRequest as a running timer', async () => {
+    const tx = {
+      $executeRaw: async () => 1,
+      project: { findFirst: async () => ({ id: 'p1' }) },
+      task: { findFirst: async () => ({ id: 't1' }) },
+      timeEntry: {
+        findFirst: async () => null,
+        create: async () => {
+          throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
+        },
+      },
+    };
+    const svc = new TimerService(
+      {} as any,
+      { resolveBillablePolicy: async () => ({ projectId: 'p1', billable: true }) } as any,
+      { log: async () => null } as any,
+      { emit: () => true } as any,
+      { get: (_k: string, d?: string) => d } as any,
+      { runForUser: async (_u: any, fn: any) => fn(tx) } as any,
+    );
+    await expect(
+      svc.startTimer('ws', { id: 'u1', email: 'a@example.com', role: UserRole.STAFF } as any, {
+        projectId: 'p1',
+      } as any),
+    ).rejects.toThrow(/already running/);
+  });
+});

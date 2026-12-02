@@ -1187,10 +1187,12 @@ model TriageProposal {
 // invoice draft. Money is always Decimal, never float. Entries with lockedAt
 // set or billed = true are immutable (enforced in service).
 //
-// INVARIANT: at most ONE running entry (endedAt IS NULL) per user. Enforced
-// in TimerService only, by a per-user pg advisory lock plus a re-check inside
-// the start transaction. There is NO partial unique index: neither this schema
-// nor any migration creates one (Prisma can't express `WHERE endedAt IS NULL`).
+// INVARIANT: at most ONE running entry (endedAt IS NULL) per user. The DB
+// guarantee is the partial unique index "uq_time_entry_one_running", created at
+// boot by PrismaService.ensureTimeTrackingConstraints (and selfhost/start.ts);
+// Prisma cannot express `WHERE endedAt IS NULL`, so it is not in this schema.
+// TimerService also takes a per-user advisory lock and re-checks inside the
+// start transaction, so a racing second start gets a clean reject.
 model TimeEntry {
   id          String @id @default(uuid())
   workspaceId String

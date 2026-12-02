@@ -95,10 +95,12 @@ export class TimerService {
         const policy = await this.financials.resolveBillablePolicy(tx, dto.projectId, dto.taskId);
         await this.assertProjectAccess(tx, user, policy.projectId);
 
-        // PO-TWICE-F2: there is NO partial unique index (schema.prisma, migrations),
-        // so serialize starts per user with a tx-scoped advisory lock, then
-        // re-check for a running timer. A second concurrent start waits here
-        // until the first commits, then sees its running entry.
+        // PO-TWICE-F2: the DB invariant is the partial unique index
+        // uq_time_entry_one_running (created at boot by
+        // PrismaService.ensureTimeTrackingConstraints and selfhost/start.ts).
+        // This tx-scoped advisory lock is the clean-error layer on top: a second
+        // concurrent start waits here until the first commits, then sees its
+        // running entry and gets the normal reject instead of a unique violation.
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'timer_start:' + user.id}))`;
 
         // Enforce the single-running-timer invariant. Stop the existing one, or
@@ -116,20 +118,30 @@ export class TimerService {
           }
         }
 
-        return tx.timeEntry.create({
-          data: {
-            workspaceId,
-            userId: user.id,
-            projectId: policy.projectId,
-            taskId: dto.taskId ?? null,
-            description: dto.description ?? null,
-            startedAt: new Date(),
-            endedAt: null,
-            source: 'TIMER',
-            billable: policy.billable,
-          },
-          include: ENTRY_INCLUDE,
-        });
+        try {
+          return await tx.timeEntry.create({
+            data: {
+              workspaceId,
+              userId: user.id,
+              projectId: policy.projectId,
+              taskId: dto.taskId ?? null,
+              description: dto.description ?? null,
+              startedAt: new Date(),
+              endedAt: null,
+              source: 'TIMER',
+              billable: policy.billable,
+            },
+            include: ENTRY_INCLUDE,
+          });
+        } catch (err) {
+          // The unique index fired (e.g. a writer that skipped the lock): same clean reject.
+          if ((err as { code?: string })?.code === 'P2002') {
+            throw new BadRequestException(
+              'A timer is already running. Stop it before starting a new one.',
+            );
+          }
+          throw err;
+        }
       },
       workspaceId,
     );
