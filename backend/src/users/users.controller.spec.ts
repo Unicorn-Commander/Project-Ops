@@ -57,8 +57,22 @@ function user(id: string, extra: Partial<User> = {}): User {
   } as User;
 }
 
+/** Rows that a real user delete CASCADES to (audit, notifications, saved
+ * views), keyed by userId across every workspace. PO-EXP-2: the fake models
+ * the cascade so a test can prove the refused delete left B's rows intact. */
+type CascadeStores = {
+  auditLogs: any[];
+  notifications: any[];
+  savedViews: any[];
+};
+
 /** Minimal in-memory Prisma: just the query shapes UsersService issues. */
-function fakePrisma(users: User[], memberships: MRow[], invitations: any[] = []) {
+function fakePrisma(
+  users: User[],
+  memberships: MRow[],
+  invitations: any[] = [],
+  cascade: CascadeStores = { auditLogs: [], notifications: [], savedViews: [] },
+) {
   const matchIn = (v: string | null, cond: any) =>
     cond?.in ? cond.in.includes(v) : cond === undefined ? true : v === cond;
   const userMatches = (u: User, w: any): boolean => {
@@ -100,6 +114,14 @@ function fakePrisma(users: User[], memberships: MRow[], invitations: any[] = [])
       }),
       delete: jest.fn(async ({ where }: any) => {
         const i = users.findIndex((x) => x.id === where.id);
+        if (i < 0) throw new NotFoundException();
+        // PO-EXP-2: mimic the FK cascade a real delete performs in EVERY
+        // workspace, so a test can assert the refused delete kept them.
+        for (const rows of Object.values(cascade)) {
+          for (let j = rows.length - 1; j >= 0; j--) {
+            if (rows[j].userId === where.id) rows.splice(j, 1);
+          }
+        }
         return users.splice(i, 1)[0];
       }),
       create: jest.fn(async ({ data }: any) => {
@@ -226,7 +248,8 @@ function build() {
     m('kc-opOnly', OP),
   ];
   const invitations: any[] = [];
-  const prisma = fakePrisma(users, memberships, invitations);
+  const cascade: CascadeStores = { auditLogs: [], notifications: [], savedViews: [] };
+  const prisma = fakePrisma(users, memberships, invitations, cascade);
   const service = new UsersService(prisma as any);
   const authService = {
     resetUserPassword: jest.fn(async () => ({ message: 'ok' })),
@@ -240,6 +263,7 @@ function build() {
     users,
     memberships,
     invitations,
+    cascade,
     prisma,
     service,
     controller,
@@ -668,39 +692,54 @@ describe('instance operator', () => {
   });
 });
 
-describe('UsersService.remove — PO-EXP-2 global delete refuses users with live memberships', () => {
-  it('409s when the user has a non-REVOKED membership in ANY workspace', async () => {
+describe('DELETE /users/:id (PO-EXP-2): a hard delete refuses users who belong elsewhere too', () => {
+  it('an operator-workspace admin gets 409 for a user who is also a member of B, and B keeps their rows', async () => {
     const t = build();
-    // alice has an ACTIVE membership in A.
-    await expect(t.service.remove('alice')).rejects.toBeInstanceOf(ConflictException);
-    // The row is untouched.
-    expect(t.byId('alice')).toBeDefined();
+    // shared is in A and B; make them a member of the operator workspace too,
+    // so writeTarget (membership-only from OP) lets the request through and
+    // only the delete guard can stop it.
+    t.memberships.push(m('kc-shared', OP));
+    // B's data that a real user delete would cascade away.
+    t.cascade.auditLogs.push({ id: 'al-1', userId: 'shared', workspaceId: B });
+    t.cascade.notifications.push({ id: 'n-1', userId: 'shared', workspaceId: B });
+    t.cascade.savedViews.push({ id: 'sv-1', userId: 'shared', workspaceId: B });
+    await expect(t.controller.remove(OP, 'shared')).rejects.toBeInstanceOf(ConflictException);
+    // Nothing was written: user row, memberships and B's cascading rows.
+    expect(t.byId('shared')).toBeDefined();
+    expect(t.memberships.filter((x) => x.userKey === 'kc-shared')).toHaveLength(3);
+    expect(t.cascade.auditLogs).toHaveLength(1);
+    expect(t.cascade.notifications).toHaveLength(1);
+    expect(t.cascade.savedViews).toHaveLength(1);
+    expect(t.prisma.user.delete).not.toHaveBeenCalled();
   });
 
-  it("409s when the user has a SUSPENDED membership elsewhere (still B's user)", async () => {
+  it('a SUSPENDED membership in B still blocks the operator-workspace delete', async () => {
     const t = build();
-    t.memberships.push({
-      userKey: 'kc-alice',
-      workspaceId: 'ws-other',
-      role: WorkspaceRole.MEMBER,
-      status: MembershipStatus.SUSPENDED,
-    });
-    await expect(t.service.remove('alice')).rejects.toBeInstanceOf(ConflictException);
-    expect(t.byId('alice')).toBeDefined();
+    t.memberships.push(m('kc-shared', OP));
+    t.memberships.find((x) => x.userKey === 'kc-shared' && x.workspaceId === B)!.status =
+      MembershipStatus.SUSPENDED;
+    await expect(t.controller.remove(OP, 'shared')).rejects.toBeInstanceOf(ConflictException);
+    expect(t.byId('shared')).toBeDefined();
   });
 
-  it('allows the delete when all memberships are REVOKED tombstones', async () => {
+  it('a REVOKED membership in B does not block the operator-workspace delete', async () => {
     const t = build();
-    // bob has only a local-id membership in A; revoke it.
-    const bobM = t.memberships.find((x) => x.userKey === 'bob');
-    if (bobM) bobM.status = MembershipStatus.REVOKED;
-    const deleted = await t.service.remove('bob');
-    expect(deleted.id).toBe('bob');
-    expect(t.byId('bob')).toBeUndefined();
+    t.memberships.push(m('kc-shared', OP));
+    t.memberships.find((x) => x.userKey === 'kc-shared' && x.workspaceId === B)!.status =
+      MembershipStatus.REVOKED;
+    t.memberships.find((x) => x.userKey === 'kc-shared' && x.workspaceId === A)!.status =
+      MembershipStatus.REVOKED;
+    await t.controller.remove(OP, 'shared');
+    expect(t.byId('shared')).toBeUndefined();
   });
 
-  it('404s for a user that does not exist', async () => {
+  it('deleting a user who belongs only to this workspace still works', async () => {
     const t = build();
-    await expect(t.service.remove('ghost')).rejects.toBeInstanceOf(NotFoundException);
+    // opOnly holds an OP membership and nothing else.
+    await t.controller.remove(OP, 'opOnly');
+    expect(t.byId('opOnly')).toBeUndefined();
+    // And from a customer workspace (A-only alice), the existing path works.
+    await t.controller.remove(A, 'alice');
+    expect(t.byId('alice')).toBeUndefined();
   });
 });
