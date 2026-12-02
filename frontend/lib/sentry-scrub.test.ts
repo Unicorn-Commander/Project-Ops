@@ -129,6 +129,47 @@ test("PO-157-G-1: span data and description carry no token, names kept", () => {
   ok(json.includes("http.url"));
 });
 
+test("PO-157-G-1 r2: EVERY span.data string is scrubbed, not an allow-list of keys", () => {
+  const withToken = `${HOST}/auth/client-signup?token=${TOKEN}`;
+  const event = scrubEvent({
+    spans: [
+      {
+        description: `navigate to ${withToken}`,
+        data: {
+          // The exact keys the reviewer named, each carrying ?token=.
+          "url.full": withToken,
+          "url.query": `token=${TOKEN}`,
+          "http.query": `token=${TOKEN}`,
+          "http.fragment": `token=${TOKEN}`,
+          // The keys covered before the r2 allow-list, kept working.
+          "http.url": withToken,
+          "http.target": withToken,
+          url: withToken,
+          // A key the allow-list never named: must ALSO be scrubbed now.
+          "custom.url": withToken,
+          // Non-string values are left untouched.
+          "http.status_code": 200,
+          "duration": 12.5,
+          "flag": true,
+        },
+      },
+    ],
+  });
+  const json = JSON.stringify(event);
+  ok(!json.includes(TOKEN), "no token in span data or description");
+  // Every string key that carried the token is scrubbed; names kept.
+  ok(json.includes(`"url.full":"${HOST}/auth/client-signup?token=${SCRUBBED}"`));
+  ok(json.includes(`"url.query":"token=${SCRUBBED}"`));
+  ok(json.includes(`"http.query":"token=${SCRUBBED}"`));
+  ok(json.includes(`"http.fragment":"token=${SCRUBBED}"`));
+  ok(json.includes(`"custom.url":"${HOST}/auth/client-signup?token=${SCRUBBED}"`));
+  ok(json.includes(`"description":"navigate to ${HOST}/auth/client-signup?token=${SCRUBBED}"`));
+  // Non-string values survive untouched.
+  ok(json.includes(`"http.status_code":200`));
+  ok(json.includes(`"duration":12.5`));
+  ok(json.includes(`"flag":true`));
+});
+
 test("PO157-R4-P3-1: the shared hooks scrub a server event for an old path link", () => {
   const event = sentryScrubHooks.beforeSend({
     transaction: `GET /auth/client-signup/${TOKEN}`,

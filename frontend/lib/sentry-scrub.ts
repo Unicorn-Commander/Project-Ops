@@ -15,7 +15,11 @@
 
 export const SCRUBBED = "[Filtered]";
 
-const TOKEN_PARAM = /([#?&]token=)[^&#\s"']*/gi;
+// PO-157-G-1 r2: also match a `token=` at the START of a string, so a span's
+// url.query / http.query / http.fragment (which hold the raw query string with
+// no leading `?`/`#`/`&`) is scrubbed the same way a full URL is. The whole
+// separator+`token=` is captured so the replacement keeps it (names kept).
+const TOKEN_PARAM = /((?:^|[#?&])token=)[^&#\s"']*/gi;
 const TOKEN_PATH = /(\/auth\/(?:client|contact)-signup\/)[^/?#\s"']+/gi;
 const SIGNED_QUERY_PARAM = /([?&](?:x-amz-[\w.-]+|signature|sig)=)[^&#\s"']*/gi;
 
@@ -34,6 +38,14 @@ function scrubFields(bag: Bag | undefined | null, fields: string[]): void {
   if (!bag || typeof bag !== "object") return;
   for (const field of fields) {
     if (field in bag) bag[field] = scrubTokenUrl(bag[field]);
+  }
+}
+
+/** PO-157-G-1 r2: scrub EVERY string value in a bag (span.data, trace data). */
+function scrubAllStrings(bag: Bag | undefined | null): void {
+  if (!bag || typeof bag !== "object") return;
+  for (const key of Object.keys(bag)) {
+    if (typeof bag[key] === "string") bag[key] = scrubTokenUrl(bag[key]);
   }
 }
 
@@ -65,24 +77,17 @@ export function scrubEvent<E extends EventLike>(event: E): E {
   }
   for (const breadcrumb of event.breadcrumbs ?? []) scrubBreadcrumb(breadcrumb);
   // PO-157-G-1: a trace/span carries the page URL in data (http.url, url,
-  // http.target) and in description. Scrub every data value and the
-  // description so a token in an old /auth/client-signup/<token> link never
-  // leaves through a span, not just the request/breadcrumb fields.
-  scrubFields(event.contexts?.trace?.data as Bag | undefined, [
-    "url",
-    "http.url",
-    "http.target",
-    "target",
-  ]);
+  // http.target, url.full, url.query, http.query, http.fragment, ...) and in
+  // description. PO-157-G-1 r2: scrub EVERY string value in span.data and the
+  // trace data (not an allow-list of four keys) plus the description, so a
+  // token in an old /auth/client-signup/<token> link never leaves through a
+  // span under whatever key the SDK used, not just the request/breadcrumb
+  // fields.
+  scrubAllStrings(event.contexts?.trace?.data as Bag | undefined);
   scrubFields(event.tags, ["url", "http.url", "http.target"]);
   for (const span of event.spans ?? []) {
     if (!span) continue;
-    scrubFields(span.data, [
-      "url",
-      "http.url",
-      "http.target",
-      "target",
-    ]);
+    scrubAllStrings(span.data);
     span.description = scrubTokenUrl(span.description);
   }
   return event;
