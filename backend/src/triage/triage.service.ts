@@ -557,26 +557,55 @@ export class TriageService {
         : await tx.project.findMany({
             select: { id: true, projectNumber: true, title: true, description: true },
           });
+      // PO-DOS-L1: one query for the whole batch. Up to MAX_INGEST_ITEMS
+      // (50) sequential findFirst calls walked the unique index one item at a
+      // time inside the read tx; a single findMany with OR over the distinct
+      // (sourceType, sourceActionItemId) pairs returns the same rows and the
+      // loop below only maps them back to item indices. The result is
+      // order- and count-identical: a key matches at most one row by the
+      // @@unique([workspaceId, sourceType, sourceActionItemId]) index.
       const existing = new Set<number>();
       const seen = new Set<string>();
+      const keyOf = (sourceType: string | null | undefined, sourceActionItemId: string | null) =>
+        JSON.stringify([sourceType ?? 'MANUAL', sourceActionItemId]);
+      const distinctKeys = new Map<string, { sourceType: string; sourceActionItemId: string }>();
+      for (const it of items) {
+        if (!it.sourceActionItemId) continue;
+        const key = keyOf(it.sourceType, it.sourceActionItemId);
+        if (!distinctKeys.has(key)) {
+          distinctKeys.set(key, {
+            sourceType: it.sourceType ?? 'MANUAL',
+            sourceActionItemId: it.sourceActionItemId,
+          });
+        }
+      }
+      const foundKeys = new Set<string>();
+      if (distinctKeys.size) {
+        const found = await tx.triageProposal.findMany({
+          where: {
+            OR: Array.from(distinctKeys.values()),
+          },
+          select: {
+            id: true,
+            sourceType: true,
+            sourceActionItemId: true,
+          },
+        });
+        for (const row of found) {
+          foundKeys.add(keyOf(row.sourceType, row.sourceActionItemId));
+        }
+      }
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
         if (!it.sourceActionItemId) continue;
         // A repeat inside the batch counts as skipped, as it did before the split.
-        const key = JSON.stringify([it.sourceType ?? 'MANUAL', it.sourceActionItemId]);
+        const key = keyOf(it.sourceType, it.sourceActionItemId);
         if (seen.has(key)) {
           existing.add(i);
           continue;
         }
         seen.add(key);
-        const found = await tx.triageProposal.findFirst({
-          where: {
-            sourceType: it.sourceType ?? 'MANUAL',
-            sourceActionItemId: it.sourceActionItemId,
-          },
-          select: { id: true },
-        });
-        if (found) existing.add(i);
+        if (foundKeys.has(key)) existing.add(i);
       }
       return { cached, rows, existing };
     };

@@ -16,10 +16,9 @@ describe('TriageService ingest resilience', () => {
       },
       triageProposal: {
         findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
         createMany: jest.fn().mockResolvedValue({ count: 1 }),
         findUnique: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
-        update: jest.fn(),
-        findMany: jest.fn(),
       },
     } as any;
     const workspaceContext = {
@@ -96,7 +95,7 @@ describe('TriageService ingest transaction scope (PO-DOS-1a)', () => {
     const tx = {
       project: { findMany: jest.fn().mockResolvedValue([]) },
       triageProposal: {
-        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
         createMany: jest.fn().mockResolvedValue({ count: 1 }),
         findUnique: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
       },
@@ -171,11 +170,17 @@ describe('TriageService ingest transaction scope (PO-DOS-1a)', () => {
       Object.defineProperty(service, 'useOrgRoute', { get: () => useOrgRoute });
       if (useOrgRoute) (service as any).orgRouteContext = () => undefined;
       const stored = new Set<string>();
-      tx.triageProposal.findFirst.mockImplementation(async ({ where }: any) =>
-        stored.has(`${where.sourceType}|${where.sourceActionItemId}`) ? { id: 'x' } : null,
-      );
+      const storeKey = (sourceType: unknown, sourceActionItemId: unknown) =>
+        `${sourceType ?? 'MANUAL'}|${sourceActionItemId}`;
+      tx.triageProposal.findMany.mockImplementation(async ({ where }: any) => {
+        const clauses = (where.OR ?? []) as Array<{
+          sourceType: string;
+          sourceActionItemId: string;
+        }>;
+        return clauses.filter((c) => stored.has(storeKey(c.sourceType, c.sourceActionItemId)));
+      });
       tx.triageProposal.createMany.mockImplementation(async ({ data }: any) => {
-        const k = `${data[0].sourceType}|${data[0].sourceActionItemId}`;
+        const k = storeKey(data[0].sourceType, data[0].sourceActionItemId);
         if (data[0].sourceActionItemId && stored.has(k)) return { count: 0 };
         stored.add(k);
         return { count: 1 };
@@ -224,6 +229,42 @@ describe('TriageService ingest transaction scope (PO-DOS-1a)', () => {
     ]);
     expect([r.created, r.skipped]).toEqual([2, 0]);
   });
+
+  it('PO-DOS-L1: resolves the whole batch with ONE findMany and identical results', async () => {
+    const { service, tx } = setup();
+    // The store already holds ai-1 (MANUAL) and ai-3 (TASK); ai-2 is new.
+    const stored = new Set(['MANUAL|ai-1', 'TASK|ai-3']);
+    tx.triageProposal.findMany.mockImplementation(async ({ where }: any) => {
+      const clauses = (where.OR ?? []) as Array<{
+        sourceType: string;
+        sourceActionItemId: string;
+      }>;
+      return clauses.filter((c) => stored.has(`${c.sourceType}|${c.sourceActionItemId}`));
+    });
+
+    const items = [
+      { text: 'one', sourceActionItemId: 'ai-1' },
+      { text: 'two', sourceActionItemId: 'ai-2' },
+      { text: 'three', sourceActionItemId: 'ai-3', sourceType: 'TASK' as any },
+      { text: 'four', sourceActionItemId: 'ai-1' },
+      { text: 'five' },
+    ];
+    const r = await service.ingestCandidates('ws-1', user, items);
+
+    // One query for the whole batch, not one per item.
+    expect(tx.triageProposal.findMany).toHaveBeenCalledTimes(1);
+    const clauses = tx.triageProposal.findMany.mock.calls[0][0].where.OR;
+    expect(clauses).toEqual([
+      { sourceType: 'MANUAL', sourceActionItemId: 'ai-1' },
+      { sourceType: 'MANUAL', sourceActionItemId: 'ai-2' },
+      { sourceType: 'TASK', sourceActionItemId: 'ai-3' },
+    ]);
+    // Identical skip semantics: existing keys skipped, in-batch repeat skipped;
+    // the keyless item ("five") still lands (sourceActionItemId null).
+    expect([r.created, r.skipped]).toEqual([2, 3]);
+    const created = tx.triageProposal.createMany.mock.calls.map((c: any[]) => c[0].data[0]);
+    expect(created.map((d: any) => d.sourceActionItemId)).toEqual(['ai-2', null]);
+  });
 });
 
 describe('TriageService org gateway routing', () => {
@@ -244,6 +285,7 @@ describe('TriageService org gateway routing', () => {
       },
       triageProposal: {
         findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
         createMany: jest.fn().mockResolvedValue({ count: 1 }),
         findUnique: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
       },
@@ -631,6 +673,7 @@ describe('PO-INJ-1b sanitizeTriageTitle', () => {
       project: { findMany: jest.fn().mockResolvedValue([]) },
       triageProposal: {
         findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
         createMany: jest.fn().mockResolvedValue({ count: 1 }),
         findUnique: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
       },
