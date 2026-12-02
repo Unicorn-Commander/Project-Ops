@@ -634,6 +634,36 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       expect(errSpy).toHaveBeenCalledWith(expect.stringMatching(/claim:.*ao-invoice-1/));
     });
 
+    it('P3-1: partial claim loss records the AO id on held entries and audits', async () => {
+      const parts = makeService({
+        createResult: draftInvoice,
+        issueResult: { ok: true, invoice: { ...draftInvoice.invoice, status: 'sent' } },
+        entries: [entry, { ...entry, id: 'e2' }],
+      });
+      jest.spyOn((parts.svc as any).logger, 'error').mockImplementation(() => undefined);
+      parts.tx.timeEntry.updateMany
+        .mockResolvedValueOnce({ count: 2 }) // claim
+        .mockResolvedValueOnce({ count: 1 }) // mark billed: 1 of 2 held
+        .mockResolvedValue({ count: 1 });
+      await expect(
+        parts.svc.createBillableDraft('ws-1', user, { projectId: 'p1', issue: true } as any, {
+          bearerToken: 't',
+        }),
+      ).rejects.toMatchObject({ status: 502 });
+      const rec = (parts.tx.timeEntry.updateMany.mock.calls as any[]).find((c) =>
+        /:ao:ao-invoice-1$/.test(c[0].data.invoiceRef ?? ''),
+      );
+      expect(rec).toBeDefined();
+      expect(parts.audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          details: expect.objectContaining({
+            action: 'billing_claim_lost',
+            aoInvoiceId: 'ao-invoice-1',
+          }),
+        }),
+      );
+    });
+
     it('list is workspace-scoped and groups by claim', async () => {
       const { svc, tx } = makeService({ createResult: draftInvoice });
       tx.timeEntry.findMany.mockImplementation((async () => [

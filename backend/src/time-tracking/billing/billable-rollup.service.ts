@@ -963,6 +963,30 @@ export class BillableRollupService {
         `billing claim ${claimToken} lost mid-flight (${err.count}/${timeEntryIds.length} entries still held); ` +
           `AO invoice ${invoice.id} exists. Reconcile: attach it or void it.`,
       );
+      // P3-1: entries still held keep the AO id so reconcile works from the DB, and the
+      // outcome is audited.
+      if (err.count > 0 && !aoIdFromClaimRef(claimToken)) {
+        await this.recordAoIdOnClaim(user, workspaceId, claimToken, invoice.id);
+      }
+      try {
+        await this.audit.log({
+          workspaceId,
+          userId: user.id,
+          action: 'UPDATE',
+          resource: 'TimeEntry',
+          details: {
+            action: 'billing_claim_lost',
+            claimRef: claimToken,
+            aoInvoiceId: invoice.id,
+            heldEntries: err.count,
+            claimedEntries: timeEntryIds.length,
+          },
+        });
+      } catch (auditErr) {
+        this.logger.error(
+          `billing claim ${claimToken} audit failed: ${(auditErr as Error).message}`,
+        );
+      }
       throw new BadGatewayException(
         'The invoice was created in Accounting-Ops but the time entries could not be marked ' +
           'billed (their reservation changed). Reconcile before retrying.',
