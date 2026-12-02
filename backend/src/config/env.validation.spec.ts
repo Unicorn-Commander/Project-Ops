@@ -183,9 +183,7 @@ describe('docker-compose.selfhost.yml PROJECT_OPS_TENANCY_ENABLED default', () =
   it('the string compose produces when unset passes validateEnv and coerces to false', () => {
     const produced = line!.match(/:-([^}]*)\}/)![1];
     expect(produced).toBe('false');
-    expect(() =>
-      validateEnv({ ...baseProd, PROJECT_OPS_TENANCY_ENABLED: produced }),
-    ).not.toThrow();
+    expect(() => validateEnv({ ...baseProd, PROJECT_OPS_TENANCY_ENABLED: produced })).not.toThrow();
     const inst = plainToInstance(
       EnvironmentVariables,
       { ...baseProd, PROJECT_OPS_TENANCY_ENABLED: produced },
@@ -195,8 +193,8 @@ describe('docker-compose.selfhost.yml PROJECT_OPS_TENANCY_ENABLED default', () =
   });
 
   it('a quoted "false" would NOT survive validation (why the default stays unquoted)', () => {
-    expect(() =>
-      validateEnv({ ...baseProd, PROJECT_OPS_TENANCY_ENABLED: '"false"' }),
-    ).toThrow(/PROJECT_OPS_TENANCY_ENABLED/);
+    expect(() => validateEnv({ ...baseProd, PROJECT_OPS_TENANCY_ENABLED: '"false"' })).toThrow(
+      /PROJECT_OPS_TENANCY_ENABLED/,
+    );
   });
 });
