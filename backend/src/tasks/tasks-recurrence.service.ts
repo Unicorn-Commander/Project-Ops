@@ -125,26 +125,17 @@ export class TasksRecurrenceService {
       return false;
     }
 
-    // Anchor on the SERIES START (template dueDate, else createdAt) and walk N
-    // forward cadence steps so that a missed interval never shifts the phase
-    // (F92-recurrence-anchor). The latest spawned instance dueDate only decides
-    // WHERE to resume: occurrences before or equal to it are already materialized.
-    const seriesStart: Date = template.dueDate ?? template.createdAt;
-    if (!seriesStart) {
-      return false;
-    }
-
+    // Anchor = latest spawned instance dueDate, else the template's own dueDate,
+    // else its createdAt. The cadence walks forward from the anchor.
     const latestInstance = await tx.task.findFirst({
       where: { recurrenceParentId: template.id },
       orderBy: { dueDate: 'desc' },
       select: { dueDate: true },
     });
 
-    const nextDue = nextOccurrenceAfter(
-      template.recurrenceRule,
-      seriesStart,
-      latestInstance?.dueDate ?? seriesStart,
-    );
+    const anchor = latestInstance?.dueDate ?? template.dueDate ?? template.createdAt;
+
+    const nextDue = nextOccurrenceAfter(template.recurrenceRule, anchor, anchor);
     if (!nextDue) {
       return false;
     }

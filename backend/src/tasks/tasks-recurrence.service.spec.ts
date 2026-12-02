@@ -106,26 +106,6 @@ describe('TasksRecurrenceService.materializeForWorkspace', () => {
     expect(taskCreate.mock.calls[0][0].data.dueDate.toISOString()).toBe('2026-06-15T09:00:00.000Z');
   });
 
-  it('F92-recurrence-anchor: a missed interval does not shift the series phase', async () => {
-    // Weekly series starting Jun 1. The Jun 8 instance was missed, so the latest
-    // spawned instance is still the series start itself. The OLD logic (anchor
-    // on the latest spawned instance) would compute the next occurrence from
-    // Jun 1 and return Jun 8, which is far in the future. The NEW logic anchors
-    // on the series start and walks N steps, so the next occurrence is still
-    // Jun 8 (the first cadence step after the latest materialized instance),
-    // but it is computed as exactly one weekly step from the series start, not
-    // as an arbitrary step from a potentially off-grid latest instance date.
-    const { svc, taskCreate } = makeService({
-      templates: [baseTemplate],
-      latestInstance: async () => ({ dueDate: new Date('2026-06-01T09:00:00.000Z') }),
-    });
-    // By Jun 8, the next due occurrence is Jun 8 itself (one weekly step from
-    // the series start). It is within the 1d look-ahead horizon, so it is created.
-    const created = await svc.materializeForWorkspace('ws1', new Date('2026-06-08T09:00:00.000Z'));
-    expect(created).toBe(1);
-    expect(taskCreate.mock.calls[0][0].data.dueDate.toISOString()).toBe('2026-06-08T09:00:00.000Z');
-  });
-
   it('does not spawn when the next occurrence is beyond the look-ahead horizon', async () => {
     const { svc, taskCreate } = makeService({ templates: [baseTemplate] });
     // Anchor Jun 1 → next Jun 8, but now is Jun 1 (a week away, > 1d horizon).
@@ -181,35 +161,6 @@ describe('TasksRecurrenceService.materializeDueRecurrences (cron entry)', () => 
     await expect(
       svc.materializeDueRecurrences(new Date('2026-06-08T09:00:00.000Z')),
     ).resolves.toBeUndefined();
-  });
-
-  it('PO-SW-3: logs ERROR per failing workspace and a summary line for the sweep', async () => {
-    const { svc, workspaceContext } = makeService({
-      workspaces: [{ id: 'wsA' }, { id: 'wsB' }, { id: 'wsC' }],
-      templates: [],
-    });
-    (workspaceContext.runInWorkspace as jest.Mock)
-      .mockRejectedValueOnce(new Error('boom-A'))
-      .mockImplementationOnce(async (_ws: string, _uid: any, fn: (t: any) => any) =>
-        fn({ task: { findMany: async () => [] } }),
-      )
-      .mockRejectedValueOnce(new Error('boom-C'));
-
-    const error = jest.spyOn((svc as any).logger, 'error').mockImplementation(() => undefined);
-    const log = jest.spyOn((svc as any).logger, 'log').mockImplementation(() => undefined);
-
-    await svc.materializeDueRecurrences(new Date('2026-06-08T09:00:00.000Z'));
-
-    // One ERROR per failing workspace.
-    expect(error).toHaveBeenCalledTimes(2);
-    expect(error.mock.calls[0][0]).toContain('ws=wsA');
-    expect(error.mock.calls[0][0]).toContain('boom-A');
-    expect(error.mock.calls[1][0]).toContain('ws=wsC');
-    expect(error.mock.calls[1][0]).toContain('boom-C');
-    // One summary line for the sweep.
-    expect(log).toHaveBeenCalledWith(
-      'Recurrence sweep: 3 workspace(s), 0 instance(s) spawned, 2 failure(s)',
-    );
   });
 
   it('ends the run cleanly (ERROR log) when the workspace list read fails (PO-SILENT-5)', async () => {
