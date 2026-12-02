@@ -401,7 +401,12 @@ export class MembershipService {
     });
     if (revokedHere) return;
 
-    const existing = await this.prisma.membership.findFirst({ where: { userKey } });
+    // POREM-FU-G: only a non-revoked row means the user already has a
+    // membership. A REVOKED tombstone in another workspace must not suppress
+    // the allow-list seed, or a removed user could silently regain access.
+    const existing = await this.prisma.membership.findFirst({
+      where: { userKey, status: { not: MembershipStatus.REVOKED } },
+    });
     if (existing) return;
 
     const access = resolveUserAccess(user.email);
