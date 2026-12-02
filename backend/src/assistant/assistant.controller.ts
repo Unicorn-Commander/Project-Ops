@@ -1,8 +1,10 @@
 import { Body, Controller, Logger, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Request } from 'express';
-import { User } from '@prisma/client';
+import { User, UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../common/guards/roles.guard';
+import { Roles } from '../common/decorators/roles.decorator';
 import { redactError } from '../common/logging/redact-error';
 import { AssistantService } from './assistant.service';
 import { ChatRequestDto } from './dto/chat.dto';
@@ -15,6 +17,14 @@ import { ChatRequestDto } from './dto/chat.dto';
 export const ASSISTANT_CHAT_FAILED =
   'The assistant could not be reached. Please try again in a moment.';
 
+/**
+ * PO-ASSIST-COST-1: every chat turn burns server-side Brigade inference on the
+ * instance key. Portal CLIENTs (the VIEWER identity) must not be able to spend
+ * it, so the route uses the same roles decorator/guard pattern the other
+ * member-only controllers use: CLIENT gets 403, STAFF and above work.
+ */
+const MEMBER_ROLES = [UserRole.STAFF, UserRole.MANAGER, UserRole.ADMIN];
+
 @ApiTags('assistant')
 @ApiBearerAuth()
 @Controller('assistant')
@@ -24,7 +34,8 @@ export class AssistantController {
   constructor(private readonly assistant: AssistantService) {}
 
   @Post('chat')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...MEMBER_ROLES)
   @ApiOperation({ summary: 'Send a chat message to the Project Ops Assistant.' })
   async chat(@Req() req: Request, @Body() body: ChatRequestDto) {
     const user = req.user as User;
