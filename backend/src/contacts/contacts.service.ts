@@ -91,6 +91,27 @@ export class ContactsService {
    * NotFound if absent. Used by methods that already run within a runForUser
    * callback so they don't open (and re-authorize) a second workspace tx.
    */
+  /**
+   * PO-MASS-2: a body organizationId must name an organization of THIS
+   * workspace. Missing is allowed (contact with no parent org); a foreign id
+   * 404s (matching the assertContactInWorkspace pattern in projects.service.ts)
+   * so a caller cannot point a contact at another tenant's org.
+   */
+  private async assertOrganizationInWorkspace(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    organizationId: string | null | undefined,
+  ): Promise<void> {
+    if (organizationId === undefined || organizationId === null) return;
+    const target = await tx.organization.findFirst({
+      where: { id: organizationId, workspaceId },
+      select: { id: true },
+    });
+    if (!target) {
+      throw new NotFoundException(`Organization with ID ${organizationId} not found`);
+    }
+  }
+
   private async findOneInTx(tx: WorkspaceTxClient, id: string) {
     const contact = await tx.contact.findUnique({
       where: { id },
@@ -126,6 +147,9 @@ export class ContactsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        // PO-MASS-2: a body organizationId must name an org of THIS workspace.
+        await this.assertOrganizationInWorkspace(tx, workspaceId, createContactDto.organizationId);
+
         // Email-uniqueness pre-flight. Runs INSIDE the workspace tx, so it is
         // scoped to the active workspace (matches @@unique([workspaceId, email]));
         // a contact with the same email in another workspace is not a conflict.
@@ -281,6 +305,9 @@ export class ContactsService {
       async (tx) => {
         // Check if contact exists (workspace-scoped via tx).
         await this.findOneInTx(tx, id);
+
+        // PO-MASS-2: a body organizationId must name an org of THIS workspace.
+        await this.assertOrganizationInWorkspace(tx, workspaceId, updateContactDto.organizationId);
 
         // If email is being updated, check for conflicts. Runs INSIDE the
         // workspace tx, so it is scoped to the active workspace (matches
