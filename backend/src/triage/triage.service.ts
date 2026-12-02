@@ -429,6 +429,11 @@ export class TriageService {
 
     let response: Response;
     try {
+      // F88: the org-route fetch (embed/rerank/decide through the gateway) has
+      // no deadline; a wedged gateway would hang every triage run. Abort after
+      // the same upstream timeout as the direct calls (INFINITY_CALL_TIMEOUT_MS,
+      // default 30 s). The AbortError is caught below and maps to the SAME
+      // "request failed" error path a network failure already takes.
       response = await fetch(`${this.orgGatewayBaseUrl}${path}`, {
         method: 'POST',
         headers: {
@@ -440,6 +445,7 @@ export class TriageService {
           ...(route.userId ? { 'X-UC-User-Id': route.userId } : {}),
         },
         body: JSON.stringify(body),
+        signal: this.upstreamTimeoutSignal(),
       });
     } catch {
       throw new OrgGatewayError('Project-Ops gateway unavailable: request failed');

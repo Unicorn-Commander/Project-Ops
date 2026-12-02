@@ -233,7 +233,7 @@ describe('TriageService org gateway routing', () => {
     return { ok: status >= 200 && status < 300, status, json: async () => body } as Response;
   }
 
-  function makeRouteService(provider: any) {
+  function makeRouteService(provider: any, timeoutMs?: number) {
     const tx = {
       project: {
         findMany: jest
@@ -261,6 +261,7 @@ describe('TriageService org gateway routing', () => {
             INFINITY_EMBEDDINGS_URL: 'http://embed.test:8080',
             INFINITY_RERANK_URL: 'http://rerank.test:8080',
             QWEN_URL: 'http://qwen.test:8080/v1/chat/completions',
+            ...(timeoutMs !== undefined ? { INFINITY_CALL_TIMEOUT_MS: timeoutMs } : {}),
           })[key] ?? fallback,
       ),
     } as any;
@@ -330,6 +331,45 @@ describe('TriageService org gateway routing', () => {
       const bodies = calls.map(([, init]) => JSON.parse(String(init?.body)));
       expect(bodies.filter((body) => body.model === 'embed')).toHaveLength(3);
       expect(bodies.find((body) => body.messages)?.model).toBe('batch');
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  // F88 r2: the org-route fetch (the one that sends triage requests through the
+  // org gateway) carries the same AbortSignal.timeout the direct calls do, so a
+  // wedged gateway aborts at the deadline and takes the SAME "request failed"
+  // error path a network failure already takes.
+  it('aborts a never-resolving org-route fetch at the timeout (same error as a network failure)', async () => {
+    const provider = {
+      getKey: jest.fn().mockResolvedValue({
+        key: 'fictional-org-key',
+        expiresAt: Date.now() + 60_000,
+      }),
+    };
+    // INFINITY_CALL_TIMEOUT_MS=40 so the deadline is asserted in ms, not 30 s.
+    const { service } = makeRouteService(provider, 40);
+    // A fetch that never resolves on its own but honors the AbortSignal, so the
+    // test fails if the service does NOT pass a signal (the deadline is then
+    // unasserted).
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(
+      (_input: unknown, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          const signal = init?.signal;
+          if (signal) signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }),
+    );
+
+    try {
+      const result = await service.ingestCandidates('ws-1', user, [{ text: 'Do thing' }]);
+
+      expect(result).toMatchObject({
+        created: 0,
+        status: 'FAILED',
+        error: expect.stringContaining('request failed'),
+      });
+      const signal = fetchMock.mock.calls[0][1]?.signal;
+      expect(signal).toBeInstanceOf(AbortSignal);
     } finally {
       fetchMock.mockRestore();
     }
