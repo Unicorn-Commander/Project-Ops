@@ -401,9 +401,12 @@ export class MembershipService {
     });
     if (revokedHere) return;
 
-    // POREM-FU-G: only a non-revoked row means the user already has a
-    // membership. A REVOKED tombstone in another workspace must not suppress
-    // the allow-list seed, or a removed user could silently regain access.
+    // POREM-FU-G: a REVOKED row in ANOTHER workspace no longer blocks the
+    // allow-list seed here. The PO-REMOVE-3 guard above (revoked in the
+    // bootstrap workspace) still stops re-seeding into the bootstrap
+    // workspace where the user was removed, and an ACTIVE row anywhere still
+    // suppresses the seed (the user already belongs somewhere; the
+    // entitlements path manages that workspace).
     const existing = await this.prisma.membership.findFirst({
       where: { userKey, status: { not: MembershipStatus.REVOKED } },
     });

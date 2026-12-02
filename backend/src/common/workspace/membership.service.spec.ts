@@ -858,4 +858,159 @@ describe('MembershipService', () => {
       expect(entry.needsName).toBe(true);
     });
   });
+
+  describe('ensureSeededMembership (POREM-FU-G r2: seed suppression rules)', () => {
+    const ON = { PROJECT_OPS_TENANCY_ENABLED: 'true', DEFAULT_WORKSPACE_ID: BOOTSTRAP };
+    const OTHER_WS = '0190a000-7e57-7000-8000-00000000f002';
+
+    it('suppresses the seed when the user has a REVOKED row in the bootstrap workspace, even with an ACTIVE row elsewhere', async () => {
+      // PO-REMOVE-3 outranks the allow-list: the bootstrap tombstone wins over
+      // every other row the user carries.
+      const revoked = {
+        userKey: 'kc-owner-sub',
+        workspaceId: BOOTSTRAP,
+        role: WorkspaceRole.OWNER,
+        status: MembershipStatus.REVOKED,
+        isDefault: false,
+      };
+      const activeElsewhere = {
+        userKey: 'kc-owner-sub',
+        workspaceId: OTHER_WS,
+        role: WorkspaceRole.MEMBER,
+        status: MembershipStatus.ACTIVE,
+        isDefault: false,
+      };
+      const prisma = {
+        membership: {
+          findFirst: jest.fn(async ({ where }: any) => {
+            if (where.status === MembershipStatus.REVOKED && where.workspaceId === BOOTSTRAP) {
+              return revoked;
+            }
+            if (where.status?.not === MembershipStatus.REVOKED) {
+              return activeElsewhere;
+            }
+            return null;
+          }),
+          upsert: jest.fn(),
+        },
+        workspace: { findUnique: jest.fn().mockResolvedValue({ id: BOOTSTRAP }) },
+      };
+      const svc = make(ON, prisma);
+      await svc.ensureSeededMembership(owner);
+      expect(prisma.membership.upsert).not.toHaveBeenCalled();
+      // The bootstrap revocation check ran before the seed decision.
+      expect(prisma.membership.findFirst).toHaveBeenCalledTimes(1);
+      expect(prisma.membership.findFirst.mock.calls[0][0].where.workspaceId).toBe(BOOTSTRAP);
+    });
+
+    it('suppresses the seed when the user has an ACTIVE row elsewhere plus a REVOKED row (the user already belongs somewhere)', async () => {
+      // The existing-membership check looks only at non-revoked rows: the
+      // ACTIVE row anywhere suppresses the seed, even though a REVOKED
+      // tombstone also exists.
+      const revokedElsewhere = {
+        userKey: 'kc-owner-sub',
+        workspaceId: OTHER_WS,
+        role: WorkspaceRole.OWNER,
+        status: MembershipStatus.REVOKED,
+        isDefault: false,
+      };
+      const active = {
+        userKey: 'kc-owner-sub',
+        workspaceId: OTHER_WS,
+        role: WorkspaceRole.MEMBER,
+        status: MembershipStatus.ACTIVE,
+        isDefault: true,
+      };
+      const prisma = {
+        membership: {
+          findFirst: jest.fn(async ({ where }: any) => {
+            if (where.status === MembershipStatus.REVOKED && where.workspaceId === BOOTSTRAP) {
+              return null; // no revocation in the bootstrap workspace
+            }
+            if (where.status?.not === MembershipStatus.REVOKED) {
+              return active;
+            }
+            return revokedElsewhere;
+          }),
+          upsert: jest.fn(),
+        },
+        workspace: { findUnique: jest.fn().mockResolvedValue({ id: BOOTSTRAP }) },
+      };
+      const svc = make(ON, prisma);
+      await svc.ensureSeededMembership(owner);
+      expect(prisma.membership.upsert).not.toHaveBeenCalled();
+      // The non-revoked membership check ran (not the bootstrap check alone).
+      expect(prisma.membership.findFirst).toHaveBeenCalledTimes(2);
+    });
+
+    it('suppresses the seed when the user has a SUSPENDED row (not ACTIVE, not REVOKED)', async () => {
+      // A SUSPENDED membership is neither a removal tombstone nor an active
+      // membership, but it still counts as "the user already has a row":
+      // entitlements manage that workspace, the allow-list seed must not
+      // resurrect a bootstrap membership underneath it.
+      const suspended = {
+        userKey: 'kc-owner-sub',
+        workspaceId: OTHER_WS,
+        role: WorkspaceRole.MEMBER,
+        status: MembershipStatus.SUSPENDED,
+        isDefault: false,
+      };
+      const prisma = {
+        membership: {
+          findFirst: jest.fn(async ({ where }: any) => {
+            if (where.status === MembershipStatus.REVOKED && where.workspaceId === BOOTSTRAP) {
+              return null;
+            }
+            if (where.status?.not === MembershipStatus.REVOKED) {
+              return suspended;
+            }
+            return null;
+          }),
+          upsert: jest.fn(),
+        },
+        workspace: { findUnique: jest.fn().mockResolvedValue({ id: BOOTSTRAP }) },
+      };
+      const svc = make(ON, prisma);
+      await svc.ensureSeededMembership(owner);
+      expect(prisma.membership.upsert).not.toHaveBeenCalled();
+    });
+
+    it('seeds when the only row is a REVOKED tombstone in another workspace (regression pin)', async () => {
+      // The POREM-FU-G fix: a revoked tombstone elsewhere must not suppress
+      // the allow-list seed; only a non-revoked row does.
+      const revokedElsewhere = {
+        userKey: 'kc-owner-sub',
+        workspaceId: OTHER_WS,
+        role: WorkspaceRole.OWNER,
+        status: MembershipStatus.REVOKED,
+        isDefault: false,
+      };
+      const seeded = {
+        userKey: 'kc-owner-sub',
+        workspaceId: BOOTSTRAP,
+        role: WorkspaceRole.OWNER,
+        status: MembershipStatus.ACTIVE,
+        isDefault: true,
+      };
+      const prisma = {
+        membership: {
+          findFirst: jest.fn(async ({ where }: any) => {
+            if (where.status === MembershipStatus.REVOKED && where.workspaceId === BOOTSTRAP) {
+              return null;
+            }
+            if (where.status?.not === MembershipStatus.REVOKED) {
+              return null; // only the revoked row exists
+            }
+            return revokedElsewhere;
+          }),
+          upsert: jest.fn().mockResolvedValue(seeded),
+        },
+        workspace: { findUnique: jest.fn().mockResolvedValue({ id: BOOTSTRAP }) },
+      };
+      const svc = make(ON, prisma);
+      await svc.ensureSeededMembership(owner);
+      expect(prisma.membership.upsert).toHaveBeenCalledTimes(1);
+    });
+  });
+
 });
