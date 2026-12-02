@@ -25,6 +25,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { createContact } from "@/lib/contacts-api";
 import { getOrganizations, type Organization } from "@/lib/organizations-api";
 import { Loader2 } from "lucide-react";
+import { logSafeError } from '@/lib/log-safe-error';
 
 const createContactSchema = z.object({
   firstName: z
@@ -79,7 +80,7 @@ export function CreateContactModal({
         const orgs = await getOrganizations({ isActive: true });
         setOrganizations(orgs);
       } catch (error) {
-        console.error("Failed to fetch organizations:", error);
+        console.error("Failed to fetch organizations:", logSafeError(error));
       }
     };
     if (modalOpen) {

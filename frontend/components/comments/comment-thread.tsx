@@ -7,6 +7,7 @@ import { api } from '@/lib/api';
 import { wsClient } from '@/lib/websocket';
 import { toast } from '@/components/ui/use-toast';
 import { Loader2 } from 'lucide-react';
+import { logSafeError } from '@/lib/log-safe-error';
 
 interface Comment {
   id: string;
@@ -73,7 +74,7 @@ export function CommentThread({ projectId }: CommentThreadProps) {
       const response = await api.get(`/comments/project/${projectId}`);
       setComments(response.data);
     } catch (error) {
-      console.error('Failed to fetch comments:', error);
+      console.error('Failed to fetch comments:', logSafeError(error));
       toast({ title: 'Failed to load comments', variant: 'destructive' });
     } finally {
       setLoading(false);

@@ -6,6 +6,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { api } from '@/lib/api';
 import { toast } from '@/components/ui/use-toast';
 import { Send } from 'lucide-react';
+import { logSafeError } from '@/lib/log-safe-error';
 
 interface CommentFormProps {
   projectId: string;
@@ -44,7 +45,7 @@ export function CommentForm({ projectId, onCommentAdded }: CommentFormProps) {
         onCommentAdded();
       }
     } catch (error) {
-      console.error('Failed to add comment:', error);
+      console.error('Failed to add comment:', logSafeError(error));
       toast({ title: 'Failed to add comment', variant: 'destructive' });
     } finally {
       setIsSubmitting(false);

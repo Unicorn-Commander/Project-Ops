@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { getOrganizations, type Organization } from '@/lib/organizations-api';
 import { Building2, Users, Briefcase, DollarSign, ArrowRight } from 'lucide-react';
 import { Card } from '@/components/ui/card';
+import { logSafeError } from '@/lib/log-safe-error';
 
 export function TopOrganizationsWidget() {
   const router = useRouter();
@@ -22,7 +23,7 @@ export function TopOrganizationsWidget() {
       const orgs = await getOrganizations({ isActive: true, limit: 5 });
       setOrganizations(orgs);
     } catch (error) {
-      console.error('Failed to load organizations:', error);
+      console.error('Failed to load organizations:', logSafeError(error));
     } finally {
       setLoading(false);
     }

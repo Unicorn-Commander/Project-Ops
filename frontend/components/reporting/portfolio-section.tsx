@@ -55,6 +55,7 @@ import {
   ArrowDown,
   ListChecks,
 } from "lucide-react";
+import { logSafeError } from '@/lib/log-safe-error';
 
 type SortKey =
   | "projectNumber"
@@ -116,7 +117,7 @@ export function PortfolioSection() {
     try {
       setReport(await getPortfolioReport());
     } catch (err) {
-      console.error("Error loading portfolio report:", err);
+      console.error("Error loading portfolio report:", logSafeError(err));
       setError(true);
     } finally {
       setLoading(false);

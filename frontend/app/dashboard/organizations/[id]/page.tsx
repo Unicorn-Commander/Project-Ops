@@ -41,6 +41,7 @@ import { safeExternalHref } from '@/lib/safe-href';
 import { ProjectsRollupCard } from '@/components/project/projects-rollup-card';
 import { recordVisit } from '@/lib/recently-visited';
 import { format } from 'date-fns';
+import { logSafeError } from '@/lib/log-safe-error';
 
 export default function OrganizationProfilePage() {
   const params = useParams();
@@ -83,7 +84,7 @@ export default function OrganizationProfilePage() {
         href: `/dashboard/organizations/${orgData.id}`,
       });
     } catch (error) {
-      console.error('Failed to load organization:', error);
+      console.error('Failed to load organization:', logSafeError(error));
     } finally {
       setLoading(false);
     }
@@ -103,7 +104,7 @@ export default function OrganizationProfilePage() {
       alert(`Portal invitation sent to ${contact.email}.`);
       await loadData();
     } catch (err: any) {
-      console.error('Failed to invite contact:', err);
+      console.error('Failed to invite contact:', logSafeError(err));
       const message =
         err?.response?.data?.message ||
         'Failed to send portal invitation. Please try again.';

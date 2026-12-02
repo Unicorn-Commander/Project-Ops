@@ -83,6 +83,7 @@ import {
   ClipboardCheck,
   Loader2,
 } from "lucide-react";
+import { logSafeError } from '@/lib/log-safe-error';
 
 interface Project {
   id: string;
@@ -189,7 +190,7 @@ export default function ProjectDetailPage() {
       });
       setLoading(false);
     } catch (error: any) {
-      console.error("Error fetching project:", error);
+      console.error("Error fetching project:", logSafeError(error));
       toast({
         title: "Error",
         description: "Failed to load project details",
@@ -207,7 +208,7 @@ export default function ProjectDetailPage() {
       setTasks(projectTasks || []);
       setLoadedTasksProjectId(projectId);
     } catch (error) {
-      console.error("Error fetching tasks:", error);
+      console.error("Error fetching tasks:", logSafeError(error));
       setTasks([]);
       setLoadedTasksProjectId(projectId);
     } finally {
@@ -289,7 +290,7 @@ export default function ProjectDetailPage() {
       })
       .catch((error) => {
         if (!cancelled) {
-          console.error("Error fetching deep-linked task:", error);
+          console.error("Error fetching deep-linked task:", logSafeError(error));
         }
       })
       .finally(() => {

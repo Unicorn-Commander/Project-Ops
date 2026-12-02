@@ -30,6 +30,7 @@ import { compareValues } from "@/lib/list-controls";
 import { BulkActionBar, BulkActionButton, useBulkRunner } from "@/components/ui/bulk-action-bar";
 import { CheckSquare as CheckSquareIcon } from "lucide-react";
 import { ExportCsvButton } from "@/components/ui/export-csv-button";
+import { logSafeError } from '@/lib/log-safe-error';
 
 const TYPE_OPTIONS: FilterOption[] = [
   { value: "ALL", label: "All file types" },
@@ -91,7 +92,7 @@ export default function DocumentsPage() {
       setTotalAvailable(response.data.meta?.total ?? response.data.data?.length ?? 0);
       setLoading(false);
     } catch (error) {
-      console.error("Error fetching documents:", error);
+      console.error("Error fetching documents:", logSafeError(error));
       toast({
         title: "Error",
         description: "Failed to load documents",
@@ -127,7 +128,7 @@ export default function DocumentsPage() {
         description: "Download started",
       });
     } catch (error) {
-      console.error('Failed to download document:', error);
+      console.error('Failed to download document:', logSafeError(error));
       toast({
         title: "Error",
         description: "Failed to download document",
@@ -151,7 +152,7 @@ export default function DocumentsPage() {
       setViewingDocumentUrl(url);
       setViewerOpen(true);
     } catch (error) {
-      console.error('Failed to view document:', error);
+      console.error('Failed to view document:', logSafeError(error));
       toast({
         title: "Error",
         description: "Failed to view document",
@@ -185,7 +186,7 @@ export default function DocumentsPage() {
       });
       fetchDocuments(); // Refresh the list
     } catch (error) {
-      console.error('Failed to delete document:', error);
+      console.error('Failed to delete document:', logSafeError(error));
       toast({
         title: "Error",
         description: "Failed to delete document",

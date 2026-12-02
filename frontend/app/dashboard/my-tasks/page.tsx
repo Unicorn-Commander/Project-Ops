@@ -50,6 +50,7 @@ import api from "@/lib/api";
 import { ExportCsvButton } from "@/components/ui/export-csv-button";
 import { useStarred } from "@/lib/starred";
 import { Pin as PinIcon } from "lucide-react";
+import { logSafeError } from '@/lib/log-safe-error';
 
 const STATUS_OPTIONS: FilterOption[] = [
   { value: "ALL", label: "All statuses" },
@@ -167,7 +168,7 @@ export default function MyTasksPage() {
       const tasksData = Array.isArray(response) ? response : (response.data || []);
       setTasks(tasksData);
     } catch (error) {
-      console.error("Error fetching tasks:", error);
+      console.error("Error fetching tasks:", logSafeError(error));
       setTasks([]);
       toast({
         title: "Error",
@@ -187,7 +188,7 @@ export default function MyTasksPage() {
       const tasksData = Array.isArray(response) ? response : (response.data || []);
       setOverdueTasks(tasksData);
     } catch (error) {
-      console.error("Error fetching overdue tasks:", error);
+      console.error("Error fetching overdue tasks:", logSafeError(error));
       setOverdueTasks([]);
     }
   }, []);

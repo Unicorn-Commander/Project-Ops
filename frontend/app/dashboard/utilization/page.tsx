@@ -65,6 +65,7 @@ import {
   FolderKanban,
   AlertTriangle,
 } from "lucide-react";
+import { logSafeError } from '@/lib/log-safe-error';
 
 // ---------------------------------------------------------------------------
 // Chart palette — Tailwind 500-shade hex, kept in JS so Recharts renders
@@ -179,7 +180,7 @@ export default function UtilizationPage() {
         entriesRes.status === "fulfilled" ? entriesRes.value.data ?? [] : [],
       );
     } catch (err) {
-      console.error("Error loading utilization dashboard:", err);
+      console.error("Error loading utilization dashboard:", logSafeError(err));
       setError(true);
     } finally {
       setLoading(false);

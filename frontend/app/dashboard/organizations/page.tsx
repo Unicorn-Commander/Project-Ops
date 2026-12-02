@@ -26,6 +26,7 @@ import { compareValues } from '@/lib/list-controls';
 import { ExportCsvButton } from '@/components/ui/export-csv-button';
 import { BulkActionBar, BulkActionButton, useBulkRunner } from '@/components/ui/bulk-action-bar';
 import api from '@/lib/api';
+import { logSafeError } from '@/lib/log-safe-error';
 
 const TYPE_OPTIONS: FilterOption[] = [
   { value: 'ALL', label: 'All types' },
@@ -116,7 +117,7 @@ export default function OrganizationsPage() {
       setOrganizations(orgsData);
       setStats(statsData);
     } catch (error) {
-      console.error('Failed to load organizations:', error);
+      console.error('Failed to load organizations:', logSafeError(error));
     } finally {
       setLoading(false);
     }
@@ -152,7 +153,7 @@ export default function OrganizationsPage() {
       await deleteOrganization(org.id);
       await loadData();
     } catch (err) {
-      console.error('Failed to delete organization:', err);
+      console.error('Failed to delete organization:', logSafeError(err));
       alert('Failed to delete organization. Please try again.');
     }
   }

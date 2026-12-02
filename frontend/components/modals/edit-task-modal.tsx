@@ -38,6 +38,7 @@ import {
 } from "@/lib/custom-fields-api";
 import { FieldHint, HelpHint } from "@/components/guidance";
 import { businessDateToday, dateOnlyValue } from "@/lib/date-only";
+import { logSafeError } from '@/lib/log-safe-error';
 
 interface EditTaskModalProps {
   isOpen: boolean;
@@ -143,7 +144,7 @@ export function EditTaskModal({
       });
       setUsers(response.data.data || response.data);
     } catch (error) {
-      console.error("Error fetching users:", error);
+      console.error("Error fetching users:", logSafeError(error));
     }
   };
 
@@ -175,7 +176,7 @@ export function EditTaskModal({
       onSuccess();
       onClose();
     } catch (error: any) {
-      console.error("Error updating task:", error);
+      console.error("Error updating task:", logSafeError(error));
       toast({
         title: "Error",
         description:

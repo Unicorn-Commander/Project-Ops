@@ -21,6 +21,7 @@ import remarkGfm from 'remark-gfm';
 import { api } from '@/lib/api';
 import { toast } from '@/components/ui/use-toast';
 import { commentAuthorId, commentAuthorName } from '@/lib/comment-author';
+import { logSafeError } from '@/lib/log-safe-error';
 
 interface Comment {
   id: string;
@@ -92,7 +93,7 @@ export function CommentItem({ comment, currentUserId, onUpdate, onDelete }: Comm
       setIsEditing(false);
       onUpdate();
     } catch (error) {
-      console.error('Failed to update comment:', error);
+      console.error('Failed to update comment:', logSafeError(error));
       toast({ title: 'Failed to update comment', variant: 'destructive' });
     }
   };
@@ -104,7 +105,7 @@ export function CommentItem({ comment, currentUserId, onUpdate, onDelete }: Comm
       toast({ title: 'Comment deleted', variant: 'success' });
       onDelete();
     } catch (error) {
-      console.error('Failed to delete comment:', error);
+      console.error('Failed to delete comment:', logSafeError(error));
       toast({ title: 'Failed to delete comment', variant: 'destructive' });
     } finally {
       setIsDeleting(false);

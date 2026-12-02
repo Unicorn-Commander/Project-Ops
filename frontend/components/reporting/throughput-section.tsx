@@ -58,6 +58,7 @@ import {
   Activity,
   AlertTriangle,
 } from "lucide-react";
+import { logSafeError } from '@/lib/log-safe-error';
 
 export function ThroughputSection() {
   const { toast } = useToast();
@@ -74,7 +75,7 @@ export function ThroughputSection() {
     try {
       setReport(await getThroughputReport({ from, to }));
     } catch (err) {
-      console.error("Error loading throughput report:", err);
+      console.error("Error loading throughput report:", logSafeError(err));
       setError(true);
     } finally {
       setLoading(false);

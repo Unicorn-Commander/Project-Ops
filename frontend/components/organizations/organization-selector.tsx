@@ -8,6 +8,7 @@ import {
   getOrganizationTypeBadgeColor,
   getOrganizationTypeLabel,
 } from '@/lib/organizations-api';
+import { logSafeError } from '@/lib/log-safe-error';
 
 interface OrganizationSelectorProps {
   value?: string;
@@ -37,7 +38,7 @@ export function OrganizationSelector({
       const orgs = await getOrganizations({ isActive: true, limit: 100 });
       setOrganizations(orgs);
     } catch (error) {
-      console.error('Failed to load organizations:', error);
+      console.error('Failed to load organizations:', logSafeError(error));
     } finally {
       setLoading(false);
     }
