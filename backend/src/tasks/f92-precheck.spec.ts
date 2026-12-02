@@ -59,8 +59,6 @@ describe('F92-recurrence-anchor (acceptance: a late completion keeps the grid)',
     });
     const created = await svc.materializeForWorkspace('ws1', new Date('2026-06-15T09:00:00.000Z'));
     expect(created).toBe(1);
-    expect(taskCreate.mock.calls[0][0].data.dueDate.toISOString()).toBe(
-      '2026-06-15T09:00:00.000Z',
-    );
+    expect(taskCreate.mock.calls[0][0].data.dueDate.toISOString()).toBe('2026-06-15T09:00:00.000Z');
   });
 });

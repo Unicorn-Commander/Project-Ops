@@ -1012,5 +1012,4 @@ describe('MembershipService', () => {
       expect(prisma.membership.upsert).toHaveBeenCalledTimes(1);
     });
   });
-
 });
