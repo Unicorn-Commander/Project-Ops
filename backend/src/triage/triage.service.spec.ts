@@ -376,10 +376,22 @@ describe('TriageService review decisions', () => {
   const user = { id: 'reviewer-1' } as any;
 
   function makeReviewService() {
+    // A tiny in-memory row store so the conditional approve updateMany and the
+    // follow-up findUnique see the SAME row the test mutated (the double-apply
+    // test flips the status between the read and the write).
+    const rows: Record<string, any> = {};
     const tx = {
       triageProposal: {
-        findUnique: jest.fn(),
+        findUnique: jest.fn(async ({ where }: any) => rows[where.id] ?? null),
         update: jest.fn(async ({ data }: any) => ({ ...data })),
+        updateMany: jest.fn(
+          async ({ where, data }: { where: { id: string; status: string }; data: any }) => {
+            const row = rows[where.id];
+            if (!row || row.status !== where.status) return { count: 0 };
+            rows[where.id] = { id: where.id, ...data };
+            return { count: 1 };
+          },
+        ),
       },
     } as any;
     const workspaceContext = {
@@ -395,24 +407,24 @@ describe('TriageService review decisions', () => {
       {} as any,
       tasks as any,
     );
-    return { service, tx, tasks };
+    return { service, tx, tasks, rows };
   }
 
   it('approves into the explicit override and preserves the proposal text on the task', async () => {
-    const { service, tx, tasks } = makeReviewService();
-    tx.triageProposal.findUnique.mockResolvedValue({
+    const { service, tasks, rows } = makeReviewService();
+    rows['proposal-1'] = {
       id: 'proposal-1',
       status: 'PENDING_REVIEW',
       proposedProjectId: 'agent-project',
       proposedTitle: 'Follow up with client',
       rawText: 'Send the client the revised scope.',
       proposedPriority: 'HIGH',
-    });
+    };
 
     const result = await service.approve('workspace-1', user, 'proposal-1', 'project-override');
     expect(result).toEqual(expect.objectContaining({ status: 'APPLIED' }));
     expect(tasks.createInTx).toHaveBeenCalledWith(
-      tx,
+      expect.anything(),
       'workspace-1',
       user,
       expect.objectContaining({
@@ -421,6 +433,38 @@ describe('TriageService review decisions', () => {
         description: 'Send the client the revised scope.',
       }),
     );
+  });
+
+  it('does not double-apply when the row is ruled between the read and the write (PO-TWICE-F3)', async () => {
+    const { service, tasks, rows } = makeReviewService();
+    rows['proposal-race'] = {
+      id: 'proposal-race',
+      status: 'PENDING_REVIEW',
+      proposedProjectId: 'agent-project',
+      proposedTitle: 'Race',
+      rawText: 'Race text',
+      proposedPriority: 'MEDIUM',
+    };
+    // A second approver (or a retried decision) reads the row as PENDING_REVIEW,
+    // but BEFORE its conditional write the first approver already moved it to
+    // APPLIED. updateMany then matches 0 rows and the transition must be treated
+    // as "already ruled" instead of overwriting the winner's row.
+    tasks.createInTx.mockImplementation(async () => {
+      rows['proposal-race'] = {
+        id: 'proposal-race',
+        status: 'APPLIED',
+        createdTaskId: 'task-winner',
+      };
+      return { id: 'task-created-1' };
+    });
+
+    await expect(
+      service.approve('workspace-1', user, 'proposal-race', 'project-override'),
+    ).rejects.toThrow(/already ruled/);
+
+    // The loser's write matched 0 rows; the winner's row is untouched.
+    expect(rows['proposal-race'].status).toBe('APPLIED');
+    expect(rows['proposal-race'].createdTaskId).toBe('task-winner');
   });
 
   it('rejects with preset and duplicate metadata in the stored reason text', async () => {
@@ -451,18 +495,19 @@ describe('TriageService review decisions', () => {
   });
 
   it('returns per-id results and continues after a missing proposal', async () => {
-    const { service, tx } = makeReviewService();
-    tx.triageProposal.findUnique.mockImplementation(async ({ where }: any) => {
-      if (where.id === 'missing') return null;
-      return {
-        id: where.id,
+    const { service, rows } = makeReviewService();
+    // Seed the row store so the conditional approve updateMany (and the
+    // follow-up findUnique) see the same pending row.
+    for (const id of ['proposal-1', 'proposal-3']) {
+      rows[id] = {
+        id,
         status: 'PENDING_REVIEW',
         proposedProjectId: 'project-1',
         proposedTitle: 'Keep this item',
         rawText: 'Do the work.',
         proposedPriority: 'MEDIUM',
       };
-    });
+    }
 
     const results = await service.applyDecisions('workspace-1', user, [
       {

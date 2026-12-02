@@ -884,6 +884,14 @@ export class TriageService {
    * (B2 landed), so it is created inside THIS workspace tx — one transaction,
    * one membership authorization, and the row is stamped with the active
    * workspaceId rather than inheriting a default.
+   *
+   * PO-TWICE-F3: the PENDING_REVIEW -> APPLIED transition is a CONDITIONAL
+   * updateMany({ where: { id, status: 'PENDING_REVIEW' } }), not a
+   * check-then-update. A second approver (or a retried decision) who read the
+   * row as PENDING_REVIEW but lost the race writes 0 rows and is treated as
+   * "already ruled" (the same answer the read-side check gives today), so a
+   * double apply never creates a second Task. The read-side check stays for
+   * missing rows, non-pending statuses, and the project-resolution guard.
    */
   private async approveInTx(
     tx: WorkspaceTxClient,
@@ -909,8 +917,8 @@ export class TriageService {
       description: p.rawText,
       priority: p.proposedPriority,
     } as any);
-    return tx.triageProposal.update({
-      where: { id: proposalId },
+    const applied = await tx.triageProposal.updateMany({
+      where: { id: proposalId, status: 'PENDING_REVIEW' },
       data: {
         status: 'APPLIED',
         appliedAt: new Date(),
@@ -923,6 +931,13 @@ export class TriageService {
           : {}),
       },
     });
+    if (applied.count === 0) {
+      // PO-TWICE-F3: the row changed to a terminal status between the read and
+      // the write. Treat it as already ruled (same answer as the read-side
+      // check) instead of overwriting the winner's row.
+      throw new BadRequestException('proposal is already ruled');
+    }
+    return tx.triageProposal.findUnique({ where: { id: proposalId } });
   }
 
   async reject(
@@ -1001,7 +1016,7 @@ export class TriageService {
           results.push({
             id: decision.proposalId,
             ok: true,
-            taskId: proposal.createdTaskId ?? undefined,
+            taskId: proposal?.createdTaskId ?? undefined,
           });
         } else if (decision.action === TriageAction.REJECT) {
           await this.reject(workspaceId, user, decision.proposalId, decision);
