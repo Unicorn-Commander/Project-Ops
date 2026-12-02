@@ -299,7 +299,27 @@ export class EmailService {
 
     if (dto.smtpHost !== undefined) await this.assertSmtpHostAllowed(dto.smtpHost);
 
-    const updateData: any = { ...dto };
+    // PO-MASS-4: pick the known fields explicitly, like saveConfig does. A
+    // whole-DTO spread would write any extra key straight to the column set
+    // (the model has no such columns, so it fails, or worse on a future model).
+    const updateData: {
+      smtpHost?: string;
+      smtpPort?: number;
+      smtpSecure?: boolean;
+      smtpUser?: string;
+      smtpPassword?: string;
+      fromName?: string;
+      fromEmail?: string;
+      isEnabled?: boolean;
+    } = {};
+
+    if (dto.smtpHost !== undefined) updateData.smtpHost = dto.smtpHost;
+    if (dto.smtpPort !== undefined) updateData.smtpPort = dto.smtpPort;
+    if (dto.smtpSecure !== undefined) updateData.smtpSecure = dto.smtpSecure;
+    if (dto.smtpUser !== undefined) updateData.smtpUser = dto.smtpUser;
+    if (dto.fromName !== undefined) updateData.fromName = dto.fromName;
+    if (dto.fromEmail !== undefined) updateData.fromEmail = dto.fromEmail;
+    if (dto.isEnabled !== undefined) updateData.isEnabled = dto.isEnabled;
 
     // Encrypt password if provided
     if (dto.smtpPassword) {

@@ -277,6 +277,23 @@ describe('EmailService SMTP host guard + socket timeout (F88)', () => {
     expect(prisma.emailConfig.update).toHaveBeenCalled();
   });
 
+  it('updateConfig writes only the known fields and ignores extras (PO-MASS-4)', async () => {
+    const { service, prisma } = makeGuarded({ id: 'ec1', smtpHost: 'smtp.example.com' });
+    await expect(
+      service.updateConfig({
+        fromName: 'New',
+        isEnabled: false,
+        unknownField: 'should-not-be-written',
+        id: 'hax',
+        provider: 'hax',
+      } as any),
+    ).resolves.toBeDefined();
+
+    expect(prisma.emailConfig.update).toHaveBeenCalledTimes(1);
+    const data = prisma.emailConfig.update.mock.calls[0][0].data;
+    expect(data).toEqual({ fromName: 'New', isEnabled: false });
+  });
+
   it('the transport connects to the vetted address, keeps the name for TLS, and has socket timeouts', async () => {
     const { service } = makeGuarded();
     const stored = {
