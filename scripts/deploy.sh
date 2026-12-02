@@ -40,9 +40,10 @@ echo ""
 # the live schema and is not a migration — on a ring with an existing schema it
 # can silently drop/recreate columns and tables. Rings must apply committed
 # migrations only: `prisma migrate deploy` (see backend/prisma/migrations/README.md).
-# The backend container runs migrations on boot (see
-# infrastructure/docker/docker-compose.yml); this step is the belt-and-braces
-# guard so a boot failure cannot be mistaken for an applied schema.
+# This step IS the migration step for a ring deploy: the backend container runs
+# node dist/main.js and does NOT run migrations on boot. Rings are baselined
+# (see backend/prisma/migrations/README.md); a ring without _prisma_migrations
+# history must be baselined first.
 echo "3. Verifying Prisma migrations (migrate deploy) ..."
 docker exec project-ops-backend npx prisma migrate deploy
 
