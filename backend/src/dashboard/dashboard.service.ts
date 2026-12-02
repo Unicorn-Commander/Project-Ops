@@ -71,7 +71,10 @@ export class DashboardService {
   }
 
   async getOverview(workspaceId: string, user: User) {
-    const roleWhere = this.buildRoleBasedWhere(user);
+    // PO-B93-3: pin workspaceId in every where clause. The RLS GUC already
+    // fences the query to this workspace, but the explicit filter keeps the
+    // intent obvious and protects against RLS misconfiguration.
+    const roleWhere = { ...this.buildRoleBasedWhere(user), workspaceId };
     const dueDateBounds = upcomingDueDateBounds(new Date(), 7);
 
     return this.workspaceContext.runForUser(
@@ -94,7 +97,7 @@ export class DashboardService {
           isEffectiveManagerOrAdmin(user)
             ? this.countWorkspaceUsers(tx, workspaceId)
             : Promise.resolve(0),
-          tx.document.count({ where: { project: roleWhere } }),
+          tx.document.count({ where: { workspaceId, project: roleWhere } }),
           tx.project.count({
             where: {
               ...roleWhere,
@@ -143,8 +146,8 @@ export class DashboardService {
       user,
       async (tx) => {
         const [byStatus, byPriority] = await Promise.all([
-          this.getProjectsByStatus(tx, user),
-          this.getProjectsByPriority(tx, user),
+          this.getProjectsByStatus(tx, workspaceId, user),
+          this.getProjectsByPriority(tx, workspaceId, user),
         ]);
 
         return { byStatus, byPriority };
@@ -158,9 +161,9 @@ export class DashboardService {
       user,
       async (tx) => {
         const [byStatus, byPriority, recentProjects] = await Promise.all([
-          this.getProjectsByStatus(tx, user),
-          this.getProjectsByPriority(tx, user),
-          this.getRecentProjects(tx, 10, user),
+          this.getProjectsByStatus(tx, workspaceId, user),
+          this.getProjectsByPriority(tx, workspaceId, user),
+          this.getRecentProjects(tx, workspaceId, 10, user),
         ]);
 
         return {
@@ -176,9 +179,11 @@ export class DashboardService {
   /**
    * Helper: runs through the caller's workspace `tx`. Callers must already be
    * inside a runForUser callback (see getProjectStatistics).
+   * PO-B93-3: pins workspaceId in the where clause (RLS already fences the
+   * query, but the explicit filter keeps the intent obvious).
    */
-  async getProjectsByStatus(tx: WorkspaceTxClient, user: User) {
-    const roleWhere = this.buildRoleBasedWhere(user);
+  async getProjectsByStatus(tx: WorkspaceTxClient, workspaceId: string, user: User) {
+    const roleWhere = { ...this.buildRoleBasedWhere(user), workspaceId };
 
     const stats = await tx.project.groupBy({
       by: ['status'],
@@ -195,9 +200,11 @@ export class DashboardService {
   /**
    * Helper: runs through the caller's workspace `tx`. Callers must already be
    * inside a runForUser callback (see getProjectStatistics).
+   * PO-B93-3: pins workspaceId in the where clause (RLS already fences the
+   * query, but the explicit filter keeps the intent obvious).
    */
-  async getProjectsByPriority(tx: WorkspaceTxClient, user: User) {
-    const roleWhere = this.buildRoleBasedWhere(user);
+  async getProjectsByPriority(tx: WorkspaceTxClient, workspaceId: string, user: User) {
+    const roleWhere = { ...this.buildRoleBasedWhere(user), workspaceId };
 
     const stats = await tx.project.groupBy({
       by: ['priority'],
@@ -214,9 +221,16 @@ export class DashboardService {
   /**
    * Helper: runs through the caller's workspace `tx`. Callers must already be
    * inside a runForUser callback (see getProjectStatistics).
+   * PO-B93-3: pins workspaceId in the where clause (RLS already fences the
+   * query, but the explicit filter keeps the intent obvious).
    */
-  async getRecentProjects(tx: WorkspaceTxClient, limit: number = 10, user: User) {
-    const roleWhere = this.buildRoleBasedWhere(user);
+  async getRecentProjects(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    limit: number = 10,
+    user: User,
+  ) {
+    const roleWhere = { ...this.buildRoleBasedWhere(user), workspaceId };
 
     const projects = await tx.project.findMany({
       where: roleWhere,
@@ -254,7 +268,9 @@ export class DashboardService {
   }
 
   async getUpcomingDueDates(workspaceId: string, days: number = 7, user: User) {
-    const roleWhere = this.buildRoleBasedWhere(user);
+    // PO-B93-3: pin workspaceId in the where clause (RLS already fences the
+    // query, but the explicit filter keeps the intent obvious).
+    const roleWhere = { ...this.buildRoleBasedWhere(user), workspaceId };
     const dueDateBounds = upcomingDueDateBounds(new Date(), days);
 
     return this.workspaceContext.runForUser(
@@ -299,11 +315,13 @@ export class DashboardService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        // PO-B93-3: pin workspaceId in every where clause (RLS already fences
+        // the query, but the explicit filter keeps the intent obvious).
         const [createdProjects, assignedProjects, comments, documents] = await Promise.all([
-          tx.project.count({ where: { createdById: userId } }),
-          tx.project.count({ where: { assignedToId: userId } }),
-          tx.comment.count({ where: { authorId: userId } }),
-          tx.document.count({ where: { uploadedById: userId } }),
+          tx.project.count({ where: { workspaceId, createdById: userId } }),
+          tx.project.count({ where: { workspaceId, assignedToId: userId } }),
+          tx.comment.count({ where: { workspaceId, authorId: userId } }),
+          tx.document.count({ where: { workspaceId, uploadedById: userId } }),
         ]);
 
         return {
@@ -322,6 +340,9 @@ export class DashboardService {
       user,
       (tx) =>
         tx.auditLog.findMany({
+          // PO-B93-3: pin workspaceId in the where clause (RLS already fences
+          // the query, but the explicit filter keeps the intent obvious).
+          where: { workspaceId },
           take: limit,
           orderBy: { timestamp: 'desc' },
           include: {
@@ -354,10 +375,13 @@ export class DashboardService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        // PO-B93-3: pin workspaceId in every where clause (RLS already fences
+        // the query, but the explicit filter keeps the intent obvious).
         const [projectsCreated, projectsCompleted, documentsUploaded, commentsPosted] =
           await Promise.all([
             tx.project.count({
               where: {
+                workspaceId,
                 createdAt: {
                   gte: startDate,
                   lt: endDateExclusive,
@@ -366,6 +390,7 @@ export class DashboardService {
             }),
             tx.project.count({
               where: {
+                workspaceId,
                 completedAt: {
                   gte: startDate,
                   lt: endDateExclusive,
@@ -374,6 +399,7 @@ export class DashboardService {
             }),
             tx.document.count({
               where: {
+                workspaceId,
                 uploadedAt: {
                   gte: startDate,
                   lt: endDateExclusive,
@@ -382,6 +408,7 @@ export class DashboardService {
             }),
             tx.comment.count({
               where: {
+                workspaceId,
                 createdAt: {
                   gte: startDate,
                   lt: endDateExclusive,

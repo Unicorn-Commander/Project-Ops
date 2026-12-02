@@ -14,6 +14,7 @@ import { AuditService } from '../audit/audit.service';
 import { CreateContactDto } from './dto/create-contact.dto';
 import { UpdateContactDto } from './dto/update-contact.dto';
 import { buildClientInviteUrl } from './client-invite';
+import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
 import { Decimal } from '@prisma/client/runtime/library';
 
 /**
@@ -35,46 +36,11 @@ import { Decimal } from '@prisma/client/runtime/library';
  * resolution is a no-op and withWorkspace runs under the BYPASSRLS owner
  * connection, preserving today's behavior).
  *
- * PO-INVTOK-1: `CONTACT_READ_SCALAR_SELECT` keeps the live client-portal
- * invitation token OUT of every Contact read. A plaintext `invitationToken`
- * on a Contact row is a live credential: the client-portal invite UI renders a
- * copy-link, and any workspace member reading a pending contact could otherwise
- * take that invite and sign in as the client. Prisma forbids combining
- * `omit` with `include`/`select` on one args object, so the shared constant is
- * the whitelist of scalar fields a read may return; it deliberately excludes
- * `invitationToken` (the only token/secret column on the Contact model).
- * Every service read that returns a Contact row to an API caller must spread
- * it into its `select` (including the read-backs of `update` and the soft
- * `remove`): they are reads to the caller even though they run after a write,
- * and only the write args themselves (`data:`) may carry the token.
- * inviteToPortal hands back `{ invitationUrl }` only (no raw token) so the
- * sender's copy-link UI keeps working while the credential never crosses the
- * API boundary.
+ * PO-INVTOK-1/2: every Contact read spreads the shared
+ * `CONTACT_READ_SCALAR_SELECT` (backend/src/common/contacts/contact-read-select.ts)
+ * so the live `invitationToken` never leaves the database; inviteToPortal
+ * hands back `{ invitationUrl }` only (no raw token).
  */
-export const CONTACT_READ_SCALAR_SELECT = {
-  id: true,
-  workspaceId: true,
-  firstName: true,
-  lastName: true,
-  email: true,
-  phone: true,
-  company: true,
-  address: true,
-  city: true,
-  state: true,
-  zipCode: true,
-  taxId: true,
-  notes: true,
-  isActive: true,
-  organizationId: true,
-  userId: true,
-  portalAccessEnabled: true,
-  invitationSentAt: true,
-  createdById: true,
-  createdAt: true,
-  updatedAt: true,
-} as const;
-
 @Injectable()
 export class ContactsService {
   private readonly logger = new Logger(ContactsService.name);
@@ -85,6 +51,27 @@ export class ContactsService {
     private emailService: EmailService,
     private auditService: AuditService,
   ) {}
+
+  /**
+   * PO-MASS-2: a body organizationId must name an organization of THIS
+   * workspace. Missing is allowed (contact with no parent org); a foreign id
+   * 404s (matching the assertContactInWorkspace pattern in projects.service.ts)
+   * so a caller cannot point a contact at another tenant's org.
+   */
+  private async assertOrganizationInWorkspace(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    organizationId: string | null | undefined,
+  ): Promise<void> {
+    if (organizationId === undefined || organizationId === null) return;
+    const target = await tx.organization.findFirst({
+      where: { id: organizationId, workspaceId },
+      select: { id: true },
+    });
+    if (!target) {
+      throw new NotFoundException(`Organization with ID ${organizationId} not found`);
+    }
+  }
 
   /**
    * Load a contact (with relations) inside an existing workspace tx, throwing
@@ -126,6 +113,9 @@ export class ContactsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        // PO-MASS-2: a body organizationId must name an org of THIS workspace.
+        await this.assertOrganizationInWorkspace(tx, workspaceId, createContactDto.organizationId);
+
         // Email-uniqueness pre-flight. Runs INSIDE the workspace tx, so it is
         // scoped to the active workspace (matches @@unique([workspaceId, email]));
         // a contact with the same email in another workspace is not a conflict.
@@ -143,7 +133,11 @@ export class ContactsService {
             workspaceId,
             createdById: user.id,
           },
-          include: {
+          // PO-INVTOK-2: the read-back uses a scalar select (no
+          // invitationToken) so the live token column stays out of the API
+          // response, matching the update() / remove() read-backs.
+          select: {
+            ...CONTACT_READ_SCALAR_SELECT,
             organization: {
               select: {
                 id: true,
@@ -198,7 +192,10 @@ export class ContactsService {
   ) {
     const { skip = 0, take = 50, search, isActive } = params || {};
 
-    const where: any = {};
+    // PO-B93-3: pin workspaceId in the where clause. The RLS GUC already
+    // fences the query to this workspace, but an explicit filter keeps the
+    // intent obvious and protects against RLS misconfiguration.
+    const where: any = { workspaceId };
 
     if (isActive !== undefined) {
       where.isActive = isActive;
@@ -274,6 +271,9 @@ export class ContactsService {
       async (tx) => {
         // Check if contact exists (workspace-scoped via tx).
         await this.findOneInTx(tx, id);
+
+        // PO-MASS-2: a body organizationId must name an org of THIS workspace.
+        await this.assertOrganizationInWorkspace(tx, workspaceId, updateContactDto.organizationId);
 
         // If email is being updated, check for conflicts. Runs INSIDE the
         // workspace tx, so it is scoped to the active workspace (matches
@@ -499,9 +499,11 @@ export class ContactsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        // Get top 5 contacts by total billing amount
+        // Get top 5 contacts by total billing amount. PO-B93-3: pin
+        // workspaceId in the where clause (RLS fences the query, but the
+        // explicit filter keeps the intent obvious).
         const allContacts = await tx.contact.findMany({
-          where: { isActive: true },
+          where: { workspaceId, isActive: true },
           // PO-INVTOK-1: whitelist scalar select excludes invitationToken.
           select: {
             ...CONTACT_READ_SCALAR_SELECT,

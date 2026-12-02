@@ -1,5 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
-import { CONTACT_READ_SCALAR_SELECT } from '../contacts/contacts.service';
+import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
 import { OrganizationsService } from './organizations.service';
 
 /**

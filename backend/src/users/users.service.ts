@@ -468,26 +468,13 @@ export class UsersService {
     }
   }
 
-  async remove(id: string): Promise<User> {
-    try {
-      const user = await this.prisma.user.delete({
-        where: { id },
-      });
-
-      this.logger.log(`User deleted: ${user.email}`);
-      return user;
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError) {
-        if (error.code === 'P2025') {
-          throw new NotFoundException(`User with ID ${id} not found`);
-        }
-      }
-      throw error;
-    }
-  }
-
   /**
    * Delete a user AND tombstone their membership row in the caller's workspace.
+   *
+   * PO-EXP-2: refuses (409) a user who belongs to any other workspace, from
+   * the operator workspace included: the users row is shared identity, and
+   * deleting it cascades their audit rows, notifications and saved views in
+   * every other tenant.
    *
    * `memberships` is keyed by (userKey, workspaceId) and has no FK to `users`
    * (userKey is the uchub sub, not a local id), so deleting the user alone
@@ -505,6 +492,24 @@ export class UsersService {
    */
   async removeInWorkspace(workspaceId: string, id: string): Promise<User> {
     const target = await this.assertInWorkspace(workspaceId, id);
+    // PO-EXP-2 (live route DELETE /users/:id): the users row is shared by
+    // every workspace this person belongs to, and hard-deleting it cascades
+    // their audit rows, notifications and saved views THERE. The exclusivity
+    // rule in the controller already refuses this from a non-operator
+    // workspace; the operator path only asserts membership, so the guard
+    // lives here, next to the delete: any non-REVOKED membership in another
+    // workspace (ACTIVE or SUSPENDED; a REVOKED tombstone is no membership)
+    // answers 409 and nothing is written.
+    const others = await this.otherWorkspacesOf(target, workspaceId);
+    if (others.length > 0) {
+      this.logger.warn(
+        `Blocked user delete with outside memberships: user=${id} workspace=${workspaceId} ` +
+          `otherWorkspaces=${others.length}`,
+      );
+      throw new ConflictException(
+        'This user also belongs to another workspace; remove them there before deleting the account.',
+      );
+    }
     const userKey = MembershipService.membershipKey(target);
     const email = target.email?.trim().toLowerCase();
     // Last-owner check and the two writes in ONE transaction, behind the

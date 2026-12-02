@@ -4,7 +4,7 @@ import { WorkspaceContextService } from '../common/workspace/workspace-context.s
 import { CreateOrganizationDto } from './dto/create-organization.dto';
 import { UpdateOrganizationDto } from './dto/update-organization.dto';
 import { Organization, Prisma, User, UserRole } from '@prisma/client';
-import { CONTACT_READ_SCALAR_SELECT } from '../contacts/contacts.service';
+import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
 
 /**
  * Hard cap on hierarchy recursion depth. Org trees are shallow in practice

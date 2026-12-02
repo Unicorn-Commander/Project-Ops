@@ -302,13 +302,18 @@ export class CapacityService {
     tx: WorkspaceTxClient,
     window: CapacityWindow,
     restrictToUserIds: string[],
+    workspaceId: string,
   ): Promise<Map<string, AssigneeWorkload>> {
     const byUser = new Map<string, AssigneeWorkload>();
     if (restrictToUserIds.length === 0) return byUser;
 
     const startDate = businessDateForInstant(window.from);
     const endDate = businessDateForInstant(window.to);
+    // PO-B93-3: pin workspaceId in the where clause. The RLS GUC already
+    // fences the query to this workspace, but the explicit filter keeps the
+    // intent obvious and protects against RLS misconfiguration.
     const baseWhere = {
+      workspaceId,
       assignedToId: { in: restrictToUserIds },
       status: { notIn: EXCLUDED_FROM_OPEN_WORK },
       dueDate: {
@@ -372,7 +377,7 @@ export class CapacityService {
 
     const workloads = await this.workspaceContext.runForUser(
       user,
-      (tx) => this.aggregateWorkload(tx, window, memberIds),
+      (tx) => this.aggregateWorkload(tx, window, memberIds, workspaceId),
       workspaceId,
     );
 
@@ -403,7 +408,7 @@ export class CapacityService {
 
     const workloads = await this.workspaceContext.runForUser(
       user,
-      (tx) => this.aggregateWorkload(tx, window, [member.userId]),
+      (tx) => this.aggregateWorkload(tx, window, [member.userId], workspaceId),
       workspaceId,
     );
 

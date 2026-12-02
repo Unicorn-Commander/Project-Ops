@@ -123,9 +123,9 @@ describe('DashboardService.getProjectBreakdown', () => {
 
     await svc.getProjectBreakdown('ws1', client);
 
-    // both groupBy calls carry the CLIENT role filter
+    // both groupBy calls carry the CLIENT role filter + pinned workspaceId
     for (const call of groupBy.mock.calls) {
-      expect(call[0].where).toEqual({ createdById: 'c1' });
+      expect(call[0].where).toEqual({ createdById: 'c1', workspaceId: 'ws1' });
     }
   });
 
@@ -135,7 +135,7 @@ describe('DashboardService.getProjectBreakdown', () => {
     await svc.getProjectBreakdown('ws1', admin);
 
     for (const call of groupBy.mock.calls) {
-      expect(call[0].where).toEqual({});
+      expect(call[0].where).toEqual({ workspaceId: 'ws1' });
     }
   });
 
@@ -146,7 +146,7 @@ describe('DashboardService.getProjectBreakdown', () => {
 
     expect(groupBy).toHaveBeenCalledTimes(2);
     for (const call of groupBy.mock.calls) {
-      expect(call[0].where).toEqual({});
+      expect(call[0].where).toEqual({ workspaceId: 'ws1' });
     }
   });
 
@@ -156,7 +156,7 @@ describe('DashboardService.getProjectBreakdown', () => {
     await svc.getProjectBreakdown('ws1', plainStaff);
 
     for (const call of groupBy.mock.calls) {
-      expect(call[0].where).toEqual({ assignedToId: 's1' });
+      expect(call[0].where).toEqual({ assignedToId: 's1', workspaceId: 'ws1' });
     }
   });
 });
@@ -244,7 +244,12 @@ describe('DashboardService — CLIENT-role masking on full-row project summaries
 
   it('getRecentProjects strips commercial columns + quote ids for a CLIENT', async () => {
     const { svc, findMany } = makeListService(async () => [projectRow()]);
-    const out: any = await svc.getRecentProjects({ project: { findMany } } as any, 10, client);
+    const out: any = await svc.getRecentProjects(
+      { project: { findMany } } as any,
+      'ws1',
+      10,
+      client,
+    );
     const p = out[0];
     expect(p).not.toHaveProperty('defaultBillRate');
     expect(p).not.toHaveProperty('budgetAmount');
@@ -256,7 +261,12 @@ describe('DashboardService — CLIENT-role masking on full-row project summaries
 
   it('getRecentProjects leaves full rows for an ADMIN', async () => {
     const { svc, findMany } = makeListService(async () => [projectRow()]);
-    const out: any = await svc.getRecentProjects({ project: { findMany } } as any, 10, admin);
+    const out: any = await svc.getRecentProjects(
+      { project: { findMany } } as any,
+      'ws1',
+      10,
+      admin,
+    );
     expect(out[0].defaultBillRate).toBe('150.0000');
     expect(out[0].metadata.quote.customer_ops_quote_id).toBe('q-1');
   });
@@ -289,11 +299,52 @@ describe('DashboardService.getMonthlyStats — business-month boundaries', () =>
 
     for (const call of count.mock.calls) {
       const args: any = call[0];
-      const field = Object.keys(args.where)[0];
+      expect(args.where.workspaceId).toBe('ws1');
+      const field = Object.keys(args.where).find((k) => k !== 'workspaceId') as string;
       expect(args.where[field]).toEqual({
         gte: new Date('2026-10-01T04:00:00.000Z'),
         lt: new Date('2026-11-01T04:00:00.000Z'),
       });
+    }
+  });
+});
+
+describe('PO-B93-3: dashboard services pin workspaceId in every where clause', () => {
+  it('getRecentActivity pins workspaceId in the auditLog query', async () => {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const tx = { auditLog: { findMany } };
+    const workspaceContext = {
+      runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
+    };
+    const svc = new DashboardService({} as any, workspaceContext as any);
+
+    await svc.getRecentActivity('ws1', admin, 20);
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { workspaceId: 'ws1' } }),
+    );
+  });
+
+  it('getUserActivity pins workspaceId in every count query', async () => {
+    const projectCount = jest.fn().mockResolvedValue(0);
+    const commentCount = jest.fn().mockResolvedValue(0);
+    const documentCount = jest.fn().mockResolvedValue(0);
+    const tx = {
+      project: { count: projectCount },
+      comment: { count: commentCount },
+      document: { count: documentCount },
+    };
+    const workspaceContext = {
+      runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
+    };
+    const svc = new DashboardService({} as any, workspaceContext as any);
+
+    await svc.getUserActivity('ws1', admin);
+
+    for (const mock of [projectCount, commentCount, documentCount]) {
+      for (const call of mock.mock.calls) {
+        expect((call[0] as any).where.workspaceId).toBe('ws1');
+      }
     }
   });
 });

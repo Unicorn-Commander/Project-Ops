@@ -1,7 +1,8 @@
 import { GoneException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AuthService } from '../auth/auth.service';
-import { CONTACT_READ_SCALAR_SELECT, ContactsService } from './contacts.service';
+import { ContactsService } from './contacts.service';
+import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
 import {
   CLIENT_INVITE_EXPIRED_MESSAGE,
   CLIENT_INVITE_TTL_DAYS_DEFAULT,

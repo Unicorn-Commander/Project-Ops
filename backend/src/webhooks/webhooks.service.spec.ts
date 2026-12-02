@@ -216,7 +216,7 @@ describe('WebhooksService.findEnabledTargetsForEvent', () => {
 
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { enabled: true, events: { has: 'task.created' } },
+        where: { workspaceId: 'ws1', enabled: true, events: { has: 'task.created' } },
         select: { id: true, url: true, secret: true },
       }),
     );
@@ -268,6 +268,17 @@ describe('WebhooksService.list', () => {
       expect(r.secretHint.startsWith('…')).toBe(true);
     }
   });
+
+  it('PO-B93-3: pins workspaceId in the findMany where clause', async () => {
+    const findMany = jest.fn(async () => [endpointRow()]);
+    const { svc } = makeService({ webhookEndpoint: { findMany } });
+
+    await svc.list('ws1', user);
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { workspaceId: 'ws1' } }),
+    );
+  });
 });
 
 describe('WebhooksService.listDeliveries (F86-P3: no raw upstream text)', () => {
@@ -296,5 +307,27 @@ describe('WebhooksService.listDeliveries (F86-P3: no raw upstream text)', () => 
     expect(res.data.map((d) => d.error)).toEqual(['refused', 'network', 'network', null]);
     expect(JSON.stringify(res)).not.toMatch(/10\.20|ECONNREFUSED|6379/);
     expect(res.total).toBe(4);
+  });
+
+  it('PO-B93-3: pins workspaceId in the delivery findMany + count where clauses', async () => {
+    const findMany = jest.fn(async () => []);
+    const count = jest.fn(async () => 0);
+    const { svc } = makeService({
+      webhookEndpoint: { findUnique: jest.fn(async () => endpointRow()) },
+      webhookDelivery: { findMany, count },
+    });
+
+    await svc.listDeliveries('ws1', user, 'wh1', {});
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ workspaceId: 'ws1', endpointId: 'wh1' }),
+      }),
+    );
+    expect(count).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ workspaceId: 'ws1', endpointId: 'wh1' }),
+      }),
+    );
   });
 });

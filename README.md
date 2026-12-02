@@ -240,6 +240,7 @@ The root [`.env.example`](.env.example) links to [the self-host template](infras
 |---|---|
 | `PROJECT_OPS_AUTH_MODE` | Select local authentication or enable the optional OIDC sign-in path. |
 | `PROJECT_OPS_ACCESS_LIST` | First-login email/domain rules and assigned roles for OIDC users. |
+| `PROJECT_OPS_TENANCY_ENABLED` | Master switch for the workspace membership gate. Default `false`, and the self-host profile keeps it off: schema init is `prisma db push`, which installs **no** multi-workspace RLS policies, so enabling it turns on the application membership gate only, not database tenant isolation. |
 | `KEYCLOAK_URL` | Base URL of your Keycloak service. |
 | `KEYCLOAK_REALM` | Realm used for authentication. |
 | `OIDC_TRUSTED_ISSUERS` | Optional comma-separated exact issuer allowlist for bearer tokens. Unset keeps the single `KEYCLOAK_URL`/`KEYCLOAK_REALM` verifier. When set, include that existing issuer if it must remain trusted; each issuer's JWKS is resolved from its own OIDC discovery document. |
