@@ -5,6 +5,7 @@ import { Decimal } from '@prisma/client/runtime/library';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { buildTimeEntryVisibilityFilter } from '../common/workspace/time-entry-visibility';
+import { INVOICED_WHERE } from '../time-tracking/billing/claim-ref';
 
 /**
  * Portfolio + profitability + throughput reporting (Wave 2).
@@ -206,7 +207,7 @@ export class ReportingService {
           }),
           tx.timeEntry.groupBy({
             by: ['projectId'],
-            where: { ...baseWhere, billable: true, billed: true },
+            where: { ...baseWhere, billable: true, AND: [INVOICED_WHERE] },
             _sum: { billableAmount: true },
           }),
           // Cost basis can't be aggregated in one groupBy (it's rate × seconds

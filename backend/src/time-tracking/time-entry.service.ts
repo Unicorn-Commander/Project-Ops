@@ -20,6 +20,7 @@ import { ENTRY_INCLUDE } from './timer.service';
 import { CreateTimeEntryDto } from './dto/create-time-entry.dto';
 import { UpdateTimeEntryDto } from './dto/update-time-entry.dto';
 import { QueryTimeEntriesDto } from './dto/query-time-entries.dto';
+import { INVOICED_WHERE, NOT_INVOICED_WHERE } from './billing/claim-ref';
 
 @Injectable()
 export class TimeEntryService {
@@ -297,7 +298,9 @@ export class TimeEntryService {
     if (query.projectId) where.projectId = query.projectId;
     if (query.taskId) where.taskId = query.taskId;
     if (query.billable !== undefined) where.billable = query.billable;
-    if (query.billed !== undefined) where.billed = query.billed;
+    // A claimed entry (in-flight invoicing) is pending, i.e. not billed yet.
+    if (query.billed === true) where.AND = [INVOICED_WHERE];
+    else if (query.billed === false) where.AND = [NOT_INVOICED_WHERE];
     if (query.approvalStatus) where.approvalStatus = query.approvalStatus;
     if (query.from || query.to) {
       where.startedAt = {};
