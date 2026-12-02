@@ -68,6 +68,21 @@ export interface QuoteAcceptedResult {
   quote: { customer_ops_quote_id: string; number: string; version: number };
 }
 
+/**
+ * A federation write step that cannot complete (PO-SW-1). Thrown from inside the
+ * write tx, so the tx rolls back and NOTHING half-built is committed;
+ * acceptQuote maps it to the A7 failed envelope (a 5xx status). Carries NO ids:
+ * a failed step reports the real outcome, never a `done` with missing fields.
+ */
+export class QuoteFederationStepError extends Error {
+  constructor(
+    readonly step: string,
+    readonly reason: string,
+  ) {
+    super(`${step} failed: ${reason}`);
+  }
+}
+
 interface ExistingFederation {
   project: Pick<Project, 'id' | 'projectNumber' | 'metadata' | 'contactId'>;
   tasks: Array<Pick<Task, 'id' | 'metadata' | 'createdAt'>>;
@@ -215,21 +230,40 @@ export class QuotesFederationService {
       stored = await this.storePdf(workspaceId, dto, dto.pdf);
     }
 
-    // 3. The write tx, serialised per (workspace, quote, version).
-    const outcome = await this.workspaceContext.runInWorkspace(
-      workspaceId,
-      ucUid,
-      async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${acceptLockKey(workspaceId, quoteId, dto.version)}::text))`;
-        const existing = await this.findExisting(tx, workspaceId, quoteId, dto.version);
-        if (existing) {
-          return this.mergeIntoExisting(tx, workspaceId, actor, existing, dto, stored, opts);
-        }
-        await this.requireLiveWorkspace(tx, workspaceId);
-        return this.createFederation(tx, workspaceId, actor, dto, currency, stored, opts);
-      },
-      { maxWait: 5_000, timeout: 20_000 },
-    );
+    // 3. The write tx, serialised per (workspace, quote, version). A step that
+    // cannot complete (PO-SW-1) throws QuoteFederationStepError INSIDE the tx:
+    // the tx rolls back (nothing half-built is committed) and the failure is
+    // mapped to the A7 failed envelope below, never a `done` result.
+    let outcome: TxOutcome;
+    try {
+      outcome = (await this.workspaceContext.runInWorkspace(
+        workspaceId,
+        ucUid,
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${acceptLockKey(workspaceId, quoteId, dto.version)}::text))`;
+          const existing = await this.findExisting(tx, workspaceId, quoteId, dto.version);
+          if (existing) {
+            return this.mergeIntoExisting(tx, workspaceId, actor, existing, dto, stored, opts);
+          }
+          await this.requireLiveWorkspace(tx, workspaceId);
+          return this.createFederation(tx, workspaceId, actor, dto, currency, stored, opts);
+        },
+        { maxWait: 5_000, timeout: 20_000 },
+      )) as TxOutcome;
+    } catch (err) {
+      if (err instanceof QuoteFederationStepError) {
+        this.logger.error(
+          `quote.accepted ${dto.number} v${dto.version} failed at step ${err.step} ` +
+            `(ws=${workspaceId}): ${redactError(err)}`,
+        );
+        throw federationError(
+          HttpStatus.INTERNAL_SERVER_ERROR,
+          'FEDERATION_STEP_FAILED',
+          `Federation step ${err.step} failed: ${err.reason}`,
+        );
+      }
+      throw err;
+    }
 
     // 4. Domain events AFTER commit (mirrors ProjectsService.create + TasksService.create).
     if (outcome.created && outcome.project) {
@@ -423,103 +457,111 @@ export class QuotesFederationService {
     const taskLines = selectTaskLines(dto.lines);
     const linePriced = taskLines.some((line) => line.amount_cents != null && line.amount_cents > 0);
 
-    const project = await tx.project.create({
-      data: {
-        workspaceId,
-        projectNumber,
-        title: dto.title,
-        description: `Created from accepted quote ${dto.number} v${dto.version} (Customer-Ops).`,
-        clientName: dto.client_name,
-        contactId,
-        createdById: creatorId,
-        billingAmount: committed,
-        budgetAmount: committed,
-        // Task fees win. A project flat fee on top of them would bill the total twice.
-        ...(linePriced ? {} : { flatFeeAmount: committed }),
-        ...(dto.customer_ops_customer_id
-          ? { customerOpsCustomerId: dto.customer_ops_customer_id }
-          : {}),
-        defaultBillRate: billRate,
-        billingNotes: buildBillingNotes(dto.number, dto.version, dto.billing.schedule_text),
-        metadata,
-      },
-    });
-
-    // One task per accepted one_time / milestone line, in position order (A16).
-    const tasks: Task[] = [];
-    for (const line of taskLines) {
-      const task = await tx.task.create({
+    let project: Project;
+    try {
+      project = await tx.project.create({
         data: {
           workspaceId,
-          projectId: project.id,
-          title: line.label,
-          description: line.acceptance_criteria_md ?? null,
-          type: TaskType.TASK,
-          status: TaskStatus.PENDING,
-          priority: TaskPriority.MEDIUM,
-          estimatedHours: line.estimated_hours ?? null,
-          ...(line.amount_cents != null && line.amount_cents > 0
-            ? { fixedAmount: centsToAmountString(line.amount_cents) }
-            : {}),
+          projectNumber,
+          title: dto.title,
+          description: `Created from accepted quote ${dto.number} v${dto.version} (Customer-Ops).`,
+          clientName: dto.client_name,
+          contactId,
           createdById: creatorId,
-          metadata: buildTaskQuoteMetadata(dto, line) as unknown as Prisma.InputJsonObject,
+          billingAmount: committed,
+          budgetAmount: committed,
+          // Task fees win. A project flat fee on top of them would bill the total twice.
+          ...(linePriced ? {} : { flatFeeAmount: committed }),
+          ...(dto.customer_ops_customer_id
+            ? { customerOpsCustomerId: dto.customer_ops_customer_id }
+            : {}),
+          defaultBillRate: billRate,
+          billingNotes: buildBillingNotes(dto.number, dto.version, dto.billing.schedule_text),
+          metadata,
         },
       });
-      tasks.push(task);
-    }
 
-    const documentId = stored
-      ? (await this.createDocument(tx, workspaceId, project.id, creatorId, dto, stored)).id
-      : null;
+      // One task per accepted one_time / milestone line, in position order (A16).
+      const tasks: Task[] = [];
+      for (const line of taskLines) {
+        const task = await tx.task.create({
+          data: {
+            workspaceId,
+            projectId: project.id,
+            title: line.label,
+            description: line.acceptance_criteria_md ?? null,
+            type: TaskType.TASK,
+            status: TaskStatus.PENDING,
+            priority: TaskPriority.MEDIUM,
+            estimatedHours: line.estimated_hours ?? null,
+            ...(line.amount_cents != null && line.amount_cents > 0
+              ? { fixedAmount: centsToAmountString(line.amount_cents) }
+              : {}),
+            createdById: creatorId,
+            metadata: buildTaskQuoteMetadata(dto, line) as unknown as Prisma.InputJsonObject,
+          },
+        });
+        tasks.push(task);
+      }
 
-    // Same tx as the project insert and, on the federation-actor path, the
-    // service-user upsert. Both are uncommitted parents of this audit row
-    // (projectId, and userId when the user was just created).
-    await this.auditService.log(
-      {
-        workspaceId,
-        userId: creatorId,
-        projectId: project.id,
-        action: 'CREATE',
-        resource: 'Project',
-        resourceId: project.id,
-        details: {
-          projectNumber,
-          source: 'customer-ops',
-          federationActor: opts.federationActor,
+      const documentId = stored
+        ? (await this.createDocument(tx, workspaceId, project.id, creatorId, dto, stored)).id
+        : null;
+
+      // Same tx as the project insert and, on the federation-actor path, the
+      // service-user upsert. Both are uncommitted parents of this audit row
+      // (projectId, and userId when the user was just created).
+      await this.auditService.log(
+        {
+          workspaceId,
+          userId: creatorId,
+          projectId: project.id,
+          action: 'CREATE',
+          resource: 'Project',
+          resourceId: project.id,
+          details: {
+            projectNumber,
+            source: 'customer-ops',
+            federationActor: opts.federationActor,
+            quote: {
+              customer_ops_quote_id: dto.customer_ops_quote_id,
+              number: dto.number,
+              version: dto.version,
+            },
+            tasks: tasks.length,
+            documentId,
+          },
+        },
+        tx,
+      );
+
+      return {
+        created: true,
+        creatorId,
+        project,
+        tasks,
+        result: {
+          status: 'done',
+          created: true,
+          project_id: project.id,
+          project_number: project.projectNumber,
+          task_ids: tasks.map((t) => t.id),
+          document_id: documentId,
+          contact_linked: contactId !== null,
+          schedule_ids: scheduleIds,
           quote: {
             customer_ops_quote_id: dto.customer_ops_quote_id,
             number: dto.number,
             version: dto.version,
           },
-          tasks: tasks.length,
-          documentId,
         },
-      },
-      tx,
-    );
-
-    return {
-      created: true,
-      creatorId,
-      project,
-      tasks,
-      result: {
-        status: 'done',
-        created: true,
-        project_id: project.id,
-        project_number: project.projectNumber,
-        task_ids: tasks.map((t) => t.id),
-        document_id: documentId,
-        contact_linked: contactId !== null,
-        schedule_ids: scheduleIds,
-        quote: {
-          customer_ops_quote_id: dto.customer_ops_quote_id,
-          number: dto.number,
-          version: dto.version,
-        },
-      },
-    };
+      };
+    } catch (err) {
+      if (err instanceof HttpException) {
+        throw err;
+      }
+      throw new QuoteFederationStepError('create', redactError(err));
+    }
   }
 
   /** Idempotent replay: same ids back; merge new schedule_ids; attach the PDF if it was missing. */
@@ -540,53 +582,58 @@ export class QuotesFederationService {
       currentMeta.quote && typeof currentMeta.quote === 'object'
         ? (currentMeta.quote as Record<string, unknown>)
         : {};
-    const merged = mergeScheduleIds(currentQuote.schedule_ids, dto.schedule_ids);
-    if (scheduleIdsChanged(currentQuote.schedule_ids, merged)) {
-      await tx.project.update({
-        where: { id: existing.project.id },
-        data: {
-          metadata: {
-            ...currentMeta,
-            quote: { ...currentQuote, schedule_ids: merged },
-          } as unknown as Prisma.InputJsonObject,
-        },
-      });
-    }
-
     let documentId = existing.document?.id ?? null;
-    // Resolved lazily, and NEVER seeded from `actor.id`: for a federation actor
-    // that is the synthetic string `federation:customer-ops`, not a `users` row
-    // (L7). The replay path emits no events, so today it is unused — this keeps
-    // it from becoming a 500 one refactor from now.
-    let creatorId: string | null = null;
-    if (!documentId && stored) {
-      creatorId = await this.creatorFor(tx, actor, opts.federationActor);
-      documentId = (
-        await this.createDocument(tx, workspaceId, existing.project.id, creatorId, dto, stored)
-      ).id;
-    }
-
-    return {
-      created: false,
-      creatorId,
-      project: null,
-      tasks: [],
-      result: {
-        status: 'done',
+    const merged = mergeScheduleIds(currentQuote.schedule_ids, dto.schedule_ids);
+    try {
+      if (scheduleIdsChanged(currentQuote.schedule_ids, merged)) {
+        await tx.project.update({
+          where: { id: existing.project.id },
+          data: {
+            metadata: {
+              ...currentMeta,
+              quote: { ...currentQuote, schedule_ids: merged },
+            } as unknown as Prisma.InputJsonObject,
+          },
+        });
+      }
+      // Resolved lazily, and NEVER seeded from `actor.id`: for a federation
+      // actor that is the synthetic string `federation:customer-ops`, not a
+      // `users` row (L7). The replay path emits no events, so today it is
+      // unused — this keeps it from becoming a 500 one refactor from now.
+      let creatorId: string | null = null;
+      if (!documentId && stored) {
+        creatorId = await this.creatorFor(tx, actor, opts.federationActor);
+        documentId = (
+          await this.createDocument(tx, workspaceId, existing.project.id, creatorId, dto, stored)
+        ).id;
+      }
+      return {
         created: false,
-        project_id: existing.project.id,
-        project_number: existing.project.projectNumber,
-        task_ids: existing.tasks.map((t) => t.id),
-        document_id: documentId,
-        contact_linked: existing.project.contactId !== null,
-        schedule_ids: merged,
-        quote: {
-          customer_ops_quote_id: dto.customer_ops_quote_id,
-          number: dto.number,
-          version: dto.version,
+        creatorId,
+        project: null,
+        tasks: [],
+        result: {
+          status: 'done', // the merge completed; a failed step never reaches this result (PO-SW-1)
+          created: false,
+          project_id: existing.project.id,
+          project_number: existing.project.projectNumber,
+          task_ids: existing.tasks.map((t) => t.id),
+          document_id: documentId,
+          contact_linked: existing.project.contactId !== null,
+          schedule_ids: merged,
+          quote: {
+            customer_ops_quote_id: dto.customer_ops_quote_id,
+            number: dto.number,
+            version: dto.version,
+          },
         },
-      },
-    };
+      };
+    } catch (err) {
+      if (err instanceof HttpException) {
+        throw err;
+      }
+      throw new QuoteFederationStepError('merge', redactError(err));
+    }
   }
 
   private async createDocument(
