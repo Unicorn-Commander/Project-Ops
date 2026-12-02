@@ -689,12 +689,21 @@ describe('provisioning workspaces API', () => {
 
     it('still refuses an unknown field on the user-facing workspace create route', async () => {
       const user = addDana();
-      const pat = await pats.create(user, { name: 'Example laptop' });
+      // PO-TOK-1: a mutating call needs a write scope, so this PAT has one.
+      const pat = await pats.create(user, { name: 'Example laptop', scopes: ['write:projects'] });
       await request(server())
         .post('/api/v1/workspaces')
         .set('Authorization', `Bearer ${pat.plaintext}`)
         .send({ displayName: 'Example Organization', surprise: true })
         .expect(400);
+      expect(db.rows).toHaveLength(0);
+      // The default (read-only) PAT is refused before validation runs.
+      const readOnly = await pats.create(user, { name: 'Example read-only' });
+      await request(server())
+        .post('/api/v1/workspaces')
+        .set('Authorization', `Bearer ${readOnly.plaintext}`)
+        .send({ displayName: 'Example Organization', surprise: true })
+        .expect(403);
       expect(db.rows).toHaveLength(0);
     });
 
@@ -1159,7 +1168,17 @@ describe('provisioning workspaces API', () => {
     it('refuses a user read and write with workspace_suspended while suspended, and resumes on a PATCH back to active', async () => {
       const id = await provision();
       const dana = addDana();
-      const pat = await pats.create(dana, { name: 'Dana laptop', workspaceId: id });
+      // PO-TOK-1: the write probe below needs a write scope on the PAT.
+      const pat = await pats.create(dana, {
+        name: 'Dana laptop',
+        workspaceId: id,
+        scopes: ['read:projects', 'write:projects'],
+      });
+      const readOnly = await pats.create(dana, { name: 'Dana read-only', workspaceId: id });
+      await request(server())
+        .post(`/api/v1/probe/workspaces/${id}`)
+        .set('Authorization', `Bearer ${readOnly.plaintext}`)
+        .expect(403);
 
       const readBefore = await request(server())
         .get(`/api/v1/probe/workspaces/${id}`)
@@ -1465,21 +1484,19 @@ describe('provisioning workspaces API', () => {
       process.env.PROJECT_OPS_TENANCY_ENABLED = 'true';
 
       await remove(id, DANA_SUBJECT).expect(204);
+      // The removal still keeps the row (revocation logic unchanged).
       expect(row.revokedAt).toBeNull();
-      expect(
-        (
-          await request(server())
-            .get(`/api/v1/probe/workspaces/${id}`)
-            .set('Authorization', `Bearer ${legacy.plaintext}`)
-        ).status,
-      ).toBe(403);
-      expect(
-        (
-          await request(server())
-            .get(`/api/v1/probe/workspaces/${OTHER_WORKSPACE}`)
-            .set('Authorization', `Bearer ${legacy.plaintext}`)
-        ).status,
-      ).toBe(200);
+      // PO-TOK-2: a token bound to no workspace is refused (401) on every
+      // workspace, so it can no longer reach the other membership either.
+      for (const ws of [id, OTHER_WORKSPACE]) {
+        expect(
+          (
+            await request(server())
+              .get(`/api/v1/probe/workspaces/${ws}`)
+              .set('Authorization', `Bearer ${legacy.plaintext}`)
+          ).status,
+        ).toBe(401);
+      }
       expect(db.tokens.find((t) => t.id === elsewhere.id)?.revokedAt).toBeNull();
     });
 

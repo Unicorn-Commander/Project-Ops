@@ -19,7 +19,7 @@ import { ConfigService } from '@nestjs/config';
 import { PersonalAccessToken, User, UserRole } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { MembershipService } from '../../common/workspace/membership.service';
-import { JwtAuthGuard } from '../guards/jwt-auth.guard';
+import { JwtAuthGuard, PAT_NO_WORKSPACE_MESSAGE } from '../guards/jwt-auth.guard';
 import { PatService } from './pat.service';
 
 const BOOTSTRAP_WS = '0190a000-7e57-7000-8000-00000000b007';
@@ -102,6 +102,7 @@ function makeContext(
   extra?: { headers?: Record<string, any>; params?: Record<string, any> },
 ): ExecutionContext {
   const req: any = {
+    method: 'GET',
     headers: {
       ...(authHeader ? { authorization: authHeader } : {}),
       ...(extra?.headers ?? {}),
@@ -213,6 +214,19 @@ describe('PAT auth flow', () => {
     const ctx = makeContext(`Bearer ${created.plaintext}`);
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
     expect((ctx.switchToHttp().getRequest() as any).user.__workspaceClaim).toBe(BOOTSTRAP_WS);
+  });
+
+  it('PAT with no workspace binding is refused with 401 (PO-TOK-2)', async () => {
+    const created = await service.create(user, { name: 'legacy' });
+    // Simulate a legacy row minted before workspace scoping.
+    prisma.tokens.set(created.id, { ...prisma.tokens.get(created.id)!, workspaceId: null });
+    const guard = makeGuard(service);
+    const ctx = makeContext(`Bearer ${created.plaintext}`, {
+      headers: { 'x-workspace-id': BOOTSTRAP_WS },
+    });
+    await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
+    await expect(guard.canActivate(ctx)).rejects.toThrow(PAT_NO_WORKSPACE_MESSAGE);
+    expect((ctx.switchToHttp().getRequest() as any).user).toBeUndefined();
   });
 
   it('mint -> revoke -> use -> 401', async () => {

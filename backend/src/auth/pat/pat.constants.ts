@@ -145,3 +145,8 @@ export const MCP_TOOL_SCOPE_MAP: Record<string, PatScope> = {
   // issue invoice (= create_billable_draft with autoSend) — write:billing.
   issue_invoice: 'write:billing',
 };
+
+/** True when the granted PAT scopes include any mutating (`write:*`) scope. */
+export function patHasWriteScope(scopes: readonly string[] | null | undefined): boolean {
+  return (scopes ?? []).some((scope) => scope.startsWith('write:'));
+}
