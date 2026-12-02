@@ -53,12 +53,12 @@ services:
       PROJECT_OPS_SELFHOST_CONFIG: /var/lib/project-ops/runtime.json
       PROJECT_OPS_AUTH_MODE: ${PROJECT_OPS_AUTH_MODE:-local}
       # PO-RLS-4: a fresh self-hosted install is a single-tenant instance, so
-      # the membership gate is OFF by default. The NOBYPASSRLS project_ops_app
-      # role still protects against RLS bypass via the role-privilege fence
-      # (db-role-guard.service), and a single-workspace RLS scope is a no-op
-      # (every row already belongs to that workspace). Operators who opt in to
-      # multi-tenant self-hosting can flip this to "true" — the role fence
-      # then enforces the scope on every query.
+      # the membership gate is OFF by default. Schema init here is
+      # `prisma db push` (backend/src/selfhost/start.ts), which installs NO
+      # multi-workspace RLS policies: the NOBYPASSRLS project_ops_app role is
+      # a role-privilege fence only, with no per-workspace scope to enforce.
+      # Flipping this to "true" turns on the application membership gate
+      # alone; it does not add database tenant isolation.
       PROJECT_OPS_TENANCY_ENABLED: ${PROJECT_OPS_TENANCY_ENABLED:-false}
       PROJECT_OPS_ENTITLEMENTS_ENABLED: "false"
       PROJECT_OPS_ACCESS_LIST: ${PROJECT_OPS_ACCESS_LIST:-}
