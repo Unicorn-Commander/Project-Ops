@@ -30,6 +30,56 @@ test("scrubs a fragment, a query and an old path token", () => {
   equal(scrubTokenUrl(42), 42);
 });
 
+// PO-LOGLEAK-1 (PO-LL-1): a presigned MinIO/S3 upload URL must not ship its
+// signature, credential or security token to the error tracker.
+const PRESIGNED =
+  `${HOST}/uploads/doc-1.pdf` +
+  "?X-Amz-Algorithm=AWS4-HMAC-SHA256" +
+  "&X-Amz-Credential=AKIA0000000000000000%2F20261201%2Fus-east-1%2Fs3%2Faws4_request" +
+  "&X-Amz-Date=20261201T120000Z" +
+  "&X-Amz-Expires=900" +
+  "&X-Amz-Security-Token=sessiontokenvalue" +
+  "&X-Amz-Signature=0a1b2c3d4e5f" +
+  "&signature=legacy-signature-value" +
+  "&sig=legacy-sig-value" +
+  "&response-content-disposition=inline";
+const PRESIGNED_SECRETS = [
+  "AKIA0000000000000000",
+  "sessiontokenvalue",
+  "0a1b2c3d4e5f",
+  "legacy-signature-value",
+  "legacy-sig-value",
+];
+
+test("PO-LL-1: every X-Amz-*, signature= and sig= value is masked, names kept", () => {
+  const scrubbed = scrubTokenUrl(PRESIGNED);
+  for (const secret of PRESIGNED_SECRETS) ok(!scrubbed.includes(secret), secret);
+  ok(scrubbed.includes("X-Amz-Signature=" + SCRUBBED));
+  ok(scrubbed.includes("X-Amz-Credential=" + SCRUBBED));
+  ok(scrubbed.includes("X-Amz-Security-Token=" + SCRUBBED));
+  ok(scrubbed.includes("signature=" + SCRUBBED));
+  ok(scrubbed.includes("sig=" + SCRUBBED));
+  // Every X-Amz-* value is masked; the path and non-Amz params survive.
+  ok(scrubbed.includes(`${HOST}/uploads/doc-1.pdf`));
+  ok(scrubbed.includes("X-Amz-Date=" + SCRUBBED));
+  ok(scrubbed.includes("response-content-disposition=inline"));
+  // A param merely ending in a secret name must not be hit.
+  equal(scrubTokenUrl(`${HOST}/x?design=1&assign=2`), `${HOST}/x?design=1&assign=2`);
+});
+
+test("PO-LL-1: breadcrumb urls, event request urls and messages carry no presigned secret", () => {
+  const crumb = scrubBreadcrumb({ category: "xhr", data: { url: PRESIGNED } });
+  ok(!JSON.stringify(crumb).includes("0a1b2c3d4e5f"));
+  const event = scrubEvent({
+    message: `upload failed at ${PRESIGNED}`,
+    request: { url: PRESIGNED, headers: {} },
+    breadcrumbs: [{ data: { url: PRESIGNED } }],
+  });
+  const json = JSON.stringify(event);
+  for (const secret of PRESIGNED_SECRETS) ok(!json.includes(secret), secret);
+  ok(json.includes(SCRUBBED));
+});
+
 test("beforeBreadcrumb: a navigation breadcrumb carries no token", () => {
   const crumb = scrubBreadcrumb({
     category: "navigation",

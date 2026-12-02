@@ -5,19 +5,27 @@
  * in any URL-like string before an event or breadcrumb leaves the browser:
  * a "token=" fragment or query parameter, and the token segment of the old
  * /auth/client-signup/<token> and /auth/contact-signup/<token> links.
+ *
+ * PO-LOGLEAK-1 (PO-LL-1): presigned MinIO/S3 upload URLs reach breadcrumbs
+ * (upload-service.ts posts to upload.uploadUrl), so every X-Amz-* query value
+ * (X-Amz-Credential, X-Amz-Signature, X-Amz-Security-Token, ...) and any
+ * signature= / sig= value is masked to the same marker. Parameter NAMES are
+ * kept so the log line still says which signer was on the URL.
  */
 
 export const SCRUBBED = "[Filtered]";
 
 const TOKEN_PARAM = /([#?&]token=)[^&#\s"']*/gi;
 const TOKEN_PATH = /(\/auth\/(?:client|contact)-signup\/)[^/?#\s"']+/gi;
+const SIGNED_QUERY_PARAM = /([?&](?:x-amz-[\w.-]+|signature|sig)=)[^&#\s"']*/gi;
 
 /** The string with any invitation token replaced; other values unchanged. */
 export function scrubTokenUrl<T>(value: T): T {
   if (typeof value !== "string") return value;
   return value
     .replace(TOKEN_PARAM, `$1${SCRUBBED}`)
-    .replace(TOKEN_PATH, `$1${SCRUBBED}`) as T;
+    .replace(TOKEN_PATH, `$1${SCRUBBED}`)
+    .replace(SIGNED_QUERY_PARAM, `$1${SCRUBBED}`) as T;
 }
 
 type Bag = Record<string, unknown>;
