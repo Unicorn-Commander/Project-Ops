@@ -373,3 +373,29 @@ describe('redactRequestUrl: client-signup invite token (PO-SSO-2)', () => {
     expect(redactRequestUrl('')).toBe('');
   });
 });
+
+// PO-LOGLEAK-1 (PO-LL-3): configured service URLs are logged on upstream
+// failures (assistant/triage/accounting-ops/uc-registry/entitlements
+// clients). redactText must mask credentials carried by such URLs.
+describe('redactText: configured service URLs in error lines (PO-LL-3)', () => {
+  it('masks user:pass@ and ?api_key= in a logged service URL', () => {
+    const line =
+      'triage: embeddings upstream failed ' +
+      'url=https://infer-user:s3cretPass@gateway.example.com/v1/embeddings?api_key=AK-SECRET-123 status=502';
+    const out = redactText(line);
+    expect(out).not.toContain('s3cretPass');
+    expect(out).not.toContain('infer-user');
+    expect(out).not.toContain('AK-SECRET-123');
+    expect(out).toContain('https://[REDACTED]@gateway.example.com/v1/embeddings');
+    expect(out).toContain('status=502');
+  });
+
+  it('masks an api_key query param without userinfo', () => {
+    const out = redactText(
+      'Brigade unreachable at https://brigade.example.com/chat?api_key=SECRET456: fetch failed',
+    );
+    expect(out).not.toContain('SECRET456');
+    expect(out).toContain('https://brigade.example.com/chat');
+    expect(out).toContain('fetch failed');
+  });
+});

@@ -45,6 +45,7 @@ import {
   EmailConfigFormData,
 } from "@/lib/email-validation";
 import { useRouter } from "next/navigation";
+import { logSafeError } from '@/lib/log-safe-error';
 
 export default function EmailSettingsPage() {
   const { user } = useAuthStore();
@@ -112,7 +113,7 @@ export default function EmailSettingsPage() {
           setTestRecipient(user?.email || "");
         }
       } catch (error) {
-        console.error("Failed to load email config:", error);
+        console.error("Failed to load email config:", logSafeError(error));
       }
     };
     if (user?.role === "ADMIN") {

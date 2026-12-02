@@ -6,6 +6,7 @@ import { getContactStats, type ContactStats } from '@/lib/contacts-api';
 import { Building2, DollarSign, FileText, UserCircle, AlertCircle } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { logSafeError } from '@/lib/log-safe-error';
 
 export function TopContactsWidget() {
   const router = useRouter();
@@ -24,7 +25,7 @@ export function TopContactsWidget() {
       const stats = await getContactStats();
       setContactStats(stats);
     } catch (error) {
-      console.error('Failed to load contact stats:', error);
+      console.error('Failed to load contact stats:', logSafeError(error));
       setError('Failed to load top contacts');
     } finally {
       setLoading(false);

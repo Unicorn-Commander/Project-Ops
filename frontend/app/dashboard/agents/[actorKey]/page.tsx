@@ -19,6 +19,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/use-toast";
 import type { AgentActivityRow, AgentDetailResponse } from "@/lib/agents-api";
 import { getAgentDetail } from "@/lib/agents-api";
+import { logSafeError } from '@/lib/log-safe-error';
 
 function dateInputValue(date: Date): string {
   return date.toISOString().slice(0, 10);
@@ -59,7 +60,7 @@ export default function AgentDetailPage() {
       });
       setDetail(data);
     } catch (err) {
-      console.error("Error loading agent detail:", err);
+      console.error("Error loading agent detail:", logSafeError(err));
       setError(true);
     } finally {
       setLoading(false);

@@ -16,6 +16,7 @@ import { ChatMessageDto } from './dto/chat.dto';
 // an AgentEvent; if not wired, capture is skipped (app still boots).
 import { AgentEventsService } from '../agents/agent-events.service';
 import { WithWorkspaceClaim } from '../common/workspace/workspace.util';
+import { redactText } from '../common/logging/redact-error';
 import { computeTurnCostUsd, loadTokenPrices } from './assistant-pricing';
 
 @Injectable()
@@ -93,7 +94,7 @@ export class AssistantService {
         body: JSON.stringify(payload),
       });
     } catch (err) {
-      this.logger.error(`Brigade unreachable at ${url}: ${(err as Error).message}`);
+      this.logger.error(`Brigade unreachable at ${redactText(url)}: ${(err as Error).message}`);
       throw new Error('The assistant is unreachable right now. Try again in a moment.');
     }
 

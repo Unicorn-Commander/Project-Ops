@@ -41,6 +41,7 @@
 
 import { UserRole, WorkspaceRole } from '@prisma/client';
 import { defaultWorkspaceId } from '../common/workspace/workspace.util';
+import { redactText } from '../common/logging/redact-error';
 
 /** Default request timeout (ms). Override via UC_ENTITLEMENTS_TIMEOUT_MS. */
 export const UC_ENTITLEMENTS_DEFAULT_TIMEOUT_MS = 5_000;
@@ -234,7 +235,7 @@ export async function resolveEntitlement(
       signal: controller.signal,
     });
   } catch (err) {
-    const reason = `entitlements endpoint unreachable at ${url}: ${(err as Error).message}`;
+    const reason = `entitlements endpoint unreachable at ${redactText(url)}: ${(err as Error).message}`;
     logger.warn(reason);
     return {
       outcome: 'indeterminate',

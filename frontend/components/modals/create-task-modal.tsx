@@ -43,6 +43,7 @@ import {
 } from "@/lib/custom-fields-api";
 import { FieldHint, HelpHint } from "@/components/guidance";
 import { businessDateToday } from "@/lib/date-only";
+import { logSafeError } from '@/lib/log-safe-error';
 
 interface CreateTaskModalProps {
   isOpen: boolean;
@@ -171,7 +172,7 @@ export function CreateTaskModal({
       );
       setUsers(filteredUsers);
     } catch (error) {
-      console.error("Error fetching users:", error);
+      console.error("Error fetching users:", logSafeError(error));
     }
   };
 
@@ -182,7 +183,7 @@ export function CreateTaskModal({
       });
       setProjects(response.data.data || response.data);
     } catch (error) {
-      console.error("Error fetching projects:", error);
+      console.error("Error fetching projects:", logSafeError(error));
     }
   };
 
@@ -222,7 +223,7 @@ export function CreateTaskModal({
       onSuccess();
       onClose();
     } catch (error: any) {
-      console.error("Error creating task:", error);
+      console.error("Error creating task:", logSafeError(error));
       toast({
         title: "Error",
         description:

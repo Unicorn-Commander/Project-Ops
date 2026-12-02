@@ -18,6 +18,7 @@ import type {
   AgentsUsageResponse,
 } from "@/lib/agents-api";
 import { getAgentActivity, getAgents, getAgentsUsage } from "@/lib/agents-api";
+import { logSafeError } from '@/lib/log-safe-error';
 
 const PAGE_SIZE = 25;
 
@@ -71,7 +72,7 @@ export default function AgentsPage() {
       setUsage(usageRes);
       setActivity(activityRes);
     } catch (err) {
-      console.error("Error loading agents dashboard:", err);
+      console.error("Error loading agents dashboard:", logSafeError(err));
       setError(true);
     } finally {
       setLoading(false);

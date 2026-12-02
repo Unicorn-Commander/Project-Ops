@@ -14,6 +14,7 @@ import {
   type CreateOrganizationDto,
   type Organization,
 } from '@/lib/organizations-api';
+import { logSafeError } from '@/lib/log-safe-error';
 
 interface CreateOrganizationModalProps {
   isOpen: boolean;
@@ -60,7 +61,7 @@ export function CreateOrganizationModal({ isOpen, onClose, onSuccess }: CreateOr
       const orgs = await getOrganizations({ type: 'AGENCY', isActive: true });
       setParentOrganizations(orgs);
     } catch (error) {
-      console.error('Failed to load parent organizations:', error);
+      console.error('Failed to load parent organizations:', logSafeError(error));
     }
   }
 

@@ -14,6 +14,7 @@ import {
   type UpdateOrganizationDto,
   type Organization,
 } from '@/lib/organizations-api';
+import { logSafeError } from '@/lib/log-safe-error';
 
 interface EditOrganizationModalProps {
   isOpen: boolean;
@@ -79,7 +80,7 @@ export function EditOrganizationModal({ isOpen, organization, onClose, onSuccess
       const filtered = orgs.filter(org => org.id !== organization.id);
       setParentOrganizations(filtered);
     } catch (error) {
-      console.error('Failed to load parent organizations:', error);
+      console.error('Failed to load parent organizations:', logSafeError(error));
     }
   }
 

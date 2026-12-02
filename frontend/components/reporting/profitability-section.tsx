@@ -57,6 +57,7 @@ import {
   AlertTriangle,
   Lock,
 } from "lucide-react";
+import { logSafeError } from '@/lib/log-safe-error';
 
 // Truncate a long project title for an axis tick.
 function shortTitle(title: string): string {
@@ -78,7 +79,7 @@ export function ProfitabilitySection() {
     try {
       setReport(await getProfitabilityReport({ from, to }));
     } catch (err) {
-      console.error("Error loading profitability report:", err);
+      console.error("Error loading profitability report:", logSafeError(err));
       setError(true);
     } finally {
       setLoading(false);

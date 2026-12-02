@@ -46,6 +46,7 @@ import {
   CheckSquare,
   ArrowRight,
 } from "lucide-react";
+import { logSafeError } from '@/lib/log-safe-error';
 
 // Charts render client-only: Recharts 3's ResponsiveContainer can't measure its
 // box during SSR/hydration under React 19 (blank series + a #418 hydration error),
@@ -167,7 +168,7 @@ export default function DashboardPage() {
       }
       setLoading(false);
     } catch (error) {
-      console.error("Error fetching dashboard data:", error);
+      console.error("Error fetching dashboard data:", logSafeError(error));
       toast({
         title: "Error",
         description: "Failed to load dashboard data",

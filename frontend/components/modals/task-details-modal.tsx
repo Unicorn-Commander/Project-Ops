@@ -70,6 +70,7 @@ import { parseRecurrenceRule } from "@/components/custom-fields/recurrence-picke
 import { HelpHint } from "@/components/guidance";
 import { commentAuthorName } from "@/lib/comment-author";
 import { formatDateOnly, isDateOnlyBeforeToday } from "@/lib/date-only";
+import { logSafeError } from '@/lib/log-safe-error';
 
 function taskStatusLabel(status: string): string {
   if (status === TaskStatus.BACKLOG) return "Backlog";
@@ -150,7 +151,7 @@ export function TaskDetailsModal({
       const data = await getTaskComments(task.id);
       setComments(data);
     } catch (error) {
-      console.error("Error fetching comments:", error);
+      console.error("Error fetching comments:", logSafeError(error));
     }
   };
 
@@ -177,7 +178,7 @@ export function TaskDetailsModal({
       console.log("Valid users for assignment:", validUsers.length, validUsers);
       setUsers(validUsers);
     } catch (error: any) {
-      console.error("Error fetching users:", error);
+      console.error("Error fetching users:", logSafeError(error));
       console.error("Error details:", error.response?.data);
       setUsers([]); // Ensure users is always an array
       toast({
@@ -194,7 +195,7 @@ export function TaskDetailsModal({
     try {
       setSubtasks(await getSubtasks(task.id));
     } catch (error) {
-      console.error("Error fetching subtasks:", error);
+      console.error("Error fetching subtasks:", logSafeError(error));
       setSubtasks([]);
     }
   };
@@ -237,7 +238,7 @@ export function TaskDetailsModal({
       setDependsOn(data.dependsOn);
       setBlocks(data.blocks);
     } catch (error) {
-      console.error("Error fetching dependencies:", error);
+      console.error("Error fetching dependencies:", logSafeError(error));
       setDependsOn([]);
       setBlocks([]);
     }
@@ -255,7 +256,7 @@ export function TaskDetailsModal({
         : response.data?.data || [];
       setProjectTasks(data.filter((t: Task) => t.id !== task.id));
     } catch (error) {
-      console.error("Error fetching project tasks:", error);
+      console.error("Error fetching project tasks:", logSafeError(error));
       setProjectTasks([]);
     }
   };

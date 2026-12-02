@@ -29,6 +29,7 @@ import { api } from '@/lib/api';
 import { toast } from '@/components/ui/use-toast';
 import { DocumentViewerModal } from './document-viewer-modal';
 import UploadDocumentsModal from '../modals/upload-documents-modal';
+import { logSafeError } from '@/lib/log-safe-error';
 
 interface Document {
   id: string;
@@ -68,7 +69,7 @@ export function DocumentList({ projectId }: DocumentListProps) {
       const response = await api.get(`/documents/project/${projectId}`);
       setDocuments(response.data);
     } catch (error) {
-      console.error('Failed to fetch documents:', error);
+      console.error('Failed to fetch documents:', logSafeError(error));
       toast({ title: 'Failed to load documents', variant: 'destructive' });
     } finally {
       setLoading(false);
@@ -103,7 +104,7 @@ export function DocumentList({ projectId }: DocumentListProps) {
       setPreviewUrl(response.data.url);
       setShowViewer(true);
     } catch (error) {
-      console.error('Failed to get preview URL:', error);
+      console.error('Failed to get preview URL:', logSafeError(error));
       toast({ title: 'Failed to preview document', variant: 'destructive' });
     }
   };
@@ -119,7 +120,7 @@ export function DocumentList({ projectId }: DocumentListProps) {
       window.document.body.removeChild(link);
       toast({ title: 'Download started', variant: 'success' });
     } catch (error) {
-      console.error('Failed to download document:', error);
+      console.error('Failed to download document:', logSafeError(error));
       toast({ title: 'Failed to download document', variant: 'destructive' });
     }
   };
@@ -132,7 +133,7 @@ export function DocumentList({ projectId }: DocumentListProps) {
       toast({ title: 'Document deleted', variant: 'success' });
       fetchDocuments();
     } catch (error) {
-      console.error('Failed to delete document:', error);
+      console.error('Failed to delete document:', logSafeError(error));
       toast({ title: 'Failed to delete document', variant: 'destructive' });
     } finally {
       setDeleteDialogOpen(false);

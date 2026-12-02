@@ -64,6 +64,7 @@ import {
 import { WorkloadRow } from "@/components/capacity/workload-row";
 import { CapacityChart } from "@/components/capacity/capacity-chart";
 import { EditCapacityDialog } from "@/components/capacity/edit-capacity-dialog";
+import { logSafeError } from '@/lib/log-safe-error';
 
 // ---------------------------------------------------------------------------
 // Week navigation. The window is a Mon→Sun week; `weekOffset` is relative to
@@ -169,7 +170,7 @@ export default function CapacityPage() {
       if (isForbidden(err)) {
         setForbidden(true);
       } else {
-        console.error("Error loading capacity:", err);
+        console.error("Error loading capacity:", logSafeError(err));
         setError(true);
       }
     } finally {

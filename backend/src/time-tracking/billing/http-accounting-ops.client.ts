@@ -8,6 +8,7 @@ import {
   CreateInvoiceInput,
 } from './accounting-ops.port';
 import { billableRollupLive } from '../../common/workspace/feature-flags';
+import { redactText } from '../../common/logging/redact-error';
 
 /**
  * Live Accounting-Ops AR client over AO's REST API:
@@ -117,7 +118,9 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
         body: JSON.stringify(body),
       });
     } catch (err) {
-      this.logger.error(`Accounting-Ops unreachable at ${url}: ${(err as Error).message}`);
+      this.logger.error(
+        `Accounting-Ops unreachable at ${redactText(url)}: ${(err as Error).message}`,
+      );
       return {
         ok: false,
         reason: 'UNREACHABLE',
@@ -181,7 +184,9 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
         body: JSON.stringify({ send_email: true }),
       });
     } catch (err) {
-      this.logger.error(`Accounting-Ops unreachable at ${url}: ${(err as Error).message}`);
+      this.logger.error(
+        `Accounting-Ops unreachable at ${redactText(url)}: ${(err as Error).message}`,
+      );
       return {
         ok: false,
         reason: 'UNREACHABLE',
