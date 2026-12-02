@@ -212,9 +212,13 @@ describe('PO-TWICE-F2 r2: unique index violation maps to the clean reject', () =
       { runForUser: async (_u: any, fn: any) => fn(tx) } as any,
     );
     await expect(
-      svc.startTimer('ws', { id: 'u1', email: 'a@example.com', role: UserRole.STAFF } as any, {
-        projectId: 'p1',
-      } as any),
+      svc.startTimer(
+        'ws',
+        { id: 'u1', email: 'a@example.com', role: UserRole.STAFF } as any,
+        {
+          projectId: 'p1',
+        } as any,
+      ),
     ).rejects.toThrow(/already running/);
   });
 });
