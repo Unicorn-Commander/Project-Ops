@@ -39,7 +39,7 @@ import {
   isClaimRef,
 } from './claim-ref';
 import { ObjectStorageNotConfiguredException } from '../../documents/object-storage.exception';
-import { CONTACT_READ_SCALAR_SELECT } from '../../contacts/contacts.service';
+import { CONTACT_READ_SCALAR_SELECT } from '../../common/contacts/contact-read-select';
 import { businessDateForInstant, dateOnlyToUtcDate } from '../../common/time/business-time';
 
 /** Thrown inside the mark-billed tx when fewer entries than claimed were updated. */

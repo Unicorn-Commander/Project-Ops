@@ -7,7 +7,7 @@ import { AuditService } from '../audit/audit.service';
 import { CreatePortalCommentDto } from './dto/create-portal-comment.dto';
 import { clampLimit, clampOffset } from '../common/pagination/clamp';
 import { QuotePanel, QuotePanelService } from '../customer-ops/quote-panel.service';
-import { CONTACT_READ_SCALAR_SELECT } from '../contacts/contacts.service';
+import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
 
 /**
  * Read-only portal surface for CLIENT users: their own projects, project

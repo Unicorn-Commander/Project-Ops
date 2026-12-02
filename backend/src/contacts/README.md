@@ -92,7 +92,7 @@ findClientCases(id: string, params?: { skip?, take? }): Promise<{ data, total, s
 getClientBillingSummary(id: string): Promise<{ totalBilled, totalPaid, outstanding, casesCount, cases }>
 
 // Portal
-inviteToPortal(clientId: string): Promise<{ invitationToken, invitationUrl, emailSent, emailMessage }>
+inviteToPortal(clientId: string): Promise<{ invitationUrl, emailSent, emailMessage }>
 ```
 
 ---

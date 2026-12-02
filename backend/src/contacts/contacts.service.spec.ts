@@ -1,5 +1,6 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { CONTACT_READ_SCALAR_SELECT, ContactsService } from './contacts.service';
+import { ContactsService } from './contacts.service';
+import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
 
 /**
  * Unit tests for ContactsService workspace-scoping and tenant-isolation

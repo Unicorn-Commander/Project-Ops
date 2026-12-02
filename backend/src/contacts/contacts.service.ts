@@ -14,6 +14,7 @@ import { AuditService } from '../audit/audit.service';
 import { CreateContactDto } from './dto/create-contact.dto';
 import { UpdateContactDto } from './dto/update-contact.dto';
 import { buildClientInviteUrl } from './client-invite';
+import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
 import { Decimal } from '@prisma/client/runtime/library';
 
 /**
@@ -35,46 +36,11 @@ import { Decimal } from '@prisma/client/runtime/library';
  * resolution is a no-op and withWorkspace runs under the BYPASSRLS owner
  * connection, preserving today's behavior).
  *
- * PO-INVTOK-1: `CONTACT_READ_SCALAR_SELECT` keeps the live client-portal
- * invitation token OUT of every Contact read. A plaintext `invitationToken`
- * on a Contact row is a live credential: the client-portal invite UI renders a
- * copy-link, and any workspace member reading a pending contact could otherwise
- * take that invite and sign in as the client. Prisma forbids combining
- * `omit` with `include`/`select` on one args object, so the shared constant is
- * the whitelist of scalar fields a read may return; it deliberately excludes
- * `invitationToken` (the only token/secret column on the Contact model).
- * Every service read that returns a Contact row to an API caller must spread
- * it into its `select` (including the read-backs of `update` and the soft
- * `remove`): they are reads to the caller even though they run after a write,
- * and only the write args themselves (`data:`) may carry the token.
- * inviteToPortal hands back `{ invitationUrl }` only (no raw token) so the
- * sender's copy-link UI keeps working while the credential never crosses the
- * API boundary.
+ * PO-INVTOK-1/2: every Contact read spreads the shared
+ * `CONTACT_READ_SCALAR_SELECT` (backend/src/common/contacts/contact-read-select.ts)
+ * so the live `invitationToken` never leaves the database; inviteToPortal
+ * hands back `{ invitationUrl }` only (no raw token).
  */
-export const CONTACT_READ_SCALAR_SELECT = {
-  id: true,
-  workspaceId: true,
-  firstName: true,
-  lastName: true,
-  email: true,
-  phone: true,
-  company: true,
-  address: true,
-  city: true,
-  state: true,
-  zipCode: true,
-  taxId: true,
-  notes: true,
-  isActive: true,
-  organizationId: true,
-  userId: true,
-  portalAccessEnabled: true,
-  invitationSentAt: true,
-  createdById: true,
-  createdAt: true,
-  updatedAt: true,
-} as const;
-
 @Injectable()
 export class ContactsService {
   private readonly logger = new Logger(ContactsService.name);
@@ -86,11 +52,6 @@ export class ContactsService {
     private auditService: AuditService,
   ) {}
 
-  /**
-   * Load a contact (with relations) inside an existing workspace tx, throwing
-   * NotFound if absent. Used by methods that already run within a runForUser
-   * callback so they don't open (and re-authorize) a second workspace tx.
-   */
   /**
    * PO-MASS-2: a body organizationId must name an organization of THIS
    * workspace. Missing is allowed (contact with no parent org); a foreign id
@@ -112,6 +73,11 @@ export class ContactsService {
     }
   }
 
+  /**
+   * Load a contact (with relations) inside an existing workspace tx, throwing
+   * NotFound if absent. Used by methods that already run within a runForUser
+   * callback so they don't open (and re-authorize) a second workspace tx.
+   */
   private async findOneInTx(tx: WorkspaceTxClient, id: string) {
     const contact = await tx.contact.findUnique({
       where: { id },

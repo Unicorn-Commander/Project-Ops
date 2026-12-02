@@ -13,7 +13,7 @@ import { UpdateDocumentDto } from './dto/update-document.dto';
 import { Document, Prisma, User, UserRole } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
-import { CONTACT_READ_SCALAR_SELECT } from '../contacts/contacts.service';
+import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
 import { GuestScope, resolveGuestScope } from '../common/workspace/project-visibility';
 import {
   MAX_FILE_SIZE,
