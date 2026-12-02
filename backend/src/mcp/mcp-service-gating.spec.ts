@@ -49,22 +49,39 @@ function makeService(resolvedWorkspace: string): McpService {
     assertCanWrite: async () => undefined,
   } as any;
   const svc = new McpService(
-    noop, // prisma
-    noop, // minio
-    noop, // triage
-    workspace, // workspaceContext
-    noop, // timer
-    noop, // timeEntry
-    noop, // timesheet
-    noop, // reports
-    noop, // rollup
-    noop, // events (EventEmitter2) — gate tests deny before the tool body
-    noop, // reporting (Wave 2)
-    noop, // capacity (Wave 2)
-    noop, // automations (Wave 2)
-    noop, // customFields (Wave 2)
-    noop, // approvals (Wave 2)
-    noop, // workspaceAdmin (member mgmt) — gate denies before the tool body
+    noop,
+    // prisma
+    noop,
+    // minio
+    noop,
+    // triage
+    workspace,
+    // workspaceContext
+    noop,
+    // timer
+    noop,
+    // timeEntry
+    noop,
+    // timesheet
+    noop,
+    // reports
+    noop,
+    // rollup
+    noop,
+    // events (EventEmitter2) — gate tests deny before the tool body
+    noop,
+    // reporting (Wave 2)
+    noop,
+    // capacity (Wave 2)
+    noop,
+    // automations (Wave 2)
+    noop,
+    // customFields (Wave 2)
+    noop,
+    // approvals (Wave 2)
+    noop,
+    { nextProjectNumber: async () => 'P-00001' } as any,
+    // workspaceAdmin (member mgmt) — gate denies before the tool body
   );
   // Silence the service logger.
   (svc as any).logger = new Logger('test');

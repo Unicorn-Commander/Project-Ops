@@ -155,6 +155,7 @@ function makeService(role: WorkspaceRole) {
     noop,
     noop,
     noop,
+    { nextProjectNumber: async () => 'P-00001' } as any,
   );
   // McpService builds its ProjectOpsTools from these fields AFTER the
   // constructor; wire them in before createServerForUser so the triage /

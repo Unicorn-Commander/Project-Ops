@@ -329,6 +329,12 @@ export class ProjectOpsTools {
     private readonly prisma: PrismaService,
     private readonly minio: MinioService,
     private readonly logger: Logger = console,
+    // Project cloning delegates to the REST service so source visibility,
+    // target-workspace authorization, audit, and cross-workspace RLS stay in
+    // one implementation. REQUIRED (PO-155-G3): create_project mints its
+    // number through this service's shared high-water sequence; there is no
+    // unlocked P- max+1 fallback anymore.
+    private readonly projects: ProjectsService,
     private readonly triage?: TriageService,
     private readonly tt?: TimeTrackingDeps,
     private readonly bearerToken: string | null = null,
@@ -357,10 +363,6 @@ export class ProjectOpsTools {
     // Optional for pure MCP tool unit tests; the application wires AuditModule
     // so dependency overrides are recorded in the workspace audit log.
     private readonly audit?: AuditService,
-    // Project cloning delegates to the REST service so source visibility,
-    // target-workspace authorization, audit, and cross-workspace RLS stay in
-    // one implementation.
-    private readonly projects?: ProjectsService,
     private readonly internalApprovals?: InternalApprovalsService,
     // PO-MCP-1: delete_document delegates to the REST service method.
     private readonly documents?: DocumentsService,
@@ -2158,31 +2160,13 @@ export class ProjectOpsTools {
     },
   ) {
     this.assertCanWrite(user);
-    // The project number + the insert run in ONE workspace tx. When the shared
-    // ProjectsService is wired (the application, and any test that wires it)
-    // the number comes from its high-water sequence (same lock as the REST
-    // create path), so the sequence survives a delete of the newest project and
-    // cannot collide with a concurrent create. A harness that constructs the
-    // tool WITHOUT it (the pure-function MCP tests) keeps the legacy unlocked
-    // P- max+1 that main shipped, rather than failing: this is a test-only path
-    // and the production wiring always provides ProjectsService (mcp.service.ts).
-    const useShared = this.projects !== undefined;
+    // The project number + the insert run in ONE workspace tx. The number
+    // comes from ProjectsService's shared high-water sequence (same lock as
+    // the REST create path), so the sequence survives a delete of the newest
+    // project and cannot collide with a concurrent create. ProjectsService is
+    // REQUIRED (PO-155-G3): the old unlocked P- max+1 fallback is gone.
     const project = await this.runScoped(user, async (tx, workspaceId) => {
-      let projectNumber: string;
-      if (useShared) {
-        projectNumber = await this.projects!.nextProjectNumber(tx);
-      } else {
-        const last = await tx.project.findFirst({
-          where: { projectNumber: { startsWith: 'P-' } },
-          orderBy: { projectNumber: 'desc' },
-          select: { projectNumber: true },
-        });
-        const next =
-          last?.projectNumber?.match(/^P-(\d+)$/)?.[1] !== undefined
-            ? parseInt(last!.projectNumber!.match(/^P-(\d+)$/)![1], 10) + 1
-            : 1;
-        projectNumber = `P-${String(next).padStart(5, '0')}`;
-      }
+      const projectNumber = await this.projects.nextProjectNumber(tx);
       const metadata = await this.resolveProjectMetadata(tx, workspaceId, {}, args.customFields);
       await this.assertAssignee(tx, workspaceId, args.assignedToId);
       return tx.project.create({
@@ -2231,9 +2215,6 @@ export class ProjectOpsTools {
     },
   ) {
     this.assertCanWrite(user);
-    if (!this.projects) {
-      throw new Error('Project cloning is not enabled on this server');
-    }
     if (!args?.projectId?.trim()) {
       throw new Error('projectId is required');
     }

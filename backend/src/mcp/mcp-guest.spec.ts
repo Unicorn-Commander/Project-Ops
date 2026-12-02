@@ -71,6 +71,7 @@ describe('McpService gate for a workspace GUEST', () => {
       noop,
       noop,
       noop,
+      { nextProjectNumber: async () => 'P-00001' } as any,
     );
     (svc as any).logger = new Logger('test');
     return { svc, workspace };
@@ -253,6 +254,7 @@ describe('ProjectOpsTools visibility for a workspace GUEST', () => {
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} } as any,
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,

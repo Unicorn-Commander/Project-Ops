@@ -222,6 +222,7 @@ export async function buildProjectMembersApp(
       prisma,
       minio,
       { log: () => undefined, warn: () => undefined, error: () => undefined } as any,
+      projects,
       triage,
       undefined,
       null,

@@ -151,7 +151,7 @@ describe('internal approvals (network-free REST/service/MCP contract)', () => {
       noop,
       noop,
       noop,
-      undefined,
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       service,

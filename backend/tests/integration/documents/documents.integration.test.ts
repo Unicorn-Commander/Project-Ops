@@ -23,6 +23,7 @@ suite('Document UUID CRUD, workspace RLS and signed object bytes', () => {
       db,
       minio,
       console as any,
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -31,7 +32,6 @@ suite('Document UUID CRUD, workspace RLS and signed object bytes', () => {
       undefined,
       undefined,
       null,
-      undefined,
       undefined,
       undefined,
       // PO-MCP-1: delete_document runs the REST service method.

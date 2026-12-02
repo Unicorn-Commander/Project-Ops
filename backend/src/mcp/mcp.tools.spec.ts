@@ -120,6 +120,7 @@ describe('ProjectOpsTools.getProject — project-number-in-id forgiveness', () =
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -176,7 +177,9 @@ describe('ProjectOpsTools.getProject — project-number-in-id forgiveness', () =
 describe('ProjectOpsTools.assertCanWrite', () => {
   // We don't exercise any DB-touching code, just the gate, so a stub
   // PrismaService / MinioService is enough.
-  const tools = new ProjectOpsTools({} as any, {} as any, { log: () => {}, warn: () => {} });
+  const tools = new ProjectOpsTools({} as any, {} as any, { log: () => {}, warn: () => {} }, {
+    nextProjectNumber: async () => 'P-00001',
+  } as any);
 
   it.each([UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF])('allows %s to write', (role) => {
     expect(() => tools.assertCanWrite(baseUser({ role }))).not.toThrow();
@@ -198,6 +201,7 @@ describe('ProjectOpsTools.cloneProject', () => {
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      projects,
       undefined,
       undefined,
       null,
@@ -207,7 +211,6 @@ describe('ProjectOpsTools.cloneProject', () => {
       undefined,
       'workspace-a',
       undefined,
-      projects,
     );
     const user = baseUser({ role: UserRole.STAFF });
 
@@ -260,6 +263,7 @@ describe('ProjectOpsTools.listMyTasks — filters + pagination window', () => {
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -369,14 +373,21 @@ describe('ProjectOpsTools — Wave 2 role gates', () => {
     } as any;
     const wave2 = { reporting, capacity, automations, customFields, approvals };
     const tools = new ProjectOpsTools(
-      {} as any, // prisma
-      {} as any, // minio
+      {} as any,
+      // prisma
+      {} as any,
+      // minio
       { log: () => {}, warn: () => {} },
-      undefined, // triage
-      undefined, // tt
-      null, // bearerToken
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      // triage
+      undefined,
+      // tt
+      null,
+      // bearerToken
       workspace,
-      undefined, // events
+      undefined,
+      // events
       wave2 as any,
     );
     return { tools, reporting, capacity, automations, customFields, approvals };
@@ -546,6 +557,7 @@ describe('ProjectOpsTools — custom-field VALUE pass-through on create_task', (
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -585,6 +597,7 @@ describe('ProjectOpsTools — custom-field VALUE pass-through on create_task', (
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -632,12 +645,18 @@ describe('ProjectOpsTools.addTaskComment — domain event', () => {
       runForUser: async (_user: User, fn: (t: any) => Promise<any>) => fn(tx),
     } as any;
     const tools = new ProjectOpsTools(
-      {} as any, // prisma (unused — runForUser stub supplies tx)
-      {} as any, // minio
+      {} as any,
+      // prisma (unused — runForUser stub supplies tx)
+      {} as any,
+      // minio
       { log: () => {}, warn: () => {} },
-      undefined, // triage
-      undefined, // tt
-      null, // bearerToken
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      // triage
+      undefined,
+      // tt
+      null,
+      // bearerToken
       workspace,
       events,
     );
@@ -695,14 +714,21 @@ describe('ProjectOpsTools — agent-surface gap tools', () => {
     };
     const wave2 = { reporting: {}, capacity: {}, automations: {}, customFields, approvals: {} };
     const tools = new ProjectOpsTools(
-      {} as any, // prisma
-      {} as any, // minio
+      {} as any,
+      // prisma
+      {} as any,
+      // minio
       { log: () => {}, warn: () => {} },
-      undefined, // triage
-      tt, // tt (issue_invoice → createBillableDraft)
-      null, // bearerToken
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      // triage
+      tt,
+      // tt (issue_invoice → createBillableDraft)
+      null,
+      // bearerToken
       workspace,
-      undefined, // events
+      undefined,
+      // events
       wave2 as any,
       workspaceAdmin as any,
     );
@@ -817,6 +843,7 @@ describe('ProjectOpsTools — agent-surface gap tools', () => {
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       triage,
       undefined,
       null,
@@ -843,6 +870,7 @@ describe('ProjectOpsTools — agent-surface gap tools', () => {
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -866,6 +894,7 @@ describe('ProjectOpsTools — triage review tools', () => {
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       triage,
       undefined,
       null,
@@ -953,6 +982,7 @@ describe('ProjectOpsTools.updateBillingFields — invoiced flat-fee immutability
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -1007,7 +1037,9 @@ describe('normalizeTaskStatus / normalizeTaskPriority — forgiving filters', ()
   });
 
   it('write handlers reject invalid enum values before touching Prisma', async () => {
-    const tools = new ProjectOpsTools({} as any, {} as any, { log: () => {}, warn: () => {} });
+    const tools = new ProjectOpsTools({} as any, {} as any, { log: () => {}, warn: () => {} }, {
+      nextProjectNumber: async () => 'P-00001',
+    } as any);
     const staff = baseUser({ role: UserRole.STAFF });
 
     await expect(
@@ -1102,6 +1134,7 @@ describe('ProjectOpsTools.getTask — full detail + visibility', () => {
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -1242,6 +1275,7 @@ describe('ProjectOpsTools.listProjectTasks — filters + pagination window', () 
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -1431,6 +1465,7 @@ describe('ProjectOpsTools dependency enforcement', () => {
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -1663,6 +1698,7 @@ describe('ProjectOpsTools.createTask — parentTaskId subtask validation', () =>
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -1826,6 +1862,7 @@ describe('ProjectOpsTools.listTaskSubtasks', () => {
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -1938,6 +1975,7 @@ describe('ProjectOpsTools — task comment list/update/delete parity (G-05)', ()
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -2072,6 +2110,7 @@ describe('ProjectOpsTools.deleteTask', () => {
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -2203,6 +2242,7 @@ describe('ProjectOpsTools — document update/delete MCP parity', () => {
       {} as any,
       minio as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -2211,7 +2251,6 @@ describe('ProjectOpsTools — document update/delete MCP parity', () => {
       undefined,
       undefined,
       null,
-      undefined,
       undefined,
       undefined,
       documents as any,
@@ -2353,6 +2392,7 @@ describe('ProjectOpsTools — document update/delete MCP parity', () => {
       {} as any,
       minio as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -2405,6 +2445,7 @@ describe('ProjectOpsTools.getDocumentContent — PENDING / oversize refusal', ()
       {} as any,
       minio as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -2527,6 +2568,7 @@ describe('ProjectOpsTools.uploadDocument: dangerous type refusal (send-back P2-1
       {} as any,
       minio as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -2584,6 +2626,7 @@ describe('ProjectOpsTools.uploadDocument: dangerous type refusal (send-back P2-1
       {} as any,
       minio as any,
       { log: () => {}, warn: (m: string) => warns.push(m) },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -2644,6 +2687,7 @@ describe('ProjectOpsTools.deleteTimeEntry — REST parity thin wrapper', () => {
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       tt,
       null,
@@ -2681,6 +2725,7 @@ describe('ProjectOpsTools.deleteTimeEntry — REST parity thin wrapper', () => {
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       // tt omitted
     );
     await expect(tools.deleteTimeEntry(staff, { id: 'e1' })).rejects.toThrow(
@@ -2707,6 +2752,7 @@ describe('ProjectOpsTools.searchProjects — visibility filter must survive the 
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -2849,13 +2895,20 @@ describe('ProjectOpsTools — request-addressed workspace (X-Workspace-Id) threa
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
-      undefined, // triage
-      undefined, // tt
-      null, // bearerToken
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      // triage
+      undefined,
+      // tt
+      null,
+      // bearerToken
       workspace,
-      undefined, // events
-      undefined, // wave2
-      undefined, // workspaceAdmin
+      undefined,
+      // events
+      undefined,
+      // wave2
+      undefined,
+      // workspaceAdmin
       requestWorkspaceId,
     );
   }
@@ -2936,6 +2989,7 @@ describe('ProjectOpsTools.getProject — metadata.quote exposure (QUOTES-CONTRAC
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -3149,6 +3203,7 @@ describe('ProjectOpsTools — unambiguous id prefixes', () => {
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,
@@ -3284,6 +3339,7 @@ describe('ProjectOpsTools — unambiguous id prefixes', () => {
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
       undefined,
       undefined,
       null,

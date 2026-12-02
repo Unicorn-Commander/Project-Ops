@@ -42,6 +42,7 @@ suite('AUD-PO-3 assignee membership, real PostgreSQL', () => {
         prisma,
         {} as any,
         quiet,
+        projects,
         undefined,
         undefined,
         null,
