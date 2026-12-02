@@ -27,6 +27,7 @@ import {
   AoCreateResult,
   AoInvoice,
   isAoInvoiceDenied,
+  isAoInvoiceUnavailable,
 } from './accounting-ops.port';
 import { CreateBillableDraftDto, BillableGroupBy } from '../dto/create-billable-draft.dto';
 import { buildExternalRef } from './external-ref.util';
@@ -434,7 +435,7 @@ export class BillableRollupService {
         // caller. The poller logs ONE ERROR per run; REST/MCP callers get an error.
         return { synced, denied: { status: inv.status } };
       }
-      if (!inv) continue;
+      if (!inv || isAoInvoiceUnavailable(inv)) continue;
 
       const total = inv.total != null ? Number(inv.total) : null;
       const balance = inv.balanceDue != null ? Number(inv.balanceDue) : null;
@@ -603,6 +604,9 @@ export class BillableRollupService {
         throw new ConflictException('That invoice id is already attached to other time entries');
       }
       const invoice = await this.ao.getInvoice(aoId, ctx);
+      if (isAoInvoiceUnavailable(invoice)) {
+        throw new BadGatewayException('Accounting-Ops unreachable, try again');
+      }
       if (!invoice) throw new NotFoundException('Accounting-Ops has no such invoice');
       if (isAoInvoiceDenied(invoice)) {
         throw new BadGatewayException(

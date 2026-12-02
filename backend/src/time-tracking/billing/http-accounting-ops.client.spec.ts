@@ -87,6 +87,14 @@ describe('HttpAccountingOpsClient responses', () => {
       ok: false,
       reason: 'INVALID_RESPONSE',
     });
+    expect(await client.getInvoice('i', { bearerToken: 't' })).toEqual({ unavailable: true });
+  });
+
+  it('P3-2: getInvoice 5xx is unavailable, 404 stays null', async () => {
+    const { client } = makeClient();
+    respond(503, 'down');
+    expect(await client.getInvoice('i', { bearerToken: 't' })).toEqual({ unavailable: true });
+    respond(404, 'gone');
     expect(await client.getInvoice('i', { bearerToken: 't' })).toBeNull();
   });
 });

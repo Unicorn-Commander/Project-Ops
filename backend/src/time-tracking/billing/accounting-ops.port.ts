@@ -64,7 +64,16 @@ export interface AoInvoiceDenied {
   status: number;
 }
 
-export function isAoInvoiceDenied(v: AoInvoice | AoInvoiceDenied | null): v is AoInvoiceDenied {
+/** getInvoice answer for a timeout, network error or 5xx: AO is unreachable, not "no such invoice". */
+export interface AoInvoiceUnavailable {
+  unavailable: true;
+}
+
+export function isAoInvoiceUnavailable(v: unknown): v is AoInvoiceUnavailable {
+  return !!v && (v as AoInvoiceUnavailable).unavailable === true;
+}
+
+export function isAoInvoiceDenied(v: unknown): v is AoInvoiceDenied {
   return !!v && (v as AoInvoiceDenied).denied === true;
 }
 
@@ -94,9 +103,9 @@ export abstract class AccountingOpsPort {
   ): Promise<AoCreateResult>;
   /** Post a draft that already exists. Idempotent when the journal is already there. */
   abstract issueInvoice(invoiceId: string, ctx: AoCallContext): Promise<AoCreateResult>;
-  /** null = not found / unreadable; AoInvoiceDenied = AO answered 401/403. */
+  /** null = not found / unreadable; AoInvoiceUnavailable = outage; AoInvoiceDenied = AO answered 401/403. */
   abstract getInvoice(
     invoiceId: string,
     ctx: AoCallContext,
-  ): Promise<AoInvoice | AoInvoiceDenied | null>;
+  ): Promise<AoInvoice | AoInvoiceDenied | AoInvoiceUnavailable | null>;
 }

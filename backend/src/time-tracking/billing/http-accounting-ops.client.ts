@@ -6,6 +6,7 @@ import {
   AoCreateResult,
   AoInvoice,
   AoInvoiceDenied,
+  AoInvoiceUnavailable,
   CreateInvoiceInput,
 } from './accounting-ops.port';
 import { billableRollupLive } from '../../common/workspace/feature-flags';
@@ -265,7 +266,7 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
   async getInvoice(
     invoiceId: string,
     ctx: AoCallContext,
-  ): Promise<AoInvoice | AoInvoiceDenied | null> {
+  ): Promise<AoInvoice | AoInvoiceDenied | AoInvoiceUnavailable | null> {
     if (!this.baseUrl || !this.aoWorkspaceId || !ctx.bearerToken) return null;
     const url = `${this.baseUrl}/api/workspaces/${this.aoWorkspaceId}/invoices/${encodeURIComponent(invoiceId)}`;
     try {
@@ -280,12 +281,13 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
         // PO-SILENT-3: a refused token is not a missing invoice; the caller logs it.
         return { denied: true, status: res.status };
       }
+      if (res.status >= 500) return { unavailable: true };
       if (!res.ok) return null;
       const data: any = await res.json().catch(() => null);
       return data ? this.mapInvoice(data) : null;
     } catch (err) {
       this.logger.warn(`get_invoice failed for ${invoiceId}: ${(err as Error).message}`);
-      return null;
+      return { unavailable: true };
     }
   }
 

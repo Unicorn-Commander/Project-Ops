@@ -561,6 +561,21 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
     });
 
+    it('P3-2: attach answers 404 for no such invoice but 502 for an AO outage', async () => {
+      const { svc, ao } = attachSetup();
+      const run = () =>
+        svc.resolveStuckClaim('ws-1', user, {
+          claimRef: 'claim:a',
+          action: 'attach',
+          aoInvoiceId: 'ao-77',
+        });
+      ao.getInvoice.mockResolvedValue(null);
+      await expect(run()).rejects.toMatchObject({ status: 404 });
+      ao.getInvoice.mockResolvedValue({ unavailable: true } as any);
+      await expect(run()).rejects.toMatchObject({ status: 502 });
+      await expect(run()).rejects.toThrow(/unreachable, try again/);
+    });
+
     it('P2-1: foreign-workspace or missing externalRef is refused; own workspace accepted', async () => {
       const base = { id: 'ao-77', total: '1', raw: { external_source: 'project-ops' } };
       const run = (svc: any) =>
