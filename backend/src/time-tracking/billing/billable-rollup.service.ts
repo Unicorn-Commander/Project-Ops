@@ -12,7 +12,7 @@ import { randomUUID } from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma, User, PaymentStatus } from '@prisma/client';
-import { isEffectiveManagerOrAdmin } from '../../common/workspace/effective-role';
+import { isEffectiveAdmin, isEffectiveManagerOrAdmin } from '../../common/workspace/effective-role';
 import { Decimal } from '@prisma/client/runtime/library';
 import { PrismaService, WorkspaceTxClient } from '../../prisma/prisma.service';
 import { WorkspaceContextService } from '../../common/workspace/workspace-context.service';
@@ -30,12 +30,16 @@ import {
 } from './accounting-ops.port';
 import { CreateBillableDraftDto, BillableGroupBy } from '../dto/create-billable-draft.dto';
 import { buildExternalRef } from './external-ref.util';
+import {
+  CLAIM_PREFIX,
+  CLAIMED_WHERE,
+  aoIdFromClaimRef,
+  claimRefWithAoId,
+  isClaimRef,
+} from './claim-ref';
 import { ObjectStorageNotConfiguredException } from '../../documents/object-storage.exception';
 import { CONTACT_READ_SCALAR_SELECT } from '../../contacts/contacts.service';
 import { businessDateForInstant, dateOnlyToUtcDate } from '../../common/time/business-time';
-
-/** invoiceRef prefix of an in-flight claim (PO-RACE-1); never an AO invoice id. */
-const CLAIM_PREFIX = 'claim:';
 
 function mapPaymentStatus(aoStatus?: string | null): PaymentStatus {
   switch ((aoStatus || '').toLowerCase()) {
@@ -271,6 +275,8 @@ export class BillableRollupService {
           if (!issued.ok) {
             if (issued.reason === 'INVALID_RESPONSE') {
               claimed = false; // the AO invoice may exist: stay claimed
+              // F4: the create succeeded, so the AO id is known; keep it with the claim.
+              await this.recordAoIdOnClaim(user, workspaceId, claimToken, invoice.id);
               this.throwAmbiguous(claimToken, externalRef, issued.message);
             }
             await this.auditDraft(
@@ -386,7 +392,7 @@ export class BillableRollupService {
     bearerToken: string | null | undefined,
     scope?: { workspaceId: string; user?: User },
     limit = 100,
-  ): Promise<{ synced: number }> {
+  ): Promise<{ synced: number; denied?: { status: number } }> {
     if (!bearerToken) return { synced: 0 };
     if (!scope?.workspaceId) {
       // No workspace context → can't fence the query under RLS; do nothing.
@@ -402,7 +408,7 @@ export class BillableRollupService {
           workspaceId: scope.workspaceId,
           billed: true,
           invoiceRef: { not: null },
-          NOT: { invoiceRef: { startsWith: CLAIM_PREFIX } },
+          NOT: { invoiceRef: { startsWith: CLAIM_PREFIX } }, // never ask AO about a claim token
         },
         distinct: ['invoiceRef'],
         select: { invoiceRef: true },
@@ -413,14 +419,13 @@ export class BillableRollupService {
     let synced = 0;
     for (const r of refs) {
       const invoiceId = r.invoiceRef as string;
+      if (isClaimRef(invoiceId)) continue; // defence in depth: a claim is not an AO id
       // Network call OUTSIDE any tx.
       const inv = await this.ao.getInvoice(invoiceId, { bearerToken });
       if (isAoInvoiceDenied(inv)) {
-        // PO-SILENT-3: one ERROR per run, then stop: every other call would be refused too.
-        this.logger.error(
-          `syncInvoiceStatuses: Accounting-Ops refused the token (${inv.status}) ws=${scope.workspaceId}; invoice statuses are NOT being updated`,
-        );
-        break;
+        // PO-SILENT-3: every other call would be refused too, so stop and tell the
+        // caller. The poller logs ONE ERROR per run; REST/MCP callers get an error.
+        return { synced, denied: { status: inv.status } };
       }
       if (!inv) continue;
 
@@ -478,6 +483,118 @@ export class BillableRollupService {
       return this.workspaceContext.runForUser(scope.user, fn, scope.workspaceId);
     }
     return this.prisma.withWorkspace(scope.workspaceId, '', fn);
+  }
+
+  /** Claims older than this are treated as stuck (a live request finishes in seconds). */
+  static readonly STUCK_CLAIM_MS = 15 * 60 * 1000;
+
+  /** ADMIN only: entries whose claim is older than 15 minutes, grouped by claim token. */
+  async listStuckClaims(workspaceId: string, user: User) {
+    this.assertAdmin(user);
+    const cutoff = new Date(Date.now() - BillableRollupService.STUCK_CLAIM_MS);
+    const rows = await this.workspaceContext.runForUser(
+      user,
+      (tx) =>
+        tx.timeEntry.findMany({
+          where: { workspaceId, AND: [CLAIMED_WHERE], updatedAt: { lt: cutoff } },
+          select: { id: true, projectId: true, invoiceRef: true, updatedAt: true },
+          orderBy: { updatedAt: 'asc' },
+        }),
+      workspaceId,
+    );
+    const byClaim = new Map<string, any>();
+    for (const r of rows) {
+      const ref = r.invoiceRef as string;
+      const g = byClaim.get(ref) ?? {
+        claimRef: ref,
+        knownAoInvoiceId: aoIdFromClaimRef(ref),
+        claimedSince: r.updatedAt,
+        entryIds: [] as string[],
+      };
+      g.entryIds.push(r.id);
+      byClaim.set(ref, g);
+    }
+    return { claims: Array.from(byClaim.values()) };
+  }
+
+  /**
+   * ADMIN only: settle a stuck claim. `release` puts the entries back to unbilled;
+   * `attach` records the AO invoice id the admin found (entries become invoiced).
+   * Only claims older than 15 minutes in THIS workspace are touched. Audit-logged.
+   */
+  async resolveStuckClaim(
+    workspaceId: string,
+    user: User,
+    input: { claimRef: string; action: 'release' | 'attach'; aoInvoiceId?: string },
+  ) {
+    this.assertAdmin(user);
+    if (!isClaimRef(input.claimRef)) throw new BadRequestException('claimRef is not a claim token');
+    if (input.action !== 'release' && input.action !== 'attach') {
+      throw new BadRequestException('action must be release or attach');
+    }
+    const aoId = input.action === 'attach' ? input.aoInvoiceId?.trim() : undefined;
+    if (input.action === 'attach' && (!aoId || isClaimRef(aoId))) {
+      throw new BadRequestException('attach needs the Accounting-Ops invoice id');
+    }
+    const cutoff = new Date(Date.now() - BillableRollupService.STUCK_CLAIM_MS);
+    const count = await this.workspaceContext.runForUser(
+      user,
+      async (tx) => {
+        const res = await tx.timeEntry.updateMany({
+          where: {
+            workspaceId,
+            billed: true,
+            invoiceRef: input.claimRef,
+            updatedAt: { lt: cutoff },
+          },
+          data:
+            input.action === 'release'
+              ? { billed: false, invoiceRef: null }
+              : { billed: true, invoiceRef: aoId as string, lockedAt: new Date() },
+        });
+        return res.count;
+      },
+      workspaceId,
+    );
+    await this.audit.log({
+      workspaceId,
+      userId: user.id,
+      action: 'UPDATE',
+      resource: 'TimeEntry',
+      details: {
+        action: 'reconcile_billing_claim',
+        result: input.action,
+        claimRef: input.claimRef,
+        aoInvoiceId: aoId ?? null,
+        entryCount: count,
+      },
+    });
+    return { action: input.action, entryCount: count };
+  }
+
+  private assertAdmin(user: User) {
+    if (!isEffectiveAdmin(user)) {
+      throw new ForbiddenException('Only ADMIN can reconcile billing claims');
+    }
+  }
+
+  /** F4: keep the known AO invoice id with a claim that stays reserved (best effort). */
+  private async recordAoIdOnClaim(user: User, workspaceId: string, token: string, aoId: string) {
+    try {
+      await this.workspaceContext.runForUser(
+        user,
+        (tx) =>
+          tx.timeEntry.updateMany({
+            where: { workspaceId, billed: true, invoiceRef: token },
+            data: { invoiceRef: claimRefWithAoId(token, aoId) },
+          }),
+        workspaceId,
+      );
+    } catch (err) {
+      this.logger.error(
+        `billing claim ${token} could not record AO invoice ${aoId}: ${(err as Error).message}`,
+      );
+    }
   }
 
   // ── internals ────────────────────────────────────────────

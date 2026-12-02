@@ -1,4 +1,12 @@
-import { Controller, Post, Body, Headers, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Body,
+  Headers,
+  UseGuards,
+  BadGatewayException,
+} from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { User, UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -10,6 +18,17 @@ import { TimeTrackingEnabledGuard } from '../../common/workspace/time-tracking-e
 import { WorkspaceMembershipGuard } from '../../common/workspace/workspace-membership.guard';
 import { BillableRollupService } from './billable-rollup.service';
 import { CreateBillableDraftDto } from '../dto/create-billable-draft.dto';
+import { ResolveStuckClaimDto } from '../dto/resolve-stuck-claim.dto';
+
+/** PO-SILENT-3: a refused AO token is an error for on-demand callers, not {synced:0}. */
+export function assertSyncNotDenied<T extends { denied?: { status: number } }>(res: T): T {
+  if (res.denied) {
+    throw new BadGatewayException(
+      `Accounting-Ops refused the token (${res.denied.status}); invoice statuses were not updated`,
+    );
+  }
+  return res;
+}
 
 function bearerFrom(authHeader?: string): string | null {
   if (!authHeader) return null;
@@ -49,6 +68,26 @@ export class BillingController {
     @CurrentUser() user: User,
     @Headers('authorization') auth?: string,
   ) {
-    return this.rollup.syncInvoiceStatuses(bearerFrom(auth), { workspaceId, user });
+    return this.rollup
+      .syncInvoiceStatuses(bearerFrom(auth), { workspaceId, user })
+      .then(assertSyncNotDenied);
+  }
+
+  @Get('stuck-claims')
+  @Roles(UserRole.ADMIN)
+  @ApiOperation({ summary: 'ADMIN: entries claimed for invoicing for over 15 minutes' })
+  stuckClaims(@CurrentWorkspace() workspaceId: string, @CurrentUser() user: User) {
+    return this.rollup.listStuckClaims(workspaceId, user);
+  }
+
+  @Post('stuck-claims/resolve')
+  @Roles(UserRole.ADMIN)
+  @ApiOperation({ summary: 'ADMIN: release a stuck claim or attach its Accounting-Ops invoice id' })
+  resolveStuckClaim(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: User,
+    @Body() body: ResolveStuckClaimDto,
+  ) {
+    return this.rollup.resolveStuckClaim(workspaceId, user, body);
   }
 }

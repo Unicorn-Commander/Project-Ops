@@ -3,6 +3,7 @@ import { UserRole } from '@prisma/client';
 import { BillableRollupService } from './billable-rollup.service';
 import { ObjectStorageNotConfiguredException } from '../../documents/object-storage.exception';
 import { BillableDraftAssembler } from './billable-draft.assembler';
+import { assertSyncNotDenied } from './billing.controller';
 import { BillableGroupBy } from '../dto/create-billable-draft.dto';
 
 const user = { id: 'u1', email: 'manager@example.com', role: UserRole.ADMIN } as any;
@@ -352,17 +353,161 @@ describe('PO-RACE-1 claim before invoicing', () => {
 });
 
 describe('PO-SILENT-3 status sync with a refused token', () => {
-  it('logs ERROR once and stops on a 401/403 instead of skipping silently', async () => {
+  it('stops on a 401/403 and reports it (the poller logs the single ERROR)', async () => {
     const { svc, ao, tx } = makeService({ createResult: draftInvoice });
     tx.timeEntry.findMany.mockImplementation((async () => [
       { invoiceRef: 'inv-1' },
       { invoiceRef: 'inv-2' },
     ]) as any);
     ao.getInvoice.mockResolvedValue({ denied: true, status: 401 } as any);
-    const errorSpy = jest.spyOn((svc as any).logger, 'error').mockImplementation(() => undefined);
     const out = await svc.syncInvoiceStatuses('tok', { workspaceId: 'ws-1', user });
     expect(out.synced).toBe(0);
-    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(out.denied).toEqual({ status: 401 });
     expect(ao.getInvoice).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
+  const entry = {
+    id: 'e1',
+    startedAt: new Date('2026-10-01T10:00:00Z'),
+    description: 'w',
+    roundingAppliedSeconds: 3600,
+    durationSeconds: 3600,
+    billRateApplied: '100.00',
+    billableAmount: '100.00',
+    currency: 'USD',
+    taskId: null,
+    userId: 'u1',
+    task: null,
+    user: { role: UserRole.STAFF },
+    project: {
+      id: 'p1',
+      projectNumber: 'P-1',
+      title: 'P',
+      clientName: 'C',
+      clientEmail: null,
+      contactId: null,
+      contact: null,
+    },
+  };
+
+  it('F2+F4: issue INVALID_RESPONSE keeps the claim, 502s, records the AO id on the claim', async () => {
+    const parts = makeService({
+      createResult: draftInvoice,
+      issueResult: { ok: false, reason: 'INVALID_RESPONSE', message: 'empty body' },
+      entries: [entry],
+    });
+    const errSpy = jest
+      .spyOn((parts.svc as any).logger, 'error')
+      .mockImplementation(() => undefined);
+    await expect(
+      parts.svc.createBillableDraft('ws-1', user, { projectId: 'p1', issue: true } as any, {
+        bearerToken: 't',
+      }),
+    ).rejects.toThrow(/may exist/);
+    const calls = parts.tx.timeEntry.updateMany.mock.calls as any[];
+    const release = calls.find((c) => c[0].data.billed === false);
+    expect(release).toBeUndefined();
+    const record = calls.find((c) => /^claim:.*:ao:ao-invoice-1$/.test(c[0].data.invoiceRef ?? ''));
+    expect(record).toBeDefined();
+    expect(errSpy).toHaveBeenCalled();
+  });
+
+  it('F3: status sync never asks AO about a claim ref', async () => {
+    const { svc, ao, tx } = makeService({ createResult: draftInvoice });
+    tx.timeEntry.findMany.mockImplementation((async () => [
+      { invoiceRef: 'claim:abc' },
+      { invoiceRef: 'claim:abc:ao:x' },
+      { invoiceRef: 'inv-1' },
+    ]) as any);
+    ao.getInvoice.mockResolvedValue(null);
+    await svc.syncInvoiceStatuses('tok', { workspaceId: 'ws-1', user });
+    expect((tx.timeEntry.findMany.mock.calls[0] as any[])[0].where.NOT).toEqual({
+      invoiceRef: { startsWith: 'claim:' },
+    });
+    expect(ao.getInvoice.mock.calls.map((c: any[]) => c[0])).toEqual(['inv-1']);
+  });
+
+  it('F8: a denied token is reported to the caller', async () => {
+    const { svc, ao, tx } = makeService({ createResult: draftInvoice });
+    tx.timeEntry.findMany.mockImplementation((async () => [{ invoiceRef: 'inv-1' }]) as any);
+    ao.getInvoice.mockResolvedValue({ denied: true, status: 403 } as any);
+    const out = await svc.syncInvoiceStatuses('tok', { workspaceId: 'ws-1', user });
+    expect(out.denied).toEqual({ status: 403 });
+    expect(() => assertSyncNotDenied(out)).toThrow(/refused the token \(403\)/);
+  });
+
+  describe('stuck-claim reconcile', () => {
+    const staffUser = { id: 'u2', email: 's@example.com', role: UserRole.STAFF } as any;
+    const manager = { id: 'u3', email: 'm@example.com', role: UserRole.MANAGER } as any;
+
+    it('non-admin is refused (403) and nothing is touched', async () => {
+      const { svc, tx } = makeService({ createResult: draftInvoice });
+      await expect(svc.listStuckClaims('ws-1', staffUser)).rejects.toThrow(/Only ADMIN/);
+      await expect(
+        svc.resolveStuckClaim('ws-1', manager, { claimRef: 'claim:a', action: 'release' }),
+      ).rejects.toThrow(/Only ADMIN/);
+      expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
+      expect(tx.timeEntry.findMany).not.toHaveBeenCalled();
+    });
+
+    it('release is scoped to the caller workspace and claims older than 15 minutes, audit-logged', async () => {
+      const { svc, tx, audit } = makeService({ createResult: draftInvoice });
+      const out = await svc.resolveStuckClaim('ws-1', user, {
+        claimRef: 'claim:a',
+        action: 'release',
+      });
+      const args = (tx.timeEntry.updateMany.mock.calls[0] as any[])[0];
+      expect(args.where).toMatchObject({
+        workspaceId: 'ws-1',
+        billed: true,
+        invoiceRef: 'claim:a',
+      });
+      expect(args.where.updatedAt.lt.getTime()).toBeLessThanOrEqual(Date.now() - 15 * 60 * 1000);
+      expect(args.data).toEqual({ billed: false, invoiceRef: null });
+      expect(out.action).toBe('release');
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceId: 'ws-1',
+          details: expect.objectContaining({
+            action: 'reconcile_billing_claim',
+            result: 'release',
+          }),
+        }),
+      );
+    });
+
+    it('attach records the AO invoice id; a claim-like id is refused', async () => {
+      const { svc, tx } = makeService({ createResult: draftInvoice });
+      await svc.resolveStuckClaim('ws-1', user, {
+        claimRef: 'claim:a',
+        action: 'attach',
+        aoInvoiceId: 'ao-77',
+      });
+      expect((tx.timeEntry.updateMany.mock.calls[0] as any[])[0].data).toMatchObject({
+        billed: true,
+        invoiceRef: 'ao-77',
+      });
+      await expect(
+        svc.resolveStuckClaim('ws-1', user, {
+          claimRef: 'claim:a',
+          action: 'attach',
+          aoInvoiceId: 'claim:b',
+        }),
+      ).rejects.toThrow(/invoice id/);
+    });
+
+    it('list is workspace-scoped and groups by claim', async () => {
+      const { svc, tx } = makeService({ createResult: draftInvoice });
+      tx.timeEntry.findMany.mockImplementation((async () => [
+        { id: 'a', projectId: 'p', invoiceRef: 'claim:x:ao:ao-5', updatedAt: new Date(0) },
+        { id: 'b', projectId: 'p', invoiceRef: 'claim:x:ao:ao-5', updatedAt: new Date(0) },
+      ]) as any);
+      const out = await svc.listStuckClaims('ws-1', user);
+      expect((tx.timeEntry.findMany.mock.calls[0] as any[])[0].where.workspaceId).toBe('ws-1');
+      expect(out.claims).toHaveLength(1);
+      expect(out.claims[0]).toMatchObject({ knownAoInvoiceId: 'ao-5', entryIds: ['a', 'b'] });
+    });
   });
 });

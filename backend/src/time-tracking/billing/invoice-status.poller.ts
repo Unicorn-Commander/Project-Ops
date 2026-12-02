@@ -53,13 +53,25 @@ export class InvoiceStatusPoller {
     });
 
     let total = 0;
+    let deniedCount = 0;
+    let deniedStatus = 0;
     for (const ws of workspaces) {
       try {
-        const { synced } = await this.rollup.syncInvoiceStatuses(token, { workspaceId: ws.id });
-        total += synced;
+        const res = await this.rollup.syncInvoiceStatuses(token, { workspaceId: ws.id });
+        total += res.synced;
+        if (res.denied) {
+          deniedCount += 1;
+          deniedStatus = res.denied.status;
+        }
       } catch (err) {
         this.logger.warn(`Invoice status poll failed for ws=${ws.id}: ${(err as Error).message}`);
       }
+    }
+    if (deniedCount > 0) {
+      // PO-SILENT-3: ONE error per run, however many workspaces were refused.
+      this.logger.error(
+        `Invoice status poll: Accounting-Ops refused the service token (${deniedStatus}) for ${deniedCount} of ${workspaces.length} workspace(s); invoice statuses are NOT being updated`,
+      );
     }
     if (total)
       this.logger.log(
