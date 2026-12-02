@@ -30,7 +30,7 @@ function makeService(tx: any) {
 const user = { id: 'u1', email: 'a@x.co', role: 'ADMIN' } as any;
 const WS = 'ws1';
 
-describe('ContactsService.findAll — PO-B93-3 workspace pinning', () => {
+describe('ContactsService.findAll - PO-B93-3 workspace pinning', () => {
   it('pins workspaceId in both the findMany and count where clauses', async () => {
     const findMany = jest.fn().mockResolvedValue([]);
     const count = jest.fn().mockResolvedValue(0);
@@ -77,7 +77,7 @@ describe('ContactsService.findAll — PO-B93-3 workspace pinning', () => {
   });
 });
 
-describe('ContactsService.getContactStats — PO-B93-3 workspace pinning', () => {
+describe('ContactsService.getContactStats - PO-B93-3 workspace pinning', () => {
   it('pins workspaceId in the top-contacts findMany where clause', async () => {
     const findMany = jest.fn().mockResolvedValue([]);
     const { svc } = makeService({ contact: { findMany } });
@@ -92,7 +92,7 @@ describe('ContactsService.getContactStats — PO-B93-3 workspace pinning', () =>
   });
 });
 
-describe('ContactsService.create — PO-INVTOK-2 create() uses a select read-back', () => {
+describe('ContactsService.create - PO-INVTOK-2 create() uses a select read-back', () => {
   it('returns the contact without a raw invitationToken via a select read-back', async () => {
     const findFirst = jest.fn().mockResolvedValue(null);
     const created = {
@@ -165,7 +165,7 @@ describe('ContactsService.create — PO-INVTOK-2 create() uses a select read-bac
   });
 });
 
-describe('ContactsService — PO-MASS-2 organizationId must name an org of THIS workspace', () => {
+describe('ContactsService - PO-MASS-2 organizationId must name an org of THIS workspace', () => {
   it('create: a foreign organizationId 404s and writes nothing', async () => {
     const orgFindFirst = jest.fn().mockResolvedValue(null);
     const create = jest.fn();
@@ -284,7 +284,7 @@ describe('ContactsService — PO-MASS-2 organizationId must name an org of THIS 
   });
 });
 
-describe('ContactsService — PO-INVTOK-2 read shapes never expose invitationToken', () => {
+describe('ContactsService - PO-INVTOK-2 read shapes never expose invitationToken', () => {
   it('CONTACT_READ_SCALAR_SELECT excludes the live token column', () => {
     expect('invitationToken' in CONTACT_READ_SCALAR_SELECT).toBe(false);
     expect(CONTACT_READ_SCALAR_SELECT.id).toBe(true);
