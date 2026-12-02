@@ -159,3 +159,57 @@ describe('AuditService.log lost-row signalling (PO-SILENT-4)', () => {
     expect(AUDIT_LOG_FAILURES).toBe(0);
   });
 });
+
+describe('AuditService.findAll (PO-B93-3: workspaceId pinned)', () => {
+  it('pins workspaceId in the where clause even when the caller omits it', async () => {
+    const findMany = jest.fn(async () => []);
+    const count = jest.fn(async () => 0);
+    const runForUser = jest.fn(async (_user: any, fn: (t: any) => any, _ws: string) =>
+      fn({
+        auditLog: {
+          findMany,
+          count,
+        },
+      }),
+    );
+    const svc = new AuditService({} as any, { runForUser } as any);
+
+    await svc.findAll('ws1', { id: 'u1' } as any);
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ workspaceId: 'ws1' }),
+      }),
+    );
+    expect(count).toHaveBeenCalledWith({
+      where: expect.objectContaining({ workspaceId: 'ws1' }),
+    });
+  });
+
+  it('keeps caller-supplied where filters and still pins workspaceId', async () => {
+    const findMany = jest.fn(async () => []);
+    const count = jest.fn(async () => 0);
+    const runForUser = jest.fn(async (_user: any, fn: (t: any) => any, _ws: string) =>
+      fn({
+        auditLog: {
+          findMany,
+          count,
+        },
+      }),
+    );
+    const svc = new AuditService({} as any, { runForUser } as any);
+
+    await svc.findAll('ws1', { id: 'u1' } as any, {
+      where: { action: AuditAction.CREATE },
+    });
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          workspaceId: 'ws1',
+          action: AuditAction.CREATE,
+        }),
+      }),
+    );
+  });
+});
