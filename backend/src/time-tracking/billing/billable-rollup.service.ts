@@ -609,9 +609,18 @@ export class BillableRollupService {
           `Accounting-Ops refused the token (${invoice.status}); cannot verify the invoice`,
         );
       }
+      // P2-1: all PO workspaces share one AO workspace, so the external ref must
+      // carry THIS workspace id. Missing source or ref = unverifiable = refused.
       const source = (invoice.raw as any)?.external_source;
-      if (invoice.id !== aoId || (source != null && source !== 'project-ops')) {
-        throw new BadRequestException('That invoice does not belong to Project-Ops billing');
+      if (
+        invoice.id !== aoId ||
+        source !== 'project-ops' ||
+        !invoice.externalRef ||
+        !invoice.externalRef.startsWith(`po:${workspaceId}:`)
+      ) {
+        throw new BadRequestException(
+          'That invoice cannot be verified as a Project-Ops invoice of this workspace',
+        );
       }
       const projectIds = Array.from(
         new Set(rows.map((r) => r.projectId).filter(Boolean)),

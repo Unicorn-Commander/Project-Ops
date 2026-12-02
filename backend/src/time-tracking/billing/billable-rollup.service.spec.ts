@@ -486,6 +486,7 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
         invoiceNumber: 'INV-77',
         status: 'sent',
         total: '250.00',
+        externalRef: 'po:ws-1:p-p1:abcd',
         raw: { external_source: 'project-ops' },
       },
     ) {
@@ -532,7 +533,11 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
         }),
       ).rejects.toThrow(/different one is refused/);
       expect(ao.getInvoice).not.toHaveBeenCalled();
-      ao.getInvoice.mockResolvedValue({ id: 'ao-5', raw: {} } as any);
+      ao.getInvoice.mockResolvedValue({
+        id: 'ao-5',
+        externalRef: 'po:ws-1:p-p1:abcd',
+        raw: { external_source: 'project-ops' },
+      } as any);
       await svc.resolveStuckClaim('ws-1', user, { claimRef: 'claim:a:ao:ao-5', action: 'attach' });
       expect(ao.getInvoice.mock.calls[0][0]).toBe('ao-5');
     });
@@ -550,10 +555,27 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       ao.getInvoice.mockResolvedValue({ denied: true, status: 403 } as any);
       await expect(run('x')).rejects.toThrow(/refused the token/);
       ao.getInvoice.mockResolvedValue({ id: 'x', raw: { external_source: 'other' } } as any);
-      await expect(run('x')).rejects.toThrow(/does not belong/);
+      await expect(run('x')).rejects.toThrow(/cannot be verified/);
       await expect(run('claim:b')).rejects.toThrow(/invoice id/);
       await expect(run('')).rejects.toThrow(/invoice id/);
       expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('P2-1: foreign-workspace or missing externalRef is refused; own workspace accepted', async () => {
+      const base = { id: 'ao-77', total: '1', raw: { external_source: 'project-ops' } };
+      const run = (svc: any) =>
+        svc.resolveStuckClaim(
+          'ws-1',
+          user,
+          { claimRef: 'claim:a', action: 'attach', aoInvoiceId: 'ao-77' },
+          { bearerToken: 't' },
+        );
+      const a = attachSetup('claim:a', { ...base, externalRef: 'po:ws-2:p-p1:abcd' });
+      await expect(run(a.svc)).rejects.toThrow(/cannot be verified/);
+      const b = attachSetup('claim:a', { ...base, externalRef: null });
+      await expect(run(b.svc)).rejects.toThrow(/cannot be verified/);
+      const c = attachSetup('claim:a', { ...base, externalRef: 'po:ws-1:p-p1:abcd' });
+      await expect(run(c.svc)).resolves.toMatchObject({ entryCount: 1 });
     });
 
     it('P1-A: an id already used by other entries is refused', async () => {
