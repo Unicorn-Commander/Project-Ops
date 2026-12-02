@@ -252,17 +252,32 @@ export class QuotesFederationService {
       )) as TxOutcome;
     } catch (err) {
       if (err instanceof QuoteFederationStepError) {
+        // The peer-facing reason is fixed: the redacted detail (which can carry
+        // DB error text, table names, SQL fragments) stays in the log only.
         this.logger.error(
           `quote.accepted ${dto.number} v${dto.version} failed at step ${err.step} ` +
-            `(ws=${workspaceId}): ${redactError(err)}`,
+            `(ws=${workspaceId}): ${err.reason}`,
         );
         throw federationError(
           HttpStatus.INTERNAL_SERVER_ERROR,
           'FEDERATION_STEP_FAILED',
-          `Federation step ${err.step} failed: ${err.reason}`,
+          `Federation step ${err.step} failed; retry federation.`,
         );
       }
-      throw err;
+      if (err instanceof HttpException) {
+        throw err;
+      }
+      // Unexpected error inside the tx (e.g. a Prisma connection failure):
+      // log the redacted detail, return a fixed peer-facing reason.
+      this.logger.error(
+        `quote.accepted ${dto.number} v${dto.version} failed in write tx ` +
+          `(ws=${workspaceId}): ${redactError(err)}`,
+      );
+      throw federationError(
+        HttpStatus.INTERNAL_SERVER_ERROR,
+        'FEDERATION_STEP_FAILED',
+        'Federation write failed; retry federation.',
+      );
     }
 
     // 4. Domain events AFTER commit (mirrors ProjectsService.create + TasksService.create).

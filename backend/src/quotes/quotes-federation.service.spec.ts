@@ -1038,7 +1038,10 @@ describe('QuotesFederationService.acceptQuote — the vouched workspace must be 
       status: 'failed',
       code: 'FEDERATION_STEP_FAILED',
     });
-    expect(String(body.reason)).toContain('audit write failed');
+    // The peer-facing reason is fixed: no DB error text leaks to the peer.
+    expect(String(body.reason)).toBe('Federation step create failed; retry federation.');
+    expect(String(body.reason)).not.toContain('audit write failed');
+    expect(String(body.reason)).not.toContain('connection reset');
     // Nothing is reported as done. (The fake tx does not roll back, so the
     // in-memory row survives, but the caller never sees a `done` result.)
     expect(state.projects).toHaveLength(1);
