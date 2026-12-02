@@ -233,6 +233,16 @@ describe('NotificationEmailListener — resilience', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('PO-SW-8: when the SMTP fallback returns success:false, the listener records the failure', async () => {
+    const send = jest.fn(async () => ({ success: false, message: 'Email could not be sent' }));
+    const warn = jest.fn();
+    const { listener } = makeListener({ send });
+    jest.spyOn((listener as any).logger, 'warn').mockImplementation(warn);
+    await expect(listener.onTaskAssigned(taskAssigned())).resolves.toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('not delivered'));
+  });
+
   it('swallows a thrown error from sendNotificationEmail and does not throw', async () => {
     const send = jest.fn(async () => {
       throw new Error('transport exploded');

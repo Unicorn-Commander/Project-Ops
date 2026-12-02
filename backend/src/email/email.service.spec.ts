@@ -215,6 +215,26 @@ describe('EmailService send paths (PO-SMTP-1: fixed failure text, detail in log 
       expect(loggedLine).toContain('code=EAUTH');
     },
   );
+
+  it('PO-SW-8: an SMTP fallback that cannot send returns success:false and the caller must see it', async () => {
+    // The service already has a local SMTP transporter available (createTransporter succeeds)
+    // but the relay refuses the message. The caller MUST receive success:false,
+    // not a silent success or a thrown error.
+    const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+    const result = await service.sendNotificationEmail('ada@example.com', 'Ada', {
+      subject: 'Hello',
+      headline: 'Task assigned',
+      body: 'A task was assigned to you.',
+      url: 'https://example.com/tasks/1',
+      cta: 'View task',
+    });
+
+    expect(result).toEqual({ success: false, message: EMAIL_SEND_FAILED });
+    expect(JSON.stringify(result)).not.toContain(RELAY_HOST);
+    expect(JSON.stringify(result)).not.toContain(ACCOUNT);
+    expect(logged).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('EmailService SMTP host guard + socket timeout (F88)', () => {
