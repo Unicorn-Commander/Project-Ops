@@ -1,4 +1,4 @@
-import { AuditService } from './audit.service';
+import { AuditService, AUDIT_LOG_FAILURES, resetAuditLogFailuresForTests } from './audit.service';
 import { AuditAction } from '@prisma/client';
 
 /**
@@ -89,5 +89,73 @@ describe('AuditService.log', () => {
 
     expect(prismaCreate).toHaveBeenCalledWith({ data: unscoped });
     expect(runInWorkspace).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * PO-SILENT-4: a failed standalone audit write must be a loud, countable
+ * ERROR (action name + lost-row counter), while the user's request still
+ * succeeds (the method resolves, never throws, for the no-tx shape).
+ */
+describe('AuditService.log lost-row signalling (PO-SILENT-4)', () => {
+  beforeEach(() => resetAuditLogFailuresForTests());
+
+  it('logs at error level with the action name and bumps the lost-row counter', async () => {
+    const dbFailure = new Error('connection reset by peer');
+    const { svc } = makeService({
+      runInWorkspace: jest.fn(async () => {
+        throw dbFailure;
+      }),
+    });
+    const error = jest.fn();
+    (svc as any).logger = {
+      error: (message: string) => error(message),
+      warn: jest.fn(),
+      log: jest.fn(),
+      debug: jest.fn(),
+    };
+
+    // The request path must NOT fail because the audit row was lost.
+    await expect(svc.log(dto)).resolves.toBeNull();
+
+    expect(error).toHaveBeenCalledTimes(1);
+    const [line] = error.mock.calls[0];
+    expect(line).toContain(`action=${AuditAction.CREATE}`);
+    expect(line).toContain('lost row');
+    expect(line).toContain('lostSoFar=1');
+    expect(line).toContain('connection reset by peer');
+    expect(AUDIT_LOG_FAILURES).toBe(1);
+  });
+
+  it('the counter accumulates across consecutive lost rows', async () => {
+    const { svc } = makeService({
+      runInWorkspace: jest.fn(async () => {
+        throw new Error('connection reset by peer');
+      }),
+    });
+    (svc as any).logger = {
+      error: jest.fn(),
+      warn: jest.fn(),
+      log: jest.fn(),
+      debug: jest.fn(),
+    };
+
+    await svc.log(dto);
+    await svc.log(dto);
+
+    expect(AUDIT_LOG_FAILURES).toBe(2);
+  });
+
+  it('does not touch the counter on a successful write', async () => {
+    const { svc } = makeService();
+    (svc as any).logger = {
+      error: jest.fn(),
+      warn: jest.fn(),
+      log: jest.fn(),
+      debug: jest.fn(),
+    };
+
+    await expect(svc.log(dto)).resolves.toMatchObject({ id: 'audit-other' });
+    expect(AUDIT_LOG_FAILURES).toBe(0);
   });
 });
