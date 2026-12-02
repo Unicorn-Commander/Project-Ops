@@ -424,11 +424,16 @@ describe('TriageService review decisions', () => {
       triageProposal: {
         findUnique: jest.fn(async ({ where }: any) => rows[where.id] ?? null),
         update: jest.fn(async ({ data }: any) => ({ ...data })),
+        // Row-store semantics: a where.status is honored only when present
+        // (the conditional claim), so both the claim and the follow-up
+        // createdTaskId stamp run through the same mock.
         updateMany: jest.fn(
-          async ({ where, data }: { where: { id: string; status: string }; data: any }) => {
+          async ({ where, data }: { where: { id: string; status?: string }; data: any }) => {
             const row = rows[where.id];
-            if (!row || row.status !== where.status) return { count: 0 };
-            rows[where.id] = { id: where.id, ...data };
+            if (!row || (where.status !== undefined && row.status !== where.status)) {
+              return { count: 0 };
+            }
+            rows[where.id] = { ...row, ...data };
             return { count: 1 };
           },
         ),
@@ -475,9 +480,9 @@ describe('TriageService review decisions', () => {
     );
   });
 
-  it('does not double-apply when the row is ruled between the read and the write (PO-TWICE-F3)', async () => {
-    const { service, tasks, rows } = makeReviewService();
-    rows['proposal-race'] = {
+  it('does not double-apply when the row is ruled between the read and the claim (PO-TWICE-F3)', async () => {
+    const { service, tasks, tx, rows } = makeReviewService();
+    const pendingRow = {
       id: 'proposal-race',
       status: 'PENDING_REVIEW',
       proposedProjectId: 'agent-project',
@@ -485,26 +490,114 @@ describe('TriageService review decisions', () => {
       rawText: 'Race text',
       proposedPriority: 'MEDIUM',
     };
-    // A second approver (or a retried decision) reads the row as PENDING_REVIEW,
-    // but BEFORE its conditional write the first approver already moved it to
-    // APPLIED. updateMany then matches 0 rows and the transition must be treated
-    // as "already ruled" instead of overwriting the winner's row.
-    tasks.createInTx.mockImplementation(async () => {
-      rows['proposal-race'] = {
-        id: 'proposal-race',
-        status: 'APPLIED',
-        createdTaskId: 'task-winner',
-      };
-      return { id: 'task-created-1' };
-    });
+    rows['proposal-race'] = { ...pendingRow };
+    // A second approver (or a retried decision) READS the row as PENDING_REVIEW,
+    // but BEFORE its conditional claim write the first approver already moved it
+    // to APPLIED. The stale read passes the read-side check; the conditional
+    // claim then matches 0 rows and the transition is treated as "already
+    // ruled" instead of overwriting the winner's row, and NO Task is created
+    // for the lost claim.
+    tx.triageProposal.findUnique.mockImplementation(async ({ where }: any) =>
+      where.id === 'proposal-race' ? pendingRow : (rows[where.id] ?? null),
+    );
+    rows['proposal-race'] = { ...pendingRow, status: 'APPLIED', createdTaskId: 'task-winner' };
 
     await expect(
       service.approve('workspace-1', user, 'proposal-race', 'project-override'),
     ).rejects.toThrow(/already ruled/);
 
-    // The loser's write matched 0 rows; the winner's row is untouched.
+    // The loser's claim matched 0 rows; the winner's row is untouched.
+    expect(tasks.createInTx).not.toHaveBeenCalled();
     expect(rows['proposal-race'].status).toBe('APPLIED');
     expect(rows['proposal-race'].createdTaskId).toBe('task-winner');
+  });
+
+  it('createProjectFromUnassigned: a proposal ruled concurrently creates no orphan Task (PO-TWICE-F3 r2)', async () => {
+    const { service, tasks, rows } = makeReviewService();
+    const pendingRow = {
+      id: 'proposal-cpu',
+      status: 'PENDING_REVIEW',
+      proposedProjectId: null,
+      proposedTitle: 'CPU',
+      rawText: 'CPU text',
+      proposedPriority: 'MEDIUM',
+    };
+    rows['proposal-cpu'] = { ...pendingRow };
+    // One shared transaction (the runForUser tx), as createProjectFromUnassigned
+    // uses for its per-item approveInTx loop.
+    const tx = {
+      triageProposal: {
+        findUnique: jest.fn(async ({ where }: any) => rows[where.id] ?? null),
+        updateMany: jest.fn(
+          async ({ where, data }: { where: { id: string; status?: string }; data: any }) => {
+            const row = rows[where.id];
+            if (!row || (where.status !== undefined && row.status !== where.status)) {
+              return { count: 0 };
+            }
+            rows[where.id] = { ...row, ...data };
+            return { count: 1 };
+          },
+        ),
+      },
+      project: { create: jest.fn() },
+    } as any;
+    // The winner's approveInTx runs first: its claim flips the row to APPLIED
+    // and it creates the Task.
+    const winner = await (service as any).approveInTx(
+      tx,
+      'workspace-1',
+      user,
+      'proposal-cpu',
+      'project-new',
+    );
+    expect(winner).toEqual(
+      expect.objectContaining({ status: 'APPLIED', createdTaskId: 'task-created-1' }),
+    );
+    expect(tasks.createInTx).toHaveBeenCalledTimes(1);
+    // The loser is in the MIDDLE of its approveInTx: it already read the row as
+    // PENDING_REVIEW (before the winner's claim) and is about to run its
+    // conditional claim. approveInTx re-reads the row first, so give it the
+    // stale read: it passes the read-side check, then its conditional claim
+    // must match 0 rows and throw BEFORE it creates a Task, so no orphan
+    // duplicate Task is left in the shared transaction.
+    tx.triageProposal.findUnique.mockImplementation(async ({ where }: any) =>
+      where.id === 'proposal-cpu' ? pendingRow : (rows[where.id] ?? null),
+    );
+    await expect(
+      (service as any).approveInTx(tx, 'workspace-1', user, 'proposal-cpu', 'project-new'),
+    ).rejects.toThrow(/already ruled/);
+    // Exactly ONE Task for the proposal: the winner's. No orphan.
+    expect(tasks.createInTx).toHaveBeenCalledTimes(1);
+  });
+
+  it('createProjectFromUnassigned: a concurrently ruled proposal yields no orphan Task (PO-TWICE-F3 r2)', async () => {
+    const { service, tasks } = makeReviewService();
+    const project = { id: 'project-new', projectNumber: 'P-00009' };
+    (service as any).projects = {
+      createInTx: jest.fn(async () => project),
+    };
+    // The shared runForUser tx. approveInTx is spied (not mocked) so the REAL
+    // claim-first logic runs: it re-reads the row, and the conditional claim
+    // matches 0 rows because the proposal was already ruled, so it throws
+    // "already ruled" BEFORE creating a Task. The per-item try/catch in
+    // createProjectFromUnassigned swallows that, and no orphan Task is left.
+    jest.spyOn(service as any, 'approveInTx').mockImplementation(async () => {
+      throw new BadRequestException('proposal is already ruled');
+    });
+
+    const result = await service.createProjectFromUnassigned(
+      'workspace-1',
+      user,
+      ['proposal-cpu'],
+      { title: 'New project', clientName: 'Fictional Inc' },
+    );
+
+    expect(result).toEqual({
+      projectId: 'project-new',
+      projectNumber: 'P-00009',
+      applied: 0,
+    });
+    expect(tasks.createInTx).not.toHaveBeenCalled();
   });
 
   it('rejects with preset and duplicate metadata in the stored reason text', async () => {

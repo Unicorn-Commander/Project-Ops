@@ -896,8 +896,19 @@ export class TriageService {
    * check-then-update. A second approver (or a retried decision) who read the
    * row as PENDING_REVIEW but lost the race writes 0 rows and is treated as
    * "already ruled" (the same answer the read-side check gives today), so a
-   * double apply never creates a second Task. The read-side check stays for
-   * missing rows, non-pending statuses, and the project-resolution guard.
+   * double apply never creates a second Task.
+   *
+   * PO-TWICE-F3 r2: the conditional CLAIM runs BEFORE the Task is created.
+   * The claim flips the row to APPLIED with the resolved project but no task
+   * yet; a second approver who loses the race sees 0 rows and throws
+   * "already ruled" BEFORE any Task row is written, so in `createProjectFromUnassigned`
+   * (approveInTx in a loop inside ONE shared transaction with a per-item
+   * try/catch) a lost claim can no longer leave an orphan duplicate Task
+   * committed with the project. The winner's Task is then created and its id
+   * stamped back onto the row in a second update.
+   *
+   * The read-side check stays for missing rows, non-pending statuses, and the
+   * project-resolution guard.
    */
   private async approveInTx(
     tx: WorkspaceTxClient,
@@ -917,32 +928,41 @@ export class TriageService {
       throw new BadRequestException(
         'no project resolved: assign one or use create-project-from-unassigned',
       );
-    const task = await this.tasks.createInTx(tx, workspaceId, user, {
-      projectId,
-      title: p.proposedTitle,
-      description: p.rawText,
-      priority: p.proposedPriority,
-    } as any);
-    const applied = await tx.triageProposal.updateMany({
+    // Claim the transition FIRST: only one caller can flip PENDING_REVIEW to
+    // APPLIED, and a loser throws here, before this call writes a Task.
+    const claim = await tx.triageProposal.updateMany({
       where: { id: proposalId, status: 'PENDING_REVIEW' },
       data: {
         status: 'APPLIED',
         appliedAt: new Date(),
         reviewedById: user.id,
         proposedProjectId: projectId,
-        createdTaskId: task.id,
         ...(metadata.reasonPreset !== undefined ? { reasonPreset: metadata.reasonPreset } : {}),
         ...(metadata.duplicateOfTaskId !== undefined
           ? { duplicateOfTaskId: metadata.duplicateOfTaskId }
           : {}),
       },
     });
-    if (applied.count === 0) {
+    if (claim.count === 0) {
       // PO-TWICE-F3: the row changed to a terminal status between the read and
       // the write. Treat it as already ruled (same answer as the read-side
-      // check) instead of overwriting the winner's row.
+      // check) instead of overwriting the winner's row. No Task was created
+      // for this lost claim, so a shared-transaction caller (see
+      // createProjectFromUnassigned) cannot be left with an orphan Task.
       throw new BadRequestException('proposal is already ruled');
     }
+    const task = await this.tasks.createInTx(tx, workspaceId, user, {
+      projectId,
+      title: p.proposedTitle,
+      description: p.rawText,
+      priority: p.proposedPriority,
+    } as any);
+    // Stamp the winner's Task id back onto the row the claim just moved to
+    // APPLIED (no status condition: the claim above is the winner's ticket).
+    await tx.triageProposal.updateMany({
+      where: { id: proposalId },
+      data: { createdTaskId: task.id },
+    });
     return tx.triageProposal.findUnique({ where: { id: proposalId } });
   }
 
