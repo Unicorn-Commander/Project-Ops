@@ -7,6 +7,7 @@ import { AuditService } from '../audit/audit.service';
 import { CreatePortalCommentDto } from './dto/create-portal-comment.dto';
 import { clampLimit, clampOffset } from '../common/pagination/clamp';
 import { QuotePanel, QuotePanelService } from '../customer-ops/quote-panel.service';
+import { CONTACT_READ_SCALAR_SELECT } from '../contacts/contacts.service';
 
 /**
  * Read-only portal surface for CLIENT users: their own projects, project
@@ -43,6 +44,10 @@ export class ClientPortalService {
   private async requireContact(tx: WorkspaceTxClient, user: User, workspaceId: string) {
     const contact = await tx.contact.findUnique({
       where: { userId: user.id, workspaceId, isActive: true, portalAccessEnabled: true },
+      // PO-INVTOK-2: whitelist scalar select keeps the live invitationToken
+      // column out of the in-memory row (the row is internal but the constant
+      // documents the invariant and protects against a future return path).
+      select: { ...CONTACT_READ_SCALAR_SELECT },
     });
     if (!contact) {
       throw new NotFoundException('Contact profile not found');
@@ -78,9 +83,12 @@ export class ClientPortalService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        // Find the contact profile for this user
+        // Find the contact profile for this user. PO-INVTOK-2: whitelist
+        // scalar select keeps the live invitationToken column out of the
+        // in-memory row.
         const contact = await tx.contact.findUnique({
           where: { userId: user.id, workspaceId, isActive: true, portalAccessEnabled: true },
+          select: { ...CONTACT_READ_SCALAR_SELECT },
         });
 
         if (!contact) {
@@ -152,9 +160,12 @@ export class ClientPortalService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        // Find the contact profile for this user
+        // Find the contact profile for this user. PO-INVTOK-2: whitelist
+        // scalar select keeps the live invitationToken column out of the
+        // in-memory row.
         const contact = await tx.contact.findUnique({
           where: { userId: user.id, workspaceId, isActive: true, portalAccessEnabled: true },
+          select: { ...CONTACT_READ_SCALAR_SELECT },
         });
 
         if (!contact) {
@@ -211,9 +222,12 @@ export class ClientPortalService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        // Find the contact profile for this user
+        // Find the contact profile for this user. PO-INVTOK-2: whitelist
+        // scalar select keeps the live invitationToken column out of the
+        // in-memory row.
         const contact = await tx.contact.findUnique({
           where: { userId: user.id, workspaceId, isActive: true, portalAccessEnabled: true },
+          select: { ...CONTACT_READ_SCALAR_SELECT },
         });
 
         if (!contact) {
@@ -329,9 +343,12 @@ export class ClientPortalService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        // Find the contact profile for this user
+        // Find the contact profile for this user. PO-INVTOK-2: whitelist
+        // scalar select keeps the live invitationToken column out of the
+        // in-memory row.
         const contact = await tx.contact.findUnique({
           where: { userId: user.id, workspaceId, isActive: true, portalAccessEnabled: true },
+          select: { ...CONTACT_READ_SCALAR_SELECT },
         });
 
         if (!contact) {

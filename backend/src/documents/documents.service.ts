@@ -13,6 +13,7 @@ import { UpdateDocumentDto } from './dto/update-document.dto';
 import { Document, Prisma, User, UserRole } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
+import { CONTACT_READ_SCALAR_SELECT } from '../contacts/contacts.service';
 import { GuestScope, resolveGuestScope } from '../common/workspace/project-visibility';
 import {
   MAX_FILE_SIZE,
@@ -640,6 +641,9 @@ export class DocumentsService {
           isActive: true,
           portalAccessEnabled: true,
         },
+        // PO-INVTOK-2: whitelist scalar select keeps the live invitationToken
+        // column out of the in-memory row (only contact.id is read below).
+        select: { ...CONTACT_READ_SCALAR_SELECT },
       });
       if (
         !contact ||

@@ -1,5 +1,6 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ClientPortalService } from './client-portal.service';
+import { CONTACT_READ_SCALAR_SELECT } from '../contacts/contacts.service';
 
 /**
  * Unit tests for the two-way additions to ClientPortalService:
@@ -208,5 +209,87 @@ describe('ClientPortalService.getProjectQuote — Quote panel (QUOTES-CONTRACT-v
       NotFoundException,
     );
     expect(quotePanel.buildPanel).not.toHaveBeenCalled();
+  });
+});
+
+describe('PO-INVTOK-2: contact reads in the portal never return a raw invitationToken', () => {
+  it('getDashboard contact.findUnique carries a scalar select (no invitationToken)', async () => {
+    const contactFindUnique = jest.fn().mockResolvedValue({ id: 'contact-A' });
+    const tx = {
+      contact: { findUnique: contactFindUnique },
+      project: {
+        count: jest.fn().mockResolvedValue(0),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      document: { count: jest.fn().mockResolvedValue(0) },
+    };
+    const { svc } = makeService(tx);
+
+    await svc.getDashboard('ws1', clientUser);
+
+    expect(contactFindUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ userId: clientUser.id, workspaceId: 'ws1' }),
+        select: expect.objectContaining({ id: true, email: true }),
+      }),
+    );
+    expect('invitationToken' in (contactFindUnique.mock.calls[0] as any[])[0].select).toBe(false);
+  });
+
+  it('getProjects contact.findUnique carries a scalar select (no invitationToken)', async () => {
+    const contactFindUnique = jest.fn().mockResolvedValue({ id: 'contact-A' });
+    const tx = {
+      contact: { findUnique: contactFindUnique },
+      project: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+    };
+    const { svc } = makeService(tx);
+
+    await svc.getProjects('ws1', clientUser);
+
+    expect('invitationToken' in (contactFindUnique.mock.calls[0] as any[])[0].select).toBe(false);
+  });
+
+  it('getProjectDetails contact.findUnique carries a scalar select (no invitationToken)', async () => {
+    const contactFindUnique = jest.fn().mockResolvedValue({ id: 'contact-A' });
+    const tx = {
+      contact: { findUnique: contactFindUnique },
+      project: {
+        findUnique: jest.fn().mockResolvedValue({ id: 'proj-A', contactId: 'contact-A' }),
+      },
+    };
+    const { svc } = makeService(tx);
+
+    await svc.getProjectDetails('ws1', clientUser, 'proj-A');
+
+    expect('invitationToken' in (contactFindUnique.mock.calls[0] as any[])[0].select).toBe(false);
+  });
+
+  it('getDocuments contact.findUnique carries a scalar select (no invitationToken)', async () => {
+    const contactFindUnique = jest.fn().mockResolvedValue({ id: 'contact-A' });
+    const tx = {
+      contact: { findUnique: contactFindUnique },
+      document: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const { svc } = makeService(tx);
+
+    await svc.getDocuments('ws1', clientUser);
+
+    expect('invitationToken' in (contactFindUnique.mock.calls[0] as any[])[0].select).toBe(false);
+  });
+
+  it('requireContact (via createProjectComment) carries a scalar select', async () => {
+    const contactFindUnique = jest.fn().mockResolvedValue({ id: 'contact-A' });
+    const tx = {
+      contact: { findUnique: contactFindUnique },
+      project: { findUnique: jest.fn().mockResolvedValue({ id: 'proj-A', contactId: 'contact-A' }) },
+      comment: { create: jest.fn().mockResolvedValue({ id: 'c1', content: 'hi' }) },
+    };
+    const { svc } = makeService(tx);
+
+    await svc.createProjectComment('ws1', clientUser, 'proj-A', { content: 'hi' });
+
+    expect('invitationToken' in (contactFindUnique.mock.calls[0] as any[])[0].select).toBe(false);
   });
 });
