@@ -224,7 +224,12 @@ export class DashboardService {
    * PO-B93-3: pins workspaceId in the where clause (RLS already fences the
    * query, but the explicit filter keeps the intent obvious).
    */
-  async getRecentProjects(tx: WorkspaceTxClient, workspaceId: string, limit: number = 10, user: User) {
+  async getRecentProjects(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    limit: number = 10,
+    user: User,
+  ) {
     const roleWhere = { ...this.buildRoleBasedWhere(user), workspaceId };
 
     const projects = await tx.project.findMany({

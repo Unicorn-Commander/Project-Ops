@@ -1,6 +1,5 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ClientPortalService } from './client-portal.service';
-import { CONTACT_READ_SCALAR_SELECT } from '../contacts/contacts.service';
 
 /**
  * Unit tests for the two-way additions to ClientPortalService:
@@ -283,7 +282,9 @@ describe('PO-INVTOK-2: contact reads in the portal never return a raw invitation
     const contactFindUnique = jest.fn().mockResolvedValue({ id: 'contact-A' });
     const tx = {
       contact: { findUnique: contactFindUnique },
-      project: { findUnique: jest.fn().mockResolvedValue({ id: 'proj-A', contactId: 'contact-A' }) },
+      project: {
+        findUnique: jest.fn().mockResolvedValue({ id: 'proj-A', contactId: 'contact-A' }),
+      },
       comment: { create: jest.fn().mockResolvedValue({ id: 'c1', content: 'hi' }) },
     };
     const { svc } = makeService(tx);

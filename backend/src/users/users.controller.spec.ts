@@ -677,7 +677,7 @@ describe('UsersService.remove — PO-EXP-2 global delete refuses users with live
     expect(t.byId('alice')).toBeDefined();
   });
 
-  it('409s when the user has a SUSPENDED membership elsewhere (still B\'s user)', async () => {
+  it("409s when the user has a SUSPENDED membership elsewhere (still B's user)", async () => {
     const t = build();
     t.memberships.push({
       userKey: 'kc-alice',

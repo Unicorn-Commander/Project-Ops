@@ -17,7 +17,12 @@ function makeService(tx: any) {
   };
   const emailService = { isConfigured: jest.fn(async () => false), sendInvitationEmail: jest.fn() };
   const auditService = { log: jest.fn() };
-  const svc = new ContactsService({} as any, workspaceContext as any, emailService as any, auditService as any);
+  const svc = new ContactsService(
+    {} as any,
+    workspaceContext as any,
+    emailService as any,
+    auditService as any,
+  );
   return { svc, workspaceContext, emailService, auditService };
 }
 
@@ -98,7 +103,7 @@ describe('ContactsService.create — PO-INVTOK-2 create() uses a select read-bac
       organization: { id: 'o1', name: 'Acme', type: 'CUSTOMER' },
       createdBy: { id: 'u1', email: 'a@x.co', firstName: 'A', lastName: 'B', role: 'ADMIN' },
     };
-    const create = jest.fn().mockImplementation(async (args: any) => created);
+    const create = jest.fn().mockImplementation(async (_args: any) => created);
     const { svc } = makeService({ contact: { findFirst, create } });
 
     const res = await svc.create(WS, user, {

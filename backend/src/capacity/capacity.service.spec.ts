@@ -306,7 +306,12 @@ describe('CapacityService.aggregateWorkload', () => {
 
   it('short-circuits to an empty map when there are no members', async () => {
     const { svc, tx } = makeService({});
-    const map = await svc.aggregateWorkload(tx as any, { from: new Date(), to: new Date() }, [], 'ws1');
+    const map = await svc.aggregateWorkload(
+      tx as any,
+      { from: new Date(), to: new Date() },
+      [],
+      'ws1',
+    );
     expect(map.size).toBe(0);
     expect(tx.task.groupBy).not.toHaveBeenCalled();
   });

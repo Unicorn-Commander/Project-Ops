@@ -244,7 +244,12 @@ describe('DashboardService — CLIENT-role masking on full-row project summaries
 
   it('getRecentProjects strips commercial columns + quote ids for a CLIENT', async () => {
     const { svc, findMany } = makeListService(async () => [projectRow()]);
-    const out: any = await svc.getRecentProjects({ project: { findMany } } as any, 'ws1', 10, client);
+    const out: any = await svc.getRecentProjects(
+      { project: { findMany } } as any,
+      'ws1',
+      10,
+      client,
+    );
     const p = out[0];
     expect(p).not.toHaveProperty('defaultBillRate');
     expect(p).not.toHaveProperty('budgetAmount');
@@ -256,7 +261,12 @@ describe('DashboardService — CLIENT-role masking on full-row project summaries
 
   it('getRecentProjects leaves full rows for an ADMIN', async () => {
     const { svc, findMany } = makeListService(async () => [projectRow()]);
-    const out: any = await svc.getRecentProjects({ project: { findMany } } as any, 'ws1', 10, admin);
+    const out: any = await svc.getRecentProjects(
+      { project: { findMany } } as any,
+      'ws1',
+      10,
+      admin,
+    );
     expect(out[0].defaultBillRate).toBe('150.0000');
     expect(out[0].metadata.quote.customer_ops_quote_id).toBe('q-1');
   });

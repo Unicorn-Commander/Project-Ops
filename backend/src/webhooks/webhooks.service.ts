@@ -65,7 +65,8 @@ export class WebhooksService {
       user,
       // PO-B93-3: pin workspaceId in the where clause (RLS fences the query,
       // but the explicit filter keeps the intent obvious).
-      (tx) => tx.webhookEndpoint.findMany({ where: { workspaceId }, orderBy: { createdAt: 'desc' } }),
+      (tx) =>
+        tx.webhookEndpoint.findMany({ where: { workspaceId }, orderBy: { createdAt: 'desc' } }),
       workspaceId,
     );
     return rows.map((r) => this.toSafe(r));
