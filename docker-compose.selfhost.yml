@@ -59,7 +59,7 @@ services:
       # (every row already belongs to that workspace). Operators who opt in to
       # multi-tenant self-hosting can flip this to "true" — the role fence
       # then enforces the scope on every query.
-      PROJECT_OPS_TENANCY_ENABLED: ${PROJECT_OPS_TENANCY_ENABLED:-"false"}
+      PROJECT_OPS_TENANCY_ENABLED: ${PROJECT_OPS_TENANCY_ENABLED:-false}
       PROJECT_OPS_ENTITLEMENTS_ENABLED: "false"
       PROJECT_OPS_ACCESS_LIST: ${PROJECT_OPS_ACCESS_LIST:-}
       KEYCLOAK_URL: ${KEYCLOAK_URL:-}

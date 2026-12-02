@@ -3,7 +3,11 @@
  * behavior for JWT_SECRET + EMAIL_ENCRYPTION_KEY in production, and that
  * dev/test stays permissive so local boot + the suite don't need full secrets.
  */
-import { validateEnv } from './env.validation';
+import { readFileSync } from 'fs';
+import { dirname, resolve } from 'path';
+import { fileURLToPath } from 'url';
+import { plainToInstance } from 'class-transformer';
+import { EnvironmentVariables, validateEnv } from './env.validation';
 
 const HEX64 = 'a'.repeat(64);
 const STRONG_JWT = 'x'.repeat(40);
@@ -156,4 +160,43 @@ describe('validateEnv', () => {
       );
     },
   );
+});
+
+// PO-RLS-4: docker-compose.selfhost.yml keeps PROJECT_OPS_TENANCY_ENABLED off
+// by default. Compose interpolates ${VAR:-default} TEXTUALLY, so a quoted
+// default (`:-"false"`) hands the container the literal string `"false"`
+// (quotes included), which toBool cannot coerce and @IsBoolean then rejects
+// at boot. Pin the unquoted form and feed the produced string through the
+// real validator.
+describe('docker-compose.selfhost.yml PROJECT_OPS_TENANCY_ENABLED default', () => {
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+  const compose = readFileSync(resolve(repoRoot, 'docker-compose.selfhost.yml'), 'utf8');
+  const line = compose
+    .split('\n')
+    .find((l) => l.trimStart().startsWith('PROJECT_OPS_TENANCY_ENABLED:'));
+
+  it('ships an unquoted false default', () => {
+    expect(line).toBeDefined();
+    expect(line!.trim()).toBe('PROJECT_OPS_TENANCY_ENABLED: ${PROJECT_OPS_TENANCY_ENABLED:-false}');
+  });
+
+  it('the string compose produces when unset passes validateEnv and coerces to false', () => {
+    const produced = line!.match(/:-([^}]*)\}/)![1];
+    expect(produced).toBe('false');
+    expect(() =>
+      validateEnv({ ...baseProd, PROJECT_OPS_TENANCY_ENABLED: produced }),
+    ).not.toThrow();
+    const inst = plainToInstance(
+      EnvironmentVariables,
+      { ...baseProd, PROJECT_OPS_TENANCY_ENABLED: produced },
+      { enableImplicitConversion: false },
+    );
+    expect(inst.PROJECT_OPS_TENANCY_ENABLED).toBe(false);
+  });
+
+  it('a quoted "false" would NOT survive validation (why the default stays unquoted)', () => {
+    expect(() =>
+      validateEnv({ ...baseProd, PROJECT_OPS_TENANCY_ENABLED: '"false"' }),
+    ).toThrow(/PROJECT_OPS_TENANCY_ENABLED/);
+  });
 });
