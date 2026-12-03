@@ -143,7 +143,10 @@ suite('PO-BF per-account sign-in limit, real PostgreSQL', () => {
       where: { accountKey: { in: [loginAccountKey(`ada${DOMAIN}`, IP_A)] } },
     });
     expect(rows).toHaveLength(1);
-    expect(rows[0].attempts).toBe(LOGIN_ACCOUNT_MAX_ATTEMPTS);
+    // PO-157-P3s: claimAttempt counts BEFORE the verdict and only a success
+    // gives the claim back, so the two 429 refusals above (the last loop
+    // iteration and the ADA case variant) are counted too: MAX + 2 exactly.
+    expect(rows[0].attempts).toBe(LOGIN_ACCOUNT_MAX_ATTEMPTS + 2);
     expect(rows[0].accountKey).not.toContain('@');
     expect(rows[0].accountKey).not.toContain(IP_A);
   });
@@ -198,7 +201,7 @@ suite('PO-BF per-account sign-in limit, real PostgreSQL', () => {
         { accountKey: fresh, windowStart: new Date(), attempts: 2 },
       ],
     });
-    await new LoginAttemptLimiter(prisma).recordFailure(`pruner${DOMAIN}`, IP_A);
+    await new LoginAttemptLimiter(prisma).claimAttempt(`pruner${DOMAIN}`, IP_A);
     const left = await admin.loginAttemptWindow.findMany({
       where: { accountKey: { in: [stale, fresh, loginAccountKey(`pruner${DOMAIN}`, IP_A)] } },
     });
@@ -243,7 +246,7 @@ suite('PO-BF per-account sign-in limit, real PostgreSQL', () => {
       for (const knob of ['hashjoin', 'mergejoin', 'hashagg', 'sort', 'material']) {
         await tx.$executeRawUnsafe(`SET LOCAL enable_${knob} = off`);
       }
-      await new LoginAttemptLimiter(tx as unknown as PrismaService).recordFailure(
+      await new LoginAttemptLimiter(tx as unknown as PrismaService).claimAttempt(
         `batch${DOMAIN}`,
         IP_A,
       );
