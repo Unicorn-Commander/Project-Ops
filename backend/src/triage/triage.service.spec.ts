@@ -463,6 +463,7 @@ describe('TriageService review decisions', () => {
     // test flips the status between the read and the write).
     const rows: Record<string, any> = {};
     const tx = {
+      $executeRaw: jest.fn(async () => 0),
       triageProposal: {
         findUnique: jest.fn(async ({ where }: any) => rows[where.id] ?? null),
         update: jest.fn(async ({ data }: any) => ({ ...data })),

@@ -30,6 +30,7 @@ describe('triage approval emits task.created (PO-TRIAGE-CTX-7)', () => {
       },
     };
     const tx = {
+      $executeRaw: jest.fn(async () => 0),
       triageProposal: {
         findUnique: jest.fn(async ({ where }: any) => rows[where.id] ?? null),
         updateMany: jest.fn(async ({ where, data }: any) => {
@@ -166,5 +167,136 @@ describe('TasksService.emitTaskCreated', () => {
     const { s, emit } = svc();
     s.emitTaskCreated('ws-1', { id: 'u1' }, { ...task, assignedToId: 'u2' });
     expect(emit.mock.calls.map((c) => c[0])).toEqual(['task.created', 'task.assigned']);
+  });
+});
+
+// PO-TRIAGE-CTX-R8: grouping proposals into a new project applies them inside one
+// transaction with a per-item try/catch. A database error must undo only that
+// item, and events must go out only for tasks that are really committed.
+describe('createProjectFromUnassigned: per-item savepoints (PO-TRIAGE-CTX-R8)', () => {
+  const user = { id: 'reviewer-1' } as any;
+
+  /**
+   * A tx that behaves like Postgres: after a statement error every further
+   * statement fails ("current transaction is aborted") until the caller rolls
+   * back to the savepoint, and a COMMIT of an aborted tx becomes a ROLLBACK.
+   */
+  function setup(failing: Record<string, 'db' | 'db-after-push'>) {
+    const sql: string[] = [];
+    let aborted = false;
+    let inSavepoint = false;
+    const committed: string[] = [];
+    const exec = jest.fn(async (strings: TemplateStringsArray) => {
+      const stmt = strings.join('');
+      sql.push(stmt);
+      if (stmt.startsWith('ROLLBACK TO SAVEPOINT')) aborted = false;
+      else if (aborted) throw new Error('current transaction is aborted');
+      inSavepoint = stmt.startsWith('SAVEPOINT');
+      return 0;
+    });
+    const tx = { $executeRaw: exec } as any;
+    const events: string[] = [];
+    const tasks = {
+      emitTaskCreated: jest.fn((_w: string, _u: any, t: any) => events.push(t.id)),
+    };
+    let committedByTx = true;
+    const workspaceContext = {
+      runForUser: jest.fn(async (_u: any, cb: any) => {
+        const out = await cb(tx);
+        if (aborted)
+          committedByTx = false; // the COMMIT of an aborted tx is a ROLLBACK
+        else committed.push('commit');
+        return out;
+      }),
+    } as any;
+    const service = new TriageService(
+      { get: jest.fn() } as any,
+      {} as any,
+      workspaceContext,
+      { createInTx: jest.fn(async () => ({ id: 'proj-new', projectNumber: 'P-00009' })) } as any,
+      tasks as any,
+    );
+    jest.spyOn(service as any, 'approveInTx').mockImplementation(async (...args: any[]) => {
+      const id = args[3] as string;
+      const created = args[6] as any[];
+      if (aborted) throw new Error('current transaction is aborted');
+      if (failing[id] === 'db') {
+        aborted = true; // a Postgres error inside the item
+        throw new Error('duplicate key value violates unique constraint');
+      }
+      created.push({ id: `task-${id}`, projectId: 'proj-new' });
+      if (failing[id] === 'db-after-push') {
+        aborted = true;
+        throw new Error('stamp failed');
+      }
+      return { id };
+    });
+    return {
+      service,
+      sql,
+      events,
+      tasks,
+      isCommitted: () => committedByTx && !aborted,
+      inSavepoint: () => inSavepoint,
+    };
+  }
+
+  it('a database error in one item leaves the others applied and announced', async () => {
+    const { service, sql, events, isCommitted } = setup({ p2: 'db' });
+    const res = await service.createProjectFromUnassigned('ws-1', user, ['p1', 'p2', 'p3'], {
+      title: 'New',
+      clientName: 'Acme',
+    });
+    expect(res.applied).toBe(2);
+    expect(events).toEqual(['task-p1', 'task-p3']);
+    expect(isCommitted()).toBe(true);
+    // One savepoint per item, released on success, rolled back to on failure.
+    expect(sql).toEqual([
+      'SAVEPOINT triage_apply_item',
+      'RELEASE SAVEPOINT triage_apply_item',
+      'SAVEPOINT triage_apply_item',
+      'ROLLBACK TO SAVEPOINT triage_apply_item',
+      'RELEASE SAVEPOINT triage_apply_item',
+      'SAVEPOINT triage_apply_item',
+      'RELEASE SAVEPOINT triage_apply_item',
+    ]);
+  });
+
+  it('a task collected before its item failed is not announced', async () => {
+    const { service, events } = setup({ p1: 'db-after-push' });
+    const res = await service.createProjectFromUnassigned('ws-1', user, ['p1', 'p2'], {
+      title: 'New',
+      clientName: 'Acme',
+    });
+    expect(res.applied).toBe(1);
+    expect(events).toEqual(['task-p2']);
+  });
+
+  it('if the savepoint rollback itself fails the whole call fails and nothing is announced', async () => {
+    const { service, events } = setup({ p1: 'db-after-push' });
+    // Break the connection: ROLLBACK TO throws too.
+    const ctx = (service as any).workspaceContext;
+    const original = ctx.runForUser;
+    ctx.runForUser = jest.fn(async (u: any, cb: any, w: any) =>
+      original(
+        u,
+        (tx: any) => {
+          const exec = tx.$executeRaw;
+          tx.$executeRaw = jest.fn(async (s: TemplateStringsArray) => {
+            if (s.join('').startsWith('ROLLBACK TO')) throw new Error('connection lost');
+            return exec(s);
+          });
+          return cb(tx);
+        },
+        w,
+      ),
+    );
+    await expect(
+      service.createProjectFromUnassigned('ws-1', user, ['p1', 'p2'], {
+        title: 'N',
+        clientName: 'A',
+      }),
+    ).rejects.toThrow('connection lost');
+    expect(events).toEqual([]);
   });
 });

@@ -1194,10 +1194,23 @@ export class TriageService {
         const project = await this.projects.createInTx(tx, workspaceId, user, projectInput as any);
         const applied: string[] = [];
         for (const id of proposalIds) {
+          // PO-TRIAGE-CTX-R8: every item runs in its own SAVEPOINT. Without it,
+          // one database error (a constraint, an RLS check) aborts the whole
+          // Postgres transaction while the catch below swallows it: the later
+          // items all fail, the COMMIT silently becomes a ROLLBACK, and the
+          // tasks already collected in `created` would be announced although
+          // they no longer exist. Rolling back to the savepoint undoes only
+          // this item and leaves the transaction healthy.
+          const collected = created.length;
+          await tx.$executeRaw`SAVEPOINT triage_apply_item`;
           try {
             await this.approveInTx(tx, workspaceId, user, id, project.id, {}, created);
+            await tx.$executeRaw`RELEASE SAVEPOINT triage_apply_item`;
             applied.push(id);
           } catch (e) {
+            created.length = collected; // nothing from this item is announced
+            await tx.$executeRaw`ROLLBACK TO SAVEPOINT triage_apply_item`;
+            await tx.$executeRaw`RELEASE SAVEPOINT triage_apply_item`;
             this.logger.warn(`apply ${id} -> new project failed: ${(e as Error).message}`);
           }
         }
