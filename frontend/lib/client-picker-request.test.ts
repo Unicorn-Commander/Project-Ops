@@ -10,7 +10,7 @@ register(new URL("./ts-ext-resolve.mjs", import.meta.url));
 
 const { api } = await import("./api.ts");
 const { clientRequestParams, initialClientPick } = await import("./client-filter.ts");
-const { getTimeEntries } = await import("./time-tracking-api.ts");
+const { getTimeEntries, getWip } = await import("./time-tracking-api.ts");
 
 // PO-PICK-FU-F13: the client pick must reach the OUTGOING request. The old
 // lib test only covered a helper nothing called; this one runs the real
@@ -93,6 +93,55 @@ test("a storage-only pick also reaches the first request", async () => {
   await loadPageWithPick("", "org-storage");
   equal(sent.length, 1);
   equal(sent[0].params.organizationId, "org-storage");
+});
+
+// PO-PICK-FU-F12: the utilization page's WIP call must carry the picked
+// client like the other calls on that page (the backend /time-reports/wip
+// endpoint accepts organizationId). Same mocked-HTTP pipeline as above: the
+// real clientRequestParams builder and the real getWip wrapper on the real
+// axios instance; only the transport is mocked.
+
+test("F12: the WIP request carries the picked client", async () => {
+  sent.length = 0;
+  const activeClientId = initialClientPick("?client=org-wip", null);
+  const params = clientRequestParams("", activeClientId);
+  const org = params.get("organizationId");
+  await getWip(org ? { organizationId: org } : {});
+  equal(sent.length, 1);
+  equal(sent[0].url, "/time-reports/wip");
+  equal(
+    sent[0].params.organizationId,
+    "org-wip",
+    "the outgoing WIP request must carry the picked client",
+  );
+});
+
+test("F12: WIP with no pick sends no organizationId", async () => {
+  sent.length = 0;
+  const params = clientRequestParams("", null);
+  const org = params.get("organizationId");
+  await getWip(org ? { organizationId: org } : {});
+  equal(sent.length, 1);
+  equal(
+    "organizationId" in sent[0].params,
+    false,
+    "all-clients must send no organizationId on the WIP request",
+  );
+});
+
+const utilizationSource = readFileSync(
+  fileURLToPath(
+    new URL("../app/dashboard/utilization/page.tsx", import.meta.url),
+  ),
+  "utf8",
+);
+
+test("the utilization page passes the pick to getWip (F12)", () => {
+  ok(
+    utilizationSource.includes("getWip(org ? { organizationId: org } : {})"),
+    "the utilization page must fold the pick into getWip through " +
+      "clientRequestParams, like its other report calls",
+  );
 });
 
 const providerSource = readFileSync(

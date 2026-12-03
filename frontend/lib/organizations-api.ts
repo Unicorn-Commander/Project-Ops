@@ -1,4 +1,5 @@
 import api from './api';
+import { invalidateClientList } from './client-list-cache';
 
 // TypeScript interfaces (Contact defined below)
 export interface Organization {
@@ -166,16 +167,24 @@ export async function getAllOrganizations(): Promise<Organization[]> {
 
 export async function createOrganization(data: CreateOrganizationDto) {
   const response = await api.post<Organization>('/organizations', data);
+  // PO-PICK-FU-N2 r2: the picker list is cached per (user, workspace); drop
+  // it on success so a client created in this session shows up without a
+  // page reload.
+  invalidateClientList();
   return response.data;
 }
 
 export async function updateOrganization(id: string, data: UpdateOrganizationDto) {
   const response = await api.patch<Organization>(`/organizations/${id}`, data);
+  // PO-PICK-FU-N2 r2: keep the cached picker list in sync (see above).
+  invalidateClientList();
   return response.data;
 }
 
 export async function deleteOrganization(id: string) {
   const response = await api.delete(`/organizations/${id}`);
+  // PO-PICK-FU-N2 r2: keep the cached picker list in sync (see above).
+  invalidateClientList();
   return response.data;
 }
 
