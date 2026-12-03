@@ -55,3 +55,29 @@ Left / for Aaron: nothing. The 429 threshold shifts by design: the
 11th parallel claim from one (email, bucket) is refused instead of
 main's racy "N parallel all pass"; per-(email, IP) verdicts per window
 stay at LOGIN_ACCOUNT_MAX_ATTEMPTS.
+
+SEND BACK ROUND 2 (tests only; CI run 14872 TS2339):
+- tests/integration/batch-b3/login-attempt-limiter.integration.test.ts:
+  the two prune tests now call claimAttempt instead of the deleted
+  recordFailure (same prune runs first, fresh (email, IP) pairs, so the
+  prune assertions hold unchanged). grep over ALL of backend/ (src and
+  tests): no other caller of assertAllowed/recordFailure exists; the
+  only remaining mention is the class doc comment in
+  login-attempt-limiter.ts (history text, file untouched per review).
+- Same file, "11 failures from IP A block IP A": attempts assertion
+  MAX -> MAX + 2 (still strict equality, not weakened). Under the
+  approved claim-first contract a 429 refusal also consumes its claim
+  (only a success resets), so the row deterministically holds MAX + 2
+  after the sequence (1 + 10 loop + 1 ADA variant). CI never saw this:
+  the suite failed to compile before it could run.
+- Verified on the host: npx tsc --noEmit -p tsconfig.json OK (note:
+  backend/tsconfig.json includes only src/**, so CI caught TS2339 via
+  ts-jest, not tsc); the integration file via CI's exact jest command
+  against a real PostgreSQL (pgserver 16, Unix socket only, scratch db
+  project_ops_bf10c5ba, prisma db push + the 13 CI migrations + the
+  three CI seeds, project_ops_app NOBYPASSRLS): 7/7 pass, twice; both
+  spec files 28/28; FULL unit suite 183/183 suites, 3354/3354 tests;
+  eslint on the touched file --max-warnings 0 OK.
+- provisioning.spec.ts is FLAKY on main (same-millisecond remove+add
+  hits the strict revokedAt < eventAt fence): 4/6 failures on a clean
+  HEAD without this change. Unrelated; not touched.
