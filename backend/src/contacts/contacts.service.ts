@@ -13,7 +13,7 @@ import { EmailService } from '../email/email.service';
 import { AuditService } from '../audit/audit.service';
 import { CreateContactDto } from './dto/create-contact.dto';
 import { UpdateContactDto } from './dto/update-contact.dto';
-import { LEGACY_RAW_TOKEN_RE, buildClientInviteUrl, sha256Hex } from './client-invite';
+import { buildClientInviteUrl, sha256Hex } from './client-invite';
 import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
 import { Decimal } from '@prisma/client/runtime/library';
 
@@ -612,17 +612,16 @@ export class ContactsService {
         });
 
         // Drop the previous provisional membership. Re-invite replaces the
-        // token; the old link must stop resolving. previousToken is what the
-        // column held: a hash post PO-KEY-1 (re-invite of a post-deploy invite)
-        // or, during the transition window, the raw token of a pre-deploy
-        // invite. Delete by whichever shape it is; deleteMany matches
-        // exactly, so one call never consumes the other shape.
-        if (previousToken) {
-          const previousUserKey = LEGACY_RAW_TOKEN_RE.test(previousToken)
-            ? `invite:${previousToken}`
-            : `invite:${sha256Hex(previousToken)}`;
+        // token; the old link must stop resolving. The column holds the
+        // sha256 of the previous token (post PO-KEY-1) or the raw previous
+        // token during the transition window, and the provisional row was
+        // written under exactly that value as its userKey, so delete by the
+        // stored value directly. deleteMany matches exactly: a re-invite of a
+        // legacy invite only kills invite:<oldRaw>, and a re-invite of a
+        // hashed one only kills invite:<oldHash>.
+        if (previousToken && previousToken !== token) {
           await tx.membership.deleteMany({
-            where: { userKey: previousUserKey, workspaceId },
+            where: { userKey: `invite:${previousToken}`, workspaceId },
           });
         }
 

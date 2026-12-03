@@ -159,6 +159,7 @@ describe('ContactsService.inviteToPortal', () => {
     expect(result.emailSent).toBe(false);
     // Re-invite of a post-deploy invite: the stored previous value is a hash,
     // so the provisional row that must die is invite:<hash> (never a raw key).
+    expect(deleteMany).toHaveBeenCalledTimes(1);
     expect(deleteMany).toHaveBeenCalledWith({
       where: { userKey: `invite:${oldHash}`, workspaceId: 'ws-1' },
     });
@@ -216,6 +217,7 @@ describe('ContactsService.inviteToPortal', () => {
 
     // The legacy provisional row was keyed by the raw token; the re-invite must
     // delete THAT row (the new invite:<hash> row is a different key).
+    expect(deleteMany).toHaveBeenCalledTimes(1);
     expect(deleteMany).toHaveBeenCalledWith({
       where: { userKey: `invite:${legacyRaw}`, workspaceId: 'ws-1' },
     });
@@ -731,6 +733,118 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
     expect((findUnique.mock.calls[0][0].where as Record<string, unknown>).invitationToken).toBe(
       sha256(storedHash),
     );
+  });
+
+  // (h) A legacy invite minted before this deploy: the contact column holds
+  // the raw token AND the provisional membership is invite:<raw>. Accepting
+  // with the emailed raw token must sign up once, via the shape-gated
+  // fallbacks, and deleteMany must consume the invite:<raw> row it matched.
+  it('accepts a legacy invite (raw column + invite:<raw> membership) once and consumes the raw key', async () => {
+    const findUnique = contactLookup(RAW);
+    const membershipFindFirst = jest.fn(async (args: { where: Record<string, unknown> }) =>
+      args.where.userKey === `invite:${RAW}` ? { workspaceId: 'ws-1' } : null,
+    );
+    const deleteMany = jest.fn(async () => ({ count: 1 }));
+    const prisma = {
+      membership: { findFirst: membershipFindFirst },
+      withWorkspace: jest.fn(
+        async (
+          _ws: string,
+          _user: unknown,
+          fn: (client: {
+            contact: { findUnique: jest.Mock; update: jest.Mock };
+            user: { create: jest.Mock };
+            membership: { upsert: jest.Mock; deleteMany: jest.Mock };
+          }) => unknown,
+        ) =>
+          fn({
+            contact: { findUnique, update: jest.fn(async () => ({})) },
+            user: { create: jest.fn(async () => created) },
+            membership: { upsert: jest.fn(async () => ({})), deleteMany },
+          }),
+      ),
+    };
+    const jwt = { sign: jest.fn(() => 'signed-session') };
+    const membershipService = { listActiveWorkspaces: jest.fn(async () => []) };
+    const auth = new AuthService(
+      {} as never,
+      jwt as never,
+      {} as never,
+      prisma as never,
+      {} as never,
+      membershipService as never,
+    );
+
+    const result = await auth.clientSignup(RAW, dto as never);
+    expect(result.access_token).toBe('signed-session');
+
+    // Hash membership lookup first, raw membership fallback second (the row
+    // the invite:<raw> key matched is what the workspace came from).
+    expect(membershipFindFirst).toHaveBeenCalledTimes(2);
+    expect((membershipFindFirst.mock.calls[0][0].where as Record<string, unknown>).userKey).toBe(
+      `invite:${sha256(RAW)}`,
+    );
+    expect((membershipFindFirst.mock.calls[1][0].where as Record<string, unknown>).userKey).toBe(
+      `invite:${RAW}`,
+    );
+    // Contact: hash lookup misses, the shape-gated raw fallback finds the row.
+    expect(findUnique).toHaveBeenCalledTimes(2);
+    // Single use: the SAME invite:<raw> key that matched is consumed.
+    expect(deleteMany).toHaveBeenCalledTimes(1);
+    expect(deleteMany).toHaveBeenCalledWith({ where: { userKey: `invite:${RAW}` } });
+  });
+
+  // (i) A post-deploy invite: the provisional membership is invite:<hash>.
+  // Accepting with the emailed raw token resolves by the hash key and
+  // deleteMany consumes invite:<hash> (never a raw key).
+  it('a new invite consumes the invite:<hash> membership key', async () => {
+    const findUnique = contactLookup(sha256(RAW));
+    const membershipFindFirst = jest.fn(async (args: { where: Record<string, unknown> }) =>
+      args.where.userKey === `invite:${sha256(RAW)}` ? { workspaceId: 'ws-1' } : null,
+    );
+    const deleteMany = jest.fn(async () => ({ count: 1 }));
+    const prisma = {
+      membership: { findFirst: membershipFindFirst },
+      withWorkspace: jest.fn(
+        async (
+          _ws: string,
+          _user: unknown,
+          fn: (client: {
+            contact: { findUnique: jest.Mock; update: jest.Mock };
+            user: { create: jest.Mock };
+            membership: { upsert: jest.Mock; deleteMany: jest.Mock };
+          }) => unknown,
+        ) =>
+          fn({
+            contact: { findUnique, update: jest.fn(async () => ({})) },
+            user: { create: jest.fn(async () => created) },
+            membership: { upsert: jest.fn(async () => ({})), deleteMany },
+          }),
+      ),
+    };
+    const jwt = { sign: jest.fn(() => 'signed-session') };
+    const membershipService = { listActiveWorkspaces: jest.fn(async () => []) };
+    const auth = new AuthService(
+      {} as never,
+      jwt as never,
+      {} as never,
+      prisma as never,
+      {} as never,
+      membershipService as never,
+    );
+
+    const result = await auth.clientSignup(RAW, dto as never);
+    expect(result.access_token).toBe('signed-session');
+
+    // Hash membership key resolves on the first lookup; the legacy raw
+    // fallback must not even run for a fresh invite.
+    expect(membershipFindFirst).toHaveBeenCalledTimes(1);
+    expect((membershipFindFirst.mock.calls[0][0].where as Record<string, unknown>).userKey).toBe(
+      `invite:${sha256(RAW)}`,
+    );
+    expect(deleteMany).toHaveBeenCalledTimes(1);
+    expect(deleteMany).toHaveBeenCalledWith({ where: { userKey: `invite:${sha256(RAW)}` } });
+    expect(JSON.stringify(deleteMany.mock.calls)).not.toContain(`invite:${RAW}`);
   });
 });
 
