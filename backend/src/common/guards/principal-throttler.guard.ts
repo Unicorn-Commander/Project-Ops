@@ -46,8 +46,26 @@ export class PrincipalThrottlerGuard extends ThrottlerGuard {
       readString(user?.__ucUid) || readString(user?.keycloakId) || readString(user?.id);
     if (principalId) return `user:${principalId}`;
 
-    return `ip:${resolveClientIp(req)}`;
+    return `ip:${clientBucket(resolveClientIp(req))}`;
   }
+}
+
+/**
+ * PO-157-P3s: the throttling bucket for an address. An IPv6 subscriber is
+ * keyed on its /64 (the first four hextets of the fully expanded address,
+ * e.g. "2001:db8:0:1::/64"), because a single customer rotates freely inside
+ * its assigned /64 and would otherwise get a fresh counter per address.
+ * Everything else (IPv4, 'unknown') is returned unchanged.
+ */
+export function clientBucket(ip: string): string {
+  const value = String(ip ?? '').trim();
+  if (isIP(value) !== 6) return value;
+  const halves = value.toLowerCase().split('::');
+  const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
+  const right = halves[1] ? halves[1].split(':').filter(Boolean) : [];
+  const fill = Math.max(0, 8 - left.length - right.length);
+  const groups = [...left, ...Array(fill).fill('0'), ...right].slice(0, 4);
+  return `${groups.map((group) => parseInt(group, 16).toString(16)).join(':')}::/64`;
 }
 
 function readString(value: unknown): string | null {
@@ -104,12 +122,33 @@ function firstValidIp(value: unknown): string | null {
   return candidate && isIP(candidate) ? candidate : null;
 }
 
+/**
+ * PO-157-P3s: one address out of a header hop or a socket address, or null
+ * when there is none. Accepts a bare IPv4 or IPv6, the bracketed IPv6 form
+ * (with or without a trailing :port, as some proxies write X-Forwarded-For
+ * hops), a bare IPv4 with a trailing :port, and the IPv4 part of a mapped
+ * IPv6 address ("::ffff:1.2.3.4") only when that part really is IPv4.
+ */
 function normalizeIp(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  const candidate = value.trim().replace(/^\[/, '').replace(/\]$/, '');
+  let candidate = value.trim();
   if (!candidate) return null;
-  if (candidate.startsWith('::ffff:')) return candidate.slice('::ffff:'.length);
-  return isIP(candidate) ? candidate : null;
+  const bracketed = /^\[([^\]]+)\](?::\d*)?$/.exec(candidate);
+  if (bracketed) candidate = bracketed[1];
+  if (candidate.startsWith('::ffff:')) {
+    const rest = candidate.slice('::ffff:'.length);
+    return isIP(rest) === 4 ? rest : null;
+  }
+  if (isIP(candidate)) return candidate;
+  const colon = candidate.lastIndexOf(':');
+  if (
+    colon > 0 &&
+    /^\d+$/.test(candidate.slice(colon + 1)) &&
+    isIP(candidate.slice(0, colon)) === 4
+  ) {
+    return candidate.slice(0, colon);
+  }
+  return null;
 }
 
 function isTrustedProxy(ip: string): boolean {

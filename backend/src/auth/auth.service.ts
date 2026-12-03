@@ -213,10 +213,13 @@ export class AuthService {
    * per-IP throttler trusts); the per-account limit is keyed on it too.
    */
   async login(loginDto: LoginDto, clientIp = 'unknown') {
-    // PO-BF-3: per-account ceiling, checked before the lookup so a registered
+    // PO-BF-3: per-account ceiling, claimed before the lookup so a registered
     // and an unknown email are limited (and refused) the same way. Keyed on
     // (email, client IP) and fed by failures only (PO157-R2-B3-2).
-    await this.loginAttemptLimiter?.assertAllowed(loginDto.email, clientIp);
+    // PO-157-P3s: the claim counts this attempt in the same statement that
+    // checks the ceiling, so parallel wrong passwords cannot all pass a
+    // separate SELECT; only a success gives the count back (reset below).
+    await this.loginAttemptLimiter?.claimAttempt(loginDto.email, clientIp);
 
     const user = await this.usersService.findByEmail(loginDto.email);
 
@@ -228,7 +231,7 @@ export class AuthService {
       usable ? user.password! : await getDummyPasswordHash(),
     );
     if (!usable || !isPasswordValid) {
-      await this.loginAttemptLimiter?.recordFailure(loginDto.email, clientIp);
+      // PO-157-P3s: the failed attempt was already counted by claimAttempt.
       throw new UnauthorizedException(INVALID_CREDENTIALS_MESSAGE);
     }
 
@@ -244,7 +247,7 @@ export class AuthService {
     // page already offers the SSO button.
     if (user.keycloakId && !user.localLoginAllowed) {
       this.logger.warn(`Refused password login for SSO-linked account ${user.email}`);
-      await this.loginAttemptLimiter?.recordFailure(loginDto.email, clientIp);
+      // PO-157-P3s: the failed attempt was already counted by claimAttempt.
       throw new UnauthorizedException(INVALID_CREDENTIALS_MESSAGE);
     }
 

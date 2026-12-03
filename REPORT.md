@@ -1,40 +1,57 @@
-# POREM-FU-H: provisioning member ADD takes an optional role
+# PO-157-P3s: sign-in limiter atomic claim, IPv6 /64, ip:port hops
 
-Branch agent/corporal-qwen/a4077bba, base main head 838141f. One commit:
-- d922769 POREM-FU-H: optional role on the provisioning member ADD route
+Branch agent/corporal-qwen/bf10c5ba, base main head 0731840. One commit,
+subject starts "PO-157-P3s:". No schema change, no migration.
 
-(1) AddProvisionedMemberDto (provision-workspace.dto.ts:141) gains an
-optional role: @IsOptional() @IsEnum(WorkspaceRole). The route uses the
-global ValidationPipe (whitelist + forbidNonWhitelisted), so a role
-outside the enum (e.g. "SUPERUSER") is a 400; eventAt untouched.
+(1) Check-then-record race (login-attempt-limiter.ts, auth.service.ts):
+LoginAttemptLimiter.claimAttempt(email, clientIp) does the existing prune
+plus the existing atomic upsert (same window-reset CASE) with
+RETURNING "attempts" and throws the same 429
+(LOGIN_ACCOUNT_LIMIT_MESSAGE) when the returned count is >
+LOGIN_ACCOUNT_MAX_ATTEMPTS. login() calls claimAttempt INSTEAD of
+assertAllowed at the top and drops both recordFailure calls; the reset()
+on success stays, so only failures stay counted. grep: auth.service.ts
+was the only caller of assertAllowed/recordFailure, so BOTH WERE DELETED
+(claimAttempt + reset remain). Class doc comment updated.
 
-(2) ProvisioningService.addMember (provisioning.service.ts:171) takes
-role: WorkspaceRole = WorkspaceRole.OWNER and passes it to the shared
-writer, renamed applyMembership / writeMembership (was *OwnerMembership).
-CREATE and REVOKED-revival write the sent role; the audit detail and
-log line carry it. ACTIVE and SUSPENDED rows are left exactly as they
-are whatever role is sent: no silent promotion or demotion through
-this route (doc comment says so). setOwner and the upsert keep using
-OWNER. No schema change, no migration.
+(2) IPv6 /64: clientBucket(ip), exported from
+common/guards/principal-throttler.guard.ts, maps an IPv6 address to its
+/64 (first four hextets of the fully expanded address, e.g.
+"2001:db8:0:1::/64"); anything else (IPv4, 'unknown') passes through.
+getTracker now returns ip:${clientBucket(resolveClientIp(req))} and
+loginAccountKey hashes the bucket, so the per-IP throttler and the
+per-account limiter share the one helper. IPv4 keys are byte-identical
+to before (pinned by a test).
 
-(3) Controller (provisioning.controller.ts:166-197): ApiOperation
-summary and doc block say the role is optional and defaults to OWNER,
-a 400 is documented; a body without a role behaves exactly as before.
+(3) normalizeIp (principal-throttler.guard.ts): "::ffff:rest" is now
+returned only when isIP(rest) === 4; a hop written "1.2.3.4:51234" or
+"[2001:db8::1]:443" is parsed to its address before isIP. The
+right-to-left trust walk and the CF-Connecting-IP rule are untouched.
 
-Tests (provisioning.spec.ts, POREM-FU-H block): (a) ADD role VIEWER,
-no membership -> ACTIVE VIEWER row, audit to: VIEWER; (b) ADD no role
--> ACTIVE OWNER (pinned); (c) role SUPERUSER -> 400, nothing written;
-(d) REVOKED tombstone + role MEMBER -> flipped to ACTIVE MEMBER, audit
-from: REVOKED to: MEMBER; (e) ACTIVE ADMIN row + role VIEWER -> left
-as ADMIN, no audit row.
+Tests (auth.service.login.spec.ts, principal-throttler.guard.spec.ts):
+(a) prisma fake whose upsert ... RETURNING answers attempts = MAX+1:
+login answers 429, bcrypt.compare never called (bcrypt is spied through
+a pass-through jest.mock because its ESM namespace is read only);
+(b) a success after failures claims (prune runs) then issues the reset
+DELETE; (c) loginAccountKey: 2001:db8::1 and 2001:db8::ffff share a
+key, 2001:db8:0:1::1 differs, IPv4 and 'unknown' unchanged;
+(d) XFF hop "198.51.100.9:4444" resolves to 198.51.100.9, and
+"[2001:db8::1]:443" to 2001:db8::1; (e) "::ffff:not-an-ip" is
+unparseable (walk stops at the nearest trusted hop) while
+"::ffff:198.51.100.9" still parses; plus clientBucket/tracker /64
+pinning. Existing specs pass with the limiter fake moved to the new
+claim contract (claim/reset instead of check/failure).
 
-Verification (host, node 22.23.3; npm ci + npx prisma generate):
-- FAIL proof (fix files restored to 838141f, new spec kept): 3 failed
-  (a, d, e), 73 skipped, 2 passed ((b), (c); (c) 400s on main)
-- provisioning specs on the fix: 3/3 suites, 91/91 tests pass
+Verification (host, node 22.22.1; npm ci + npx prisma generate):
+- FAIL proof (source files restored to main, new specs kept): the two
+  spec files give 12 failed, 2 passed.
+- Both spec files on the fix: 2/2 suites, 28/28 tests pass.
 - FULL unit suite (npm test -- --ci --runInBand): 183/183 suites,
-  3343/3343 tests pass (147.6s)
-- npm run build: OK; eslint over src/apps/libs/test: OK
+  3349/3349 tests pass (124.3s).
+- npx eslint over the five touched files --max-warnings 0: OK;
+  npm run build: OK.
 
-Left / for Aaron: nothing. The Ops-Center side (MEMBER_CONTRACTS
-sending a role) is a later lane; until then behaviour is unchanged.
+Left / for Aaron: nothing. The 429 threshold shifts by design: the
+11th parallel claim from one (email, bucket) is refused instead of
+main's racy "N parallel all pass"; per-(email, IP) verdicts per window
+stay at LOGIN_ACCOUNT_MAX_ATTEMPTS.
