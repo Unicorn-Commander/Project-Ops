@@ -1,45 +1,40 @@
-# PO-KEY-1 r2 (send-back round 2): PR #204, base head 33f02ad4
+# POREM-FU-H: provisioning member ADD takes an optional role
 
-Branch agent/corporal-qwen/b5ed8931 (PR branch). Kept round 1 (hashed
-contacts.invitationToken, audit scrub, tests (a)-(e)). Two commits:
-- 14abd60 PO-KEY-1: hash the invite membership userKey; add tests f and g
-- 51cdf49 PO-KEY-1: gate the raw-token fallback on the legacy shape
+Branch agent/corporal-qwen/a4077bba, base main head 838141f. One commit:
+- d922769 POREM-FU-H: optional role on the provisioning member ADD route
 
-(1) inviteToPortal writes the provisional membership with userKey
-invite:<sha256(token)> (contacts.service.ts:638-643); re-invite cleanup
-deletes invite:<stored previous value> (column already holds the hash) at
-contacts.service.ts:620-626. clientSignup looks up invite:<sha256(token)>
-FIRST, falls back to invite:<token> only for the legacy shape, remembers the
-matched key (matchedInviteKey), deleteMany consumes that same key
-(auth.service.ts:1193-1214, 1296-1299). Generator: randomBytes(16).toString
-('hex') at contacts.service.ts:595 (32 lowercase hex).
+(1) AddProvisionedMemberDto (provision-workspace.dto.ts:141) gains an
+optional role: @IsOptional() @IsEnum(WorkspaceRole). The route uses the
+global ValidationPipe (whitelist + forbidNonWhitelisted), so a role
+outside the enum (e.g. "SUPERUSER") is a 400; eventAt untouched.
 
-(2) Raw fallback (contact AND membership) runs ONLY for the legacy shape
-/^[0-9a-f]{32}$/ (LEGACY_RAW_TOKEN_RE, client-invite.ts:27); a 64-hex hash
-presented as a token gets only the hash lookup, which misses. Removable after
-2026-12-17, once no pre-deploy invite is still unaccepted.
+(2) ProvisioningService.addMember (provisioning.service.ts:171) takes
+role: WorkspaceRole = WorkspaceRole.OWNER and passes it to the shared
+writer, renamed applyMembership / writeMembership (was *OwnerMembership).
+CREATE and REVOKED-revival write the sent role; the audit detail and
+log line carry it. ACTIVE and SUSPENDED rows are left exactly as they
+are whatever role is sent: no silent promotion or demotion through
+this route (doc comment says so). setOwner and the upsert keep using
+OWNER. No schema change, no migration.
 
-invite: userKey readers/writers:
-- contacts.service.ts:595 mint; :620-626 cleanup; :638-643 upsert (changed)
-- auth.service.ts:1202-1213 lookup + fallback; :1296-1299 deleteMany (changed)
-- workspaces.service.ts:350,425,460,734: listMembers / setMemberPaused /
-  removeMember prefix checks only (no change: no token in query or payload)
-- capacity.service.ts:224,257 listActiveMembers: prefix filter (no change)
-- identity-rekey.ts / users.service.ts:545 / pat.service.ts:388: no invite:
-  prefix use (real user keys only)
+(3) Controller (provisioning.controller.ts:166-197): ApiOperation
+summary and doc block say the role is optional and defaults to OWNER,
+a 400 is documented; a body without a role behaves exactly as before.
 
-Tests (client-invite.spec.ts): (f) stored 64-hex hash presented -> 404, no
-user, hash lookup only; (g) upsert key invite:<sha256>, raw never written
-(+ re-invite of a pre-deploy contact deletes invite:<raw>); (h) legacy invite
-(raw column + invite:<raw>) signs up once, deleteMany consumes invite:<raw>;
-(i) new invite consumes invite:<hash>.
+Tests (provisioning.spec.ts, POREM-FU-H block): (a) ADD role VIEWER,
+no membership -> ACTIVE VIEWER row, audit to: VIEWER; (b) ADD no role
+-> ACTIVE OWNER (pinned); (c) role SUPERUSER -> 400, nothing written;
+(d) REVOKED tombstone + role MEMBER -> flipped to ACTIVE MEMBER, audit
+from: REVOKED to: MEMBER; (e) ACTIVE ADMIN row + role VIEWER -> left
+as ADMIN, no audit row.
 
-Verification (host, node 22.23.3; npm ci + npx prisma generate, then
-- FAIL proof on 33f02ad4 (fix files stashed back to 33f02ad4 state):
-  (f) 1 failed, 19 skipped; (g) 1 failed, 19 skipped
-- touched + existing auth/contacts specs: 14/14 suites, 188/188 tests pass
-- FULL unit suite (CI command): 183/183 suites, 3338/3338 tests pass
-- npm run build: OK; npx eslint "{src,apps,libs,test}/**/*.ts" --max-warnings
-  0: OK
+Verification (host, node 22.23.3; npm ci + npx prisma generate):
+- FAIL proof (fix files restored to 838141f, new spec kept): 3 failed
+  (a, d, e), 73 skipped, 2 passed ((b), (c); (c) 400s on main)
+- provisioning specs on the fix: 3/3 suites, 91/91 tests pass
+- FULL unit suite (npm test -- --ci --runInBand): 183/183 suites,
+  3343/3343 tests pass (147.6s)
+- npm run build: OK; eslint over src/apps/libs/test: OK
 
-Left / for Aaron: nothing. No schema change, no migration; no push/PR.
+Left / for Aaron: nothing. The Ops-Center side (MEMBER_CONTRACTS
+sending a role) is a later lane; until then behaviour is unchanged.
