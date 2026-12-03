@@ -69,6 +69,12 @@ describe('WorkspacesService', () => {
       prismaOverrides = {},
     } = opts;
 
+    // PO-TWICE-F4: stateful tables so the create path (workspace + OWNER
+    // membership) is visible to the dedupe lookup, exactly as the real tables
+    // are visible to the second transaction after the first one commits.
+    const workspaceTable: any[] = [];
+    const membershipTable: any[] = [];
+
     const prisma = {
       membership: {
         findUnique: jest.fn(({ where }: any) => {
@@ -124,7 +130,12 @@ describe('WorkspacesService', () => {
             status: MembershipStatus.ACTIVE,
           }),
         ),
-        create: jest.fn(({ data }: any) => Promise.resolve(data)),
+        // PO-TWICE-F4: membership rows land in `membershipTable` so the
+        // create-dedupe lookup below can see the OWNER row a create just made.
+        create: jest.fn(({ data }: any) => {
+          membershipTable.push(data);
+          return Promise.resolve(data);
+        }),
       },
       personalAccessToken: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -151,7 +162,43 @@ describe('WorkspacesService', () => {
       workspace: {
         findUnique: jest.fn().mockResolvedValue(workspace),
         findMany: jest.fn().mockResolvedValue([]),
-        create: jest.fn(({ data }: any) => Promise.resolve(data)),
+        // PO-TWICE-F4: create appends a row (schema defaults included, with
+        // the createdAt column the dedupe window reads); findFirst answers the
+        // dedupe lookup: same displayName, createdAt >= window start, and an
+        // ACTIVE OWNER membership for the caller in `membershipTable`.
+        create: jest.fn(({ data }: any) => {
+          const row = {
+            status: 'active',
+            isolationMode: 'standard',
+            isolationTier: 'shared',
+            createdAt: new Date(),
+            ...data,
+          };
+          workspaceTable.push(row);
+          return Promise.resolve(row);
+        }),
+        findFirst: jest.fn(({ where }: any = {}) => {
+          const rows = workspaceTable.filter((w) => {
+            if (where.displayName !== undefined && w.displayName !== where.displayName)
+              return false;
+            if (where.createdAt?.gte !== undefined && !(w.createdAt >= where.createdAt.gte))
+              return false;
+            const some = where.memberships?.some;
+            if (some) {
+              const owned = membershipTable.some(
+                (m) =>
+                  m.workspaceId === w.id &&
+                  m.userKey === some.userKey &&
+                  m.role === some.role &&
+                  m.status === some.status,
+              );
+              if (!owned) return false;
+            }
+            return true;
+          });
+          rows.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+          return Promise.resolve(rows[0] ?? null);
+        }),
       },
       user: {
         findUnique: jest.fn(({ where }: any) => Promise.resolve(userByEmail[where.email] ?? null)),
@@ -213,7 +260,16 @@ describe('WorkspacesService', () => {
     const audit = { log: jest.fn().mockResolvedValue(null) } as unknown as AuditService;
 
     const svc = new WorkspacesService(prisma, config, membershipService, registry, audit);
-    return { svc, prisma, registry, audit, membershipByKey, invitations };
+    return {
+      svc,
+      prisma,
+      registry,
+      audit,
+      membershipByKey,
+      invitations,
+      workspaceTable,
+      membershipTable,
+    };
   }
 
   // An Ops-Center org OWNER is no longer a global UserRole.ADMIN at sign-in
@@ -298,6 +354,86 @@ describe('WorkspacesService', () => {
     it('rejects a blank name', async () => {
       const { svc } = make({});
       await expect(svc.create(owner, '   ')).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  // PO-TWICE-F4: a retried or double-clicked create must not make two tenants.
+  describe('create dedupe (PO-TWICE-F4)', () => {
+    it('(a) two creates by one user, same name, inside the window: one workspace, same id', async () => {
+      const { svc, prisma } = make({});
+      const first = await svc.create(owner, 'Acme Consulting');
+      const second = await svc.create(owner, 'Acme Consulting');
+
+      expect((prisma.workspace as any).create).toHaveBeenCalledTimes(1);
+      expect(second.workspaceId).toBe(first.workspaceId);
+      // The deduped answer keeps the switcher shape.
+      expect(second).toMatchObject({
+        slug: first.slug,
+        displayName: 'Acme Consulting',
+        role: WorkspaceRole.OWNER,
+        needsName: false,
+      });
+    });
+
+    it('(b) the per-creator advisory lock runs in the transaction before the lookup', async () => {
+      const { svc, prisma } = make({});
+      // A tx object distinct from the prisma mock: anything called on it can
+      // only have run INSIDE the $transaction callback.
+      const tx = {
+        $executeRaw: jest.fn().mockResolvedValue(0),
+        workspace: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn(({ data }: any) =>
+            Promise.resolve({ isolationMode: 'standard', isolationTier: 'shared', ...data }),
+          ),
+        },
+        membership: { create: jest.fn().mockResolvedValue({}) },
+      };
+      (prisma.$transaction as jest.Mock).mockImplementation((fn: any) => fn(tx));
+
+      await svc.create(owner, 'Acme Consulting');
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+      const [strings, ...values] = tx.$executeRaw.mock.calls[0];
+      const sql = String.raw({ raw: strings });
+      expect(sql).toMatch(/SELECT pg_advisory_xact_lock\(hashtext\(/);
+      // Parameterized, never string-built: the creator key arrives as a value.
+      expect(values).toEqual(['po-ws-create:kc-owner']);
+      // Call order inside the transaction: lock, then lookup, then create.
+      const [lock] = tx.$executeRaw.mock.invocationCallOrder;
+      const [lookup] = tx.workspace.findFirst.mock.invocationCallOrder;
+      const [created] = tx.workspace.create.mock.invocationCallOrder;
+      expect(lock).toBeLessThan(lookup);
+      expect(lookup).toBeLessThan(created);
+    });
+
+    it('(c) the same name after the window creates a second workspace', async () => {
+      const { svc, prisma, workspaceTable } = make({});
+      const first = await svc.create(owner, 'Acme Consulting');
+      // Age the row past the dedupe window (61 s > WORKSPACE_CREATE_DEDUPE_SECONDS).
+      workspaceTable[0].createdAt = new Date(Date.now() - 61_000);
+      const second = await svc.create(owner, 'Acme Consulting');
+
+      expect((prisma.workspace as any).create).toHaveBeenCalledTimes(2);
+      expect(second.workspaceId).not.toBe(first.workspaceId);
+    });
+
+    it('(d) a different user with the same name creates a second workspace', async () => {
+      const { svc, prisma } = make({});
+      const first = await svc.create(owner, 'Acme Consulting');
+      const second = await svc.create(admin, 'Acme Consulting');
+
+      expect((prisma.workspace as any).create).toHaveBeenCalledTimes(2);
+      expect(second.workspaceId).not.toBe(first.workspaceId);
+    });
+
+    it('(e) a deduplicated create does not call the registry', async () => {
+      const { svc, registry } = make({});
+      await svc.create(owner, 'Acme Consulting');
+      await svc.create(owner, 'Acme Consulting');
+
+      expect(registry.registerWorkspace).toHaveBeenCalledTimes(1);
     });
   });
 
