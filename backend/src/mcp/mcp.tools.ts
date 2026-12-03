@@ -2873,7 +2873,12 @@ export class ProjectOpsTools {
   async submitCandidateActionItems(
     user: User,
     args: {
-      items: Array<{ text: string; owner?: string; sourceActionItemId?: string }>;
+      items: Array<{
+        text: string;
+        owner?: string;
+        sourceActionItemId?: string;
+        sourceRef?: Record<string, any>;
+      }>;
       sourceType?: string;
     },
   ) {
@@ -2886,6 +2891,7 @@ export class ProjectOpsTools {
       owner: it.owner,
       sourceActionItemId: it.sourceActionItemId,
       sourceType: args.sourceType,
+      sourceRef: it.sourceRef,
     }));
     this.logger.log(
       `MCP submit_candidate_action_items: user=${user.email} items=${items.length} sourceType=${args.sourceType ?? 'MANUAL'}`,

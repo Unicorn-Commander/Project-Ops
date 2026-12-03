@@ -586,4 +586,19 @@ describe('McpService tool gating (RBAC + workspace)', () => {
     expect(schema.safeParse({ items: [item('x'.repeat(4000))] }).success).toBe(true);
     expect(schema.safeParse({ items: [item('x'.repeat(4001))] }).success).toBe(false);
   });
+
+  it('submit_candidate_action_items accepts an optional sourceRef object and rejects non-objects (PO-TRIAGE-CTX-R9)', async () => {
+    const svc = makeService('ws-1');
+    await svc.createServerForUser(adminUser(), null, null, null);
+    const schema = z.object(registeredSchemas.get('submit_candidate_action_items').inputSchema);
+    const ref = { meetingTitle: 'Weekly sync', meetingDate: '2026-12-01' };
+    const parsed = schema.safeParse({ items: [{ text: 'x', sourceRef: ref }] });
+    expect(parsed.success).toBe(true);
+    expect((parsed as any).data.items[0].sourceRef).toEqual(ref);
+    expect(schema.safeParse({ items: [{ text: 'x' }] }).success).toBe(true);
+    expect(schema.safeParse({ items: [{ text: 'x', sourceRef: 'Weekly sync' }] }).success).toBe(
+      false,
+    );
+    expect(schema.safeParse({ items: [{ text: 'x', sourceRef: [1] }] }).success).toBe(false);
+  });
 });

@@ -1114,6 +1114,9 @@ export class McpService {
                 text: z.string().max(4000),
                 owner: z.string().optional(),
                 sourceActionItemId: z.string().optional(),
+                // Same shape as the REST ingest DTO: an opaque object, e.g.
+                // { meetingTitle, meetingDate }.
+                sourceRef: z.record(z.string(), z.any()).optional(),
               }),
             )
             .max(50),
