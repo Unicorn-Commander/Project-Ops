@@ -1,4 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
 import { OrganizationsService } from './organizations.service';
 
@@ -275,5 +276,175 @@ describe('PO-IDOR-B OrganizationsService parentOrgId must be in-workspace', () =
     expect(findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ workspaceId: 'ws-a' }) }),
     );
+  });
+});
+
+describe('OrganizationsService - PO-SCOPE-4 single-id lookups and writes carry the workspace', () => {
+  const WS = 'ws-a';
+
+  const orgRow = (over: any = {}) => ({
+    id: 'o1',
+    workspaceId: WS,
+    name: 'Org',
+    type: 'AGENCY',
+    parentOrgId: null,
+    isActive: true,
+    childOrgs: [],
+    contacts: [],
+    ...over,
+  });
+
+  function makeWorld(
+    organization: Record<string, any>,
+    queryRawImpl?: (sql: any) => Promise<any[]>,
+  ) {
+    const tx = {
+      organization,
+      $queryRaw: jest.fn(async (sql: any) => (queryRawImpl ? queryRawImpl(sql) : [])),
+    } as any;
+    const workspaceContext = {
+      runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
+    } as any;
+    const svc = new OrganizationsService({} as any, workspaceContext);
+    return { svc, tx };
+  }
+
+  // A row that lives in ANOTHER workspace. The fake DB has no RLS: it hands
+  // the row back unless the where clause pins workspaceId to the caller's ws
+  // (then findUnique returns null and update raises P2025, the real Prisma
+  // no-match signal the service already maps to 404). On main (where = { id }
+  // only) the row is returned, so the 404 expectations below FAIL without the
+  // PO-SCOPE-4 pin.
+  const foreignFindUnique = () => {
+    const foreign = orgRow({ workspaceId: 'ws-foreign' });
+    return jest.fn(async ({ where }: any) =>
+      where.workspaceId === undefined || where.workspaceId === foreign.workspaceId ? foreign : null,
+    );
+  };
+
+  const foreignUpdate = () => {
+    const foreign = orgRow({ workspaceId: 'ws-foreign' });
+    return jest.fn(async ({ where }: any) => {
+      if (where.workspaceId === undefined || where.workspaceId === foreign.workspaceId) {
+        return foreign;
+      }
+      throw new Prisma.PrismaClientKnownRequestError('Record to update not found.', {
+        code: 'P2025',
+        clientVersion: '5.8.0',
+      });
+    });
+  };
+
+  it('findOne pins workspaceId next to id in the findUnique where clause', async () => {
+    const findUnique = jest.fn().mockResolvedValue(orgRow());
+    const { svc } = makeWorld({ findUnique });
+
+    await svc.findOne(WS, user, 'o1');
+
+    expect(findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'o1', workspaceId: WS } }),
+    );
+  });
+
+  it('findOne 404s when the row belongs to another workspace (mock returns null)', async () => {
+    const { svc } = makeWorld({ findUnique: foreignFindUnique() });
+
+    await expect(svc.findOne(WS, user, 'o1')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('update pins workspaceId next to id in the write where clause', async () => {
+    const update = jest.fn().mockResolvedValue(orgRow());
+    const { svc } = makeWorld({ update });
+
+    await svc.update(WS, user, 'o1', { name: 'Renamed' } as any);
+
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'o1', workspaceId: WS } }),
+    );
+  });
+
+  it('update 404s when the row belongs to another workspace (P2025 on ws mismatch)', async () => {
+    const { svc } = makeWorld({ update: foreignUpdate() });
+
+    await expect(svc.update(WS, user, 'o1', { name: 'Renamed' } as any)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it('remove pins workspaceId next to id in the soft-delete write where clause', async () => {
+    const update = jest.fn().mockResolvedValue(orgRow({ isActive: false }));
+    const { svc } = makeWorld({ update });
+
+    await svc.remove(WS, user, 'o1');
+
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'o1', workspaceId: WS } }),
+    );
+  });
+
+  it('remove 404s when the row belongs to another workspace (P2025 on ws mismatch)', async () => {
+    const { svc } = makeWorld({ update: foreignUpdate() });
+
+    await expect(svc.remove(WS, user, 'o1')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('getContacts pins workspaceId next to id in the findUnique where clause', async () => {
+    const findUnique = jest.fn().mockResolvedValue(orgRow({ contacts: [] }));
+    const { svc } = makeWorld({ findUnique });
+
+    await svc.getContacts(WS, user, 'o1');
+
+    expect(findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'o1', workspaceId: WS } }),
+    );
+  });
+
+  it('getContacts 404s when the row belongs to another workspace (mock returns null)', async () => {
+    const { svc } = makeWorld({ findUnique: foreignFindUnique() });
+
+    await expect(svc.getContacts(WS, user, 'o1')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('togglePortalAccess pins workspaceId next to id in the write where clause', async () => {
+    const update = jest.fn().mockResolvedValue(orgRow({ portalAccessEnabled: true }));
+    const { svc } = makeWorld({ update });
+
+    await svc.togglePortalAccess(WS, user, 'o1', true);
+
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'o1', workspaceId: WS } }),
+    );
+  });
+
+  it('togglePortalAccess 404s when the row belongs to another workspace (P2025 on ws mismatch)', async () => {
+    const { svc } = makeWorld({ update: foreignUpdate() });
+
+    await expect(svc.togglePortalAccess(WS, user, 'o1', true)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it('getHierarchy pins workspaceId in the root lookup and 404s on a foreign row', async () => {
+    const findUnique = foreignFindUnique();
+    const { svc, tx } = makeWorld({ findUnique });
+
+    await expect(svc.getHierarchy(WS, user, 'o1')).rejects.toBeInstanceOf(NotFoundException);
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('getHierarchy carries the caller workspaceId into the recursive subtree query', async () => {
+    const captured: any[] = [];
+    const findUnique = jest.fn().mockResolvedValue(orgRow({ id: 'root', childOrgs: [] }));
+    const { svc } = makeWorld({ findUnique }, async (sql: any) => {
+      captured.push(sql);
+      return [];
+    });
+
+    await svc.getHierarchy(WS, user, 'root');
+
+    expect(captured).toHaveLength(1);
+    // Prisma.sql template: the workspace must be one of the bound parameters
+    // of the subtree CTE (RLS stays the fence; this is the second wall).
+    expect(captured[0].values).toContain(WS);
   });
 });
