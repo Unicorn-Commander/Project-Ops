@@ -331,3 +331,69 @@ describe('WebhooksService.listDeliveries (F86-P3: no raw upstream text)', () => 
     );
   });
 });
+
+describe('WebhooksService - PO-SCOPE-3 single-id lookups and writes carry the workspace', () => {
+  it('findOne pins workspaceId next to id in the findUnique where clause', async () => {
+    const findUnique = jest.fn(async () => endpointRow());
+    const { svc } = makeService({ webhookEndpoint: { findUnique } });
+
+    await svc.findOne('ws1', user, 'wh1');
+
+    expect(findUnique).toHaveBeenCalledWith({ where: { id: 'wh1', workspaceId: 'ws1' } });
+  });
+
+  it('update pins workspaceId in the existence check and the update write', async () => {
+    const findUnique = jest.fn(async () => endpointRow());
+    const update = jest.fn(async () => endpointRow({ enabled: false }));
+    const { svc } = makeService({ webhookEndpoint: { findUnique, update } });
+
+    await svc.update('ws1', user, 'wh1', { enabled: false });
+
+    expect(findUnique).toHaveBeenCalledWith({ where: { id: 'wh1', workspaceId: 'ws1' } });
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'wh1', workspaceId: 'ws1' } }),
+    );
+  });
+
+  // A row that lives in ANOTHER workspace. The fake DB has no RLS: it hands
+  // the row back unless the where clause pins workspaceId to the caller's ws
+  // (then it returns null). On main (where = { id } only) the row is returned,
+  // so the 404 expectations below FAIL without the PO-SCOPE-3 pin.
+  const foreignFindUnique = () => {
+    const foreign = endpointRow({ workspaceId: 'ws-foreign' });
+    return jest.fn(async ({ where }: any) =>
+      where.workspaceId === undefined || where.workspaceId === foreign.workspaceId ? foreign : null,
+    );
+  };
+
+  it('update 404s when the row belongs to another workspace (mock returns null)', async () => {
+    const findUnique = foreignFindUnique();
+    const update = jest.fn();
+    const { svc } = makeService({ webhookEndpoint: { findUnique, update } });
+
+    await expect(svc.update('ws1', user, 'wh1', { enabled: false })).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('remove pins workspaceId in the existence check and the delete', async () => {
+    const findUnique = jest.fn(async () => endpointRow());
+    const del = jest.fn(async () => endpointRow());
+    const { svc } = makeService({ webhookEndpoint: { findUnique, delete: del } });
+
+    await svc.remove('ws1', user, 'wh1');
+
+    expect(findUnique).toHaveBeenCalledWith({ where: { id: 'wh1', workspaceId: 'ws1' } });
+    expect(del).toHaveBeenCalledWith({ where: { id: 'wh1', workspaceId: 'ws1' } });
+  });
+
+  it('remove 404s when the row belongs to another workspace (mock returns null)', async () => {
+    const findUnique = foreignFindUnique();
+    const del = jest.fn();
+    const { svc } = makeService({ webhookEndpoint: { findUnique, delete: del } });
+
+    await expect(svc.remove('ws1', user, 'wh1')).rejects.toBeInstanceOf(NotFoundException);
+    expect(del).not.toHaveBeenCalled();
+  });
+});

@@ -77,10 +77,13 @@ export class ContactsService {
    * Load a contact (with relations) inside an existing workspace tx, throwing
    * NotFound if absent. Used by methods that already run within a runForUser
    * callback so they don't open (and re-authorize) a second workspace tx.
+   *
+   * PO-SCOPE-3: workspaceId is pinned in the where clause (extendedWhereUnique)
+   * so a foreign id 404s even if the RLS GUC is missing or misconfigured.
    */
-  private async findOneInTx(tx: WorkspaceTxClient, id: string) {
+  private async findOneInTx(tx: WorkspaceTxClient, id: string, workspaceId: string) {
     const contact = await tx.contact.findUnique({
-      where: { id },
+      where: { id, workspaceId },
       // PO-INVTOK-1: whitelist scalar select excludes invitationToken.
       select: {
         ...CONTACT_READ_SCALAR_SELECT,
@@ -120,7 +123,7 @@ export class ContactsService {
         // scoped to the active workspace (matches @@unique([workspaceId, email]));
         // a contact with the same email in another workspace is not a conflict.
         const existingContact = await tx.contact.findFirst({
-          where: { email: createContactDto.email },
+          where: { email: createContactDto.email, workspaceId },
         });
 
         if (existingContact) {
@@ -262,15 +265,19 @@ export class ContactsService {
   }
 
   async findOne(workspaceId: string, user: User, id: string) {
-    return this.workspaceContext.runForUser(user, (tx) => this.findOneInTx(tx, id), workspaceId);
+    return this.workspaceContext.runForUser(
+      user,
+      (tx) => this.findOneInTx(tx, id, workspaceId),
+      workspaceId,
+    );
   }
 
   async update(workspaceId: string, user: User, id: string, updateContactDto: UpdateContactDto) {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        // Check if contact exists (workspace-scoped via tx).
-        await this.findOneInTx(tx, id);
+        // Check if contact exists (workspace-scoped via tx + PO-SCOPE-3 pin).
+        await this.findOneInTx(tx, id, workspaceId);
 
         // PO-MASS-2: a body organizationId must name an org of THIS workspace.
         await this.assertOrganizationInWorkspace(tx, workspaceId, updateContactDto.organizationId);
@@ -280,7 +287,7 @@ export class ContactsService {
         // @@unique([workspaceId, email])).
         if (updateContactDto.email) {
           const existingContact = await tx.contact.findFirst({
-            where: { email: updateContactDto.email },
+            where: { email: updateContactDto.email, workspaceId },
           });
 
           if (existingContact && existingContact.id !== id) {
@@ -289,7 +296,7 @@ export class ContactsService {
         }
 
         const contact = await tx.contact.update({
-          where: { id },
+          where: { id, workspaceId },
           data: updateContactDto,
           // PO153-R2-1: the read-back is a read for the caller (PATCH
           // /contacts/:id): whitelist scalar select excludes invitationToken.
@@ -343,14 +350,14 @@ export class ContactsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        // Check if contact exists (workspace-scoped via tx).
-        const contact = await this.findOneInTx(tx, id);
+        // Check if contact exists (workspace-scoped via tx + PO-SCOPE-3 pin).
+        const contact = await this.findOneInTx(tx, id, workspaceId);
 
         // Soft delete - just set isActive to false. PO153-R2-2: the read-back
         // is a read for the caller (DELETE /contacts/:id): whitelist scalar
         // select excludes invitationToken.
         const deletedContact = await tx.contact.update({
-          where: { id },
+          where: { id, workspaceId },
           data: { isActive: false },
           select: { ...CONTACT_READ_SCALAR_SELECT },
         });
@@ -391,7 +398,7 @@ export class ContactsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        await this.findOneInTx(tx, id);
+        await this.findOneInTx(tx, id, workspaceId);
 
         const [projects, total] = await Promise.all([
           tx.project.findMany({
@@ -448,7 +455,7 @@ export class ContactsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        await this.findOneInTx(tx, id);
+        await this.findOneInTx(tx, id, workspaceId);
 
         const projects = await tx.project.findMany({
           where: { contactId: id },
@@ -579,7 +586,7 @@ export class ContactsService {
       user,
       async (tx) => {
         const found = await tx.contact.findUnique({
-          where: { id: contactId },
+          where: { id: contactId, workspaceId },
         });
 
         if (!found) {
@@ -603,7 +610,7 @@ export class ContactsService {
         // the emailed link.
         const tokenHash = sha256Hex(token);
         await tx.contact.update({
-          where: { id: contactId },
+          where: { id: contactId, workspaceId },
           data: {
             invitationToken: tokenHash,
             invitationSentAt: new Date(),
