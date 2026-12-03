@@ -67,6 +67,7 @@ import type { ApprovalsService } from '../client-portal/approvals/approvals.serv
 import type { WorkspacesService } from '../workspaces/workspaces.service';
 import type { AuditService } from '../audit/audit.service';
 import { clampLimit, clampOffset } from '../common/pagination/clamp';
+import { ToolError } from './tool-error';
 import {
   assertAssigneeInWorkspace,
   assigneeCheckEnforced,
@@ -170,7 +171,7 @@ async function streamToBuffer(stream: NodeJS.ReadableStream, maxBytes?: number):
       total += buf.length;
       if (total > maxBytes) {
         (stream as any).destroy?.();
-        throw new Error(`Stream exceeds ${maxBytes} bytes`);
+        throw new ToolError(`Stream exceeds ${maxBytes} bytes`);
       }
     }
     chunks.push(buf);
@@ -251,7 +252,7 @@ export function normalizeProjectStatus(value?: string): ProjectStatus | undefine
   if (valid.includes(normalized)) {
     return normalized as ProjectStatus;
   }
-  throw new Error(`Invalid status "${value}". Valid values: ${valid.join(', ')}.`);
+  throw new ToolError(`Invalid status "${value}". Valid values: ${valid.join(', ')}.`);
 }
 
 /**
@@ -269,7 +270,7 @@ export function normalizeTaskStatus(value?: string): TaskStatus | undefined {
   if (valid.includes(normalized)) {
     return normalized as TaskStatus;
   }
-  throw new Error(`Invalid task status "${value}". Valid values: ${valid.join(', ')}.`);
+  throw new ToolError(`Invalid task status "${value}". Valid values: ${valid.join(', ')}.`);
 }
 
 /**
@@ -285,7 +286,7 @@ export function normalizeTaskPriority(value?: string): TaskPriority | undefined 
   if (valid.includes(normalized)) {
     return normalized as TaskPriority;
   }
-  throw new Error(`Invalid task priority "${value}". Valid values: ${valid.join(', ')}.`);
+  throw new ToolError(`Invalid task priority "${value}". Valid values: ${valid.join(', ')}.`);
 }
 
 /** Coerce a task type to Prisma's enum while preserving case-forgiving MCP input. */
@@ -298,7 +299,7 @@ export function normalizeTaskType(value?: string): TaskType | undefined {
   if (valid.includes(normalized)) {
     return normalized as TaskType;
   }
-  throw new Error(`Invalid task type "${value}". Valid values: ${valid.join(', ')}.`);
+  throw new ToolError(`Invalid task type "${value}". Valid values: ${valid.join(', ')}.`);
 }
 
 function normalizeTaskDependencyType(value?: string): TaskDependencyType {
@@ -310,7 +311,9 @@ function normalizeTaskDependencyType(value?: string): TaskDependencyType {
   if (valid.includes(normalized)) {
     return normalized as TaskDependencyType;
   }
-  throw new Error(`Invalid task dependency type "${value}". Valid values: ${valid.join(', ')}.`);
+  throw new ToolError(
+    `Invalid task dependency type "${value}". Valid values: ${valid.join(', ')}.`,
+  );
 }
 
 // Id-prefix resolution lives in one shared module so the REST
@@ -376,7 +379,7 @@ export class ProjectOpsTools {
 
   private async internalApprovalContext(user: User) {
     if (!this.internalApprovals)
-      throw new Error('Internal approvals are not enabled on this server');
+      throw new ToolError('Internal approvals are not enabled on this server');
     const workspaceId = await this.requireWorkspace().resolveAuthorized(
       user,
       this.requestWorkspaceId,
@@ -418,7 +421,7 @@ export class ProjectOpsTools {
    * clear error rather than a silent fail-open if a caller forgot it. */
   private requireWorkspace(): WorkspaceContextService {
     if (!this.workspace) {
-      throw new Error('Workspace context is not enabled on this server');
+      throw new ToolError('Workspace context is not enabled on this server');
     }
     return this.workspace;
   }
@@ -501,7 +504,7 @@ export class ProjectOpsTools {
 
   private callerOf(user: User): ProjectCaller | null {
     if (!this.callers.has(user.id)) {
-      throw new Error('Project visibility was requested before the caller was resolved');
+      throw new ToolError('Project visibility was requested before the caller was resolved');
     }
     return this.callers.get(user.id) ?? null;
   }
@@ -726,7 +729,7 @@ export class ProjectOpsTools {
     if (!trimmed) return value;
     if (classifyMcpId(trimmed).kind !== 'prefix') return trimmed;
     const resolved = await this.runScoped(user, (tx) => resolveInTx(tx, user, trimmed));
-    if (!resolved) throw new Error(notFound);
+    if (!resolved) throw new ToolError(notFound);
     return resolved;
   }
 
@@ -873,7 +876,7 @@ export class ProjectOpsTools {
   // and rate/rounding rules; they throw on violation (surfaced as tool errors).
 
   private requireTt(): TimeTrackingDeps {
-    if (!this.tt) throw new Error('Time tracking is not enabled on this server');
+    if (!this.tt) throw new ToolError('Time tracking is not enabled on this server');
     return this.tt;
   }
 
@@ -956,7 +959,7 @@ export class ProjectOpsTools {
 
   async updateTimeEntry(user: User, args: { id: string } & Record<string, any>) {
     const { id, ...rest } = args;
-    if (!id) throw new Error('id is required');
+    if (!id) throw new ToolError('id is required');
     const tt = this.requireTt();
     const resolvedId = await this.resolveDelegatedId(
       user,
@@ -977,7 +980,7 @@ export class ProjectOpsTools {
 
   /** Delete a DRAFT, unlocked, unbilled time entry. Mirrors REST DELETE /time-entries/:id. */
   async deleteTimeEntry(user: User, args: { id: string }) {
-    if (!args?.id) throw new Error('id is required');
+    if (!args?.id) throw new ToolError('id is required');
     const tt = this.requireTt();
     const id = await this.resolveDelegatedId(
       user,
@@ -1155,7 +1158,7 @@ export class ProjectOpsTools {
 
   async getProject(user: User, args: { id?: string; projectNumber?: string }) {
     if (!args.id && !args.projectNumber) {
-      throw new Error('Either id or projectNumber must be provided');
+      throw new ToolError('Either id or projectNumber must be provided');
     }
     // Agents routinely put a human project number ("P-00110") in the `id` field
     // (or vice-versa); matching the given key against EITHER column makes the
@@ -1228,7 +1231,7 @@ export class ProjectOpsTools {
       };
     });
     if (!project) {
-      throw new Error(`Project not found or you don't have access`);
+      throw new ToolError(`Project not found or you don't have access`);
     }
     return withProjectQuote(project, user);
   }
@@ -1314,7 +1317,7 @@ export class ProjectOpsTools {
    */
   async getTask(user: User, args: { taskId: string }) {
     if (!args.taskId || !String(args.taskId).trim()) {
-      throw new Error('taskId is required');
+      throw new ToolError('taskId is required');
     }
     const taskId = String(args.taskId).trim();
 
@@ -1446,7 +1449,7 @@ export class ProjectOpsTools {
     });
 
     if (!result) {
-      throw new Error("Task not found or you don't have access");
+      throw new ToolError("Task not found or you don't have access");
     }
     // Drop the raw Prisma _count bag now that we flattened the counters, then
     // apply the CLIENT-role metadata mask (drops quote foreign ids / line ids).
@@ -1486,7 +1489,7 @@ export class ProjectOpsTools {
   ) {
     if (!args.projectId && !args.projectNumber) {
       if (openOnly) throw new ForbiddenException('Agent actor denied');
-      throw new Error('Either projectId or projectNumber must be provided');
+      throw new ToolError('Either projectId or projectNumber must be provided');
     }
     const status = normalizeTaskStatus(args.status);
     const priority = normalizeTaskPriority(args.priority);
@@ -1582,7 +1585,7 @@ export class ProjectOpsTools {
 
     if (!result) {
       if (openOnly) throw new ForbiddenException('Agent actor denied');
-      throw new Error("Project not found or you don't have access");
+      throw new ToolError("Project not found or you don't have access");
     }
 
     return {
@@ -1611,7 +1614,7 @@ export class ProjectOpsTools {
       args.contactOpsContactId !== undefined ||
       args.organizationId !== undefined;
     if (!q && !hasIdFilter) {
-      throw new Error(
+      throw new ToolError(
         'query is required unless customerOpsCustomerId, contactOpsContactId, or organizationId is given',
       );
     }
@@ -1707,7 +1710,7 @@ export class ProjectOpsTools {
     const { comment, workspaceId, taskId } = await this.runScoped(user, async (tx, workspaceId) => {
       const resolvedId = await this.resolveTaskId(tx, user, args.taskId);
       if (!resolvedId) {
-        throw new Error("Task not found or you don't have access");
+        throw new ToolError("Task not found or you don't have access");
       }
       const task = await tx.task.findFirst({
         where: {
@@ -1717,7 +1720,7 @@ export class ProjectOpsTools {
         select: { id: true, projectId: true },
       });
       if (!task) {
-        throw new Error("Task not found or you don't have access");
+        throw new ToolError("Task not found or you don't have access");
       }
       await this.assertGuestTaskWrite(tx, user, task.projectId);
       const created = await tx.taskComment.create({
@@ -1766,7 +1769,7 @@ export class ProjectOpsTools {
    */
   async listTaskComments(user: User, args: { taskId: string; limit?: number; offset?: number }) {
     if (!args.taskId || !String(args.taskId).trim()) {
-      throw new Error('taskId is required');
+      throw new ToolError('taskId is required');
     }
     const taskId = String(args.taskId).trim();
     const take = clampLimit(args.limit, 50);
@@ -1775,7 +1778,7 @@ export class ProjectOpsTools {
     return this.runScoped(user, async (tx) => {
       const resolvedId = await this.resolveTaskId(tx, user, taskId);
       if (!resolvedId) {
-        throw new Error("Task not found or you don't have access");
+        throw new ToolError("Task not found or you don't have access");
       }
       const task = await tx.task.findFirst({
         where: {
@@ -1785,7 +1788,7 @@ export class ProjectOpsTools {
         select: { id: true },
       });
       if (!task) {
-        throw new Error("Task not found or you don't have access");
+        throw new ToolError("Task not found or you don't have access");
       }
 
       const where = { taskId: task.id };
@@ -1834,20 +1837,20 @@ export class ProjectOpsTools {
    */
   async updateTaskComment(user: User, args: { commentId: string; content: string }) {
     if (!args.commentId || !String(args.commentId).trim()) {
-      throw new Error('commentId is required');
+      throw new ToolError('commentId is required');
     }
     const content = (args.content ?? '').trim();
     if (!content) {
-      throw new Error('content is required');
+      throw new ToolError('content is required');
     }
     if (content.length > 5000) {
-      throw new Error('content must be at most 5000 characters');
+      throw new ToolError('content must be at most 5000 characters');
     }
 
     const updated = await this.runScoped(user, async (tx) => {
       const resolvedId = await this.resolveCommentId(tx, user, String(args.commentId).trim());
       if (!resolvedId) {
-        throw new Error("Comment not found or you don't have access");
+        throw new ToolError("Comment not found or you don't have access");
       }
       const comment = await tx.taskComment.findFirst({
         where: {
@@ -1857,7 +1860,7 @@ export class ProjectOpsTools {
         select: { id: true, authorId: true, taskId: true },
       });
       if (!comment) {
-        throw new Error("Comment not found or you don't have access");
+        throw new ToolError("Comment not found or you don't have access");
       }
       const guest = this.guestOf(user);
       if (guest) {
@@ -1865,7 +1868,7 @@ export class ProjectOpsTools {
           where: { id: comment.taskId, project: guest.fence },
           select: { projectId: true },
         });
-        if (!task) throw new Error("Comment not found or you don't have access");
+        if (!task) throw new ToolError("Comment not found or you don't have access");
         await this.assertGuestTaskWrite(tx, user, task.projectId);
       }
 
@@ -1873,7 +1876,7 @@ export class ProjectOpsTools {
       const canEdit =
         comment.authorId === user.id || (!guest && this.roleOf(user) === UserRole.ADMIN);
       if (!canEdit) {
-        throw new Error('Only the author or an ADMIN can update this comment');
+        throw new ToolError('Only the author or an ADMIN can update this comment');
       }
 
       const row = await tx.taskComment.update({
@@ -1902,13 +1905,13 @@ export class ProjectOpsTools {
    */
   async deleteTaskComment(user: User, args: { commentId: string }) {
     if (!args.commentId || !String(args.commentId).trim()) {
-      throw new Error('commentId is required');
+      throw new ToolError('commentId is required');
     }
 
     return this.runScoped(user, async (tx) => {
       const resolvedId = await this.resolveCommentId(tx, user, String(args.commentId).trim());
       if (!resolvedId) {
-        throw new Error("Comment not found or you don't have access");
+        throw new ToolError("Comment not found or you don't have access");
       }
       const comment = await tx.taskComment.findFirst({
         where: {
@@ -1918,12 +1921,12 @@ export class ProjectOpsTools {
         select: { id: true, authorId: true, taskId: true },
       });
       if (!comment) {
-        throw new Error("Comment not found or you don't have access");
+        throw new ToolError("Comment not found or you don't have access");
       }
 
       const canDelete = comment.authorId === user.id || this.isManagerOrAdmin(user);
       if (!canDelete) {
-        throw new Error('Only the author, ADMIN, or MANAGER can delete this comment');
+        throw new ToolError('Only the author, ADMIN, or MANAGER can delete this comment');
       }
 
       await tx.taskComment.delete({ where: { id: comment.id } });
@@ -1941,14 +1944,14 @@ export class ProjectOpsTools {
   // Exposed for testing — same behaviour as before.
   assertCanWrite(user: User) {
     if (user.role === UserRole.CLIENT) {
-      throw new Error('Read-only role - clients cannot create or update.');
+      throw new ToolError('Read-only role - clients cannot create or update.');
     }
   }
 
   // Org creation mirrors the REST endpoint's @Roles(ADMIN, MANAGER) guard.
   assertCanManageOrgs(user: User) {
     if (!this.isManagerOrAdmin(user)) {
-      throw new Error('Only ADMIN or MANAGER roles can create organizations.');
+      throw new ToolError('Only ADMIN or MANAGER roles can create organizations.');
     }
   }
 
@@ -1987,16 +1990,16 @@ export class ProjectOpsTools {
   }
 
   async getOrganization(user: User, args: { id: string }) {
-    if (!args.id) throw new Error("'id' is required.");
+    if (!args.id) throw new ToolError("'id' is required.");
     const organization = await this.runScoped(user, async (tx) => {
       const orgId = await this.resolveOrganizationId(tx, user, args.id);
-      if (!orgId) throw new Error('Organization not found or no access.');
+      if (!orgId) throw new ToolError('Organization not found or no access.');
       if (user.role === UserRole.CLIENT) {
         const contact = await tx.contact.findFirst({
           where: { userId: user.id, organizationId: orgId },
           select: { id: true },
         });
-        if (!contact) throw new Error('Organization not found or no access.');
+        if (!contact) throw new ToolError('Organization not found or no access.');
       }
       return tx.organization.findUnique({
         where: { id: orgId },
@@ -2008,7 +2011,7 @@ export class ProjectOpsTools {
         },
       });
     });
-    if (!organization) throw new Error('Organization not found.');
+    if (!organization) throw new ToolError('Organization not found.');
     return organization;
   }
 
@@ -2033,16 +2036,18 @@ export class ProjectOpsTools {
     },
   ) {
     this.assertCanManageOrgs(user);
-    if (!args.id) throw new Error("'id' is required.");
+    if (!args.id) throw new ToolError("'id' is required.");
 
     if (args.type) {
       const validTypes = ['AGENCY', 'BUSINESS', 'INDIVIDUAL', 'PARTNER'];
       if (!validTypes.includes(args.type.toUpperCase())) {
-        throw new Error(`Invalid type '${args.type}'. Must be one of: ${validTypes.join(', ')}.`);
+        throw new ToolError(
+          `Invalid type '${args.type}'. Must be one of: ${validTypes.join(', ')}.`,
+        );
       }
     }
     if (args.parentOrgId && args.parentOrgId === args.id) {
-      throw new Error('Organization cannot be its own parent.');
+      throw new ToolError('Organization cannot be its own parent.');
     }
 
     const data: Prisma.OrganizationUpdateInput = {};
@@ -2064,28 +2069,28 @@ export class ProjectOpsTools {
 
     const updated = await this.runScoped(user, async (tx) => {
       const orgId = await this.resolveOrganizationId(tx, user, args.id);
-      if (!orgId) throw new Error(`Organization '${args.id}' not found.`);
+      if (!orgId) throw new ToolError(`Organization '${args.id}' not found.`);
       const existing = await tx.organization.findUnique({
         where: { id: orgId },
         select: { id: true },
       });
-      if (!existing) throw new Error(`Organization '${args.id}' not found.`);
+      if (!existing) throw new ToolError(`Organization '${args.id}' not found.`);
 
       if (args.parentOrgId !== undefined) {
         if (args.parentOrgId) {
           const parentOrgId = await this.resolveOrganizationId(tx, user, args.parentOrgId);
           if (!parentOrgId) {
-            throw new Error(`Parent organization '${args.parentOrgId}' not found.`);
+            throw new ToolError(`Parent organization '${args.parentOrgId}' not found.`);
           }
           if (parentOrgId === existing.id) {
-            throw new Error('Organization cannot be its own parent.');
+            throw new ToolError('Organization cannot be its own parent.');
           }
           const parent = await tx.organization.findUnique({
             where: { id: parentOrgId },
             select: { id: true },
           });
           if (!parent) {
-            throw new Error(`Parent organization '${args.parentOrgId}' not found.`);
+            throw new ToolError(`Parent organization '${args.parentOrgId}' not found.`);
           }
           data.parentOrg = { connect: { id: parentOrgId } };
         } else {
@@ -2134,7 +2139,7 @@ export class ProjectOpsTools {
     const validTypes = ['AGENCY', 'BUSINESS', 'INDIVIDUAL', 'PARTNER'];
     const type = (args.type || '').toUpperCase();
     if (!validTypes.includes(type)) {
-      throw new Error(`Invalid type '${args.type}'. Must be one of: ${validTypes.join(', ')}.`);
+      throw new ToolError(`Invalid type '${args.type}'. Must be one of: ${validTypes.join(', ')}.`);
     }
 
     const organization = await this.runScoped(user, async (tx, workspaceId) => {
@@ -2142,14 +2147,14 @@ export class ProjectOpsTools {
       if (args.parentOrgId) {
         parentOrgId = (await this.resolveOrganizationId(tx, user, args.parentOrgId)) ?? undefined;
         if (!parentOrgId) {
-          throw new Error(`Parent organization '${args.parentOrgId}' not found.`);
+          throw new ToolError(`Parent organization '${args.parentOrgId}' not found.`);
         }
         const parent = await tx.organization.findUnique({
           where: { id: parentOrgId },
           select: { id: true },
         });
         if (!parent) {
-          throw new Error(`Parent organization '${args.parentOrgId}' not found.`);
+          throw new ToolError(`Parent organization '${args.parentOrgId}' not found.`);
         }
       }
 
@@ -2266,7 +2271,7 @@ export class ProjectOpsTools {
   ) {
     this.assertCanWrite(user);
     if (!args?.projectId?.trim()) {
-      throw new Error('projectId is required');
+      throw new ToolError('projectId is required');
     }
     const sourceWorkspaceId =
       this.requestWorkspaceId ??
@@ -2288,19 +2293,19 @@ export class ProjectOpsTools {
   ) {
     this.assertCanWrite(user);
     if (!args.id && !args.projectNumber) {
-      throw new Error('Either id or projectNumber must be provided');
+      throw new ToolError('Either id or projectNumber must be provided');
     }
     const updated = await this.runScoped(user, async (tx) => {
       const where = await this.exclusiveProjectWhere(tx, user, args);
       if (!where) {
-        throw new Error('Project not found or no access');
+        throw new ToolError('Project not found or no access');
       }
       const found = await tx.project.findFirst({
         where,
         select: { id: true, projectNumber: true },
       });
       if (!found) {
-        throw new Error('Project not found or no access');
+        throw new ToolError('Project not found or no access');
       }
       return tx.project.update({
         where: { id: found.id },
@@ -2338,7 +2343,7 @@ export class ProjectOpsTools {
   ) {
     this.assertCanWrite(user);
     if (!args.id && !args.projectNumber) {
-      throw new Error('Either id or projectNumber must be provided');
+      throw new ToolError('Either id or projectNumber must be provided');
     }
 
     const data: Prisma.ProjectUpdateInput = {};
@@ -2368,21 +2373,21 @@ export class ProjectOpsTools {
     const updated = await this.runScoped(user, async (tx, workspaceId) => {
       const where = await this.exclusiveProjectWhere(tx, user, args);
       if (!where) {
-        throw new Error('Project not found or no access');
+        throw new ToolError('Project not found or no access');
       }
       const found = await tx.project.findFirst({
         where,
         select: { id: true, projectNumber: true, metadata: true, assignedToId: true },
       });
       if (!found) {
-        throw new Error('Project not found or no access');
+        throw new ToolError('Project not found or no access');
       }
       await this.assertAssignee(tx, workspaceId, args.assignedToId, found.assignedToId);
 
       if (args.organizationId) {
         const orgId = await this.resolveOrganizationId(tx, user, args.organizationId);
         if (!orgId) {
-          throw new Error(`Organization '${args.organizationId}' not found.`);
+          throw new ToolError(`Organization '${args.organizationId}' not found.`);
         }
         data.organization = { connect: { id: orgId } };
         const org = await tx.organization.findUnique({
@@ -2390,7 +2395,7 @@ export class ProjectOpsTools {
           select: { id: true },
         });
         if (!org) {
-          throw new Error(`Organization '${args.organizationId}' not found.`);
+          throw new ToolError(`Organization '${args.organizationId}' not found.`);
         }
       }
 
@@ -2474,7 +2479,7 @@ export class ProjectOpsTools {
       async (tx, workspaceId) => {
         const resolvedTaskId = await this.resolveTaskId(tx, user, args.taskId);
         if (!resolvedTaskId) {
-          throw new Error('Task not found or no access');
+          throw new ToolError('Task not found or no access');
         }
         const found = await tx.task.findFirst({
           where: {
@@ -2493,7 +2498,7 @@ export class ProjectOpsTools {
           },
         });
         if (!found) {
-          throw new Error('Task not found or no access');
+          throw new ToolError('Task not found or no access');
         }
         const guest = await this.assertGuestTaskWrite(tx, user, found.projectId, {
           assignedToId: args.assignedToId,
@@ -2525,21 +2530,21 @@ export class ProjectOpsTools {
           const next = args.fixedAmount == null ? null : new Decimal(args.fixedAmount).toFixed(2);
           const prev = found.fixedAmount == null ? null : new Decimal(found.fixedAmount).toFixed(2);
           if (next !== prev) {
-            throw new Error('This flat fee was already invoiced and cannot be changed');
+            throw new ToolError('This flat fee was already invoiced and cannot be changed');
           }
         }
 
         if (args.projectId || args.projectNumber) {
           const targetWhere = await this.exclusiveProjectWhere(tx, user, args);
           if (!targetWhere) {
-            throw new Error('Target project not found or no access');
+            throw new ToolError('Target project not found or no access');
           }
           const target = await tx.project.findFirst({
             where: targetWhere,
             select: { id: true },
           });
           if (!target) {
-            throw new Error('Target project not found or no access');
+            throw new ToolError('Target project not found or no access');
           }
           data.project = { connect: { id: target.id } };
           // PO-FENCE-1b: subtasks do not cross projects (createInTx enforces a
@@ -2646,7 +2651,7 @@ export class ProjectOpsTools {
   ) {
     this.assertCanWrite(user);
     if (!args.projectId && !args.projectNumber) {
-      throw new Error('Either projectId or projectNumber must be provided');
+      throw new ToolError('Either projectId or projectNumber must be provided');
     }
     const type = normalizeTaskType(args.type) ?? 'OTHER';
     const priority = normalizeTaskPriority(args.priority) ?? 'MEDIUM';
@@ -2659,14 +2664,14 @@ export class ProjectOpsTools {
     const { task, projectNumber } = await this.runScoped(user, async (tx, workspaceId) => {
       const projectWhere = await this.exclusiveProjectWhere(tx, user, args);
       if (!projectWhere) {
-        throw new Error('Project not found or no access');
+        throw new ToolError('Project not found or no access');
       }
       const project = await tx.project.findFirst({
         where: projectWhere,
         select: { id: true, projectNumber: true },
       });
       if (!project) {
-        throw new Error('Project not found or no access');
+        throw new ToolError('Project not found or no access');
       }
       await this.assertGuestTaskWrite(tx, user, project.id, {
         assignedToId: args.assignedToId,
@@ -2681,17 +2686,17 @@ export class ProjectOpsTools {
       if (parentTaskId) {
         resolvedParentTaskId = (await this.resolveTaskId(tx, user, parentTaskId)) ?? undefined;
         if (!resolvedParentTaskId) {
-          throw new Error(`Parent task with ID ${parentTaskId} not found`);
+          throw new ToolError(`Parent task with ID ${parentTaskId} not found`);
         }
         const parent = await tx.task.findUnique({
           where: { id: resolvedParentTaskId },
           select: { id: true, projectId: true },
         });
         if (!parent) {
-          throw new Error(`Parent task with ID ${parentTaskId} not found`);
+          throw new ToolError(`Parent task with ID ${parentTaskId} not found`);
         }
         if (parent.projectId !== project.id) {
-          throw new Error('Parent task must belong to the same project as the subtask');
+          throw new ToolError('Parent task must belong to the same project as the subtask');
         }
       }
 
@@ -2752,7 +2757,7 @@ export class ProjectOpsTools {
    */
   async listTaskSubtasks(user: User, args: { taskId: string }) {
     if (!args.taskId || !String(args.taskId).trim()) {
-      throw new Error('taskId is required');
+      throw new ToolError('taskId is required');
     }
     const taskId = String(args.taskId).trim();
 
@@ -2848,7 +2853,7 @@ export class ProjectOpsTools {
     });
 
     if (!result) {
-      throw new Error("Task not found or you don't have access");
+      throw new ToolError("Task not found or you don't have access");
     }
 
     return {
@@ -2874,7 +2879,7 @@ export class ProjectOpsTools {
   ) {
     this.assertCanWrite(user);
     if (!this.triage) {
-      throw new Error('Triage is not enabled on this server');
+      throw new ToolError('Triage is not enabled on this server');
     }
     const items = (args.items ?? []).map((it) => ({
       text: it.text,
@@ -2901,7 +2906,7 @@ export class ProjectOpsTools {
 
   async listTriageProposals(user: User, args: TriageListOptions = {}) {
     if (!this.triage) {
-      throw new Error('Triage is not enabled on this server');
+      throw new ToolError('Triage is not enabled on this server');
     }
     // Same gate as GET /triage/proposals: a CLIENT has no triage surface. The
     // per-project narrowing for STAFF happens inside triage.listProposals.
@@ -2918,10 +2923,10 @@ export class ProjectOpsTools {
   async ruleTriageProposals(user: User, args: { decisions: TriageDecision[] }) {
     this.assertCanWrite(user);
     if (!this.triage) {
-      throw new Error('Triage is not enabled on this server');
+      throw new ToolError('Triage is not enabled on this server');
     }
     if (!Array.isArray(args?.decisions) || args.decisions.length === 0) {
-      throw new Error('decisions must contain at least one proposal decision');
+      throw new ToolError('decisions must contain at least one proposal decision');
     }
     const workspaceId = await this.requireWorkspace().resolveAuthorized(
       user,
@@ -2974,7 +2979,7 @@ export class ProjectOpsTools {
     this.assertCanWrite(user);
     const status = normalizeTaskStatus(args.status);
     if (!status) {
-      throw new Error('status is required');
+      throw new ToolError('status is required');
     }
     const dependencyOverrideRequested = args.force === true || args.overrideDependencies === true;
     const { updated, dependencyOverrideBlockers, activeWorkspaceId } = await this.runScoped(
@@ -2982,7 +2987,7 @@ export class ProjectOpsTools {
       async (tx, workspaceId) => {
         const resolvedTaskId = await this.resolveTaskId(tx, user, args.taskId);
         if (!resolvedTaskId) {
-          throw new Error('Task not found or no access');
+          throw new ToolError('Task not found or no access');
         }
         const found = await tx.task.findFirst({
           where: {
@@ -2992,7 +2997,7 @@ export class ProjectOpsTools {
           select: { id: true, projectId: true, status: true },
         });
         if (!found) {
-          throw new Error('Task not found or no access');
+          throw new ToolError('Task not found or no access');
         }
         await this.assertGuestTaskWrite(tx, user, found.projectId, {
           force: args.force,
@@ -3044,7 +3049,7 @@ export class ProjectOpsTools {
   ) {
     this.assertCanWrite(user);
     if (!args?.taskId || !args?.dependsOnTaskId) {
-      throw new Error('taskId and dependsOnTaskId are required');
+      throw new ToolError('taskId and dependsOnTaskId are required');
     }
     const type = normalizeTaskDependencyType(args.type);
 
@@ -3054,7 +3059,7 @@ export class ProjectOpsTools {
         this.resolveTaskId(tx, user, args.dependsOnTaskId),
       ]);
       if (!successorId || !predecessorId) {
-        throw new Error('Task not found or no access');
+        throw new ToolError('Task not found or no access');
       }
       const [successor, predecessor] = await Promise.all([
         tx.task.findFirst({
@@ -3067,10 +3072,10 @@ export class ProjectOpsTools {
         }),
       ]);
       if (!successor || (successor.workspaceId && successor.workspaceId !== workspaceId)) {
-        throw new Error('Task not found or no access');
+        throw new ToolError('Task not found or no access');
       }
       if (!predecessor || (predecessor.workspaceId && predecessor.workspaceId !== workspaceId)) {
-        throw new Error('Task not found or no access');
+        throw new ToolError('Task not found or no access');
       }
       if (successor.id === predecessor.id) {
         throw new BadRequestException('A task cannot depend on itself');
@@ -3106,20 +3111,20 @@ export class ProjectOpsTools {
   async removeTaskDependency(user: User, args: { dependencyId: string }) {
     this.assertCanWrite(user);
     if (!args?.dependencyId) {
-      throw new Error('dependencyId is required');
+      throw new ToolError('dependencyId is required');
     }
 
     return this.runScoped(user, async (tx, workspaceId) => {
       const resolvedDepId = await this.resolveDependencyId(tx, user, args.dependencyId);
       if (!resolvedDepId) {
-        throw new Error('Dependency not found or no access');
+        throw new ToolError('Dependency not found or no access');
       }
       const dependency = await tx.taskDependency.findUnique({
         where: { id: resolvedDepId },
         select: { id: true, workspaceId: true, predecessorId: true, successorId: true },
       });
       if (!dependency || dependency.workspaceId !== workspaceId) {
-        throw new Error('Dependency not found or no access');
+        throw new ToolError('Dependency not found or no access');
       }
 
       const [predecessor, successor] = await Promise.all([
@@ -3133,7 +3138,7 @@ export class ProjectOpsTools {
         }),
       ]);
       if (!predecessor || !successor) {
-        throw new Error('Dependency not found or no access');
+        throw new ToolError('Dependency not found or no access');
       }
 
       await tx.taskDependency.delete({ where: { id: dependency.id } });
@@ -3156,12 +3161,12 @@ export class ProjectOpsTools {
   async deleteTask(user: User, args: { taskId: string }) {
     this.assertAdmin(user, 'delete tasks');
     if (!args?.taskId) {
-      throw new Error("'taskId' is required.");
+      throw new ToolError("'taskId' is required.");
     }
     const result = await this.runScoped(user, async (tx) => {
       const resolvedTaskId = await this.resolveTaskId(tx, user, args.taskId);
       if (!resolvedTaskId) {
-        throw new Error('Task not found or no access');
+        throw new ToolError('Task not found or no access');
       }
       const found = await tx.task.findFirst({
         where: {
@@ -3171,7 +3176,7 @@ export class ProjectOpsTools {
         select: { id: true },
       });
       if (!found) {
-        throw new Error('Task not found or no access');
+        throw new ToolError('Task not found or no access');
       }
       await tx.task.delete({ where: { id: found.id } });
       return { message: 'Task deleted successfully', id: found.id };
@@ -3183,19 +3188,19 @@ export class ProjectOpsTools {
   async listProjectDocuments(user: User, args: { projectId?: string; projectNumber?: string }) {
     this.assertCanWrite(user); // Internal documents: clients use the curated portal.
     if (!args.projectId && !args.projectNumber) {
-      throw new Error('Either projectId or projectNumber must be provided');
+      throw new ToolError('Either projectId or projectNumber must be provided');
     }
     const { project, documents } = await this.runScoped(user, async (tx) => {
       const projectWhere = await this.exclusiveProjectWhere(tx, user, args);
       if (!projectWhere) {
-        throw new Error('Project not found or no access');
+        throw new ToolError('Project not found or no access');
       }
       const proj = await tx.project.findFirst({
         where: projectWhere,
         select: { id: true, projectNumber: true },
       });
       if (!proj) {
-        throw new Error('Project not found or no access');
+        throw new ToolError('Project not found or no access');
       }
       const docs = await tx.document.findMany({
         where: { projectId: proj.id },
@@ -3236,7 +3241,7 @@ export class ProjectOpsTools {
     const TEXT_CAP = 50 * 1024;
 
     if (!args.documentId && !(args.fileName && args.projectNumber)) {
-      throw new Error("Provide 'documentId', or both 'fileName' and 'projectNumber'.");
+      throw new ToolError("Provide 'documentId', or both 'fileName' and 'projectNumber'.");
     }
 
     // Metadata lookup runs inside the workspace tx; the MinIO byte I/O below
@@ -3272,14 +3277,14 @@ export class ProjectOpsTools {
     });
 
     if (!found) {
-      throw new Error("Document not found or you don't have access");
+      throw new ToolError("Document not found or you don't have access");
     }
     // All workspaces share one bucket: never read a key outside this workspace.
     if (!found.keyOwned) {
       this.logger.warn(
         `MCP get_document_content: refused ${found.doc.id}, storage key outside workspace`,
       );
-      throw new Error('Document storage key is not in this workspace');
+      throw new ToolError('Document storage key is not in this workspace');
     }
     const document = found.doc;
 
@@ -3290,7 +3295,7 @@ export class ProjectOpsTools {
       this.logger.warn(
         `MCP get_document_content: refused PENDING document ${document.id} (no confirmed object)`,
       );
-      throw new Error(
+      throw new ToolError(
         'Document upload is not confirmed yet (PENDING) - retry after upload completes',
       );
     }
@@ -3301,7 +3306,7 @@ export class ProjectOpsTools {
       this.logger.warn(
         `MCP get_document_content: refused large document ${document.id} (${document.fileSize} > ${MCP_CONTENT_EXTRACT_LIMIT})`,
       );
-      throw new Error(
+      throw new ToolError(
         `Document exceeds the ${MCP_CONTENT_EXTRACT_LIMIT}-byte limit for content extraction; use its download URL`,
       );
     }
@@ -3429,16 +3434,16 @@ export class ProjectOpsTools {
     this.assertCanWrite(user);
 
     if (!args.projectId && !args.projectNumber) {
-      throw new Error("Either 'projectId' or 'projectNumber' is required.");
+      throw new ToolError("Either 'projectId' or 'projectNumber' is required.");
     }
     if (!args.fileName || !args.fileName.trim()) {
-      throw new Error("'fileName' is required.");
+      throw new ToolError("'fileName' is required.");
     }
     if (typeof args.content !== 'string') {
-      throw new Error("'content' must be a string (base64 for binary, plain for text).");
+      throw new ToolError("'content' must be a string (base64 for binary, plain for text).");
     }
     if (!args.mimeType || !args.mimeType.trim() || !args.mimeType.includes('/')) {
-      throw new Error("'mimeType' is required and must look like 'type/subtype'.");
+      throw new ToolError("'mimeType' is required and must look like 'type/subtype'.");
     }
 
     // Same-site storage renders uploaded HTML/SVG with the site's cookies:
@@ -3447,7 +3452,7 @@ export class ProjectOpsTools {
     // REST upload paths). The check runs before runScoped so a PAT with no
     // workspace claim still gets a clear 400-style refusal.
     if (isDangerousMime(args.mimeType) || isDangerousExtension(safeExtension(args.fileName))) {
-      throw new Error(
+      throw new ToolError(
         'File type is not allowed (browser-rendered content such as HTML or SVG is refused)',
       );
     }
@@ -3463,7 +3468,7 @@ export class ProjectOpsTools {
       return p ? { ...p, workspaceId } : null;
     });
     if (!project) {
-      throw new Error('Project not found or no access');
+      throw new ToolError('Project not found or no access');
     }
 
     const mime = args.mimeType.toLowerCase();
@@ -3476,15 +3481,15 @@ export class ProjectOpsTools {
       // PO-154-P3b: never echo the raw decode error to the MCP caller (it can
       // carry payload bytes); keep the detail in the server log only.
       this.logger.warn(`MCP upload_document: content decode failed: ${(err as Error).message}`);
-      throw new Error('Failed to decode content.');
+      throw new ToolError('Failed to decode content.');
     }
 
     const MAX_BYTES = 25 * 1024 * 1024;
     if (buffer.length === 0) {
-      throw new Error('Decoded content is empty.');
+      throw new ToolError('Decoded content is empty.');
     }
     if (buffer.length > MAX_BYTES) {
-      throw new Error(`Content exceeds 25MB cap (got ${buffer.length} bytes).`);
+      throw new ToolError(`Content exceeds 25MB cap (got ${buffer.length} bytes).`);
     }
 
     // Server-chosen key under the resolved workspace's prefix.
@@ -3555,7 +3560,7 @@ export class ProjectOpsTools {
     this.assertCanWrite(user);
 
     if (!args.documentId || !String(args.documentId).trim()) {
-      throw new Error("'documentId' is required.");
+      throw new ToolError("'documentId' is required.");
     }
     const documentId = String(args.documentId).trim();
 
@@ -3568,29 +3573,31 @@ export class ProjectOpsTools {
     }
     if (args.tags !== undefined) {
       if (!Array.isArray(args.tags) || args.tags.some((t) => typeof t !== 'string')) {
-        throw new Error("'tags' must be an array of strings.");
+        throw new ToolError("'tags' must be an array of strings.");
       }
       data.tags = args.tags.map((t) => String(t));
     }
     if (args.fileName !== undefined) {
       const name = String(args.fileName ?? '').trim();
       if (!name) {
-        throw new Error("'fileName' must be a non-empty string when provided.");
+        throw new ToolError("'fileName' must be a non-empty string when provided.");
       }
       if (name.length > 500) {
-        throw new Error("'fileName' must be at most 500 characters.");
+        throw new ToolError("'fileName' must be at most 500 characters.");
       }
       data.fileName = name;
     }
 
     if (Object.keys(data).length === 0) {
-      throw new Error("Provide at least one of 'description', 'tags', or 'fileName' to update.");
+      throw new ToolError(
+        "Provide at least one of 'description', 'tags', or 'fileName' to update.",
+      );
     }
 
     const updated = await this.runScoped(user, async (tx) => {
       const resolvedId = await this.resolveDocumentId(tx, user, documentId);
       if (!resolvedId) {
-        throw new Error("Document not found or you don't have access");
+        throw new ToolError("Document not found or you don't have access");
       }
       const existing = await tx.document.findFirst({
         where: {
@@ -3600,7 +3607,7 @@ export class ProjectOpsTools {
         select: { id: true },
       });
       if (!existing) {
-        throw new Error("Document not found or you don't have access");
+        throw new ToolError("Document not found or you don't have access");
       }
 
       return tx.document.update({
@@ -3638,7 +3645,7 @@ export class ProjectOpsTools {
     this.assertCanWrite(user);
 
     if (!args.documentId || !String(args.documentId).trim()) {
-      throw new Error("'documentId' is required.");
+      throw new ToolError("'documentId' is required.");
     }
     const documentId = String(args.documentId).trim();
     // PO-MCP-1: the delete itself is DocumentsService.remove, the method REST
@@ -3647,7 +3654,7 @@ export class ProjectOpsTools {
     // the service there is no delete (fail closed).
     const documents = this.documents;
     if (!documents) {
-      throw new Error('Document deletion is not enabled on this server');
+      throw new ToolError('Document deletion is not enabled on this server');
     }
 
     const target = await this.runScoped(user, async (tx, workspaceId) => {
@@ -3667,7 +3674,7 @@ export class ProjectOpsTools {
     });
 
     if (!target) {
-      throw new Error("Document not found or you don't have access");
+      throw new ToolError("Document not found or you don't have access");
     }
 
     const deleted = await documents.remove(target.workspaceId, user, target.id);
@@ -3703,7 +3710,7 @@ export class ProjectOpsTools {
   ) {
     this.assertCanWrite(user);
     if (!args.id && !args.projectNumber) {
-      throw new Error('Either id or projectNumber must be provided');
+      throw new ToolError('Either id or projectNumber must be provided');
     }
     // Only patch fields the caller actually passed — undefined skips the
     // column so an empty PATCH doesn't blank out fields by accident.
@@ -3730,7 +3737,7 @@ export class ProjectOpsTools {
     const updated = await this.runScoped(user, async (tx) => {
       const where = await this.exclusiveProjectWhere(tx, user, args);
       if (!where) {
-        throw new Error('Project not found or no access');
+        throw new ToolError('Project not found or no access');
       }
       const found = await tx.project.findFirst({
         where,
@@ -3742,14 +3749,14 @@ export class ProjectOpsTools {
         },
       });
       if (!found) {
-        throw new Error('Project not found or no access');
+        throw new ToolError('Project not found or no access');
       }
       if (args.flatFeeAmount !== undefined && found.flatFeeInvoicedAt) {
         const next = args.flatFeeAmount == null ? null : new Decimal(args.flatFeeAmount).toFixed(2);
         const previous =
           found.flatFeeAmount == null ? null : new Decimal(found.flatFeeAmount).toFixed(2);
         if (next !== previous) {
-          throw new Error('This project flat fee was already invoiced and cannot be changed');
+          throw new ToolError('This project flat fee was already invoiced and cannot be changed');
         }
       }
       return tx.project.update({
@@ -3792,7 +3799,7 @@ export class ProjectOpsTools {
   /** Wave 2 services are always wired by McpService; fail loudly if not. */
   private requireWave2(): Wave2Deps {
     if (!this.wave2) {
-      throw new Error('Wave 2 services are not enabled on this server');
+      throw new ToolError('Wave 2 services are not enabled on this server');
     }
     return this.wave2;
   }
@@ -3834,14 +3841,14 @@ export class ProjectOpsTools {
   /** MANAGER/ADMIN gate — mirrors the controllers' @Roles(ADMIN, MANAGER). */
   private assertManagerOrAdmin(user: User, surface: string) {
     if (!this.isManagerOrAdmin(user)) {
-      throw new Error(`Only ADMIN or MANAGER roles can ${surface}.`);
+      throw new ToolError(`Only ADMIN or MANAGER roles can ${surface}.`);
     }
   }
 
   /** ADMIN-only gate — mirrors controllers' @Roles(ADMIN), e.g. DELETE /tasks/:id. */
   private assertAdmin(user: User, surface: string) {
     if (this.roleOf(user) !== UserRole.ADMIN) {
-      throw new Error(`Only ADMIN can ${surface}.`);
+      throw new ToolError(`Only ADMIN can ${surface}.`);
     }
   }
 
@@ -4004,12 +4011,12 @@ export class ProjectOpsTools {
     this.assertManagerOrAdmin(user, 'create automations');
     const trigger = this.parseAutomationTrigger(args?.trigger);
     if (!trigger) {
-      throw new Error(
+      throw new ToolError(
         `Invalid trigger. Must be one of: ${Object.values(AutomationTrigger).join(', ')}.`,
       );
     }
     if (!Array.isArray(args?.actions) || args.actions.length === 0) {
-      throw new Error('actions is required and must be a non-empty array of { type, params }.');
+      throw new ToolError('actions is required and must be a non-empty array of { type, params }.');
     }
     const w2 = this.requireWave2();
     // The service persists conditions/actions as JSON; the REST DTO validates
@@ -4029,8 +4036,8 @@ export class ProjectOpsTools {
   /** Enable/disable an automation rule. ADMIN/MANAGER. */
   async setAutomationEnabled(user: User, args: { id: string; enabled: boolean }) {
     this.assertManagerOrAdmin(user, 'update automations');
-    if (!args?.id) throw new Error("'id' is required.");
-    if (typeof args?.enabled !== 'boolean') throw new Error("'enabled' (boolean) is required.");
+    if (!args?.id) throw new ToolError("'id' is required.");
+    if (typeof args?.enabled !== 'boolean') throw new ToolError("'enabled' (boolean) is required.");
     const w2 = this.requireWave2();
     const ruleId = await this.resolveDelegatedId(
       user,
@@ -4050,7 +4057,7 @@ export class ProjectOpsTools {
   /** Delete an automation rule. ADMIN/MANAGER. */
   async deleteAutomation(user: User, args: { id: string }) {
     this.assertManagerOrAdmin(user, 'delete automations');
-    if (!args?.id) throw new Error("'id' is required.");
+    if (!args?.id) throw new ToolError("'id' is required.");
     const w2 = this.requireWave2();
     const ruleId = await this.resolveDelegatedId(
       user,
@@ -4075,7 +4082,7 @@ export class ProjectOpsTools {
   async listCustomFields(user: User, args: { entity: string }) {
     const entity = (CustomFieldEntity as Record<string, CustomFieldEntity>)[args?.entity ?? ''];
     if (!entity) {
-      throw new Error(
+      throw new ToolError(
         `Invalid entity. Must be one of: ${Object.values(CustomFieldEntity).join(', ')}.`,
       );
     }
@@ -4098,7 +4105,7 @@ export class ProjectOpsTools {
   /** List ALL approvals on a project (the requester/staff view). Staff only. */
   async listProjectApprovals(user: User, args: { projectId: string }) {
     this.assertCanWrite(user);
-    if (!args?.projectId) throw new Error("'projectId' is required.");
+    if (!args?.projectId) throw new ToolError("'projectId' is required.");
     const w2 = this.requireWave2();
     const projectId = await this.resolveDelegatedId(
       user,
@@ -4134,11 +4141,11 @@ export class ProjectOpsTools {
       args?.entityType ?? ''
     ];
     if (!entityType) {
-      throw new Error(
+      throw new ToolError(
         `Invalid entityType. Must be one of: ${Object.values(ApprovalEntityType).join(', ')}.`,
       );
     }
-    if (!args?.entityId) throw new Error("'entityId' is required.");
+    if (!args?.entityId) throw new ToolError("'entityId' is required.");
     const w2 = this.requireWave2();
     const projectId = await this.resolveDelegatedId(
       user,
@@ -4202,18 +4209,18 @@ export class ProjectOpsTools {
     this.assertCanWrite(user);
     const entity = (CustomFieldEntity as Record<string, CustomFieldEntity>)[args?.entity ?? ''];
     if (!entity) {
-      throw new Error(
+      throw new ToolError(
         `Invalid entity. Must be one of: ${Object.values(CustomFieldEntity).join(', ')}.`,
       );
     }
     const type = (CustomFieldType as Record<string, CustomFieldType>)[args?.type ?? ''];
     if (!type) {
-      throw new Error(
+      throw new ToolError(
         `Invalid type. Must be one of: ${Object.values(CustomFieldType).join(', ')}.`,
       );
     }
     if (!args?.label || !args.label.trim()) {
-      throw new Error("'label' is required.");
+      throw new ToolError("'label' is required.");
     }
     const w2 = this.requireWave2();
     const res = await w2.customFields.create(await this.resolveWorkspace(user), user, {
@@ -4274,7 +4281,7 @@ export class ProjectOpsTools {
   /** WorkspacesService is wired by McpService; fail loudly if a caller forgot it. */
   private requireWorkspaceAdmin(): WorkspacesService {
     if (!this.workspaceAdmin) {
-      throw new Error('Workspace administration is not enabled on this server');
+      throw new ToolError('Workspace administration is not enabled on this server');
     }
     return this.workspaceAdmin;
   }
@@ -4302,13 +4309,15 @@ export class ProjectOpsTools {
    */
   async inviteMember(user: User, args: { email: string; role?: string }) {
     if (!args?.email || !args.email.trim()) {
-      throw new Error("'email' is required.");
+      throw new ToolError("'email' is required.");
     }
     const role = args?.role
       ? (WorkspaceRole as Record<string, WorkspaceRole>)[args.role]
       : undefined;
     if (args?.role && !role) {
-      throw new Error(`Invalid role. Must be one of: ${Object.values(WorkspaceRole).join(', ')}.`);
+      throw new ToolError(
+        `Invalid role. Must be one of: ${Object.values(WorkspaceRole).join(', ')}.`,
+      );
     }
     const wa = this.requireWorkspaceAdmin();
     const res = await wa.addMember(user, await this.resolveWorkspace(user), {
@@ -4325,10 +4334,12 @@ export class ProjectOpsTools {
    * `userKey` identifies the target (from list_members).
    */
   async updateMemberRole(user: User, args: { userKey: string; role: string }) {
-    if (!args?.userKey) throw new Error("'userKey' is required (get it from list_members).");
+    if (!args?.userKey) throw new ToolError("'userKey' is required (get it from list_members).");
     const role = (WorkspaceRole as Record<string, WorkspaceRole>)[args?.role ?? ''];
     if (!role) {
-      throw new Error(`Invalid role. Must be one of: ${Object.values(WorkspaceRole).join(', ')}.`);
+      throw new ToolError(
+        `Invalid role. Must be one of: ${Object.values(WorkspaceRole).join(', ')}.`,
+      );
     }
     const wa = this.requireWorkspaceAdmin();
     const res = await wa.updateMemberRole(
@@ -4347,7 +4358,7 @@ export class ProjectOpsTools {
    * `userKey` identifies the target (from list_members).
    */
   async removeMember(user: User, args: { userKey: string }) {
-    if (!args?.userKey) throw new Error("'userKey' is required (get it from list_members).");
+    if (!args?.userKey) throw new ToolError("'userKey' is required (get it from list_members).");
     const wa = this.requireWorkspaceAdmin();
     const res = await wa.removeMember(user, await this.resolveWorkspace(user), args.userKey);
     this.logger.log(`MCP remove_member: user=${user.email} target=${args.userKey}`);

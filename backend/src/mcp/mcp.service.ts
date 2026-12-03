@@ -61,6 +61,7 @@ import { recordMcpToolCall } from './mcp.metrics';
 import { randomUUID } from 'crypto';
 import { redactError } from '../common/logging/redact-error';
 import { GUEST_MCP_WRITE_TOOLS, guestMcpToolAllowed } from './guest-tools';
+import { ToolError } from './tool-error';
 import { isGuest, ProjectCaller } from '../common/workspace/project-visibility';
 import { redactMcpResultForGuest } from '../common/workspace/guest-view';
 
@@ -443,12 +444,13 @@ export class McpService {
               content: [{ type: 'text' as const, text: JSON.stringify({ error: safeMessage }) }],
             };
           }
-          // F86: only a message a tool wrote itself (`throw new Error('...')`)
-          // is re-thrown for the MCP SDK to return. A driver, storage, HTTP
-          // client or runtime error (ECONNREFUSED with an internal host, an S3
-          // error, a Prisma connection error quoting DATABASE_URL, a TypeError)
-          // gets a fixed message plus a reference that is also in the log.
-          if (!isToolAuthoredError(err)) {
+          // F86 / PO-154-P3: only an explicit ToolError (a message a tool wrote
+          // for its caller) is re-thrown for the MCP SDK to return. A driver,
+          // storage, HTTP client or runtime error (ECONNREFUSED with an
+          // internal host, an S3 error, a Prisma connection error quoting
+          // DATABASE_URL, a TypeError) gets a fixed message plus a reference
+          // that is also in the log.
+          if (!(err instanceof ToolError)) {
             const ref = randomUUID();
             this.logger.error(`MCP tool=${name} internal error ref=${ref}: ${redactError(err)}`);
             return {
@@ -1962,20 +1964,6 @@ function wrap(payload: unknown) {
       },
     ],
   };
-}
-
-/**
- * F86: is this a message a tool wrote for the caller? Tools signal a refusal
- * with a bare `new Error('Project not found or no access')`. Anything else
- * that reaches the boundary (an Error subclass such as S3Error / AxiosError /
- * TypeError / a Prisma error, or a Node system error carrying `code`,
- * `errno` or `syscall`) is internal and its text must not reach the client.
- */
-export function isToolAuthoredError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  if (Object.getPrototypeOf(error) !== Error.prototype || error.name !== 'Error') return false;
-  const sys = error as Error & { code?: unknown; errno?: unknown; syscall?: unknown };
-  return sys.code === undefined && sys.errno === undefined && sys.syscall === undefined;
 }
 
 /** Never expose Prisma's generated query/invocation text over MCP. */

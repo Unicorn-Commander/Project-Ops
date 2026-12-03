@@ -25,6 +25,7 @@ import { setMcpToolRegistration } from '../test-compat/mcp';
 import { McpService } from './mcp.service';
 import { ProjectOpsTools } from './mcp.tools';
 import { getMcpMetricsSnapshot, resetMcpMetricsForTests } from './mcp.metrics';
+import { ToolError } from './tool-error';
 
 setMcpToolRegistration((name, schema, handler) => {
   registered.set(name, handler);
@@ -428,6 +429,11 @@ describe('McpService tool gating (RBAC + workspace)', () => {
         }),
       ],
       ['a thrown non-Error', 'raw string from 10.20.30.40'],
+      // PO-154-P3: a plain Error is no longer enough; only ToolError passes.
+      [
+        'a plain Error carrying vendor text',
+        new Error('S3 403 bucket po-docs.internal.example.com denied by bucket policy'),
+      ],
     ])('%s becomes a fixed message with a log reference', async (_label, error) => {
       const { call, logged } = await callWith(error);
       const result = await call;
@@ -440,7 +446,7 @@ describe('McpService tool gating (RBAC + workspace)', () => {
     });
 
     it('a message the tool wrote itself still reaches the caller', async () => {
-      const { call } = await callWith(new Error('Project not found or no access'));
+      const { call } = await callWith(new ToolError('Project not found or no access'));
       await expect(call).rejects.toThrow('Project not found or no access');
     });
   });
