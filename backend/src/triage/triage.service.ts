@@ -218,6 +218,18 @@ export class TriageService {
     return this.config.get<string>('INFINITY_RERANK_MODEL', 'BAAI/bge-reranker-v2-m3');
   }
 
+  /**
+   * PO-TRIAGE-RERANK-FB-1: minimum top rerank score to route an item by the
+   * reranker when the decision model failed. Unset, empty, non-numeric or
+   * outside (0, 1] = OFF (today's behaviour exactly). Calibrate the bar with
+   * scripts/triage-rerank-calibrate.ts before turning it on.
+   */
+  private get rerankFallbackMinScore(): number | null {
+    const raw = this.config.get<string | number>('TRIAGE_RERANK_FALLBACK_MIN_SCORE', '');
+    const value = typeof raw === 'number' ? raw : Number(String(raw).trim());
+    return Number.isFinite(value) && value > 0 && value <= 1 ? value : null;
+  }
+
   // ---------- inference helpers ----------
   private async embed(texts: string[], route?: OrgRouteContext): Promise<number[][]> {
     if (this.useOrgRoute) {
@@ -703,6 +715,10 @@ export class TriageService {
           .sort((a, b) => b.c - a.c)
           .slice(0, 8);
         let order = scored.map((s) => s.p);
+        // PO-TRIAGE-RERANK-FB-1: carry the top rerank score next to `order`
+        // (null when rerank degraded or returned nothing). `alternatives`
+        // keeps storing number+title only.
+        let topRerankScore: number | null = null;
         try {
           const rr = await this.rerank(
             it.text,
@@ -711,6 +727,7 @@ export class TriageService {
             route,
           );
           order = rr.map((r) => scored[r.index].p);
+          topRerankScore = rr.length > 0 ? rr[0].score : null;
         } catch (error) {
           if (this.useOrgRoute) throw error;
           this.logger.warn(`triage: rerank degraded host=${redactText(this.rerankUrl)} item=${i}`);
@@ -738,8 +755,27 @@ export class TriageService {
         const keep = decision ? decision.keep !== false : true;
         const projNumber: string | null =
           decision?.project && decision.project !== 'NONE' ? decision.project : null;
-        const proj = projNumber ? index.find((p) => p.number === projNumber) : null;
+        let proj = projNumber ? index.find((p) => p.number === projNumber) : null;
         const top = order[0];
+
+        // PO-TRIAGE-RERANK-FB-1: when the decision model failed (decision is
+        // null; the org-route throws instead, so it stays untouched), the bar
+        // is ON, the rerank call itself succeeded (not the cosine-only
+        // degraded path) and the top score clears the bar, route by the
+        // reranker's top project instead of filing Unassigned. Title and
+        // priority keep today's no-model values; keep stays true. Below the
+        // bar or degraded: today's behaviour, plus a visible reasoning line.
+        let reasoning = decision?.reason ?? null;
+        const fallbackBar = this.rerankFallbackMinScore;
+        if (!decision && !this.useOrgRoute && fallbackBar !== null) {
+          if (topRerankScore !== null && topRerankScore >= fallbackBar && order[0]) {
+            proj = order[0];
+            reasoning = `Routed by the reranker without the decision model (score ${topRerankScore.toFixed(2)}, bar ${fallbackBar.toFixed(2)}).`;
+          } else {
+            const scoreText = topRerankScore === null ? 'n/a' : topRerankScore.toFixed(2);
+            reasoning = `Decision model unavailable; not routed (top reranker score ${scoreText}, bar ${fallbackBar.toFixed(2)}).`;
+          }
+        }
 
         const data = {
           workspaceId,
@@ -758,7 +794,7 @@ export class TriageService {
             number: p.number,
             title: p.title,
           })) as any,
-          reasoning: decision?.reason ?? null,
+          reasoning,
           status: 'PENDING_REVIEW' as const,
           createdById: user.id,
         };

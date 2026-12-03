@@ -959,3 +959,123 @@ describe('TriageService upstream error wording (PO-154-P3)', () => {
     }
   });
 });
+
+describe('TriageService reranker fallback (PO-TRIAGE-RERANK-FB-1)', () => {
+  const user = { id: 'user-1' } as any;
+
+  function makeService(
+    options: {
+      fallback?: string;
+      rerankScore?: number;
+      rerankThrows?: boolean;
+      decision?: any;
+    } = {},
+  ) {
+    const tx = {
+      project: {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 'project-1', projectNumber: 'P-00001', title: 'Alpha', description: null },
+          { id: 'project-2', projectNumber: 'P-00002', title: 'Beta', description: null },
+        ]),
+      },
+      triageProposal: {
+        findMany: jest.fn().mockResolvedValue([]),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUnique: jest.fn().mockResolvedValue({ id: 'proposal-1' }),
+      },
+    } as any;
+    const workspaceContext = {
+      assertCanWrite: jest.fn(),
+      runForUser: jest.fn((_user, callback) => callback(tx)),
+    } as any;
+    const config = {
+      get: jest.fn((key: string, fallback?: unknown) => {
+        const map: Record<string, string> = {
+          INFINITY_EMBEDDINGS_URL: 'http://embed.test:8080',
+          INFINITY_RERANK_URL: 'http://rerank.test:8080',
+          QWEN_URL: 'http://qwen.test:8080/v1/chat/completions',
+          PROJECT_OPS_USE_ORG_ROUTE: 'false',
+        };
+        if (options.fallback !== undefined) {
+          map.TRIAGE_RERANK_FALLBACK_MIN_SCORE = options.fallback;
+        }
+        return map[key] ?? fallback;
+      }),
+    } as any;
+    const service = new TriageService(config, {} as any, workspaceContext, {} as any, {} as any);
+    jest.spyOn(service as any, 'embed').mockResolvedValue([
+      [1, 0],
+      [0, 1],
+    ]);
+    if (options.rerankThrows) {
+      jest.spyOn(service as any, 'rerank').mockRejectedValue(new Error('Triage model unavailable'));
+    } else {
+      jest
+        .spyOn(service as any, 'rerank')
+        .mockResolvedValue([{ index: 0, score: options.rerankScore ?? 0.8 }]);
+    }
+    if (options.decision) {
+      jest.spyOn(service as any, 'qwenDecide').mockResolvedValue(options.decision);
+    } else {
+      jest.spyOn(service as any, 'qwenDecide').mockRejectedValue(new Error('connection refused'));
+    }
+    const staged = async () => {
+      await service.ingestCandidates('ws-1', user, [{ text: 'Do thing' }]);
+      return tx.triageProposal.createMany.mock.calls[0][0].data[0];
+    };
+    return { service, tx, staged };
+  }
+
+  it('flag unset + decision fails: no project, reasoning unchanged (pins today)', async () => {
+    const { staged } = makeService();
+    const data = await staged();
+    expect(data.proposedProjectId).toBeNull();
+    expect(data.reasoning).toBeNull();
+    expect(data.agentKeep).toBe(true);
+  });
+
+  it('flag 0.5 + decision fails + rerank top 0.8: routes by the reranker', async () => {
+    const { staged } = makeService({ fallback: '0.5', rerankScore: 0.8 });
+    const data = await staged();
+    expect(data.proposedProjectId).toBe('project-1');
+    expect(data.reasoning).toMatch(/^Routed by the reranker/);
+    expect(data.reasoning).toContain('score 0.80, bar 0.50');
+    expect(data.agentKeep).toBe(true);
+    expect(data.proposedTitle).toBe('Do thing');
+    expect(data.proposedPriority).toBe('MEDIUM');
+  });
+
+  it('flag 0.5 + decision fails + rerank top 0.3: no project, not-routed reasoning', async () => {
+    const { staged } = makeService({ fallback: '0.5', rerankScore: 0.3 });
+    const data = await staged();
+    expect(data.proposedProjectId).toBeNull();
+    expect(data.reasoning).toBe(
+      'Decision model unavailable; not routed (top reranker score 0.30, bar 0.50).',
+    );
+  });
+
+  it('flag 0.5 + rerank degraded: no project', async () => {
+    const { staged } = makeService({ fallback: '0.5', rerankThrows: true });
+    const data = await staged();
+    expect(data.proposedProjectId).toBeNull();
+    expect(data.reasoning).toContain('not routed');
+  });
+
+  it('flag 0.5 + decision succeeds: the model project wins over the fallback', async () => {
+    const { staged } = makeService({
+      fallback: '0.5',
+      rerankScore: 0.8,
+      decision: { keep: true, project: 'P-00002', title: 'Do thing', pri: 'HIGH' },
+    });
+    const data = await staged();
+    expect(data.proposedProjectId).toBe('project-2');
+    expect(data.reasoning).toBeNull();
+  });
+
+  it('flag "abc" is OFF: today behaviour on a failed decision', async () => {
+    const { staged } = makeService({ fallback: 'abc', rerankScore: 0.8 });
+    const data = await staged();
+    expect(data.proposedProjectId).toBeNull();
+    expect(data.reasoning).toBeNull();
+  });
+});
