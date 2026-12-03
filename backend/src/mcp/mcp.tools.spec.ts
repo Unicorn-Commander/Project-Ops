@@ -983,6 +983,28 @@ describe('ProjectOpsTools — agent-surface gap tools', () => {
     );
   });
 
+  it('submit_candidate_action_items maps sourceRef through to the ingest (PO-TRIAGE-CTX-R9)', async () => {
+    const ingestCandidates = jest.fn(async () => ({ created: 1, skipped: 0, proposals: [] }));
+    const tools = new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      { ingestCandidates } as any,
+      undefined,
+      null,
+      { resolveAuthorized: jest.fn(async () => 'ws-1') } as any,
+    );
+    const staffUser = baseUser({ role: UserRole.STAFF });
+    const ref = { meetingTitle: 'Weekly sync', meetingDate: '2026-12-01' };
+    await tools.submitCandidateActionItems(staffUser, {
+      items: [{ text: 'a', sourceRef: ref }, { text: 'b' }],
+    });
+    const items = (ingestCandidates.mock.calls[0] as any[])[2];
+    expect(items[0].sourceRef).toEqual(ref);
+    expect(items[1].sourceRef).toBeUndefined();
+  });
+
   it('member tools fail loudly when WorkspacesService is not wired', async () => {
     const workspace = { resolveAuthorized: jest.fn(async () => WS) } as any;
     const tools = new ProjectOpsTools(
