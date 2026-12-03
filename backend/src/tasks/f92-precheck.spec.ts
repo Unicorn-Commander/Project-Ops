@@ -20,12 +20,23 @@ function makeService(opts: { templates?: any[]; latestInstance?: (args: any) => 
       findFirst: taskFindFirst,
       create: taskCreate,
     },
+    // PO-154-P3b: the assignee re-validation (assertAssigneeInWorkspace) does a
+    // user lookup plus, when tenancy is enforced, a membership lookup on the tx.
+    // The template's assignee is present and ACTIVE, so the instance keeps the
+    // assignee and this spec proves what it proved before the re-validation.
+    user: {
+      findUnique: jest.fn(async (a: any) => ({ id: a.where.id, keycloakId: `kc-${a.where.id}` })),
+    },
+    membership: {
+      findUnique: jest.fn(async () => ({ status: 'ACTIVE' })),
+    },
   };
   const prisma = { workspace: { findMany: jest.fn(async () => [{ id: 'ws1' }]) } };
   const workspaceContext = {
     runInWorkspace: jest.fn(async (_ws: string, _uid: any, fn: (t: any) => any) => fn(tx)),
   };
-  const svc = new TasksRecurrenceService(prisma as any, workspaceContext as any);
+  const configService = { get: (k: string, d: any) => process.env[k] ?? d } as any;
+  const svc = new TasksRecurrenceService(prisma as any, workspaceContext as any, configService);
   return { svc, taskCreate };
 }
 
