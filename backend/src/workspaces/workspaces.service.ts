@@ -30,6 +30,15 @@ import { guardLastOwner } from './last-owner';
 const PENDING_ADD_RESULT = { kind: 'pending' as const, status: 'pending' as const };
 
 /**
+ * PO-TWICE-F4: a retried or double-clicked create by the same person, with the
+ * same name, within this window, returns the workspace they just made instead
+ * of minting a second tenant. Outside the window (or a different name/user) a
+ * new workspace is still created — a person may legitimately own two
+ * same-named workspaces.
+ */
+export const WORKSPACE_CREATE_DEDUPE_SECONDS = 60;
+
+/**
  * Workspace & member management — the "easy sharing" control plane.
  *
  * WHY this lives off the RLS chokepoint: `workspaces` and `memberships` are the
@@ -164,7 +173,34 @@ export class WorkspacesService {
     // workspaces + memberships are control-plane (no RLS); create both in one
     // local transaction so a half-created workspace (no owner membership) is
     // impossible. uc-registry registration is best-effort AFTER commit.
+    //
+    // PO-TWICE-F4: a retried/double-clicked create must not make two tenants.
+    // Inside the SAME transaction, a per-creator pg advisory xact lock
+    // serializes concurrent creates by one person, then a dedupe lookup returns
+    // a just-created (WORKSPACE_CREATE_DEDUPE_SECONDS window, workspaces
+    // "createdAt" column) ACTIVE-OWNER workspace with the same trimmed name
+    // instead of creating again. The lock is held to commit, so the second
+    // caller's lookup sees the first one's row.
+    let deduplicated = false;
     const workspace = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`po-ws-create:${userKey}`}))`;
+
+      const since = new Date(Date.now() - WORKSPACE_CREATE_DEDUPE_SECONDS * 1000);
+      const existing = await tx.workspace.findFirst({
+        where: {
+          displayName: name,
+          createdAt: { gte: since },
+          memberships: {
+            some: { userKey, role: WorkspaceRole.OWNER, status: MembershipStatus.ACTIVE },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (existing) {
+        deduplicated = true;
+        return existing;
+      }
+
       const ws = await tx.workspace.create({
         data: {
           id,
@@ -186,6 +222,21 @@ export class WorkspacesService {
       });
       return ws;
     });
+
+    if (deduplicated) {
+      // Same switcher shape as a fresh create; no second tenant, no registry
+      // call, no audit CREATE (nothing was created). Workspace id only.
+      this.logger.log(`workspace create deduplicated: ${workspace.id}`);
+      return {
+        workspaceId: workspace.id,
+        slug: workspace.slug,
+        displayName: workspace.displayName,
+        role: WorkspaceRole.OWNER,
+        isDefault: false,
+        needsName: false,
+        isOperator: false,
+      };
+    }
 
     // Phase E: register the canonical id with the suite SoR. No-op unless
     // UC_REGISTRY_URL is set; never throws (best-effort + loud) so a registry
