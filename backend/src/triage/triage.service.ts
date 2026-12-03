@@ -88,6 +88,9 @@ export type TriageDecisionResult = {
   error?: string;
 };
 
+/** A task created by an approval, held until its transaction commits (PO-TRIAGE-CTX-7). */
+type CreatedTask = { id: string; projectId: string; assignedToId?: string | null };
+
 type TriageReviewMetadata = Pick<TriageDecision, 'reasonPreset' | 'reason' | 'duplicateOfTaskId'>;
 
 export type TriageListOptions = {
@@ -939,11 +942,30 @@ export class TriageService {
     overrideProjectId?: string,
     metadata: TriageReviewMetadata = {},
   ) {
-    return this.workspaceContext.runForUser(
+    // PO-TRIAGE-CTX-7: tasks created inside the tx are announced only after
+    // it committed, so a rolled-back approval never fires an automation.
+    const created: CreatedTask[] = [];
+    const result = await this.workspaceContext.runForUser(
       user,
-      (tx) => this.approveInTx(tx, workspaceId, user, proposalId, overrideProjectId, metadata),
+      (tx) =>
+        this.approveInTx(tx, workspaceId, user, proposalId, overrideProjectId, metadata, created),
       workspaceId,
     );
+    this.announceCreatedTasks(workspaceId, user, created);
+    return result;
+  }
+
+  /** Emit `task.created` once per task, after commit. A listener failure never undoes an approval. */
+  private announceCreatedTasks(workspaceId: string, user: User, created: CreatedTask[]) {
+    for (const task of created) {
+      try {
+        this.tasks.emitTaskCreated(workspaceId, user, task);
+      } catch (error) {
+        this.logger.error(
+          `triage: task.created emit failed task=${task.id} error=${(error as Error).message}`,
+        );
+      }
+    }
   }
 
   /**
@@ -982,6 +1004,7 @@ export class TriageService {
     proposalId: string,
     overrideProjectId?: string,
     metadata: TriageReviewMetadata = {},
+    created?: CreatedTask[],
   ) {
     const p = await tx.triageProposal.findUnique({
       where: { id: proposalId },
@@ -1028,6 +1051,7 @@ export class TriageService {
       where: { id: proposalId },
       data: { createdTaskId: task.id },
     });
+    created?.push(task);
     return tx.triageProposal.findUnique({ where: { id: proposalId } });
   }
 
@@ -1159,7 +1183,8 @@ export class TriageService {
       priority?: string;
     },
   ) {
-    return this.workspaceContext.runForUser(
+    const created: CreatedTask[] = [];
+    const result = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
         // B1 landed: create the Project inside THIS workspace tx via the
@@ -1169,10 +1194,23 @@ export class TriageService {
         const project = await this.projects.createInTx(tx, workspaceId, user, projectInput as any);
         const applied: string[] = [];
         for (const id of proposalIds) {
+          // PO-TRIAGE-CTX-R8: every item runs in its own SAVEPOINT. Without it,
+          // one database error (a constraint, an RLS check) aborts the whole
+          // Postgres transaction while the catch below swallows it: the later
+          // items all fail, the COMMIT silently becomes a ROLLBACK, and the
+          // tasks already collected in `created` would be announced although
+          // they no longer exist. Rolling back to the savepoint undoes only
+          // this item and leaves the transaction healthy.
+          const collected = created.length;
+          await tx.$executeRaw`SAVEPOINT triage_apply_item`;
           try {
-            await this.approveInTx(tx, workspaceId, user, id, project.id);
+            await this.approveInTx(tx, workspaceId, user, id, project.id, {}, created);
+            await tx.$executeRaw`RELEASE SAVEPOINT triage_apply_item`;
             applied.push(id);
           } catch (e) {
+            created.length = collected; // nothing from this item is announced
+            await tx.$executeRaw`ROLLBACK TO SAVEPOINT triage_apply_item`;
+            await tx.$executeRaw`RELEASE SAVEPOINT triage_apply_item`;
             this.logger.warn(`apply ${id} -> new project failed: ${(e as Error).message}`);
           }
         }
@@ -1184,5 +1222,7 @@ export class TriageService {
       },
       workspaceId,
     );
+    this.announceCreatedTasks(workspaceId, user, created);
+    return result;
   }
 }
