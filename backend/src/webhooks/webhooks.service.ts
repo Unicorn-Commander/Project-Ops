@@ -76,7 +76,7 @@ export class WebhooksService {
   async findOne(workspaceId: string, user: User, id: string): Promise<SafeWebhookEndpoint> {
     const row = await this.workspaceContext.runForUser(
       user,
-      (tx) => this.getOrThrow(tx, id),
+      (tx) => this.getOrThrow(tx, workspaceId, id),
       workspaceId,
     );
     return this.toSafe(row);
@@ -138,11 +138,11 @@ export class WebhooksService {
     const row = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        // Scope the update to the workspace (RLS) + id; 404 if absent so a
-        // cross-workspace id can't be probed.
-        await this.getOrThrow(tx, id);
+        // Scope the update to the workspace (RLS + PO-SCOPE-3 where pin) + id;
+        // 404 if absent so a cross-workspace id can't be probed.
+        await this.getOrThrow(tx, workspaceId, id);
         return tx.webhookEndpoint.update({
-          where: { id },
+          where: { id, workspaceId },
           data: {
             ...(dto.url !== undefined ? { url: dto.url } : {}),
             ...(events !== undefined ? { events } : {}),
@@ -167,8 +167,8 @@ export class WebhooksService {
     await this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        await this.getOrThrow(tx, id);
-        await tx.webhookEndpoint.delete({ where: { id } });
+        await this.getOrThrow(tx, workspaceId, id);
+        await tx.webhookEndpoint.delete({ where: { id, workspaceId } });
       },
       workspaceId,
     );
@@ -192,7 +192,7 @@ export class WebhooksService {
       user,
       async (tx) => {
         // Ensure the endpoint exists in this workspace before listing its log.
-        await this.getOrThrow(tx, id);
+        await this.getOrThrow(tx, workspaceId, id);
         // PO-B93-3: pin workspaceId in the where clause (RLS fences the query,
         // but the explicit filter keeps the intent obvious).
         const [data, total] = await Promise.all([
@@ -229,7 +229,7 @@ export class WebhooksService {
   ): Promise<{ deliveryId: string; status: string }> {
     const endpoint = await this.workspaceContext.runForUser(
       user,
-      (tx) => this.getOrThrow(tx, id),
+      (tx) => this.getOrThrow(tx, workspaceId, id),
       workspaceId,
     );
 
@@ -266,9 +266,17 @@ export class WebhooksService {
 
   // ── Helpers ──────────────────────────────────────────────────────────────────
 
-  /** Fetch an endpoint within the current tx or 404 (RLS already scopes the ws). */
-  private async getOrThrow(tx: WorkspaceTxClient, id: string): Promise<WebhookEndpoint> {
-    const row = await tx.webhookEndpoint.findUnique({ where: { id } });
+  /**
+   * Fetch an endpoint within the current tx or 404. PO-SCOPE-3: workspaceId is
+   * pinned in the where clause (extendedWhereUnique) so a foreign id 404s even
+   * if the RLS GUC is missing or misconfigured.
+   */
+  private async getOrThrow(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    id: string,
+  ): Promise<WebhookEndpoint> {
+    const row = await tx.webhookEndpoint.findUnique({ where: { id, workspaceId } });
     if (!row) {
       throw new NotFoundException(`Webhook endpoint ${id} not found`);
     }

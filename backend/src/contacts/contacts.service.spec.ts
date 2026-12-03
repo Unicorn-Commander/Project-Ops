@@ -291,3 +291,140 @@ describe('ContactsService - PO-INVTOK-2 read shapes never expose invitationToken
     expect(CONTACT_READ_SCALAR_SELECT.email).toBe(true);
   });
 });
+
+describe('ContactsService - PO-SCOPE-3 single-id lookups and writes carry the workspace', () => {
+  const contactRow = (over: any = {}) => ({
+    id: 'c1',
+    workspaceId: WS,
+    firstName: 'Ada',
+    lastName: 'Lovelace',
+    email: 'ada@acme.com',
+    company: 'Acme',
+    userId: null,
+    invitationToken: null,
+    organization: null,
+    createdBy: { id: 'u1' },
+    _count: { projects: 0 },
+    ...over,
+  });
+
+  it('findOne pins workspaceId next to id in the findUnique where clause', async () => {
+    const findUnique = jest.fn().mockResolvedValue(contactRow());
+    const { svc } = makeService({ contact: { findUnique } });
+
+    await svc.findOne(WS, user, 'c1');
+
+    expect(findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'c1', workspaceId: WS } }),
+    );
+  });
+
+  // A row that lives in ANOTHER workspace. The fake DB has no RLS: it hands
+  // the row back unless the where clause pins workspaceId to the caller's ws
+  // (then it returns null). On main (where = { id } only) the row is returned,
+  // so the 404 expectations below FAIL without the PO-SCOPE-3 pin.
+  const foreignFindUnique = () => {
+    const foreign = contactRow({ workspaceId: 'ws-foreign' });
+    return jest.fn(async ({ where }: any) =>
+      where.workspaceId === undefined || where.workspaceId === foreign.workspaceId ? foreign : null,
+    );
+  };
+
+  it('findOne 404s when the row belongs to another workspace (mock returns null)', async () => {
+    const findUnique = foreignFindUnique();
+    const { svc } = makeService({ contact: { findUnique } });
+
+    await expect(svc.findOne(WS, user, 'c1')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('create pins workspaceId in the email pre-flight where clause', async () => {
+    const findFirst = jest.fn().mockResolvedValue(null);
+    const create = jest.fn().mockImplementation(async (args: any) => ({
+      id: 'c1',
+      ...args.data,
+    }));
+    const { svc } = makeService({ contact: { findFirst, create } });
+
+    await svc.create(WS, user, { firstName: 'Ada', lastName: 'Lovelace', email: 'ada@acme.com' });
+
+    expect(findFirst).toHaveBeenCalledWith({ where: { email: 'ada@acme.com', workspaceId: WS } });
+  });
+
+  it('update pins workspaceId in the existence check, email pre-flight and write', async () => {
+    const findUnique = jest.fn().mockResolvedValue(contactRow());
+    const findFirst = jest.fn().mockResolvedValue(null);
+    const update = jest.fn().mockImplementation(async (args: any) => ({ id: 'c1', ...args.data }));
+    const { svc } = makeService({ contact: { findUnique, findFirst, update } });
+
+    await svc.update(WS, user, 'c1', { email: 'ada2@acme.com' });
+
+    expect(findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'c1', workspaceId: WS } }),
+    );
+    expect(findFirst).toHaveBeenCalledWith({ where: { email: 'ada2@acme.com', workspaceId: WS } });
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'c1', workspaceId: WS } }),
+    );
+  });
+
+  it('update 404s when the row belongs to another workspace (mock returns null)', async () => {
+    const findUnique = foreignFindUnique();
+    const update = jest.fn();
+    const { svc } = makeService({ contact: { findUnique, update } });
+
+    await expect(svc.update(WS, user, 'c1', { firstName: 'Evi' })).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('remove pins workspaceId in the existence check and the soft-delete write', async () => {
+    const findUnique = jest.fn().mockResolvedValue(contactRow());
+    const update = jest.fn().mockImplementation(async (args: any) => ({
+      id: 'c1',
+      ...args.data,
+    }));
+    const { svc } = makeService({ contact: { findUnique, update } });
+
+    await svc.remove(WS, user, 'c1');
+
+    expect(findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'c1', workspaceId: WS } }),
+    );
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'c1', workspaceId: WS } }),
+    );
+  });
+
+  it('remove 404s when the row belongs to another workspace (mock returns null)', async () => {
+    const findUnique = foreignFindUnique();
+    const update = jest.fn();
+    const { svc } = makeService({ contact: { findUnique, update } });
+
+    await expect(svc.remove(WS, user, 'c1')).rejects.toBeInstanceOf(NotFoundException);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('inviteToPortal pins workspaceId in the lookup and the invitation write', async () => {
+    const findUnique = jest.fn().mockResolvedValue(contactRow());
+    const update = jest.fn().mockResolvedValue(contactRow());
+    const membership = { upsert: jest.fn().mockResolvedValue({}), deleteMany: jest.fn() };
+    const { svc } = makeService({ contact: { findUnique, update }, membership });
+
+    await svc.inviteToPortal(WS, user, 'c1');
+
+    expect(findUnique).toHaveBeenCalledWith({ where: { id: 'c1', workspaceId: WS } });
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'c1', workspaceId: WS } }),
+    );
+  });
+
+  it('inviteToPortal 404s when the row belongs to another workspace (mock returns null)', async () => {
+    const findUnique = foreignFindUnique();
+    const update = jest.fn();
+    const { svc } = makeService({ contact: { findUnique, update } });
+
+    await expect(svc.inviteToPortal(WS, user, 'c1')).rejects.toBeInstanceOf(NotFoundException);
+    expect(update).not.toHaveBeenCalled();
+  });
+});
