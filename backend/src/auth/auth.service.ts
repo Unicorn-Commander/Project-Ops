@@ -32,7 +32,11 @@ import {
 } from '../common/workspace/membership.service';
 import { NoWorkspaceAccessException } from './no-workspace-access.exception';
 import { OwnershipReconcileException } from '../common/workspace/ownership-reconcile.exception';
-import { assertClientInviteCurrent } from '../contacts/client-invite';
+import {
+  LEGACY_RAW_TOKEN_RE,
+  assertClientInviteCurrent,
+  sha256Hex,
+} from '../contacts/client-invite';
 import { rekeyIdentity } from './identity-rekey';
 import { LoginAttemptLimiter } from './login-attempt-limiter';
 import {
@@ -1188,11 +1192,24 @@ export class AuthService {
     // are a control-plane table (RLS-OFF), so this row is readable with NO GUC.
     // That is what breaks the chicken-and-egg: the invited Contact lives behind
     // FORCE-RLS and cannot be read until we already know its workspace. The
-    // `invite:<token>` membership was written at invite time (inviteToPortal),
-    // inside the operator's authorized workspace, precisely as that binding.
-    const invite = await this.prisma.membership.findFirst({
-      where: { userKey: `invite:${token}`, status: MembershipStatus.ACTIVE },
+    // `invite:<sha256(token)>` membership was written at invite time
+    // (inviteToPortal), inside the operator's authorized workspace, precisely
+    // as that binding. Remember WHICH key matched: the deleteMany below must
+    // consume that exact row.
+    // PO-KEY-1 transition: remove the raw-userKey fallback after 2026-12-17
+    // (14 days from merge). It exists only for the pre-deploy provisional rows
+    // that still carry the raw token in the userKey.
+    const isLegacyRawShape = LEGACY_RAW_TOKEN_RE.test(token);
+    let invite = await this.prisma.membership.findFirst({
+      where: { userKey: `invite:${sha256Hex(token)}`, status: MembershipStatus.ACTIVE },
     });
+    let matchedInviteKey = `invite:${sha256Hex(token)}`;
+    if (!invite && isLegacyRawShape) {
+      invite = await this.prisma.membership.findFirst({
+        where: { userKey: `invite:${token}`, status: MembershipStatus.ACTIVE },
+      });
+      matchedInviteKey = `invite:${token}`;
+    }
     if (!invite) {
       throw new NotFoundException('Invalid invitation token');
     }
@@ -1203,9 +1220,24 @@ export class AuthService {
 
     // Everything touching contacts (FORCE-RLS) runs inside the workspace GUC.
     const user = await this.prisma.withWorkspace(workspaceId, null, async (tx) => {
-      const contact = await tx.contact.findUnique({
-        where: { invitationToken: token },
+      // PO-KEY-1: the column holds sha256(token); look the presented token up
+      // by its hash first. The raw-token fallback is gated on the legacy shape
+      // (LEGACY_RAW_TOKEN_RE): only pre-deploy rows still store the raw 32-hex
+      // token, and a 64-hex hash read from the database and presented here must
+      // be refused, not matched by the fallback.
+      // PO-KEY-1 transition: remove the raw-token fallback after 2026-12-17
+      // (14 days from merge). Invites minted before this deploy keep the raw
+      // token for at most the 14-day invite lifetime, so the fallback is only
+      // needed during that window.
+      const tokenHash = sha256Hex(token);
+      let contact = await tx.contact.findUnique({
+        where: { invitationToken: tokenHash },
       });
+      if (!contact && isLegacyRawShape) {
+        contact = await tx.contact.findUnique({
+          where: { invitationToken: token },
+        });
+      }
       if (!contact) {
         throw new NotFoundException('Invalid invitation token');
       }
@@ -1260,9 +1292,11 @@ export class AuthService {
           isDefault: true,
         },
       });
-      // Consume the provisional row so the token can't be replayed.
+      // Consume the provisional row so the token can't be replayed. Delete the
+      // SAME key the lookup above matched (hash for post-deploy invites, raw
+      // for the legacy transition rows) so a replay can never resolve.
       await tx.membership.deleteMany({
-        where: { userKey: `invite:${token}` },
+        where: { userKey: matchedInviteKey },
       });
 
       return created;

@@ -13,7 +13,7 @@ import { EmailService } from '../email/email.service';
 import { AuditService } from '../audit/audit.service';
 import { CreateContactDto } from './dto/create-contact.dto';
 import { UpdateContactDto } from './dto/update-contact.dto';
-import { buildClientInviteUrl } from './client-invite';
+import { buildClientInviteUrl, sha256Hex } from './client-invite';
 import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
 import { Decimal } from '@prisma/client/runtime/library';
 
@@ -315,13 +315,18 @@ export class ContactsService {
         });
 
         // Audit logging (workspace-scoped per Phase 2 A1).
+        // PO-KEY-1: never write the invitation token (raw or hashed) into an
+        // audit row. The audited DTO is scrubbed of the credential field so a
+        // pasted/misformed payload cannot carry it into the audit log.
+        const auditDetails: Record<string, unknown> = { ...updateContactDto };
+        delete auditDetails.invitationToken;
         await this.auditService.log({
           workspaceId,
           userId: user.id,
           action: 'UPDATE',
           resource: 'Contact',
           resourceId: id,
-          details: updateContactDto,
+          details: auditDetails,
         });
 
         this.logger.log(
@@ -593,17 +598,27 @@ export class ContactsService {
         // Update contact with invitation details. invitationSentAt is the
         // issue time the lifetime is derived from, so a re-invite starts a
         // fresh clock along with the fresh token.
+        // PO-KEY-1: the column stores sha256(token), never the raw token
+        // (same scheme as workspace invitations). The raw token still rides in
+        // the emailed link.
+        const tokenHash = sha256Hex(token);
         await tx.contact.update({
           where: { id: contactId },
           data: {
-            invitationToken: token,
+            invitationToken: tokenHash,
             invitationSentAt: new Date(),
             portalAccessEnabled: true,
           },
         });
 
         // Drop the previous provisional membership. Re-invite replaces the
-        // token; the old link must stop resolving.
+        // token; the old link must stop resolving. The column holds the
+        // sha256 of the previous token (post PO-KEY-1) or the raw previous
+        // token during the transition window, and the provisional row was
+        // written under exactly that value as its userKey, so delete by the
+        // stored value directly. deleteMany matches exactly: a re-invite of a
+        // legacy invite only kills invite:<oldRaw>, and a re-invite of a
+        // hashed one only kills invite:<oldHash>.
         if (previousToken && previousToken !== token) {
           await tx.membership.deleteMany({
             where: { userKey: `invite:${previousToken}`, workspaceId },
@@ -616,13 +631,16 @@ export class ContactsService {
         // resolving the chicken-and-egg. Reconciled to the real user key at
         // signup; consumed there so the token can't be replayed. CLIENT →
         // VIEWER (suite role map).
+        // PO-KEY-1: the userKey carries the sha256 of the token, never the
+        // raw token: memberships is a control-plane table (RLS-OFF) and a
+        // database read must not hand out a live portal sign-in.
         await tx.membership.upsert({
           where: {
-            userKey_workspaceId: { userKey: `invite:${token}`, workspaceId },
+            userKey_workspaceId: { userKey: `invite:${tokenHash}`, workspaceId },
           },
           update: {},
           create: {
-            userKey: `invite:${token}`,
+            userKey: `invite:${tokenHash}`,
             workspaceId,
             role: WorkspaceRole.VIEWER,
             status: MembershipStatus.ACTIVE,
