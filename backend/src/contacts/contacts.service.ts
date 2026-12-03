@@ -13,7 +13,7 @@ import { EmailService } from '../email/email.service';
 import { AuditService } from '../audit/audit.service';
 import { CreateContactDto } from './dto/create-contact.dto';
 import { UpdateContactDto } from './dto/update-contact.dto';
-import { buildClientInviteUrl } from './client-invite';
+import { buildClientInviteUrl, sha256Hex } from './client-invite';
 import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
 import { Decimal } from '@prisma/client/runtime/library';
 
@@ -315,13 +315,18 @@ export class ContactsService {
         });
 
         // Audit logging (workspace-scoped per Phase 2 A1).
+        // PO-KEY-1: never write the invitation token (raw or hashed) into an
+        // audit row. The audited DTO is scrubbed of the credential field so a
+        // pasted/misformed payload cannot carry it into the audit log.
+        const auditDetails: Record<string, unknown> = { ...updateContactDto };
+        delete auditDetails.invitationToken;
         await this.auditService.log({
           workspaceId,
           userId: user.id,
           action: 'UPDATE',
           resource: 'Contact',
           resourceId: id,
-          details: updateContactDto,
+          details: auditDetails,
         });
 
         this.logger.log(
@@ -593,10 +598,13 @@ export class ContactsService {
         // Update contact with invitation details. invitationSentAt is the
         // issue time the lifetime is derived from, so a re-invite starts a
         // fresh clock along with the fresh token.
+        // PO-KEY-1: the column stores sha256(token), never the raw token
+        // (same scheme as workspace invitations). The raw token still rides in
+        // the emailed link and the `invite:<token>` membership row below.
         await tx.contact.update({
           where: { id: contactId },
           data: {
-            invitationToken: token,
+            invitationToken: sha256Hex(token),
             invitationSentAt: new Date(),
             portalAccessEnabled: true,
           },

@@ -32,7 +32,7 @@ import {
 } from '../common/workspace/membership.service';
 import { NoWorkspaceAccessException } from './no-workspace-access.exception';
 import { OwnershipReconcileException } from '../common/workspace/ownership-reconcile.exception';
-import { assertClientInviteCurrent } from '../contacts/client-invite';
+import { assertClientInviteCurrent, sha256Hex } from '../contacts/client-invite';
 import { rekeyIdentity } from './identity-rekey';
 import { LoginAttemptLimiter } from './login-attempt-limiter';
 import {
@@ -1203,9 +1203,21 @@ export class AuthService {
 
     // Everything touching contacts (FORCE-RLS) runs inside the workspace GUC.
     const user = await this.prisma.withWorkspace(workspaceId, null, async (tx) => {
-      const contact = await tx.contact.findUnique({
-        where: { invitationToken: token },
+      // PO-KEY-1: the column holds sha256(token); look the presented token up
+      // by its hash first.
+      // PO-KEY-1 transition: remove the raw-token fallback after 2026-12-17
+      // (14 days from merge). Invites minted before this deploy keep the raw
+      // token for at most the 14-day invite lifetime, so the fallback is only
+      // needed during that window.
+      const tokenHash = sha256Hex(token);
+      let contact = await tx.contact.findUnique({
+        where: { invitationToken: tokenHash },
       });
+      if (!contact) {
+        contact = await tx.contact.findUnique({
+          where: { invitationToken: token },
+        });
+      }
       if (!contact) {
         throw new NotFoundException('Invalid invitation token');
       }

@@ -1,7 +1,18 @@
 import { GoneException } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 
 /** Default lifetime when CLIENT_INVITE_TTL_DAYS is unset or not a positive number. */
 export const CLIENT_INVITE_TTL_DAYS_DEFAULT = 14;
+
+/**
+ * PO-KEY-1: sha256-hex of a client-portal invitation token. The token column
+ * on Contact stores the HASH, not the raw token; the raw token only ever lives
+ * in the emailed link, the `invite:<token>` membership row and (during the
+ * transition) in pre-deploy legacy rows.
+ */
+export function sha256Hex(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
 
 export const CLIENT_INVITE_EXPIRED_MESSAGE =
   'This invitation has expired. Ask the person who invited you to send a new one.';
