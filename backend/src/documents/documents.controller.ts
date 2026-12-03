@@ -19,6 +19,7 @@ import {
   Res,
 } from '@nestjs/common';
 import { Response } from 'express';
+import { clampLimit } from '../common/pagination/clamp';
 import { Readable } from 'stream';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
@@ -285,7 +286,10 @@ export class DocumentsController {
     @Query('projectId') projectId?: string,
     @Query('status') status?: DocumentStatus,
   ) {
-    const skip = (page - 1) * limit;
+    // F92-16: clamp the user-given page size like the sibling controllers
+    // (audit/comments/contacts use clampLimit; hard cap MAX_PAGE_SIZE).
+    const safeLimit = clampLimit(limit, 20);
+    const skip = (page - 1) * safeLimit;
     const where: any = {};
 
     if (projectId) where.projectId = projectId;
@@ -293,7 +297,7 @@ export class DocumentsController {
 
     const { documents, total } = await this.documentsService.findAll(workspaceId, user, {
       skip,
-      take: limit,
+      take: safeLimit,
       where,
       orderBy: { uploadedAt: 'desc' },
     });
@@ -303,8 +307,8 @@ export class DocumentsController {
       meta: {
         total,
         page,
-        limit,
-        totalPages: Math.ceil(total / limit),
+        limit: safeLimit,
+        totalPages: Math.ceil(total / safeLimit),
       },
     };
   }

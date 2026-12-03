@@ -17,6 +17,13 @@ export function resetAuditLogFailuresForTests(): void {
 }
 
 /**
+ * F92-16: hard page cap for the unbounded audit reads (findByProject,
+ * findByResource). Newest-first, so the cap keeps the freshest rows; a
+ * caller that needs more pages through the paginated findAll endpoint.
+ */
+export const AUDIT_READ_PAGE_CAP = 500;
+
+/**
  * Audit log store + read surface.
  *
  * SUITE TENANCY (Phase 2, B8): every audit-log READ runs inside
@@ -196,6 +203,7 @@ export class AuditService {
         tx.auditLog.findMany({
           where: { projectId },
           orderBy: { timestamp: 'desc' },
+          take: AUDIT_READ_PAGE_CAP,
           include: {
             user: {
               select: {
@@ -226,6 +234,7 @@ export class AuditService {
             resourceId,
           },
           orderBy: { timestamp: 'desc' },
+          take: AUDIT_READ_PAGE_CAP,
           include: {
             user: {
               select: {

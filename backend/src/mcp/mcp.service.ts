@@ -1479,8 +1479,8 @@ export class McpService {
         inputSchema: {
           name: z.string().min(1).max(200),
           trigger: z.string().min(1),
-          conditions: z.array(z.any()).optional(),
-          actions: z.array(z.any()).min(1),
+          conditions: z.array(z.any()).max(50).optional(),
+          actions: z.array(z.any()).min(1).max(50),
           enabled: z.boolean().optional(),
         },
       },

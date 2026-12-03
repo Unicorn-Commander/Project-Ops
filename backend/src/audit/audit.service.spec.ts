@@ -1,4 +1,9 @@
-import { AuditService, AUDIT_LOG_FAILURES, resetAuditLogFailuresForTests } from './audit.service';
+import {
+  AuditService,
+  AUDIT_LOG_FAILURES,
+  AUDIT_READ_PAGE_CAP,
+  resetAuditLogFailuresForTests,
+} from './audit.service';
 import { AuditAction } from '@prisma/client';
 
 /**
@@ -246,5 +251,32 @@ describe('AuditService.findAll (PO-B93-3: workspaceId pinned)', () => {
     // The caller's workspaceId must not survive into the query.
     expect(findMany.mock.calls[0][0].where.workspaceId).toBe('ws-pinned');
     expect(count.mock.calls[0][0].where.workspaceId).toBe('ws-pinned');
+  });
+});
+
+describe('AuditService F92-16 read caps', () => {
+  function readService() {
+    const findMany = jest.fn(async (_args: any) => []);
+    const runForUser = jest.fn(async (_user: any, fn: (t: any) => any, _ws: string) =>
+      fn({ auditLog: { findMany } }),
+    );
+    const svc = new AuditService({} as any, { runForUser } as any);
+    return { svc, findMany };
+  }
+
+  it('findByProject caps the read at AUDIT_READ_PAGE_CAP, newest first', async () => {
+    const { svc, findMany } = readService();
+    await svc.findByProject('ws1', { id: 'u1' } as any, 'p1');
+    const arg = findMany.mock.calls[0][0];
+    expect(arg.take).toBe(AUDIT_READ_PAGE_CAP);
+    expect(arg.orderBy).toEqual({ timestamp: 'desc' });
+  });
+
+  it('findByResource caps the read at AUDIT_READ_PAGE_CAP, newest first', async () => {
+    const { svc, findMany } = readService();
+    await svc.findByResource('ws1', { id: 'u1' } as any, 'Task', 't1');
+    const arg = findMany.mock.calls[0][0];
+    expect(arg.take).toBe(AUDIT_READ_PAGE_CAP);
+    expect(arg.orderBy).toEqual({ timestamp: 'desc' });
   });
 });

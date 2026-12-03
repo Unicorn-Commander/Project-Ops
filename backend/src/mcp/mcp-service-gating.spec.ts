@@ -150,6 +150,33 @@ describe('McpService tool gating (RBAC + workspace)', () => {
     expect(schema.safeParse({ customerOpsCustomerId: 'not-a-uuid' }).success).toBe(false);
   });
 
+  it('F92-16: create_automation caps conditions and actions at 50 entries', async () => {
+    const svc = makeService('ws-1');
+    await svc.createServerForUser(adminUser(), null, null, null);
+    const schema = z.object(registeredSchemas.get('create_automation').inputSchema);
+    const conds = Array.from({ length: 51 }, (_, i) => ({ field: 'status', op: 'eq', value: i }));
+    const acts = Array.from({ length: 51 }, (_, i) => ({ type: 'notify', n: i }));
+    expect(
+      schema.safeParse({
+        name: 'n',
+        trigger: 'TASK_CREATED',
+        conditions: conds,
+        actions: [acts[0]],
+      }).success,
+    ).toBe(false);
+    expect(schema.safeParse({ name: 'n', trigger: 'TASK_CREATED', actions: acts }).success).toBe(
+      false,
+    );
+    expect(
+      schema.safeParse({
+        name: 'n',
+        trigger: 'TASK_CREATED',
+        conditions: conds.slice(0, 50),
+        actions: acts.slice(0, 50),
+      }).success,
+    ).toBe(true);
+  });
+
   it('validates every registered task enum input and keeps lowercase values working', async () => {
     const svc = makeService('ws-1');
     await svc.createServerForUser(adminUser(), null, null, null);
