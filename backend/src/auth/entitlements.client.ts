@@ -112,13 +112,51 @@ export function entitlementsEnabled(getEnv: EnvGetter = defaultGetter): boolean 
   return truthy(getEnv('PROJECT_OPS_ENTITLEMENTS_ENABLED')) && ucEntitlementsUrl(getEnv) !== null;
 }
 
+/** Clear false words for PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN (PO-CONFIG-2). */
+const FAIL_OPEN_FALSE_WORDS = ['0', 'false', 'no', 'off'];
+
+// PO-CONFIG-2: an unrecognized PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN value (e.g.
+// "ture") still resolves to false, the safe fail-closed default, but must
+// not stay silent. Module-level flag so the warning fires ONCE per process,
+// not on every request.
+let failOpenUnrecognizedWarned = false;
+
+/**
+ * Test-only: re-arms the once-per-process PO-CONFIG-2 warning so a spec can
+ * observe it again. Production code should never call this.
+ */
+export function __resetFailOpenWarningForTests(): void {
+  failOpenUnrecognizedWarned = false;
+}
+
 /**
  * On an INDETERMINATE entitlements result, whether to degrade to the legacy
  * allowlist (true) or fail closed / deny (false, the default — this is a
  * security gate, so an Ops-Center outage must not silently admit everyone).
+ *
+ * PO-CONFIG-2: when the variable is set (non-empty after trim) and is neither
+ * a truthy() true word nor a clear false word ("0"/"false"/"no"/"off",
+ * case-insensitive), log ONE warning per process naming the variable and
+ * saying it is treated as false; the value itself is echoed at most 16
+ * characters. The decision is unchanged: unrecognized still means false.
  */
-export function entitlementsFailOpen(getEnv: EnvGetter = defaultGetter): boolean {
-  return truthy(getEnv('PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN'));
+export function entitlementsFailOpen(
+  getEnv: EnvGetter = defaultGetter,
+  logger: EntitlementsLogger = consoleLogger,
+): boolean {
+  const raw = getEnv('PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN');
+  if (truthy(raw)) return true;
+  const value = (raw ?? '').trim();
+  if (value && !FAIL_OPEN_FALSE_WORDS.includes(value.toLowerCase())) {
+    if (!failOpenUnrecognizedWarned) {
+      failOpenUnrecognizedWarned = true;
+      logger.warn(
+        `PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN="${value.slice(0, 16)}" is not a recognized ` +
+          `true/false value; treated as false (fail closed)`,
+      );
+    }
+  }
+  return false;
 }
 
 /**
