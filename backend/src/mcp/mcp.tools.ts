@@ -2754,8 +2754,20 @@ export class ProjectOpsTools {
         return null;
       }
 
+      // PO-FENCE-1: the parent read above is fenced to the caller's visible
+      // projects, but a child's parentTaskId may still point at that parent
+      // after the child was MOVED to another project (update_task and the REST
+      // update path do not clear parentTaskId on a cross-project move). Return
+      // only children the caller can already see, ANDing the SAME project
+      // visibility clause the parent read carries into the children query.
+      // `AND` is used so the existing `parentTaskId` where key is never
+      // overwritten. Mirrors REST TasksService.getSubtasks, which fences its
+      // children with the guest scope.
       const subtasks = await tx.task.findMany({
-        where: { parentTaskId: parent.id },
+        where: {
+          parentTaskId: parent.id,
+          AND: [{ project: this.projectWhere(user) }],
+        },
         orderBy: [{ priority: 'desc' }, { dueDate: 'asc' }, { createdAt: 'desc' }],
         select: {
           id: true,
