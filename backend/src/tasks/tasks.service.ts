@@ -475,6 +475,23 @@ export class TasksService {
       workspaceId,
     );
 
+    this.emitTaskCreated(workspaceId, user, task);
+    return task;
+  }
+
+  /**
+   * The events a newly created task emits, AFTER its transaction committed:
+   * `task.created`, and `task.assigned` when it was created already assigned.
+   * Shared by `create` and by modules that create a task through `createInTx`
+   * inside their own transaction (triage approval), so every route that makes
+   * a task fires the same events for the automations + webhooks engines. Never
+   * call this inside a transaction.
+   */
+  emitTaskCreated(
+    workspaceId: string,
+    user: Pick<User, 'id'>,
+    task: { id: string; projectId: string; assignedToId?: string | null },
+  ) {
     this.eventEmitter.emit('task.created', {
       workspaceId,
       taskId: task.id,
@@ -493,8 +510,6 @@ export class TasksService {
         task,
       });
     }
-
-    return task;
   }
 
   /**
