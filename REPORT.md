@@ -1,42 +1,48 @@
-# PO-FENCE-2 + PO-FENCE-3 (task 42163ae2)
+# Task 508fad37: PO-LR-3 batch (F92-16 caps, ToolError, router tracing, CSV 400 headers)
 
-## PO-FENCE-2 (fixed, commit bc37f5b)
+Draft - updated as items land. Four commits, one per item, on
+agent/corporal-qwen/508fad37 (base main). No migration, no auth/tenancy/
+billing changes.
 
-resolveTimeEntryId resolved a short id prefix with NO visibility clause, so a
-staff tool could probe whether a time-entry id exists outside the caller's
-projects. Mirrors resolveTaskId: the prefix findMany now ANDs the caller's
-project-visibility clause in without clobbering the id key (mcp.tools.ts:627),
-and an invisible match is reported the same as no match.
+## Item 1 - F92-16 remaining size caps
+- audit.service.ts findByProject (~:192) and findByResource (~:214): add
+  `take` with a module cap constant, ordering kept.
+- mcp.service.ts create_automation inputSchema: `.max(50)` on conditions
+  and actions arrays.
+- documents.controller.ts findAll (~:296): clamp limit like the sibling
+  pattern (agents.controller.ts:76 Math.min(Math.max(limit,1),200)).
+- Tests: over-cap input refused or clamped.
 
-New tests (mcp.tools.spec.ts): a prefix matching only an entry on an
-invisible project -> same error as not found, with the findMany where carrying
-the visibility clause; plus one positive case (unique visible prefix).
+## Item 2 - PO-154-P3 ToolError for MCP tool-authored errors
+- New `ToolError extends Error` (backend/src/mcp/tool-error.ts).
+- mcp.tools.ts: tool-authored `throw new Error(...)` -> `throw new
+  ToolError(...)` (messages byte-identical).
+- mcp.service.ts mapper: pass ToolError through, everything else gets the
+  existing generic `{ error: 'internal error', ref }`; drop the
+  isToolAuthoredError heuristic.
+- Tests: ToolError message reaches caller; plain Error with vendor text
+  does not.
 
-## PO-FENCE-3 (findings, no code change)
+## Item 3 - PO-157-G-2 router transition tracing hook
+- Verified @sentry/nextjs@10.75.2 exports captureRouterTransitionStart on
+  the client entry (build/types/client/index.d.ts:8, re-exported by
+  index.client.js). Add the one-line export to
+  frontend/instrumentation-client.ts. No sample-rate/scrubbing change.
 
-- resolveOrganizationId (~:643): prefix AND full-id paths both lack a
-  workspace clause; get_organization has no manager gate, and the resolver
-  receives no workspaceId to build a clause from.
-- resolveTriageProposalId (~:667): prefix AND full-id paths lack the clause;
-  manager-gated. resolveAutomationId (~:683): same; ADMIN/MANAGER-gated. All
-  three run in runScoped, where RLS fences the workspace.
-- findByProjectNumber kept: grep -rn findByProjectNumber backend/src
-  frontend/src -> projects.service.ts:280 (comment), :1336 (definition).
+## Item 4 - PO-DOS-L3 over-cap CSV export headers
+- reports.controller.ts exportCsv: move Content-Type/Content-Disposition
+  from @Header decorators to res.setHeader after the rows are ready, so
+  the 400 over MAX_EXPORT_ROWS is plain JSON, not an attachment.
+- New reports.controller.spec.ts: over-cap -> 400, no Content-Disposition;
+  under cap -> text/csv attachment headers.
+- Frontend check: time-tracking-api.ts exportTimeEntriesCsv + dashboard
+  time page.tsx:218 shows `e?.response?.data?.message` in the failure
+  toast, so the 400 message reaches the user. No frontend change needed.
 
-## Verification (from backend/)
+## Verification
+- backend: npx tsc --noEmit; eslint touched files --max-warnings 0; jest
+  on touched specs. Revert proofs for 1, 2, 4.
+- frontend: npm test (node --test), npx tsc --noEmit.
 
-1. npx tsc --noEmit -> clean.
-2. npx eslint src/mcp/mcp.tools.ts src/mcp/mcp.tools.spec.ts --max-warnings 0 -> clean.
-3. node --experimental-vm-modules ./node_modules/jest/bin/jest.js src/mcp src/projects
-   --runInBand -> Test Suites: 14 passed, 14 total; Tests: 511 passed, 511 total.
-4. New tests on origin/main (branch spec over main code): the invisible-prefix
-   test FAILS (findMany where is { id: { in: [HIDDEN] } }, no project clause)
-   and the positive case FAILS too; both pass on this branch.
-5. git diff origin/main --stat: mcp.tools.spec.ts +82, mcp.tools.ts +4/-2
-   (plus this report).
-
-## Left / Aaron must decide
-
-The PO-FENCE-3 resolvers take no workspaceId, so an in-query workspace clause
-needs one threaded through resolveDelegatedId/runScoped. RLS fences these
-manager-gated paths today; decide if an explicit clause is still wanted.
+## Left / decisions
+- (fill in)
