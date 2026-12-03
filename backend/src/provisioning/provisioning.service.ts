@@ -142,38 +142,47 @@ export class ProvisioningService {
   async setOwner(workspaceId: string, subject: string | undefined): Promise<void> {
     const userKey = subject?.trim();
     if (!userKey) return;
-    await this.applyOwnerMembership(workspaceId, userKey, false);
+    await this.applyMembership(workspaceId, userKey, WorkspaceRole.OWNER, false);
   }
 
   /**
    * The explicit, ordered Ops-Center way back for a removed person: re-add
-   * `subject` to the workspace as OWNER. Unlike the workspace upsert, this is a
+   * `subject` to the workspace. Unlike the workspace upsert, this is a
    * single-subject command that means "grant this person access now", so it is
-   * allowed to flip a REVOKED tombstone back to ACTIVE at OWNER (audited).
+   * allowed to flip a REVOKED tombstone back to ACTIVE (audited). The role it
+   * grants is the `role` the caller sent (POREM-FU-H), defaulting to OWNER: a
+   * body without a role is accepted and written exactly as it was before.
    *
-   *  - No membership: create it ACTIVE as OWNER (their first workspace becomes
-   *    their default, as at sign-in). Their user row is created just in time
-   *    when they sign in; the key is the IdP subject.
-   *  - REVOKED membership: flip it back to ACTIVE at OWNER (audited) ONLY when
-   *    `eventAt` — the instant Ops-Center decided this add — is strictly later
-   *    than the row's `revokedAt`. The check lives inside the conditional
-   *    UPDATE itself (`WHERE status = 'REVOKED' AND "revokedAt" < eventAt`),
-   *    never as a read-then-write. An event at or before the removal (or a
-   *    tombstone with no stamp to order against) answers 409 with the stable
-   *    code `stale_membership_event` and the row stays REVOKED: a replayed or
-   *    delayed ADD can never undo a removal (POREM-R3-2).
-   *  - ACTIVE or SUSPENDED membership, any role: left exactly as it is. No
-   *    promotion, no reactivation, no audit row.
+   *  - No membership: create it ACTIVE at the given role, OWNER when the role
+   *    is absent (their first workspace becomes their default, as at sign-in).
+   *    Their user row is created just in time when they sign in; the key is
+   *    the IdP subject.
+   *  - REVOKED membership: flip it back to ACTIVE at the given role (audited)
+   *    ONLY when `eventAt` — the instant Ops-Center decided this add — is
+   *    strictly later than the row's `revokedAt`. The check lives inside the
+   *    conditional UPDATE itself (`WHERE status = 'REVOKED' AND "revokedAt" <
+   *    eventAt`), never as a read-then-write. An event at or before the
+   *    removal (or a tombstone with no stamp to order against) answers 409
+   *    with the stable code `stale_membership_event` and the row stays REVOKED:
+   *    a replayed or delayed ADD can never undo a removal (POREM-R3-2).
+   *  - ACTIVE or SUSPENDED membership, whatever the role sent: left exactly
+   *    as it is. No silent promotion, no demotion, no reactivation, no audit
+   *    row: this route never changes a live membership.
    *
    * Throws 404 for an unknown workspace (only org-bound workspaces are
    * addressable, so the control plane cannot reach the operator workspace).
    */
-  async addMember(workspaceId: string, subject: string, eventAt: Date): Promise<void> {
+  async addMember(
+    workspaceId: string,
+    subject: string,
+    eventAt: Date,
+    role: WorkspaceRole = WorkspaceRole.OWNER,
+  ): Promise<void> {
     const workspace = await this.getById(workspaceId);
     const userKey = subject?.trim();
     if (!userKey) return;
     await this.assertEventNotAhead(this.prisma, eventAt);
-    await this.applyOwnerMembership(workspace.id, userKey, true, eventAt);
+    await this.applyMembership(workspace.id, userKey, role, true, eventAt);
   }
 
   /**
@@ -199,20 +208,24 @@ export class ProvisioningService {
   }
 
   /**
-   * Shared write behind `setOwner` (reactivateRevoked = false) and `addMember`
-   * (true): create the OWNER row when none exists, and — only when
-   * `reactivateRevoked` — flip a REVOKED tombstone back to ACTIVE OWNER. Any
-   * other existing row is left untouched. Returns the outcome for logging.
+   * Shared write behind `setOwner` (reactivateRevoked = false, role OWNER)
+   * and `addMember` (reactivateRevoked = true, the role the caller sent):
+   * create the `role` row when none exists, and — only when
+   * `reactivateRevoked` — flip a REVOKED tombstone back to ACTIVE at
+   * `role`. Any other existing row is left untouched. Returns the outcome for
+   * logging.
    */
-  private async applyOwnerMembership(
+  private async applyMembership(
     workspaceId: string,
     userKey: string,
+    role: WorkspaceRole,
     reactivateRevoked: boolean,
     eventAt?: Date,
   ): Promise<void> {
-    const outcome = await this.writeOwnerMembership(
+    const outcome = await this.writeMembership(
       workspaceId,
       userKey,
+      role,
       reactivateRevoked,
       eventAt,
     );
@@ -230,19 +243,19 @@ export class ProvisioningService {
       details: {
         actor: 'ops-center-provisioning',
         from: outcome === 'reactivated' ? MembershipStatus.REVOKED : null,
-        to: WorkspaceRole.OWNER,
+        to: role,
       },
     });
     this.logger.log(
       outcome === 'reactivated'
-        ? `Provisioning reactivated the removed OWNER membership on workspace ${workspaceId}`
-        : `Provisioning created the OWNER membership on workspace ${workspaceId}`,
+        ? `Provisioning reactivated the removed ${role} membership on workspace ${workspaceId}`
+        : `Provisioning created the ${role} membership on workspace ${workspaceId}`,
     );
   }
 
   /**
-   * Insert the OWNER row when none exists; flip a REVOKED row back to ACTIVE
-   * OWNER only when `reactivateRevoked` (the explicit add-member route) AND
+   * Insert the `role` row when none exists; flip a REVOKED row back to ACTIVE
+   * at `role` only when `reactivateRevoked` (the explicit add-member route) AND
    * the add's `eventAt` is strictly later than the row's `revokedAt` — a check
    * that lives inside the conditional UPDATE, never as a read-then-write
    * (POREM-R3-2). The existence check and the write are not one statement, so
@@ -253,9 +266,10 @@ export class ProvisioningService {
    * event does not postdate the removal (including a tombstone whose
    * revokedAt is null: nothing can be later than nothing).
    */
-  private async writeOwnerMembership(
+  private async writeMembership(
     workspaceId: string,
     userKey: string,
+    role: WorkspaceRole,
     reactivateRevoked: boolean,
     eventAt?: Date,
     retried = false,
@@ -287,7 +301,7 @@ export class ProvisioningService {
           status: MembershipStatus.REVOKED,
           revokedAt: { lt: eventAt },
         },
-        data: { role: WorkspaceRole.OWNER, status: MembershipStatus.ACTIVE, revokedAt: null },
+        data: { role, status: MembershipStatus.ACTIVE, revokedAt: null },
       });
       if (count === 1) return 'reactivated';
       const after = await this.prisma.membership.findUnique({
@@ -315,7 +329,7 @@ export class ProvisioningService {
         data: {
           userKey,
           workspaceId,
-          role: WorkspaceRole.OWNER,
+          role,
           status: MembershipStatus.ACTIVE,
           isDefault: !hasAny,
         },
@@ -329,7 +343,7 @@ export class ProvisioningService {
       // REVOKED row answers by the ordered rule (409 when stale) and is never
       // reported as an add that worked.
       if (retried) return null;
-      return this.writeOwnerMembership(workspaceId, userKey, reactivateRevoked, eventAt, true);
+      return this.writeMembership(workspaceId, userKey, role, reactivateRevoked, eventAt, true);
     }
   }
 
