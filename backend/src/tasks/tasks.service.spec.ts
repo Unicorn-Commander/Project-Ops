@@ -44,6 +44,7 @@ function makeService(opts: {
   taskCommentUpdate?: (args: any) => Promise<any>;
   taskCommentDelete?: (args: any) => Promise<any>;
   projectFindUnique?: (args: any) => Promise<any>;
+  projectFindFirst?: (args: any) => Promise<any>;
   depFindMany?: (args: any) => Promise<any[]>;
   depFindUnique?: (args: any) => Promise<any>;
   depCreate?: (args: any) => Promise<any>;
@@ -66,6 +67,7 @@ function makeService(opts: {
     },
     project: {
       findUnique: jest.fn(opts.projectFindUnique ?? (async () => ({ id: 'p1' }))),
+      findFirst: jest.fn(opts.projectFindFirst ?? (async () => null)),
     },
     user: {
       findUnique: jest.fn(opts.userFindUnique ?? (async () => ({ id: 'u-assignee' }))),
@@ -1047,6 +1049,35 @@ describe('TasksService.update — events + assignee change', () => {
     });
     await svc.update('ws1', user, 't1', { assignedToId: 'u9' } as any, 'ADMIN' as any);
     expect(emittedPayload(emit, 'task.assigned')?.assignedToId).toBe('u9');
+  });
+});
+
+describe('TasksService.update — PO-FENCE-1b cross-project move clears parentTaskId', () => {
+  const taskWithParent = {
+    id: 't1',
+    status: 'IN_PROGRESS',
+    projectId: 'p1',
+    createdById: 'u1',
+    assignedToId: 'u1',
+    parentTaskId: 'parent-1',
+  };
+
+  it('clears parentTaskId when a task is moved to another project', async () => {
+    const { svc, tx } = makeService({
+      taskFindUnique: async () => taskWithParent,
+      projectFindFirst: async (args: any) => (args.where?.id === 'p2' ? { id: 'p2' } : null),
+    });
+    await svc.update('ws1', user, 't1', { projectId: 'p2' } as any, 'ADMIN' as any);
+    expect((tx.task.update as jest.Mock).mock.calls[0][0].data.parentTaskId).toBeNull();
+  });
+
+  it('keeps parentTaskId when the update is not a project move', async () => {
+    const { svc, tx } = makeService({
+      taskFindUnique: async () => taskWithParent,
+    });
+    await svc.update('ws1', user, 't1', { title: 'New title' } as any, 'ADMIN' as any);
+    const data = (tx.task.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.parentTaskId).toBeUndefined();
   });
 });
 

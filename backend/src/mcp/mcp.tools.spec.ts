@@ -30,6 +30,7 @@ import {
   withProjectQuote,
   CLIENT_MASKED_PROJECT_FIELDS,
 } from './mcp.tools';
+import { ProjectCaller } from '../common/workspace/project-visibility';
 
 const baseUser = (overrides: Partial<User>): User =>
   ({
@@ -2007,7 +2008,13 @@ describe('ProjectOpsTools.listTaskSubtasks', () => {
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
     });
 
-    expect(taskFindMany.mock.calls[0][0].where).toEqual({ parentTaskId: 'parent-1' });
+    // PO-FENCE-1: children are fenced to the caller's visible projects, the
+    // same clause the parent read above carries, so a child that was moved to
+    // another project (parentTaskId not cleared) is not returned.
+    expect((taskFindMany.mock.calls[0] as any[])[0].where).toEqual({
+      parentTaskId: 'parent-1',
+      AND: [{ project: { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] } }],
+    });
     expect(taskFindMany.mock.calls[0][0].orderBy).toEqual([
       { priority: 'desc' },
       { dueDate: 'asc' },
@@ -2030,6 +2037,201 @@ describe('ProjectOpsTools.listTaskSubtasks', () => {
     await expect(
       tools.listTaskSubtasks(baseUser({ role: UserRole.STAFF }), { taskId: 'missing' }),
     ).rejects.toThrow(/Task not found or you don't have access/);
+  });
+});
+
+describe('ProjectOpsTools.listTaskSubtasks — PO-FENCE-1 child visibility', () => {
+  // A child whose parentTaskId still points at a visible parent may sit in a
+  // project the caller cannot see (update_task can move a task across projects
+  // without clearing parentTaskId). The children query must fence the caller's
+  // task visibility into it, the same clause the parent read carries.
+  const WS_ID = 'ws-1';
+  const STAFF_CLAUSE = { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] };
+  const GUEST_CLAUSE = { members: { some: { userKey: 'kc-guest' } } };
+
+  const child = (id: string, title: string) => ({
+    id,
+    title,
+    description: null,
+    type: 'OTHER',
+    status: 'PENDING',
+    priority: 'HIGH',
+    dueDate: null,
+    completedAt: null,
+    estimatedHours: null,
+    parentTaskId: 'parent-1',
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    assignedTo: { id: 'u2', email: 'b@fixture.example', firstName: 'B', lastName: 'C' },
+    createdBy: { id: 'u1', email: 'a@fixture.example', firstName: 'A', lastName: 'B' },
+    _count: { comments: 0, subtasks: 0 },
+  });
+
+  function makeTools(user: User, caller?: ProjectCaller) {
+    const parentFindFirst = jest.fn(async (_args?: any) => ({
+      id: 'parent-1',
+      title: 'Parent',
+      status: 'IN_PROGRESS',
+      project: { id: 'p1', projectNumber: 'P-00001', title: 'Proj' },
+    }));
+    // child-q was moved to project Q after it was created under this parent.
+    const taskFindMany = jest.fn(async (_args?: any) => [
+      child('child-p', 'Still in P'),
+      child('child-q', 'Moved to Q'),
+    ]);
+    const tx = {
+      task: {
+        findFirst: async (args: any) => parentFindFirst(args),
+        findMany: taskFindMany,
+      },
+    };
+    const workspace: any = {
+      resolveAuthorized: async () => WS_ID,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS_ID),
+    };
+    if (caller) workspace.projectCaller = jest.fn(async () => caller);
+    const tools = new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+    return { tools, taskFindMany };
+  }
+
+  it('ANDs the caller project visibility into the children query (STAFF)', async () => {
+    const { tools, taskFindMany } = makeTools(baseUser({ id: 'staff-1', role: UserRole.STAFF }));
+    await tools.listTaskSubtasks(baseUser({ id: 'staff-1', role: UserRole.STAFF }), {
+      taskId: 'parent-1',
+    });
+    expect((taskFindMany.mock.calls as any[][])[0][0].where).toEqual({
+      parentTaskId: 'parent-1',
+      AND: [{ project: STAFF_CLAUSE }],
+    });
+  });
+
+  it('ANDs the guest project_members clause into the children query (GUEST)', async () => {
+    const guest = {
+      id: 'u-guest',
+      role: UserRole.STAFF,
+      userKey: 'kc-guest',
+      workspaceRole: WorkspaceRole.GUEST,
+      workspaceActive: true,
+    };
+    const { tools, taskFindMany } = makeTools(
+      baseUser({ id: 'u-guest', role: UserRole.STAFF, keycloakId: 'kc-guest' }),
+      guest,
+    );
+    await tools.listTaskSubtasks(
+      baseUser({ id: 'u-guest', role: UserRole.STAFF, keycloakId: 'kc-guest' }),
+      { taskId: 'parent-1' },
+    );
+    expect((taskFindMany.mock.calls as any[][])[0][0].where).toEqual({
+      parentTaskId: 'parent-1',
+      AND: [{ project: GUEST_CLAUSE }],
+    });
+  });
+});
+
+describe('ProjectOpsTools.updateTask — PO-FENCE-1b cross-project move', () => {
+  // Moving a task to another project must drop its parentTaskId unless the
+  // parent sits in the destination project (subtasks do not cross projects,
+  // so a dangling parent is a visibility leak — PO-FENCE-1).
+  const WS_ID = 'ws-1';
+
+  function makeMoveTools(
+    overrides: { found?: any; parentIn?: { id: string; projectId: string } | null } = {},
+  ) {
+    const found =
+      overrides.found ??
+      ({
+        id: 't1',
+        projectId: 'p1',
+        status: TaskStatus.IN_PROGRESS,
+        metadata: null,
+        fixedAmount: null,
+        invoicedAt: null,
+        assignedToId: null,
+        parentTaskId: 'parent-1',
+      } as any);
+    const taskFindFirst = jest.fn(async (args: any) => {
+      if (args.where?.id === 't1') return found;
+      return overrides.parentIn ?? null;
+    });
+    const projectFindFirst = jest.fn(async (_args?: any) => ({ id: 'p2' }));
+    const taskUpdate = jest.fn(async (args: any) => ({
+      id: 't1',
+      projectId: 'p2',
+      title: 'x',
+      ...args.data,
+      project: { id: 'p2', projectNumber: 'P-00002', title: 'Proj 2' },
+      assignedTo: null,
+    }));
+    const tx = {
+      project: { findFirst: projectFindFirst },
+      task: { findFirst: taskFindFirst, update: taskUpdate },
+      taskDependency: { findMany: jest.fn(async () => []) },
+      user: { findUnique: jest.fn(async () => null) },
+    };
+    const workspace: any = {
+      resolveAuthorized: async () => WS_ID,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS_ID),
+    };
+    const tools = new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+    return { tools, taskUpdate, taskFindFirst };
+  }
+
+  it('clears parentTaskId when a task moves to another project', async () => {
+    const { tools, taskUpdate, taskFindFirst } = makeMoveTools({
+      found: {
+        id: 't1',
+        projectId: 'p1',
+        status: TaskStatus.IN_PROGRESS,
+        metadata: null,
+        fixedAmount: null,
+        invoicedAt: null,
+        assignedToId: null,
+        parentTaskId: 'parent-1',
+      },
+      // The parent sits in the SOURCE project (p1), so it is not in the
+      // destination (p2) and the link must be dropped.
+      parentIn: { id: 'parent-1', projectId: 'p1' },
+    });
+    await tools.updateTask(baseUser({ role: UserRole.STAFF }), {
+      taskId: 't1',
+      projectId: 'p2',
+    });
+    expect((taskUpdate.mock.calls as any[][])[0][0].data.parentTaskId).toBeNull();
+    // A parent lookup ran (id = the stored parentTaskId).
+    expect(
+      (taskFindFirst.mock.calls as any[][]).some((c) => (c[0].where as any).id === 'parent-1'),
+    ).toBe(true);
+  });
+
+  it('keeps parentTaskId when the parent is in the destination project', async () => {
+    const { tools, taskUpdate } = makeMoveTools({
+      // The parent already sits in the destination project (p2), so the
+      // cross-project move keeps the link.
+      parentIn: { id: 'parent-1', projectId: 'p2' },
+    });
+    await tools.updateTask(baseUser({ role: UserRole.STAFF }), {
+      taskId: 't1',
+      projectId: 'p2',
+    });
+    expect((taskUpdate.mock.calls as any[][])[0][0].data.parentTaskId).toBeUndefined();
   });
 });
 

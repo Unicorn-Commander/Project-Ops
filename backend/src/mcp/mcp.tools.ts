@@ -2489,6 +2489,7 @@ export class ProjectOpsTools {
             fixedAmount: true,
             invoicedAt: true,
             assignedToId: true,
+            parentTaskId: true,
           },
         });
         if (!found) {
@@ -2541,6 +2542,28 @@ export class ProjectOpsTools {
             throw new Error('Target project not found or no access');
           }
           data.project = { connect: { id: target.id } };
+          // PO-FENCE-1b: subtasks do not cross projects (createInTx enforces a
+          // same-project parent), so a cross-project MOVE must drop the child's
+          // parentTaskId unless the parent already sits in the destination
+          // project. Leaving it dangling is what let PO-FENCE-1 leak a moved
+          // subtask to callers who cannot see the child's project. A move that
+          // stays inside the task's current project never reaches this branch.
+          // (parentTaskId lives on the UNCHECKED update input; `data` mixes in
+          // `project`/`assignedTo` relations, which Prisma accepts in the same
+          // update call.)
+          if (target.id !== found.projectId) {
+            let keepParent = false;
+            if (found.parentTaskId) {
+              const parent = await tx.task.findFirst({
+                where: { id: found.parentTaskId },
+                select: { projectId: true },
+              });
+              keepParent = parent?.projectId === target.id;
+            }
+            if (!keepParent) {
+              (data as Prisma.TaskUncheckedUpdateInput).parentTaskId = null;
+            }
+          }
         }
 
         // Custom-field VALUES: validate on this tx and merge into the EXISTING
@@ -2754,8 +2777,20 @@ export class ProjectOpsTools {
         return null;
       }
 
+      // PO-FENCE-1: the parent read above is fenced to the caller's visible
+      // projects, but a child's parentTaskId may still point at that parent
+      // after the child was MOVED to another project (update_task and the REST
+      // update path do not clear parentTaskId on a cross-project move). Return
+      // only children the caller can already see, ANDing the SAME project
+      // visibility clause the parent read carries into the children query.
+      // `AND` is used so the existing `parentTaskId` where key is never
+      // overwritten. Mirrors REST TasksService.getSubtasks, which fences its
+      // children with the guest scope.
       const subtasks = await tx.task.findMany({
-        where: { parentTaskId: parent.id },
+        where: {
+          parentTaskId: parent.id,
+          AND: [{ project: this.projectWhere(user) }],
+        },
         orderBy: [{ priority: 'desc' }, { dueDate: 'asc' }, { createdAt: 'desc' }],
         select: {
           id: true,
