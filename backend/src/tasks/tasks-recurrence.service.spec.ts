@@ -11,6 +11,9 @@ function makeService(opts: {
   latestInstance?: (args: any) => Promise<any>;
   existingAtOccurrence?: (args: any) => Promise<any>;
   workspaces?: { id: string }[];
+  env?: Record<string, string>;
+  userFindUnique?: (args: any) => Promise<any>;
+  membershipFindUnique?: (args: any) => Promise<any>;
 }) {
   const taskCreate = jest.fn(async (a: any) => ({ id: 'inst', ...a.data }));
 
@@ -29,6 +32,19 @@ function makeService(opts: {
       findFirst: taskFindFirst,
       create: taskCreate,
     },
+    // PO-154-P3b: the assignee re-validation (assertAssigneeInWorkspace) does a
+    // user lookup plus, when tenancy is enforced, a membership lookup on the tx.
+    // Default: the assignee exists and is an ACTIVE member, so the instance
+    // keeps the assignee (the existing copy-content test stays green).
+    user: {
+      findUnique: jest.fn(
+        opts.userFindUnique ??
+          (async (a: any) => ({ id: a.where.id, keycloakId: `kc-${a.where.id}` })),
+      ),
+    },
+    membership: {
+      findUnique: jest.fn(opts.membershipFindUnique ?? (async () => ({ status: 'ACTIVE' }))),
+    },
   };
 
   const prisma = {
@@ -41,7 +57,8 @@ function makeService(opts: {
     runInWorkspace: jest.fn(async (_ws: string, _uid: any, fn: (t: any) => any) => fn(tx)),
   };
 
-  const svc = new TasksRecurrenceService(prisma as any, workspaceContext as any);
+  const configService = { get: (k: string, d: any) => opts.env?.[k] ?? d } as any;
+  const svc = new TasksRecurrenceService(prisma as any, workspaceContext as any, configService);
   return { svc, tx, taskCreate, prisma, workspaceContext };
 }
 
@@ -83,6 +100,54 @@ describe('TasksRecurrenceService.materializeForWorkspace', () => {
     expect(data.createdById).toBe('u-creator');
     expect(data.workspaceId).toBe('ws1');
     expect(data.metadata).toEqual({ foo: 'bar' });
+  });
+
+  it('PO-154-P3b: keeps the assignee when they are still an active member (tenancy on)', async () => {
+    const { svc, taskCreate, tx } = makeService({
+      templates: [baseTemplate],
+      env: { PROJECT_OPS_TENANCY_ENABLED: 'true' },
+    });
+    const created = await svc.materializeForWorkspace('ws1', new Date('2026-06-08T09:00:00.000Z'));
+    expect(created).toBe(1);
+    // The shared rule looked the assignee up and confirmed an ACTIVE membership.
+    expect(tx.user.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'u-assignee' } }),
+    );
+    expect(tx.membership.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userKey_workspaceId: { userKey: 'kc-u-assignee', workspaceId: 'ws1' } },
+      }),
+    );
+    const data = taskCreate.mock.calls[0][0].data;
+    expect(data.assignedToId).toBe('u-assignee');
+  });
+
+  it('PO-154-P3b: creates the instance UNASSIGNED when the assignee left the workspace', async () => {
+    const { svc, taskCreate, tx } = makeService({
+      templates: [baseTemplate],
+      env: { PROJECT_OPS_TENANCY_ENABLED: 'true' },
+      // The membership row is gone (user removed from the workspace): not ACTIVE.
+      membershipFindUnique: async () => null,
+    });
+    const created = await svc.materializeForWorkspace('ws1', new Date('2026-06-08T09:00:00.000Z'));
+    expect(created).toBe(1);
+    expect(tx.membership.findUnique).toHaveBeenCalledTimes(1);
+    const data = taskCreate.mock.calls[0][0].data;
+    // Not pointed at the (former) member; the rest of the template content is copied.
+    expect(data.assignedToId).toBeNull();
+    expect(data.title).toBe('Weekly report');
+    expect(data.recurrenceParentId).toBe('tmpl1');
+  });
+
+  it('PO-154-P3b: a non-active (REVOKED) membership also yields an unassigned instance', async () => {
+    const { svc, taskCreate } = makeService({
+      templates: [baseTemplate],
+      env: { PROJECT_OPS_TENANCY_ENABLED: 'true' },
+      membershipFindUnique: async () => ({ status: 'REVOKED' }),
+    });
+    const created = await svc.materializeForWorkspace('ws1', new Date('2026-06-08T09:00:00.000Z'));
+    expect(created).toBe(1);
+    expect(taskCreate.mock.calls[0][0].data.assignedToId).toBeNull();
   });
 
   it('is idempotent: skips when an instance already exists at the occurrence', async () => {
