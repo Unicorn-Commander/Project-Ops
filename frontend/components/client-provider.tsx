@@ -15,7 +15,26 @@ import { usePathname, useRouter } from "next/navigation";
 import { useWorkspace } from "@/components/workspace-provider";
 import { useAuthStore } from "@/lib/store";
 import { getAllOrganizations, type Organization } from "@/lib/organizations-api";
-import { CLIENT_PARAM, clientStorageKey } from "@/lib/client-filter";
+import { CLIENT_PARAM, clientStorageKey, initialClientPick } from "@/lib/client-filter";
+import { getStoredWorkspaceId } from "@/lib/workspace";
+
+// F11b: seed the pick synchronously (useState initializer below) so the first
+// client-filtered request of a page load already carries it. Seeding only in
+// the effect below made that first request go out UNFILTERED, immediately
+// followed by a second, filtered one. URL wins over storage (same rule as the
+// effect); the effect still re-validates the seed against the client list, so
+// a stale or foreign pick is dropped exactly as before. The first paint is
+// identical on server and client (the switcher renders "All clients" until
+// the client list loads, whatever the pick is), so the synchronous seed does
+// not introduce a hydration mismatch.
+function seedClientPick(): string | null {
+  if (typeof window === "undefined") return null;
+  const workspaceId = getStoredWorkspaceId();
+  const fromStorage = workspaceId
+    ? window.localStorage.getItem(clientStorageKey(workspaceId))
+    : null;
+  return initialClientPick(window.location.search, fromStorage);
+}
 
 interface ClientContextValue {
   clients: Organization[];
@@ -32,7 +51,7 @@ export function ClientProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
   const [clients, setClients] = useState<Organization[]>([]);
-  const [activeClientId, setActiveClientId] = useState<string | null>(null);
+  const [activeClientId, setActiveClientId] = useState<string | null>(seedClientPick);
   const [isLoading, setIsLoading] = useState(true);
 
   // Seed the remembered pick (per workspace) and the ?client=<id> URL param.

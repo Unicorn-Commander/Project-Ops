@@ -18,6 +18,20 @@ export function resolveClientParam(
 }
 
 /**
+ * F11b: the pick computed synchronously, before any effect runs. The URL
+ * param wins over the per-workspace storage entry (a shared link carries the
+ * filter explicitly); neither present means "all clients" (null).
+ * ClientProvider feeds this to its useState initializer so the FIRST
+ * client-filtered request of a page load already carries the pick.
+ */
+export function initialClientPick(
+  search: string,
+  storageValue: string | null,
+): string | null {
+  return resolveClientParam(search)?.organizationId ?? storageValue ?? null;
+}
+
+/**
  * Rebuild the outgoing query string from a picked client (and the rest of the
  * current query, kept intact). Every client-filtered page feeds the returned
  * value to its API request, so this helper is the single place the pick turns
