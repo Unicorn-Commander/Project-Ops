@@ -200,7 +200,11 @@ export class OrganizationsService {
   }
 
   async findOne(workspaceId: string, user: User, id: string): Promise<Organization> {
-    return this.workspaceContext.runForUser(user, (tx) => this.findOneInTx(tx, id), workspaceId);
+    return this.workspaceContext.runForUser(
+      user,
+      (tx) => this.findOneInTx(tx, id, workspaceId),
+      workspaceId,
+    );
   }
 
   /**
@@ -209,9 +213,13 @@ export class OrganizationsService {
    * detail read + the recursive child walk in ONE workspace-scoped transaction
    * (and one membership authorization).
    */
-  private async findOneInTx(tx: WorkspaceTxClient, id: string): Promise<Organization> {
+  private async findOneInTx(
+    tx: WorkspaceTxClient,
+    id: string,
+    workspaceId: string,
+  ): Promise<Organization> {
     const organization = await tx.organization.findUnique({
-      where: { id },
+      where: { id, workspaceId },
       include: {
         parentOrg: {
           select: {
@@ -302,7 +310,7 @@ export class OrganizationsService {
 
         try {
           const organization = await tx.organization.update({
-            where: { id },
+            where: { id, workspaceId },
             data: {
               ...data,
               ...(parentOrgId !== undefined && { parentOrgId }),
@@ -344,7 +352,7 @@ export class OrganizationsService {
         try {
           // Soft delete by setting isActive to false
           const organization = await tx.organization.update({
-            where: { id },
+            where: { id, workspaceId },
             data: { isActive: false },
           });
 
@@ -369,10 +377,10 @@ export class OrganizationsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const organization = await this.findOneInTx(tx, id);
+        const organization = await this.findOneInTx(tx, id, workspaceId);
 
         // Recursively get child organizations
-        const children = await this.getChildrenRecursive(tx, id);
+        const children = await this.getChildrenRecursive(tx, id, workspaceId);
 
         return {
           ...organization,
@@ -397,18 +405,24 @@ export class OrganizationsService {
    * as before). Bounded by MAX_HIERARCHY_DEPTH so a cycle or pathological tree
    * can never run away.
    */
-  private async getChildrenRecursive(tx: WorkspaceTxClient, parentId: string): Promise<any[]> {
+  private async getChildrenRecursive(
+    tx: WorkspaceTxClient,
+    parentId: string,
+    workspaceId: string,
+  ): Promise<any[]> {
     const rows = await tx.$queryRaw<OrgTreeRow[]>(Prisma.sql`
       WITH RECURSIVE subtree AS (
         SELECT o.*, 1 AS depth
           FROM "organizations" o
          WHERE o."parentOrgId" = ${parentId}
+           AND o."workspaceId" = ${workspaceId}
            AND o."isActive" = true
         UNION ALL
         SELECT o.*, s.depth + 1 AS depth
           FROM "organizations" o
           JOIN subtree s ON o."parentOrgId" = s."id"
          WHERE o."isActive" = true
+           AND o."workspaceId" = ${workspaceId}
            AND s.depth < ${MAX_HIERARCHY_DEPTH}
       )
       SELECT s.*,
@@ -463,7 +477,7 @@ export class OrganizationsService {
       user,
       async (tx) => {
         const organization = await tx.organization.findUnique({
-          where: { id },
+          where: { id, workspaceId },
           include: {
             contacts: {
               // PO153-R2-3: GET /organizations/:id/contacts is a Contact read
@@ -616,7 +630,7 @@ export class OrganizationsService {
       async (tx) => {
         try {
           const organization = await tx.organization.update({
-            where: { id },
+            where: { id, workspaceId },
             data: { portalAccessEnabled: enabled },
           });
 
