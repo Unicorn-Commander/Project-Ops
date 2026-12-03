@@ -7,6 +7,7 @@ import {
   projectOpsFeatureKey,
   entitlementsEnabled,
   entitlementsFailOpen,
+  __resetFailOpenWarningForTests,
   entitlementsAllowlistFallback,
   DEFAULT_PROJECT_OPS_FEATURE_KEY,
 } from './entitlements.client';
@@ -105,6 +106,64 @@ describe('config helpers', () => {
   it('entitlementsFailOpen defaults to false (fail closed)', () => {
     expect(entitlementsFailOpen(env({}))).toBe(false);
     expect(entitlementsFailOpen(env({ PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN: 'true' }))).toBe(true);
+  });
+
+  // PO-CONFIG-2: an unrecognized FAIL_OPEN value must still resolve false
+  // (fail closed) but warn ONCE per process naming the variable, echoing at
+  // most the first 16 characters of the value.
+  describe('entitlementsFailOpen unrecognized values (PO-CONFIG-2)', () => {
+    const warns: string[] = [];
+    const capture = { log: () => {}, warn: (m: string) => warns.push(m), error: () => {} };
+
+    beforeEach(() => {
+      warns.length = 0;
+      __resetFailOpenWarningForTests();
+    });
+
+    it('treats "ture" as false AND warns once naming the variable', () => {
+      expect(
+        entitlementsFailOpen(env({ PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN: 'ture' }), capture),
+      ).toBe(false);
+      expect(warns).toHaveLength(1);
+      expect(warns[0]).toContain('PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN');
+      expect(warns[0]).toMatch(/treated as false/);
+    });
+
+    it('accepts true words with no warning', () => {
+      for (const v of ['true', '1', 'yes', 'on', 'TRUE', ' 1 ']) {
+        expect(entitlementsFailOpen(env({ PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN: v }), capture)).toBe(
+          true,
+        );
+      }
+      expect(warns).toHaveLength(0);
+    });
+
+    it('accepts false words and unset with no warning', () => {
+      for (const v of ['false', '0', 'no', 'off', 'OFF', ' 0 ', '', '   ', undefined]) {
+        expect(entitlementsFailOpen(env({ PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN: v }), capture)).toBe(
+          false,
+        );
+      }
+      expect(entitlementsFailOpen(env({}), capture)).toBe(false);
+      expect(warns).toHaveLength(0);
+    });
+
+    it('warns once per process across repeated reads of "ture"', () => {
+      const getEnv = env({ PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN: 'ture' });
+      expect(entitlementsFailOpen(getEnv, capture)).toBe(false);
+      expect(entitlementsFailOpen(getEnv, capture)).toBe(false);
+      expect(warns).toHaveLength(1);
+    });
+
+    it('echoes at most the first 16 characters of the value', () => {
+      const junk = 'yes please and thank you kindly';
+      expect(entitlementsFailOpen(env({ PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN: junk }), capture)).toBe(
+        false,
+      );
+      expect(warns).toHaveLength(1);
+      expect(warns[0]).toContain('yes please and t');
+      expect(warns[0]).not.toContain('thank you');
+    });
   });
 
   it('entitlementsAllowlistFallback defaults to false (pure enforce)', () => {

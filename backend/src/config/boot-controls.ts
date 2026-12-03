@@ -38,6 +38,9 @@ const consoleLogger: BootControlsLogger = {
   warn: (m) => console.warn(`[boot-controls] ${m}`),
 };
 
+/** Swallows the runtime readers' own warnings inside the pure builder. */
+const SILENT_LOGGER = { log: () => {}, warn: () => {}, error: () => {} };
+
 /**
  * The boot controls dict: booleans, numbers and enum words only.
  *
@@ -94,7 +97,10 @@ export function buildProjectOpsControls(getEnv: EnvGetter = defaultGetter): Proj
   return {
     // The REAL runtime readers, so the line can never disagree with the app.
     entitlements_enforced: entitlementsEnabled(getEnv),
-    entitlements_fail_open: entitlementsFailOpen(getEnv),
+    // Silent: this builder stays pure (fake-env testable); the unrecognized-
+    // value WARN for FAIL_OPEN is logProjectOpsControls' own job below, and
+    // the runtime reader warns once per process on its own (PO-CONFIG-2).
+    entitlements_fail_open: entitlementsFailOpen(getEnv, SILENT_LOGGER),
     time_tracking_enabled: timeTrackingEnabled(getEnv),
     federation_actor_count: actors.length,
     // Mirrors resolveMinioCredentials: in production both keys must be set;

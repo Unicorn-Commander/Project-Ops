@@ -618,15 +618,14 @@ export class AuthService {
     if (cached && cached.expiresAt > Date.now()) return cached.result;
     if (cached) this.entitlementCache.delete(cacheKey);
 
+    const entLogger = {
+      log: (m: string) => this.logger.log(m),
+      warn: (m: string) => this.logger.warn(m),
+      error: (m: string) => this.logger.error(m),
+    };
+
     const result = (async (): Promise<SsoAccessResolution> => {
-      const ent = await resolveEntitlement(token, {
-        getEnv,
-        logger: {
-          log: (m) => this.logger.log(m),
-          warn: (m) => this.logger.warn(m),
-          error: (m) => this.logger.error(m),
-        },
-      });
+      const ent = await resolveEntitlement(token, { getEnv, logger: entLogger });
 
       if (ent.outcome === 'allowed') {
         // orgId is carried through so the caller can provision THAT org's
@@ -677,7 +676,7 @@ export class AuthService {
 
       // indeterminate: an Ops-Center outage/timeout. Fail CLOSED by default (this
       // is a security gate); only degrade to the allowlist when explicitly opted in.
-      if (entitlementsFailOpen(getEnv)) {
+      if (entitlementsFailOpen(getEnv, entLogger)) {
         this.logger.warn(
           `Entitlements indeterminate (${ent.reason}); failing OPEN to the allowlist for ${email || '(no email)'}`,
         );
