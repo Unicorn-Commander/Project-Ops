@@ -13,7 +13,7 @@ import { EmailService } from '../email/email.service';
 import { AuditService } from '../audit/audit.service';
 import { CreateContactDto } from './dto/create-contact.dto';
 import { UpdateContactDto } from './dto/update-contact.dto';
-import { buildClientInviteUrl, sha256Hex } from './client-invite';
+import { LEGACY_RAW_TOKEN_RE, buildClientInviteUrl, sha256Hex } from './client-invite';
 import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
 import { Decimal } from '@prisma/client/runtime/library';
 
@@ -600,21 +600,29 @@ export class ContactsService {
         // fresh clock along with the fresh token.
         // PO-KEY-1: the column stores sha256(token), never the raw token
         // (same scheme as workspace invitations). The raw token still rides in
-        // the emailed link and the `invite:<token>` membership row below.
+        // the emailed link.
+        const tokenHash = sha256Hex(token);
         await tx.contact.update({
           where: { id: contactId },
           data: {
-            invitationToken: sha256Hex(token),
+            invitationToken: tokenHash,
             invitationSentAt: new Date(),
             portalAccessEnabled: true,
           },
         });
 
         // Drop the previous provisional membership. Re-invite replaces the
-        // token; the old link must stop resolving.
-        if (previousToken && previousToken !== token) {
+        // token; the old link must stop resolving. previousToken is what the
+        // column held: a hash post PO-KEY-1 (re-invite of a post-deploy invite)
+        // or, during the transition window, the raw token of a pre-deploy
+        // invite. Delete by whichever shape it is; deleteMany matches
+        // exactly, so one call never consumes the other shape.
+        if (previousToken) {
+          const previousUserKey = LEGACY_RAW_TOKEN_RE.test(previousToken)
+            ? `invite:${previousToken}`
+            : `invite:${sha256Hex(previousToken)}`;
           await tx.membership.deleteMany({
-            where: { userKey: `invite:${previousToken}`, workspaceId },
+            where: { userKey: previousUserKey, workspaceId },
           });
         }
 
@@ -624,13 +632,16 @@ export class ContactsService {
         // resolving the chicken-and-egg. Reconciled to the real user key at
         // signup; consumed there so the token can't be replayed. CLIENT →
         // VIEWER (suite role map).
+        // PO-KEY-1: the userKey carries the sha256 of the token, never the
+        // raw token: memberships is a control-plane table (RLS-OFF) and a
+        // database read must not hand out a live portal sign-in.
         await tx.membership.upsert({
           where: {
-            userKey_workspaceId: { userKey: `invite:${token}`, workspaceId },
+            userKey_workspaceId: { userKey: `invite:${tokenHash}`, workspaceId },
           },
           update: {},
           create: {
-            userKey: `invite:${token}`,
+            userKey: `invite:${tokenHash}`,
             workspaceId,
             role: WorkspaceRole.VIEWER,
             status: MembershipStatus.ACTIVE,

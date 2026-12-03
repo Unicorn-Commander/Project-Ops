@@ -7,12 +7,22 @@ export const CLIENT_INVITE_TTL_DAYS_DEFAULT = 14;
 /**
  * PO-KEY-1: sha256-hex of a client-portal invitation token. The token column
  * on Contact stores the HASH, not the raw token; the raw token only ever lives
- * in the emailed link, the `invite:<token>` membership row and (during the
- * transition) in pre-deploy legacy rows.
+ * in the emailed link and (during the transition) in pre-deploy legacy rows.
+ * The `invite:<hash>` membership row stores the hash too (see inviteToPortal).
  */
 export function sha256Hex(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
+
+/**
+ * PO-KEY-1: the legacy raw shape of a client-portal invite token, as minted by
+ * inviteToPortal: `randomBytes(16).toString('hex')` (contacts.service.ts) —
+ * exactly 32 lowercase hex chars. A stored sha256 is 64 hex chars and must
+ * never match here: the raw-token fallback in clientSignup is gated on this
+ * shape so that reading a stored hash from the database and presenting it as a
+ * token is refused (the hash lookup misses because sha256(hash) is not stored).
+ */
+export const LEGACY_RAW_TOKEN_RE = /^[0-9a-f]{32}$/;
 
 export const CLIENT_INVITE_EXPIRED_MESSAGE =
   'This invitation has expired. Ask the person who invited you to send a new one.';

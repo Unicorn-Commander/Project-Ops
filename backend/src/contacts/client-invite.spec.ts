@@ -101,9 +101,10 @@ describe('ContactsService.inviteToPortal', () => {
   it('emails the client-signup URL and replaces the previous token', async () => {
     process.env.FRONTEND_URL = 'https://portal.example';
     const started = Date.now();
+    const oldHash = '0'.repeat(64); // a stored sha256, like a re-invited post-deploy invite
     const update = jest.fn(async ({ data }: { data: Record<string, unknown> }) => data);
     const deleteMany = jest.fn(async () => ({ count: 1 }));
-    const upsert = jest.fn(async () => ({}));
+    const upsert = jest.fn(async (args: unknown) => args);
     const tx = {
       contact: {
         findUnique: jest.fn(async () => ({
@@ -112,7 +113,7 @@ describe('ContactsService.inviteToPortal', () => {
           lastName: 'Example',
           email: 'ada.example@example.com',
           userId: null,
-          invitationToken: 'old-token',
+          invitationToken: oldHash,
           invitationSentAt: new Date('2020-01-01T00:00:00.000Z'),
         })),
         update,
@@ -145,7 +146,7 @@ describe('ContactsService.inviteToPortal', () => {
     expect(written.invitationToken).toMatch(/^[0-9a-f]{64}$/);
     expect(written.invitationToken).not.toBe(emailedToken);
     expect(written.invitationToken).toBe(sha256(emailedToken));
-    expect(written.invitationToken).not.toBe('old-token');
+    expect(written.invitationToken).not.toBe(oldHash);
     expect(written.invitationSentAt.getTime()).toBeGreaterThanOrEqual(started);
     // PO-INVTOK-1: the API caller never receives the raw token, only the
     // copy-link URL (the invite UI needs the URL, not the bare credential).
@@ -156,19 +157,69 @@ describe('ContactsService.inviteToPortal', () => {
     );
     expect(result.invitationUrl).not.toContain('contact-signup');
     expect(result.emailSent).toBe(false);
+    // Re-invite of a post-deploy invite: the stored previous value is a hash,
+    // so the provisional row that must die is invite:<hash> (never a raw key).
     expect(deleteMany).toHaveBeenCalledWith({
-      where: { userKey: 'invite:old-token', workspaceId: 'ws-1' },
+      where: { userKey: `invite:${oldHash}`, workspaceId: 'ws-1' },
     });
+    // PO-KEY-1: the provisional membership key is invite:<sha256(token)>,
+    // never the raw token (memberships is a control-plane table, RLS-OFF).
     expect(upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
           userKey_workspaceId: {
-            userKey: `invite:${emailedToken}`,
+            userKey: `invite:${sha256(emailedToken)}`,
             workspaceId: 'ws-1',
           },
         },
       }),
     );
+    expect(upsert.mock.calls[0][0]).not.toContain(`invite:${emailedToken}`);
+    expect(JSON.stringify(upsert.mock.calls)).not.toContain(`invite:${emailedToken}`);
+  });
+
+  it('re-inviting a pre-deploy contact still deletes the legacy invite:<raw> row', async () => {
+    process.env.FRONTEND_URL = 'https://portal.example';
+    const legacyRaw = 'f'.repeat(32); // pre-deploy shape: raw 32-hex in the column
+    const update = jest.fn(async ({ data }: { data: Record<string, unknown> }) => data);
+    const deleteMany = jest.fn(async () => ({ count: 1 }));
+    const upsert = jest.fn(async () => ({}));
+    const tx = {
+      contact: {
+        findUnique: jest.fn(async () => ({
+          id: 'contact-legacy',
+          firstName: 'Vera',
+          lastName: 'Example',
+          email: 'vera.example@example.com',
+          userId: null,
+          invitationToken: legacyRaw,
+          invitationSentAt: new Date('2026-11-20T00:00:00.000Z'),
+        })),
+        update,
+      },
+      membership: { deleteMany, upsert },
+    };
+    const workspaceContext = {
+      runForUser: jest.fn(async (_user: unknown, fn: (client: typeof tx) => Promise<unknown>) =>
+        fn(tx),
+      ),
+    };
+    const emailService = { isConfigured: jest.fn(async () => false) };
+    const svc = new ContactsService(
+      {} as never,
+      workspaceContext as never,
+      emailService as never,
+      {} as never,
+    );
+
+    await svc.inviteToPortal('ws-1', { id: 'staff-1' } as never, 'contact-legacy');
+
+    // The legacy provisional row was keyed by the raw token; the re-invite must
+    // delete THAT row (the new invite:<hash> row is a different key).
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: { userKey: `invite:${legacyRaw}`, workspaceId: 'ws-1' },
+    });
+    expect(JSON.stringify(deleteMany.mock.calls)).not.toContain(`invite:${sha256(legacyRaw)}`);
   });
 
   it('returns the copy-link URL but never the raw invitation token (PO-INVTOK-1)', async () => {
@@ -648,6 +699,38 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
       expect.objectContaining({ statusCode: 404 }),
     );
     expect(userCreate).not.toHaveBeenCalled();
+  });
+
+  // (f) A database read hands out the STORED 64-hex hash. Presenting that hash
+  // as the token must be refused: the hash lookup misses (sha256(hash) is not
+  // stored) and the raw fallback is gated on the legacy 32-hex shape, so a
+  // 64-hex value never reaches `invitationToken: <presented>` again.
+  it('refuses the stored 64-hex hash presented as the token (PO-KEY-1 r2)', async () => {
+    const storedHash = sha256(RAW);
+    const findUnique = contactLookup(storedHash);
+    const userCreate = jest.fn();
+    const { auth } = makeAuth({
+      contact: { findUnique },
+      user: { create: userCreate },
+    });
+
+    let caught: unknown;
+    try {
+      await auth.clientSignup(storedHash, dto as never);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(NotFoundException);
+    expect((caught as NotFoundException).getResponse()).toEqual(
+      expect.objectContaining({ statusCode: 404 }),
+    );
+    expect(userCreate).not.toHaveBeenCalled();
+    // Only the hash lookup may run; the raw fallback must never fire for a
+    // 64-hex presented value.
+    expect(findUnique).toHaveBeenCalledTimes(1);
+    expect((findUnique.mock.calls[0][0].where as Record<string, unknown>).invitationToken).toBe(
+      sha256(storedHash),
+    );
   });
 });
 
