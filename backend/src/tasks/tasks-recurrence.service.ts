@@ -1,7 +1,10 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
+import { assertAssigneeInWorkspace } from '../common/workspace/assignee-membership';
+import { tenancyEnabled } from '../common/workspace/feature-flags';
 import { redactError } from '../common/logging/redact-error';
 import { nextOccurrenceAfter, parseRecurrenceRule } from './recurrence.util';
 import { Prisma, Task } from '@prisma/client';
@@ -40,6 +43,7 @@ export class TasksRecurrenceService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly workspaceContext: WorkspaceContextService,
+    private readonly configService: ConfigService,
   ) {}
 
   /**
@@ -108,6 +112,39 @@ export class TasksRecurrenceService {
   }
 
   /**
+   * PO-154-P3b: resolve the assignee to store on a newly spawned instance.
+   *
+   * Reuses the shared assignee-membership rule (assertAssigneeInWorkspace),
+   * the same lookup the task create/update path uses, instead of inventing a
+   * new one. The template's assignee is kept only when they still hold an
+   * ACTIVE membership of this workspace; otherwise the instance is created
+   * UNASSIGNED (null) so it is never pointed at a non-member. A real database
+   * error still propagates and fails the workspace pass as before; only the
+   * expected "no such user / not a member" 404 is absorbed. Runs inside the
+   * same workspace-scoped tx the create already uses.
+   */
+  private async resolveInstanceAssignee(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    template: Task,
+  ): Promise<string | null> {
+    if (template.assignedToId == null) return null;
+    const enforce = tenancyEnabled((k) => this.configService.get<string>(k));
+    try {
+      await assertAssigneeInWorkspace(tx, workspaceId, template.assignedToId, enforce);
+      return template.assignedToId;
+    } catch (error) {
+      if (error instanceof NotFoundException) {
+        this.logger.warn(
+          `Recurrence: assignee of template ${template.id} is no longer an active member of ws=${workspaceId}; instance created unassigned`,
+        );
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
    * Materialize the next due instance for a single template, if any. Returns
    * true when an instance was created. Idempotent: anchors on the latest
    * existing instance dueDate and skips if an instance already exists at the
@@ -154,6 +191,13 @@ export class TasksRecurrenceService {
       return false;
     }
 
+    // PO-154-P3b: the template's assignee may have left the workspace since the
+    // template was created. Re-validate them against the instance's workspace
+    // with the same rule the task create/update path uses; when they are no
+    // longer an active member the instance is created UNASSIGNED (null) rather
+    // than pointing at a non-member. The template row itself is never touched.
+    const assignedToId = await this.resolveInstanceAssignee(tx, workspaceId, template);
+
     await tx.task.create({
       data: {
         workspaceId,
@@ -162,7 +206,7 @@ export class TasksRecurrenceService {
         description: template.description,
         type: template.type,
         priority: template.priority,
-        assignedToId: template.assignedToId,
+        assignedToId,
         estimatedHours: template.estimatedHours,
         createdById: template.createdById,
         recurrenceParentId: template.id,
