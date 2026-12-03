@@ -133,14 +133,17 @@ export interface ThroughputReport {
 // Calls
 // ---------------------------------------------------------------------------
 
-export const getPortfolioReport = async (): Promise<PortfolioReport> => {
-  const { data } = await api.get('/reporting/portfolio');
+export const getPortfolioReport = async (params?: {
+  organizationId?: string;
+}): Promise<PortfolioReport> => {
+  const { data } = await api.get('/reporting/portfolio', { params });
   return data;
 };
 
 export const getProfitabilityReport = async (params?: {
   from?: string;
   to?: string;
+  organizationId?: string;
 }): Promise<ProfitabilityReport> => {
   const { data } = await api.get('/reporting/profitability', { params });
   return data;
@@ -149,6 +152,7 @@ export const getProfitabilityReport = async (params?: {
 export const getThroughputReport = async (params?: {
   from?: string;
   to?: string;
+  organizationId?: string;
 }): Promise<ThroughputReport> => {
   const { data } = await api.get('/reporting/throughput', { params });
   return data;

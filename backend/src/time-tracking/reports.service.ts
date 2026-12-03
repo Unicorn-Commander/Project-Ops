@@ -1,8 +1,9 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma, User, UserRole } from '@prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
+import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { buildTimeEntryVisibilityFilter } from '../common/workspace/time-entry-visibility';
+import { assertOrganizationInWorkspace } from '../common/workspace/organization-scope';
 import { decToNum } from './serialize';
 import { INVOICED_WHERE, NOT_INVOICED_WHERE, billedState, isClaimRef } from './billing/claim-ref';
 
@@ -25,9 +26,17 @@ export class ReportsService {
     private readonly workspaceContext: WorkspaceContextService,
   ) {}
 
-  private periodWhere(user: User, workspaceId: string, period: Period): Prisma.TimeEntryWhereInput {
+  private periodWhere(
+    user: User,
+    workspaceId: string,
+    period: Period & { organizationId?: string },
+  ): Prisma.TimeEntryWhereInput {
+    // The client filter ANDs into the where; it must never assign `where.project`,
+    // which would replace the CLIENT contact fence from the visibility filter.
+    const and: Prisma.TimeEntryWhereInput[] = [buildTimeEntryVisibilityFilter(user, workspaceId)];
+    if (period.organizationId) and.push({ project: { organizationId: period.organizationId } });
     const where: Prisma.TimeEntryWhereInput = {
-      ...buildTimeEntryVisibilityFilter(user, workspaceId),
+      ...(and.length === 1 ? and[0] : { AND: and }),
       endedAt: { not: null },
     };
     if (period.from || period.to) {
@@ -39,14 +48,31 @@ export class ReportsService {
     return where;
   }
 
+  /** B3 tenancy: narrow the report to one client, or 404 on a foreign id.
+   * Runs on the workspace tx (RLS on); a foreign id throws before the caller's
+   * rows are read. The read paths AND the filter into the same tx. */
+  private assertClientScopeInTx(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    organizationId: string | undefined,
+  ): Promise<void> {
+    if (!organizationId) return Promise.resolve();
+    return assertOrganizationInWorkspace(tx, workspaceId, organizationId);
+  }
+
   /** Utilization = billable hours / total hours, per user. */
-  async getUtilization(workspaceId: string, user: User, period: Period & { userId?: string }) {
+  async getUtilization(
+    workspaceId: string,
+    user: User,
+    period: Period & { userId?: string; organizationId?: string },
+  ) {
     const where = this.periodWhere(user, workspaceId, period);
     if (period.userId) where.userId = period.userId;
 
     const { totals, billableByUser, userById } = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        await this.assertClientScopeInTx(tx, workspaceId, period.organizationId);
         const [totalsRows, billables] = await Promise.all([
           tx.timeEntry.groupBy({ by: ['userId'], where, _sum: { durationSeconds: true } }),
           tx.timeEntry.groupBy({
@@ -99,7 +125,9 @@ export class ReportsService {
             _sum: { billableAmount: true },
           }),
           tx.timeEntry.aggregate({
-            where: { ...where, billable: true, AND: [INVOICED_WHERE] },
+            // AND the whole where in, never spread it: periodWhere carries its
+            // own AND when a client is picked, and a sibling `AND:` would replace it.
+            where: { AND: [where, { billable: true }, INVOICED_WHERE] },
             _sum: { billableAmount: true },
           }),
         ]),
@@ -117,17 +145,24 @@ export class ReportsService {
   }
 
   /** WIP = approved, billable, unbilled value, grouped by project. */
-  async getWip(workspaceId: string, user: User) {
+  async getWip(workspaceId: string, user: User, organizationId?: string) {
+    // The client filter ANDs into the where alongside the unbilled clause; it
+    // must never replace the visibility filter's `project` fence.
+    const and: Prisma.TimeEntryWhereInput[] = [
+      buildTimeEntryVisibilityFilter(user, workspaceId),
+      NOT_INVOICED_WHERE,
+    ];
+    if (organizationId) and.push({ project: { organizationId } });
     const where: Prisma.TimeEntryWhereInput = {
-      ...buildTimeEntryVisibilityFilter(user, workspaceId),
+      AND: and,
       approvalStatus: 'APPROVED',
       billable: true,
-      AND: [NOT_INVOICED_WHERE],
     };
 
     const { grouped, byId } = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        await this.assertClientScopeInTx(tx, workspaceId, organizationId);
         const groupedRows = await tx.timeEntry.groupBy({
           by: ['projectId'],
           where,

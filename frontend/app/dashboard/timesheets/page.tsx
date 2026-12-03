@@ -38,6 +38,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { iconWellClass } from "@/lib/badge-styles";
 import { approvalBadgeClass, billableBadgeClass } from "@/lib/time-tracking-styles";
 import { useAuthStore } from "@/lib/store";
+import { useClient } from "@/components/client-provider";
 import { useEffectiveRole } from "@/hooks/use-effective-role";
 import {
   getTimeEntries,
@@ -271,6 +272,7 @@ const WINDOW_THRESHOLD = 40;
 const WINDOW_INITIAL = 30;
 
 function MyTimesheet({ userId }: { userId: string }) {
+  const { activeClientId } = useClient();
   const { toast } = useToast();
 
   const [anchor, setAnchor] = useState<Date>(() => new Date());
@@ -297,6 +299,7 @@ function MyTimesheet({ userId }: { userId: string }) {
         from: startOfWeek(anchor, WEEK_OPTS).toISOString(),
         to: endOfWeek(anchor, WEEK_OPTS).toISOString(),
         limit: 200,
+        ...(activeClientId ? { organizationId: activeClientId } : {}),
       });
       setEntries(res.data ?? []);
     } catch (e: any) {
@@ -308,7 +311,7 @@ function MyTimesheet({ userId }: { userId: string }) {
     } finally {
       setLoading(false);
     }
-  }, [anchor, userId]);
+  }, [anchor, userId, activeClientId]);
 
   useEffect(() => {
     void fetchWeek();

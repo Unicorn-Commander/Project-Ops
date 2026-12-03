@@ -19,6 +19,67 @@ function makeService(tx: any) {
   return { svc };
 }
 
+describe('ReportingService — organizationId (PO-CLIENT-PICK-1 B2/B3)', () => {
+  const makeOrgTx = (orgRow: any = { id: 'org-1' }) => ({
+    organization: { findFirst: jest.fn(async () => orgRow) },
+    project: { findMany: jest.fn(async () => []), count: jest.fn(async () => 0) },
+    timeEntry: {
+      groupBy: jest.fn(async () => []),
+      aggregate: jest.fn(async () => ({ _sum: { billableAmount: '0' } })),
+    },
+    task: {
+      groupBy: jest.fn(async () => []),
+      count: jest.fn(async () => 0),
+      findMany: jest.fn(async () => []),
+    },
+  });
+
+  it('portfolio ANDs the client filter into the project query', async () => {
+    const tx = makeOrgTx();
+    const { svc } = makeService(tx);
+    await svc.getPortfolio('ws1', admin, 'org-1');
+    // r2 F4: the pick ANDs under `where.AND`, never replaces the visibility
+    // fence. For an ADMIN the base fence is empty, so AND: [{}, { org }].
+    const where = (tx.project.findMany as jest.Mock).mock.calls[0][0].where;
+    expect(where.AND).toContainEqual({ organizationId: 'org-1' });
+    expect(tx.organization.findFirst).toHaveBeenCalledWith({
+      where: { id: 'org-1', workspaceId: 'ws1' },
+      select: { id: true },
+    });
+  });
+
+  it('portfolio 404s on a client that is not in the active workspace', async () => {
+    const { svc } = makeService(makeOrgTx(null));
+    await expect(svc.getPortfolio('ws1', admin, 'org-foreign')).rejects.toMatchObject({
+      status: 404,
+      message: 'Organization not found',
+    });
+  });
+
+  it('throughput ANDs the client filter into the task + project queries', async () => {
+    const tx = makeOrgTx();
+    const { svc } = makeService(tx);
+    await svc.getThroughput('ws1', admin, { organizationId: 'org-1' });
+    const taskCalls = (tx.task.findMany as jest.Mock).mock.calls.map((c: any[]) => c[0]);
+    const projectCalls = (tx.project.findMany as jest.Mock).mock.calls.map((c: any[]) => c[0]);
+    expect(taskCalls.some((a: any) => a?.where?.project?.organizationId === 'org-1')).toBe(true);
+    // r2 F4: the project pick now ANDs under `where.AND` (it must not replace
+    // the visibility fence), so look for it in the AND array.
+    expect(
+      projectCalls.some((a: any) => a?.where?.AND?.some((p: any) => p?.organizationId === 'org-1')),
+    ).toBe(true);
+  });
+
+  it('throughput 404s on a client that is not in the active workspace', async () => {
+    const { svc } = makeService(makeOrgTx(null));
+    await expect(
+      svc.getThroughput('ws1', admin, { organizationId: 'org-foreign' }),
+    ).rejects.toMatchObject({
+      status: 404,
+    });
+  });
+});
+
 describe('ReportingService.getPortfolio', () => {
   it('rolls up logged vs budget hours, billed vs budget amount, % complete, over-budget + totals', async () => {
     const tx = {
@@ -330,5 +391,41 @@ describe('ReportingService.getProfitability claims (MONEY-A r2 F1)', () => {
     expect(JSON.stringify(billedCall.AND)).toContain(
       '"NOT":{"invoiceRef":{"startsWith":"claim:"}}',
     );
+  });
+});
+
+describe('ReportingService.getProfitability with a client picked (r4 N1)', () => {
+  // Flatten a where into its conjuncts: the where itself plus every AND child.
+  const conjuncts = (w: any): any[] => [w, ...(w?.AND ?? []).flatMap(conjuncts)];
+
+  it.each([
+    ['ADMIN', admin],
+    ['CLIENT', client],
+  ])('%s: the billed slice keeps workspaceId and the client filter under AND', async (_r, who) => {
+    const groupBy = jest.fn(async () => []);
+    const tx = {
+      organization: { findFirst: jest.fn(async () => ({ id: 'org-1' })) },
+      timeEntry: { groupBy, findMany: jest.fn(async () => []) },
+      project: { findMany: jest.fn(async () => []) },
+    };
+    const { svc } = makeService(tx);
+    await svc.getProfitability('ws1', who, { organizationId: 'org-1' });
+    const wheres = (groupBy.mock.calls as any[]).map((c) => c[0].where);
+    // The billed slice is the one carrying the invoiced clause.
+    const billed = wheres.find((w) => JSON.stringify(w).includes('"billed":true'));
+    expect(billed).toBeDefined();
+    const parts = conjuncts(billed);
+    expect(parts.some((p) => p.workspaceId === 'ws1')).toBe(true);
+    expect(parts.some((p) => p.project?.organizationId === 'org-1')).toBe(true);
+    expect(parts.some((p) => p.billable === true)).toBe(true);
+    if (who === client) {
+      // The CLIENT contact fence survives alongside the pick.
+      expect(parts.some((p) => p.project?.OR)).toBe(true);
+    }
+    // Every slice (billable, billed) keeps the pick and the workspace pin.
+    for (const w of wheres) {
+      expect(conjuncts(w).some((p) => p.workspaceId === 'ws1')).toBe(true);
+      expect(conjuncts(w).some((p) => p.project?.organizationId === 'org-1')).toBe(true);
+    }
   });
 });

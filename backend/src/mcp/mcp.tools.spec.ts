@@ -14,7 +14,7 @@
 
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { Readable } from 'stream';
-import { TaskStatus, User, UserRole } from '@prisma/client';
+import { TaskStatus, User, UserRole, WorkspaceRole } from '@prisma/client';
 import { MCP_CONTENT_EXTRACT_LIMIT } from '../documents/document-keys';
 import { MCP_TOOL_SCOPE_MAP } from '../auth/pat/pat.constants';
 import {
@@ -247,18 +247,24 @@ describe('ProjectOpsTools.listMyTasks — filters + pagination window', () => {
     taskFindMany?: jest.Mock;
     taskCount?: jest.Mock;
     depFindMany?: jest.Mock;
+    orgFindFirst?: jest.Mock;
+    caller?: any;
   }) {
     const taskFindMany = overrides?.taskFindMany ?? jest.fn(async () => []);
     const taskCount = overrides?.taskCount ?? jest.fn(async () => 0);
     const depFindMany = overrides?.depFindMany ?? jest.fn(async () => []);
+    const orgFindFirst =
+      overrides?.orgFindFirst ?? jest.fn(async ({ where }: any) => ({ id: where.id }));
     const tx = {
       task: { findMany: taskFindMany, count: taskCount },
       taskDependency: { findMany: depFindMany },
+      organization: { findFirst: orgFindFirst },
     };
     const workspace = {
       resolveAuthorized: async () => WS_ID,
       runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS_ID),
     } as any;
+    if (overrides?.caller) workspace.projectCaller = jest.fn(async () => overrides.caller);
     const tools = new ProjectOpsTools(
       {} as any,
       {} as any,
@@ -328,6 +334,61 @@ describe('ProjectOpsTools.listMyTasks — filters + pagination window', () => {
     expect((taskFindMany.mock.calls[0] as any[])[0]).toMatchObject({ skip: 10, take: 2 });
     expect(taskCount).toHaveBeenCalledWith({ where: { assignedToId: 'staff-1' } });
     expect(depFindMany).not.toHaveBeenCalled();
+  });
+
+  // PO-CLIENT-PICK-1 B5: a client (organization) filter narrows list_my_tasks
+  // without touching the assignee scope; a foreign id 404s the call.
+  it('narrows by organizationId and 404s on a foreign id', async () => {
+    const org = '550e8400-e29b-41d4-a716-446655440000';
+    const { tools, taskFindMany, taskCount } = makeTools({
+      taskFindMany: jest.fn(async () => []),
+      taskCount: jest.fn(async () => 0),
+    });
+    await tools.listMyTasks(baseUser({ id: 'staff-1' }), { organizationId: org });
+    expect((taskFindMany.mock.calls[0] as any[])[0].where).toMatchObject({
+      assignedToId: 'staff-1',
+      project: { organizationId: org },
+    });
+    expect(taskCount).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ project: { organizationId: org } }),
+      }),
+    );
+    expect(makeTools().taskFindMany).not.toHaveBeenCalled();
+
+    const foreign = makeTools({
+      taskFindMany: jest.fn(async () => []),
+      orgFindFirst: jest.fn(async () => null),
+    });
+    await expect(
+      foreign.tools.listMyTasks(baseUser({ id: 'staff-1' }), {
+        organizationId: '6ba7b810-9dad-41d1-80b4-00c04fd430c8',
+      }),
+    ).rejects.toMatchObject({ status: 404, message: 'Organization not found' });
+    expect(foreign.taskFindMany).not.toHaveBeenCalled();
+  });
+
+  it('r2 F6: a guest keeps the project fence ANDed with the client filter', async () => {
+    const guestFence = { members: { some: { userKey: 'kc-guest' } } };
+    const { tools, taskFindMany } = makeTools({
+      caller: {
+        id: 'staff-1',
+        role: UserRole.STAFF,
+        userKey: 'kc-guest',
+        workspaceRole: WorkspaceRole.GUEST,
+        workspaceActive: true,
+      },
+    });
+    await tools.listMyTasks(baseUser({ id: 'staff-1', role: UserRole.STAFF }), {
+      organizationId: '550e8400-e29b-41d4-a716-446655440000',
+    });
+    const where = (taskFindMany.mock.calls[0] as any[])[0].where;
+    // A guest's client filter lives INSIDE the project relation (fence AND org),
+    // never replacing it — a regression to `project: { organizationId }` drops
+    // the guest's own-project scope and fails this test.
+    expect(where.project).toEqual({
+      AND: [guestFence, { organizationId: '550e8400-e29b-41d4-a716-446655440000' }],
+    });
   });
 });
 
@@ -405,17 +466,74 @@ describe('ProjectOpsTools — Wave 2 role gates', () => {
     expect(reporting.getProfitability).not.toHaveBeenCalled();
 
     await tools.getProfitabilityReport(manager, { from: 'f', to: 't' });
-    expect(reporting.getProfitability).toHaveBeenCalledWith(WS_ID, manager, { from: 'f', to: 't' });
+    expect(reporting.getProfitability).toHaveBeenCalledWith(WS_ID, manager, {
+      from: 'f',
+      to: 't',
+      organizationId: undefined,
+    });
+  });
+
+  // PO-CLIENT-PICK-1 B5: narrowing a report to a client must name an
+  // organization of the ACTIVE workspace; a foreign id fails the call before
+  // any reporting service runs.
+  it('reporting tools pass organizationId through, a foreign id 404s', async () => {
+    const orgTx = (orgRow: any) => {
+      const tx = { organization: { findFirst: jest.fn(async () => orgRow) } };
+      const ws = {
+        resolveAuthorized: jest.fn(async () => WS_ID),
+        runForUser: jest.fn(async (_u: any, fn: (t: any, ws: string) => any) => fn(tx, WS_ID)),
+      } as any;
+      const tools = new ProjectOpsTools(
+        {} as any,
+        {} as any,
+        { log: () => {}, warn: () => {} },
+        { nextProjectNumber: async () => 'P-00001' } as any,
+        undefined,
+        undefined,
+        null,
+        ws,
+        undefined,
+        { reporting } as any,
+      );
+      return { tools, tx };
+    };
+    const reporting = {
+      getPortfolio: jest.fn(async () => ({ ok: 'portfolio' })),
+      getProfitability: jest.fn(async () => ({ ok: 'profitability' })),
+      getThroughput: jest.fn(async () => ({ ok: 'throughput' })),
+    };
+    const org = '550e8400-e29b-41d4-a716-446655440000';
+    const { tools, tx } = orgTx({ id: org });
+    await tools.getPortfolioReport(staff, { organizationId: org });
+    expect(reporting.getPortfolio).toHaveBeenCalledWith(WS_ID, staff, org);
+    await tools.getThroughputReport(manager, { organizationId: org });
+    expect(reporting.getThroughput).toHaveBeenCalledWith(WS_ID, manager, {
+      from: undefined,
+      to: undefined,
+      organizationId: org,
+    });
+    expect(tx.organization.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: org, workspaceId: WS_ID } }),
+    );
+
+    const foreign = orgTx(null);
+    await expect(
+      foreign.tools.getPortfolioReport(staff, {
+        organizationId: '6ba7b810-9dad-41d1-80b4-00c04fd430c8',
+      }),
+    ).rejects.toMatchObject({ status: 404, message: 'Organization not found' });
+    expect(reporting.getPortfolio).toHaveBeenCalledTimes(1);
   });
 
   it('get_portfolio_report + get_throughput_report are readable by any member', async () => {
     const { tools, reporting } = makeTools();
     await tools.getPortfolioReport(staff, {} as any);
     await tools.getThroughputReport(client, {});
-    expect(reporting.getPortfolio).toHaveBeenCalledWith(WS_ID, staff);
+    expect(reporting.getPortfolio).toHaveBeenCalledWith(WS_ID, staff, undefined);
     expect(reporting.getThroughput).toHaveBeenCalledWith(WS_ID, client, {
       from: undefined,
       to: undefined,
+      organizationId: undefined,
     });
   });
 

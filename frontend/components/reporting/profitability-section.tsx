@@ -30,6 +30,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { HelpHint } from "@/components/guidance";
 import { useToast } from "@/components/ui/use-toast";
+import { useClient } from "@/components/client-provider";
 import {
   getProfitabilityReport,
   formatHours,
@@ -66,25 +67,35 @@ function shortTitle(title: string): string {
 
 export function ProfitabilitySection() {
   const { toast } = useToast();
+  const { activeClientId } = useClient();
   const [range, setRange] = useState<RangeKey>("ytd");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [report, setReport] = useState<ProfitabilityReport | null>(null);
 
-  const fetchData = useCallback(async (key: RangeKey) => {
-    setLoading(true);
-    setError(false);
-    // resolveRange() reads new Date() — safe here (effect/handler, not render).
-    const { from, to } = resolveRange(key);
-    try {
-      setReport(await getProfitabilityReport({ from, to }));
-    } catch (err) {
-      console.error("Error loading profitability report:", logSafeError(err));
-      setError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const fetchData = useCallback(
+    async (key: RangeKey) => {
+      setLoading(true);
+      setError(false);
+      // resolveRange() reads new Date() — safe here (effect/handler, not render).
+      const { from, to } = resolveRange(key);
+      try {
+        setReport(
+          await getProfitabilityReport({
+            from,
+            to,
+            ...(activeClientId ? { organizationId: activeClientId } : {}),
+          }),
+        );
+      } catch (err) {
+        console.error("Error loading profitability report:", logSafeError(err));
+        setError(true);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeClientId],
+  );
 
   useEffect(() => {
     fetchData(range);

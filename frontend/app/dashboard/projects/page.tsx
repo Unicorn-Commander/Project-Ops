@@ -17,6 +17,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useWorkspace } from "@/components/workspace-provider";
+import { useClient } from "@/components/client-provider";
 import { useEffectiveRole } from "@/hooks/use-effective-role";
 import { CreateProjectModal } from "@/components/modals/create-project-modal";
 import { EditProjectModal } from "@/components/modals/edit-project-modal";
@@ -139,6 +140,7 @@ type SortDir = "asc" | "desc";
 export default function ProjectsPage() {
   const router = useRouter();
   const { activeWorkspace, isLoading: workspaceLoading } = useWorkspace();
+  const { activeClientId } = useClient();
   const workspaceCanWrite = !workspaceLoading &&
     ["OWNER", "ADMIN", "MANAGER", "MEMBER"].includes(activeWorkspace?.role ?? "");
   const [projects, setProjects] = useState<Project[]>([]);
@@ -176,7 +178,7 @@ export default function ProjectsPage() {
   useEffect(() => {
     fetchProjects();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchTerm, sortBy, sortDir]);
+  }, [searchTerm, sortBy, sortDir, activeClientId]);
 
   // Cmd+K palette can deep-link to the New Project modal via ?new=1.
   // Reading window.location.search (instead of useSearchParams) avoids the
@@ -203,6 +205,7 @@ export default function ProjectsPage() {
       });
       const q = searchTerm.trim();
       if (q) params.set("search", q);
+      if (activeClientId) params.set("organizationId", activeClientId);
       const response = await api.get(`/projects?${params.toString()}`);
       setProjects(response.data.data || []);
       setTotalAvailable(response.data.meta?.total ?? response.data.data?.length ?? 0);

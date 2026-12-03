@@ -54,11 +54,16 @@ function makeService(opts: {
   queryRaw?: (like: string) => Promise<Array<{ id: string }>>;
   taskFindFirst?: (args: any) => Promise<any>;
   auditLog?: (args: any) => Promise<any>;
+  orgFindFirst?: (args: any) => Promise<any>;
 }) {
   const tx: any = {
     // The MCP prefix resolver runs a parameterized LIKE through $queryRaw on
     // the workspace tx (RLS applies). Default: no prefix rows match.
     $queryRaw: jest.fn(opts.queryRaw ?? (async () => [] as Array<{ id: string }>)),
+    // PO-CLIENT-PICK-1 B3: the client filter must name an org of this workspace.
+    organization: {
+      findFirst: jest.fn(opts.orgFindFirst ?? (async () => ({ id: 'org-1' }))),
+    },
     project: {
       findUnique: jest.fn(opts.projectFindUnique ?? (async () => ({ id: 'p1' }))),
     },
@@ -406,6 +411,90 @@ describe('TasksService.findAll — search / window / sort', () => {
 
     expect(result.data[0].isBlocked).toBe(true);
     expect((tx.taskDependency.findMany as jest.Mock).mock.calls).toHaveLength(1);
+  });
+
+  describe('organizationId (PO-CLIENT-PICK-1 B1/B3)', () => {
+    it('ANDs the client filter into the where without touching the guest fence', async () => {
+      const { svc, tx } = makeService({});
+      await svc.findAll('ws1', user, { organizationId: 'org-1' });
+      const args = (tx.task.findMany as jest.Mock).mock.calls[0][0];
+      expect(args.where.project).toEqual({ organizationId: 'org-1' });
+      expect((tx.organization.findFirst as jest.Mock).mock.calls[0][0]).toEqual({
+        where: { id: 'org-1', workspaceId: 'ws1' },
+        select: { id: true },
+      });
+    });
+
+    it('404s on a client that is not in the active workspace', async () => {
+      const { svc } = makeService({ orgFindFirst: async () => null });
+      await expect(
+        svc.findAll('ws1', user, { organizationId: 'org-foreign' }),
+      ).rejects.toMatchObject({ status: 404, message: 'Organization not found' });
+    });
+
+    it('my-tasks accepts the client filter, foreign id still 404s', async () => {
+      const { svc, tx } = makeService({});
+      await svc.getUserTasks('ws1', user, user.id, 'org-1');
+      const args = (tx.task.findMany as jest.Mock).mock.calls[0][0];
+      expect(args.where.assignedToId).toBe(user.id);
+      expect(args.where.project).toEqual({ organizationId: 'org-1' });
+      const foreign = makeService({ orgFindFirst: async () => null }).svc;
+      await expect(foreign.getUserTasks('ws1', user, user.id, 'org-foreign')).rejects.toMatchObject(
+        { status: 404 },
+      );
+    });
+
+    it('overdue accepts the client filter', async () => {
+      const { svc, tx } = makeService({});
+      await svc.getOverdueTasks('ws1', user, 'org-1');
+      const args = (tx.task.findMany as jest.Mock).mock.calls[0][0];
+      expect(args.where.project).toEqual({ organizationId: 'org-1' });
+      expect(args.where.dueDate).toBeDefined();
+    });
+
+    it('r2 F6: a guest keeps the project fence ANDed with the client filter', async () => {
+      const guestFence = { members: { some: { userKey: 'kc-guest' } } };
+      const guest = { id: 'u-guest', role: 'STAFF' } as any;
+      const guestCaller = {
+        id: 'u-guest',
+        role: 'STAFF',
+        userKey: 'kc-guest',
+        workspaceRole: WorkspaceRole.GUEST,
+        workspaceActive: true,
+      };
+      const { svc, tx } = makeService({
+        projectCaller: async () => guestCaller,
+      });
+      await svc.findAll('ws1', guest, { organizationId: 'org-1' });
+      const where = (tx.task.findMany as jest.Mock).mock.calls[0][0].where;
+      // The guest fence must SURVIVE the client filter (both under AND). The
+      // org filter merges into the (base) task row; the fence is its own AND
+      // element. A regression to `where.project = { organizationId }` (dropping
+      // the fence) fails this test.
+      expect(where.project).toBeUndefined();
+      expect(where.AND).toContainEqual({ project: guestFence });
+      expect(JSON.stringify(where.AND)).toContain('"organizationId":"org-1"');
+    });
+
+    it('r2 F6: my-tasks keeps a guest fence ANDed with the client filter', async () => {
+      const guestFence = { members: { some: { userKey: 'kc-guest' } } };
+      const guest = { id: 'u-guest', role: 'STAFF' } as any;
+      const guestCaller = {
+        id: 'u-guest',
+        role: 'STAFF',
+        userKey: 'kc-guest',
+        workspaceRole: WorkspaceRole.GUEST,
+        workspaceActive: true,
+      };
+      const { svc, tx } = makeService({
+        projectCaller: async () => guestCaller,
+      });
+      await svc.getUserTasks('ws1', guest, guest.id, 'org-1');
+      const where = (tx.task.findMany as jest.Mock).mock.calls[0][0].where;
+      expect(where.project).toBeUndefined();
+      expect(where.AND).toContainEqual({ project: guestFence });
+      expect(JSON.stringify(where.AND)).toContain('"organizationId":"org-1"');
+    });
   });
 
   it('returns openBlockers and isBlocked on REST task detail', async () => {

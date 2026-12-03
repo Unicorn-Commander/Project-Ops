@@ -37,6 +37,7 @@ import {
   WorkspaceRole,
 } from '@prisma/client';
 import { effectiveRoleOf, effectiveUserRole } from '../common/workspace/effective-role';
+import { assertOrganizationInWorkspace } from '../common/workspace/organization-scope';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { MinioService } from '../documents/minio.service';
 import type { DocumentsService } from '../documents/documents.service';
@@ -1040,7 +1041,10 @@ export class ProjectOpsTools {
     return res;
   }
 
-  async getUtilization(user: User, args: { from?: string; to?: string; userId?: string }) {
+  async getUtilization(
+    user: User,
+    args: { from?: string; to?: string; userId?: string; organizationId?: string },
+  ) {
     const tt = this.requireTt();
     return tt.reports.getUtilization(await this.workspaceFor(user), user, args ?? {});
   }
@@ -1091,6 +1095,18 @@ export class ProjectOpsTools {
     return res;
   }
 
+  /** PO-CLIENT-PICK-1 B5: an MCP caller narrowing by client must name an
+   * organization of the ACTIVE workspace; a foreign id fails the call. */
+  private async assertMcpClientScope(
+    user: User,
+    organizationId: string | undefined,
+  ): Promise<void> {
+    if (!organizationId) return;
+    await this.runScoped(user, async (tx, workspaceId) => {
+      await assertOrganizationInWorkspace(tx, workspaceId, organizationId);
+    });
+  }
+
   async listMyProjects(
     user: User,
     args: {
@@ -1098,14 +1114,17 @@ export class ProjectOpsTools {
       limit?: number;
       customerOpsCustomerId?: string;
       contactOpsContactId?: string;
+      organizationId?: string;
     },
   ) {
     const status = normalizeProjectStatus(args.status);
+    await this.assertMcpClientScope(user, args.organizationId);
     // The visibility filter is built inside the scoped call, after the caller
     // was re-read from the membership row.
     const buildWhere = (): Prisma.ProjectWhereInput => ({
       ...this.projectWhere(user),
       ...(status ? { status } : {}),
+      ...(args.organizationId ? { organizationId: args.organizationId } : {}),
       ...(args.customerOpsCustomerId !== undefined
         ? { customerOpsCustomerId: args.customerOpsCustomerId }
         : {}),
@@ -1214,18 +1233,33 @@ export class ProjectOpsTools {
     return withProjectQuote(project, user);
   }
 
-  async listMyTasks(user: User, args: { status?: string; limit?: number; offset?: number }) {
+  async listMyTasks(
+    user: User,
+    args: { status?: string; limit?: number; offset?: number; organizationId?: string },
+  ) {
     const status = normalizeTaskStatus(args.status);
     const limit = Math.min(Math.max(1, Math.floor(args.limit ?? 25)), 100);
     const offset = Math.max(0, Math.floor(args.offset ?? 0));
+    await this.assertMcpClientScope(user, args.organizationId);
     const result = await this.runScoped(user, async (tx) => {
       // No project filter for members here today (their own assignments on
       // any project). A guest sees only assignments on their projects.
       const guest = this.guestOf(user);
+      // The client filter ANDs with the guest fence — it must never REPLACE
+      // the guest's own-project scope. A non-guest has no fence to AND with;
+      // keep the historical bare shape when the filter is absent.
+      let projectWhere: Prisma.TaskWhereInput['project'];
+      if (guest && args.organizationId) {
+        projectWhere = { AND: [guest.fence, { organizationId: args.organizationId }] };
+      } else if (guest) {
+        projectWhere = guest.fence;
+      } else if (args.organizationId) {
+        projectWhere = { organizationId: args.organizationId };
+      }
       const where: Prisma.TaskWhereInput = {
         assignedToId: user.id,
         ...(status ? { status } : {}),
-        ...(guest ? { project: guest.fence } : {}),
+        ...(projectWhere ? { project: projectWhere } : {}),
       };
       const [taskRows, total] = await Promise.all([
         tx.task.findMany({
@@ -1568,16 +1602,20 @@ export class ProjectOpsTools {
       limit?: number;
       customerOpsCustomerId?: string;
       contactOpsContactId?: string;
+      organizationId?: string;
     },
   ) {
     const q = (args.query ?? '').trim();
     const hasIdFilter =
-      args.customerOpsCustomerId !== undefined || args.contactOpsContactId !== undefined;
+      args.customerOpsCustomerId !== undefined ||
+      args.contactOpsContactId !== undefined ||
+      args.organizationId !== undefined;
     if (!q && !hasIdFilter) {
       throw new Error(
-        'query is required unless customerOpsCustomerId or contactOpsContactId is given',
+        'query is required unless customerOpsCustomerId, contactOpsContactId, or organizationId is given',
       );
     }
+    await this.assertMcpClientScope(user, args.organizationId);
     // SECURITY: AND-nest the text-search OR under the visibility filter —
     // never spread them into the same object. For STAFF/CLIENT the
     // visibility filter is itself `{ OR: [...] }` (see buildVisibilityFilter),
@@ -1596,6 +1634,7 @@ export class ProjectOpsTools {
               ...(args.contactOpsContactId !== undefined
                 ? { contactOpsContactId: args.contactOpsContactId }
                 : {}),
+              ...(args.organizationId ? { organizationId: args.organizationId } : {}),
               ...(q
                 ? {
                     OR: [
@@ -3822,9 +3861,14 @@ export class ProjectOpsTools {
   // ── Reporting ────────────────────────────────────────────────────────
 
   /** Portfolio health roll-up + workspace totals. Read-only (any member). */
-  async getPortfolioReport(user: User, _args: Record<string, never>) {
+  async getPortfolioReport(user: User, args: { organizationId?: string }) {
     const w2 = this.requireWave2();
-    const res = await w2.reporting.getPortfolio(await this.resolveWorkspace(user), user);
+    await this.assertMcpClientScope(user, args?.organizationId);
+    const res = await w2.reporting.getPortfolio(
+      await this.resolveWorkspace(user),
+      user,
+      args?.organizationId,
+    );
     this.logger.log(`MCP get_portfolio_report: user=${user.email}`);
     return res;
   }
@@ -3834,23 +3878,33 @@ export class ProjectOpsTools {
    * mirroring the controller's @Roles — cost + margin are internal. Optional
    * from/to ISO window.
    */
-  async getProfitabilityReport(user: User, args: { from?: string; to?: string }) {
+  async getProfitabilityReport(
+    user: User,
+    args: { from?: string; to?: string; organizationId?: string },
+  ) {
     this.assertManagerOrAdmin(user, 'view the profitability report');
     const w2 = this.requireWave2();
+    await this.assertMcpClientScope(user, args?.organizationId);
     const res = await w2.reporting.getProfitability(await this.resolveWorkspace(user), user, {
       from: args?.from,
       to: args?.to,
+      organizationId: args?.organizationId,
     });
     this.logger.log(`MCP get_profitability_report: user=${user.email}`);
     return res;
   }
 
   /** Throughput (tasks/projects completed by week + status). Read-only. */
-  async getThroughputReport(user: User, args: { from?: string; to?: string }) {
+  async getThroughputReport(
+    user: User,
+    args: { from?: string; to?: string; organizationId?: string },
+  ) {
     const w2 = this.requireWave2();
+    await this.assertMcpClientScope(user, args?.organizationId);
     const res = await w2.reporting.getThroughput(await this.resolveWorkspace(user), user, {
       from: args?.from,
       to: args?.to,
+      organizationId: args?.organizationId,
     });
     this.logger.log(`MCP get_throughput_report: user=${user.email}`);
     return res;

@@ -1,0 +1,124 @@
+"use client";
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+
+import { usePathname, useRouter } from "next/navigation";
+
+import { useWorkspace } from "@/components/workspace-provider";
+import { useAuthStore } from "@/lib/store";
+import { getAllOrganizations, type Organization } from "@/lib/organizations-api";
+import { CLIENT_PARAM, clientStorageKey } from "@/lib/client-filter";
+
+interface ClientContextValue {
+  clients: Organization[];
+  activeClientId: string | null;
+  isLoading: boolean;
+  setClient: (organizationId: string | null) => void;
+}
+
+const ClientContext = createContext<ClientContextValue | undefined>(undefined);
+
+export function ClientProvider({ children }: { children: ReactNode }) {
+  const { activeWorkspaceId } = useWorkspace();
+  const router = useRouter();
+  const pathname = usePathname();
+  const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
+  const [clients, setClients] = useState<Organization[]>([]);
+  const [activeClientId, setActiveClientId] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+
+  // Seed the remembered pick (per workspace) and the ?client=<id> URL param.
+  // URL wins over storage: a shared link carries the filter explicitly.
+  useEffect(() => {
+    setActiveClientId(null);
+    setClients([]);
+    if (!isAuthenticated || !activeWorkspaceId) {
+      setIsLoading(false);
+      return;
+    }
+    let cancelled = false;
+    // F7: only accept the URL pick when it names a client of THIS workspace's
+    // list (validated below once the list loads). The storage pick is likewise
+    // per-workspace, so a workspace switch never inherits a foreign pick.
+    const fromStorage = window.localStorage.getItem(clientStorageKey(activeWorkspaceId));
+    setActiveClientId(fromStorage);
+    setIsLoading(true);
+    getAllOrganizations()
+      .then((list) => {
+        if (cancelled) return;
+        setClients(list);
+        setIsLoading(false);
+        const fromUrl = new URLSearchParams(window.location.search).get(CLIENT_PARAM);
+        const ids = new Set(list.map((c) => c.id));
+        if (fromUrl && ids.has(fromUrl)) {
+          setActiveClientId(fromUrl);
+        } else {
+          // r2 F7: a stale ?client= (another workspace's id, a shared link, or
+          // a deleted client) is dropped: clear the pick, remove the per-workspace
+          // storage entry, and strip the param from the URL so client-filtered
+          // pages do not all 404 under a dead pick.
+          if (fromUrl) {
+            window.localStorage.removeItem(clientStorageKey(activeWorkspaceId));
+            const params = new URLSearchParams(window.location.search);
+            params.delete(CLIENT_PARAM);
+            const qs = params.toString();
+            router.replace(`${pathname}${qs ? `?${qs}` : ""}`);
+          }
+          setActiveClientId((prev) => (prev && ids.has(prev) ? prev : null));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setIsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, activeWorkspaceId, pathname, router]);
+
+  const setClient = useCallback(
+    (organizationId: string | null) => {
+      setActiveClientId(organizationId);
+      if (activeWorkspaceId) {
+        if (organizationId) {
+          window.localStorage.setItem(clientStorageKey(activeWorkspaceId), organizationId);
+        } else {
+          window.localStorage.removeItem(clientStorageKey(activeWorkspaceId));
+        }
+      }
+      // Reflect in the URL so the pick is shareable; keep the rest of the query
+      // intact. Router (not window.history) so Next re-renders dependents.
+      const params = new URLSearchParams(window.location.search);
+      if (organizationId) {
+        params.set(CLIENT_PARAM, organizationId);
+      } else {
+        params.delete(CLIENT_PARAM);
+      }
+      const qs = params.toString();
+      router.replace(`${pathname}${qs ? `?${qs}` : ""}`);
+    },
+    [activeWorkspaceId, pathname, router],
+  );
+
+  const value = useMemo<ClientContextValue>(
+    () => ({ clients, activeClientId, isLoading, setClient }),
+    [clients, activeClientId, isLoading, setClient],
+  );
+
+  return <ClientContext.Provider value={value}>{children}</ClientContext.Provider>;
+}
+
+export function useClient(): ClientContextValue {
+  const context = useContext(ClientContext);
+  if (!context) {
+    throw new Error("useClient must be used within a ClientProvider");
+  }
+  return context;
+}

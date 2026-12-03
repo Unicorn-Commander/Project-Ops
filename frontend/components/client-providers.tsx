@@ -4,6 +4,7 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/toaster";
 import { AuthProvider } from "@/components/auth-provider";
 import { WorkspaceProvider } from "@/components/workspace-provider";
+import { ClientProvider } from "@/components/client-provider";
 
 export function ClientProviders({ children }: { children: React.ReactNode }) {
   // Nesting: Theme → Auth → Workspace → Toaster. WorkspaceProvider sits below
@@ -18,7 +19,7 @@ export function ClientProviders({ children }: { children: React.ReactNode }) {
     >
       <AuthProvider>
         <WorkspaceProvider>
-          {children}
+          <ClientProvider>{children}</ClientProvider>
           <Toaster />
         </WorkspaceProvider>
       </AuthProvider>

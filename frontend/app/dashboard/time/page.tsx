@@ -25,6 +25,8 @@ import {
   prettyEnum,
 } from "@/lib/time-tracking-styles";
 import { useAuthStore } from "@/lib/store";
+import { useClient } from "@/components/client-provider";
+import { clientRequestParams } from "@/lib/client-filter";
 import { useEffectiveRole } from "@/hooks/use-effective-role";
 import { useTimer } from "@/components/time-tracking/timer-provider";
 import { TimeEntryModal } from "@/components/time-tracking/time-entry-modal";
@@ -80,6 +82,7 @@ function fmtTime(iso: string): string {
 
 export default function TimeEntriesPage() {
   const { user } = useAuthStore();
+  const { activeClientId } = useClient();
   const { toast } = useToast();
   const { running, refresh: refreshTimer, stop } = useTimer();
   const role = useEffectiveRole();
@@ -106,11 +109,16 @@ export default function TimeEntriesPage() {
     setLoading(true);
     setError(null);
     try {
-      const params: Record<string, unknown> = { limit: 200, page: 1 };
-      if (filterApproval !== "ALL") params.approvalStatus = filterApproval;
-      if (filterBillable !== "ALL") params.billable = filterBillable === "billable";
-      if (scope === "mine" && user?.id) params.userId = user.id;
-      const res = await getTimeEntries(params);
+      const params = clientRequestParams(
+        "",
+        activeClientId,
+      ); // r2 F13: the pick reaches the request here, and the lib test asserts it
+      params.set("limit", "200");
+      params.set("page", "1");
+      if (filterApproval !== "ALL") params.set("approvalStatus", filterApproval);
+      if (filterBillable !== "ALL") params.set("billable", String(filterBillable === "billable"));
+      if (scope === "mine" && user?.id) params.set("userId", user.id);
+      const res = await getTimeEntries(Object.fromEntries(params));
       setEntries(res.data ?? []);
     } catch (e: any) {
       setError(
@@ -120,7 +128,7 @@ export default function TimeEntriesPage() {
     } finally {
       setLoading(false);
     }
-  }, [filterApproval, filterBillable, scope, user?.id]);
+  }, [filterApproval, filterBillable, scope, user?.id, activeClientId]);
 
   useEffect(() => {
     void fetchEntries();

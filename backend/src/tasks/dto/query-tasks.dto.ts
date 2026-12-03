@@ -1,4 +1,4 @@
-import { IsString, IsEnum, IsOptional, IsDateString } from 'class-validator';
+import { IsString, IsEnum, IsOptional, IsDateString, IsUUID } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { TaskStatus, TaskPriority } from '@prisma/client';
 
@@ -27,6 +27,13 @@ export class QueryTasksDto {
   @IsString()
   @IsOptional()
   projectId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Exact match on the client (organization) id of the parent project',
+  })
+  @IsUUID()
+  @IsOptional()
+  organizationId?: string;
 
   @ApiPropertyOptional({ description: 'Filter by assignee user id' })
   @IsString()

@@ -55,6 +55,15 @@ export class ListProjectsDto {
   @ApiPropertyOptional({
     type: String,
     format: 'uuid',
+    description: 'Exact match on the client (organization) id. Unset shows every project.',
+  })
+  @IsUUID()
+  @IsOptional()
+  organizationId?: string;
+
+  @ApiPropertyOptional({
+    type: String,
+    format: 'uuid',
     description: 'Exact match on the Customer-Ops customer id.',
   })
   @IsUUID()

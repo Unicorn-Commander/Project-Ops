@@ -8,6 +8,7 @@ import {
   Delete,
   UseGuards,
   Query,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { TasksService } from './tasks.service';
@@ -76,6 +77,7 @@ export class TasksController {
 
     return this.tasksService.findAll(workspaceId, user, {
       projectId: query.projectId,
+      organizationId: query.organizationId,
       assignedToId: query.assignedToId,
       createdById: query.createdById,
       parentTaskId: query.parentTaskId,
@@ -95,15 +97,23 @@ export class TasksController {
   @Get('my-tasks')
   @ApiOperation({ summary: 'Get tasks assigned to current user' })
   @ApiResponse({ status: 200, description: 'User tasks retrieved successfully' })
-  getMyTasks(@CurrentWorkspace() workspaceId: string, @CurrentUser() user: User) {
-    return this.tasksService.getUserTasks(workspaceId, user, user.id);
+  getMyTasks(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: User,
+    @Query('organizationId', new ParseUUIDPipe({ optional: true })) organizationId?: string,
+  ) {
+    return this.tasksService.getUserTasks(workspaceId, user, user.id, organizationId);
   }
 
   @Get('overdue')
   @ApiOperation({ summary: 'Get all overdue tasks' })
   @ApiResponse({ status: 200, description: 'Overdue tasks retrieved successfully' })
-  getOverdueTasks(@CurrentWorkspace() workspaceId: string, @CurrentUser() user: User) {
-    return this.tasksService.getOverdueTasks(workspaceId, user);
+  getOverdueTasks(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: User,
+    @Query('organizationId', new ParseUUIDPipe({ optional: true })) organizationId?: string,
+  ) {
+    return this.tasksService.getOverdueTasks(workspaceId, user, organizationId);
   }
 
   @GuestAccess('project', { target: guestTarget.projectParam('projectId') })
@@ -125,8 +135,9 @@ export class TasksController {
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: User,
     @Param('userId') userId: string,
+    @Query('organizationId', new ParseUUIDPipe({ optional: true })) organizationId?: string,
   ) {
-    return this.tasksService.getUserTasks(workspaceId, user, userId);
+    return this.tasksService.getUserTasks(workspaceId, user, userId, organizationId);
   }
 
   // `taskParamWithPrefix`: the guard resolves an 8+ hex id prefix under the

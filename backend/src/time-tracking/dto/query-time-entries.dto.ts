@@ -1,4 +1,13 @@
-import { IsString, IsOptional, IsBoolean, IsEnum, IsDateString, IsInt, Min } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  IsBoolean,
+  IsEnum,
+  IsDateString,
+  IsInt,
+  IsUUID,
+  Min,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
 import { ApprovalStatus } from '@prisma/client';
@@ -19,6 +28,11 @@ export class QueryTimeEntriesDto {
   @IsString()
   @IsOptional()
   taskId?: string;
+
+  @ApiProperty({ required: false, description: 'Exact match on the client (organization) id.' })
+  @IsUUID()
+  @IsOptional()
+  organizationId?: string;
 
   @ApiProperty({ required: false, description: 'Start of range (inclusive), ISO date.' })
   @IsDateString()

@@ -26,6 +26,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { HelpHint } from "@/components/guidance";
 import { useToast } from "@/components/ui/use-toast";
+import { useClient } from "@/components/client-provider";
 import { statusBadgeClass } from "@/lib/badge-styles";
 import {
   getPortfolioReport,
@@ -105,6 +106,7 @@ function MeterBar({
 
 export function PortfolioSection() {
   const { toast } = useToast();
+  const { activeClientId } = useClient();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [report, setReport] = useState<PortfolioReport | null>(null);
@@ -115,14 +117,18 @@ export function PortfolioSection() {
     setLoading(true);
     setError(false);
     try {
-      setReport(await getPortfolioReport());
+      setReport(
+        await getPortfolioReport(
+          activeClientId ? { organizationId: activeClientId } : undefined,
+        ),
+      );
     } catch (err) {
       console.error("Error loading portfolio report:", logSafeError(err));
       setError(true);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeClientId]);
 
   useEffect(() => {
     fetchData();

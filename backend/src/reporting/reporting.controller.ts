@@ -1,4 +1,4 @@
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Query, UseGuards, ParseUUIDPipe } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { User, UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -26,8 +26,12 @@ export class ReportingController {
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get('portfolio')
   @ApiOperation({ summary: 'Per-project health roll-up + workspace totals' })
-  portfolio(@CurrentWorkspace() workspaceId: string, @CurrentUser() user: User) {
-    return this.reporting.getPortfolio(workspaceId, user);
+  portfolio(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: User,
+    @Query('organizationId', new ParseUUIDPipe({ optional: true })) organizationId?: string,
+  ) {
+    return this.reporting.getPortfolio(workspaceId, user, organizationId);
   }
 
   @Get('profitability')
@@ -42,8 +46,9 @@ export class ReportingController {
     @CurrentUser() user: User,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @Query('organizationId', new ParseUUIDPipe({ optional: true })) organizationId?: string,
   ) {
-    return this.reporting.getProfitability(workspaceId, user, { from, to });
+    return this.reporting.getProfitability(workspaceId, user, { from, to, organizationId });
   }
 
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
@@ -56,7 +61,8 @@ export class ReportingController {
     @CurrentUser() user: User,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @Query('organizationId', new ParseUUIDPipe({ optional: true })) organizationId?: string,
   ) {
-    return this.reporting.getThroughput(workspaceId, user, { from, to });
+    return this.reporting.getThroughput(workspaceId, user, { from, to, organizationId });
   }
 }

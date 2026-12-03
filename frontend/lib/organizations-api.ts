@@ -137,6 +137,33 @@ export async function getOrganization(id: string) {
   return response.data;
 }
 
+/**
+ * Fetch EVERY workspace organization, page by page (the list endpoint caps a
+ * single request at 100 rows). The client switcher needs the full set so a pick
+ * is never silently dropped because it fell past a single page's limit.
+ */
+export async function getAllOrganizations(): Promise<Organization[]> {
+  const PAGE = 100;
+  const [first] = await Promise.all([
+    api.get<{ data: Organization[]; meta: { total: number } }>(
+      `/organizations?page=1&limit=${PAGE}`,
+    ),
+  ]);
+  const data = first.data.data ?? [];
+  const total = first.data.meta?.total ?? data.length;
+  if (data.length < PAGE || data.length >= total) return data;
+  const remaining = await Promise.all(
+    Array.from({ length: Math.ceil((total - PAGE) / PAGE) }, (_, i) =>
+      api
+        .get<{ data: Organization[]; meta: { total: number } }>(
+          `/organizations?page=${2 + i}&limit=${PAGE}`,
+        )
+        .then((r) => r.data.data ?? []),
+    ),
+  );
+  return [...data, ...remaining.flat()];
+}
+
 export async function createOrganization(data: CreateOrganizationDto) {
   const response = await api.post<Organization>('/organizations', data);
   return response.data;

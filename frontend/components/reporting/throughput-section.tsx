@@ -31,6 +31,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { HelpHint } from "@/components/guidance";
 import { useToast } from "@/components/ui/use-toast";
+import { useClient } from "@/components/client-provider";
 import {
   getThroughputReport,
   type ThroughputReport,
@@ -62,25 +63,35 @@ import { logSafeError } from '@/lib/log-safe-error';
 
 export function ThroughputSection() {
   const { toast } = useToast();
+  const { activeClientId } = useClient();
   const [range, setRange] = useState<RangeKey>("last12m");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [report, setReport] = useState<ThroughputReport | null>(null);
 
-  const fetchData = useCallback(async (key: RangeKey) => {
-    setLoading(true);
-    setError(false);
-    // resolveRange() reads new Date() — safe here (effect/handler, not render).
-    const { from, to } = resolveRange(key);
-    try {
-      setReport(await getThroughputReport({ from, to }));
-    } catch (err) {
-      console.error("Error loading throughput report:", logSafeError(err));
-      setError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const fetchData = useCallback(
+    async (key: RangeKey) => {
+      setLoading(true);
+      setError(false);
+      // resolveRange() reads new Date() — safe here (effect/handler, not render).
+      const { from, to } = resolveRange(key);
+      try {
+        setReport(
+          await getThroughputReport({
+            from,
+            to,
+            ...(activeClientId ? { organizationId: activeClientId } : {}),
+          }),
+        );
+      } catch (err) {
+        console.error("Error loading throughput report:", logSafeError(err));
+        setError(true);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeClientId],
+  );
 
   useEffect(() => {
     fetchData(range);

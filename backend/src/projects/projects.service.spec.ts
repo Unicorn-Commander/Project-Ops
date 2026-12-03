@@ -340,7 +340,8 @@ describe('ProjectsService.findAll — CLIENT-role masking on the list', () => {
     billingNotes: 'Quote Q-2026-0001 v1',
   });
 
-  const makeListTx = () => ({
+  const makeListTx = (orgRow: any = { id: 'org-1' }) => ({
+    organization: { findFirst: jest.fn(async () => orgRow) },
     project: {
       findMany: jest.fn(async () => [projectRow()]),
       count: jest.fn(async () => 1),
@@ -397,6 +398,36 @@ describe('ProjectsService.findAll — CLIENT-role masking on the list', () => {
 
     expect(tx.project.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
     expect(tx.project.count).toHaveBeenCalledWith({ where });
+  });
+
+  describe('organizationId (PO-CLIENT-PICK-1 B1/B3)', () => {
+    it('narrows the project query by the client', async () => {
+      const tx = makeListTx();
+      const { svc } = makeService({ tx });
+      await svc.findAll('ws1', staff, { where: { organizationId: 'org-1' } });
+      expect(tx.project.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { organizationId: 'org-1' } }),
+      );
+      expect(tx.project.count).toHaveBeenCalledWith({ where: { organizationId: 'org-1' } });
+      expect(tx.organization.findFirst).toHaveBeenCalledWith({
+        where: { id: 'org-1', workspaceId: 'ws1' },
+        select: { id: true },
+      });
+    });
+
+    it('404s on a client that is not in the active workspace', async () => {
+      const { svc } = makeService({ tx: makeListTx(null) });
+      await expect(
+        svc.findAll('ws1', staff, { where: { organizationId: 'org-foreign' } }),
+      ).rejects.toMatchObject({ status: 404, message: 'Organization not found' });
+    });
+
+    it('skips the tenancy check when no client is picked', async () => {
+      const tx = makeListTx();
+      const { svc } = makeService({ tx });
+      await svc.findAll('ws1', staff, { where: {} });
+      expect(tx.organization.findFirst).not.toHaveBeenCalled();
+    });
   });
 });
 

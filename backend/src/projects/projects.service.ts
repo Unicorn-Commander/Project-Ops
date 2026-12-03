@@ -38,6 +38,7 @@ import {
   UserRole,
 } from '@prisma/client';
 import { isEffectiveManagerOrAdmin } from '../common/workspace/effective-role';
+import { assertOrganizationInWorkspace } from '../common/workspace/organization-scope';
 import { Decimal } from '@prisma/client/runtime/library';
 import { AuditService } from '../audit/audit.service';
 import { CUSTOM_FIELDS_SERVICE, CustomFieldsValidator } from './custom-fields.contract';
@@ -1023,6 +1024,13 @@ export class ProjectsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        // B3 tenancy: a client (organization) filter must name an organization
+        // of the ACTIVE workspace; a foreign id 404s before any row is read.
+        await assertOrganizationInWorkspace(
+          tx,
+          workspaceId,
+          params?.where?.organizationId as string | undefined,
+        );
         const [projects, total] = await Promise.all([
           tx.project.findMany({
             skip,

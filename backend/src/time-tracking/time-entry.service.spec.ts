@@ -382,3 +382,76 @@ describe('TimeEntryService.list billed filter (MONEY-A r2 F1)', () => {
     expect(JSON.stringify(where.AND)).toContain('"NOT":{"invoiceRef":{"startsWith":"claim:"}}');
   });
 });
+
+describe('TimeEntryService.list organizationId (PO-CLIENT-PICK-1 r2 F1)', () => {
+  const ORG = '550e8400-e29b-41d4-a716-446655440000';
+
+  function listAs(role: UserRole, orgRow: any) {
+    const findMany = jest.fn(async () => []);
+    const count = jest.fn(async () => 0);
+    const orgFindFirst = jest.fn(async () => orgRow);
+    const prisma = {
+      timeEntry: { findMany, count },
+      organization: { findFirst: orgFindFirst },
+    };
+    const svc = new TimeEntryService(
+      prisma as any,
+      {} as any,
+      { log: async () => null } as any,
+      { emit: jest.fn() } as any,
+      { get: (_k: string, d?: string) => d } as any,
+      { runForUser: async (_u: any, fn: any) => fn(prisma) } as any,
+    );
+    return {
+      svc,
+      user: { id: 'u1', role, email: 'a@x.co' } as any,
+      findMany,
+      count,
+      orgFindFirst,
+    };
+  }
+
+  it('a CLIENT keeps the contact fence ANDed with the client filter', async () => {
+    const { svc, user, findMany } = listAs(UserRole.CLIENT, { id: ORG });
+    await svc.list('ws', user, { organizationId: ORG } as any);
+    const where = (findMany.mock.calls[0] as any[])[0].where;
+    // The pick is ANDed in, never assigned to `where.project` (which would drop
+    // the fence). The fence must survive the client filter.
+    expect(where.project).toBeUndefined();
+    expect(where.AND).toContainEqual({
+      workspaceId: 'ws',
+      project: { OR: [{ contactId: 'u1' }, { contact: { userId: 'u1' } }] },
+    });
+    expect(where.AND).toContainEqual({ project: { organizationId: ORG } });
+  });
+
+  it('a CLIENT + organizationId + billed filter keeps fence, org and the billed clause', async () => {
+    const { svc, user, findMany } = listAs(UserRole.CLIENT, { id: ORG });
+    await svc.list('ws', user, { organizationId: ORG, billed: false } as any);
+    const where = (findMany.mock.calls[0] as any[])[0].where;
+    expect(where.project).toBeUndefined();
+    expect(where.AND).toContainEqual({
+      workspaceId: 'ws',
+      project: { OR: [{ contactId: 'u1' }, { contact: { userId: 'u1' } }] },
+    });
+    expect(where.AND).toContainEqual({ project: { organizationId: ORG } });
+    expect(JSON.stringify(where.AND)).toContain('"billed":false');
+  });
+
+  it('an ADMIN without a client filter keeps the bare visibility where', async () => {
+    const { svc, user, findMany } = listAs(UserRole.ADMIN, { id: ORG });
+    await svc.list('ws', user, {} as any);
+    const where = (findMany.mock.calls[0] as any[])[0].where;
+    expect(where.AND).toBeUndefined();
+    expect(where.workspaceId).toBe('ws');
+  });
+
+  it('a foreign organizationId 404s before any entry row is read', async () => {
+    const { svc, user, findMany, count } = listAs(UserRole.CLIENT, null);
+    await expect(
+      svc.list('ws', user, { organizationId: 'org-foreign' } as any),
+    ).rejects.toMatchObject({ status: 404, message: 'Organization not found' });
+    expect(findMany).not.toHaveBeenCalled();
+    expect(count).not.toHaveBeenCalled();
+  });
+});

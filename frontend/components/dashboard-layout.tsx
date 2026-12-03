@@ -19,6 +19,7 @@ import { useHydrated } from "@/lib/use-hydrated";
 import { loginRedirectHref } from "@/lib/login-redirect";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { WorkspaceSwitcher } from "@/components/workspace-switcher";
+import { ClientSwitcher } from "@/components/client-switcher";
 import { WorkspaceLockNotice } from "@/components/workspace-lock-notice";
 import { WorkspaceNamePrompt } from "@/components/workspace-name-prompt";
 import { NoWorkspaceAccess } from "@/components/no-workspace-access";
@@ -399,6 +400,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
           <TimerWidget />
           <AssistantPanel />
           <WorkspaceSwitcher />
+          <ClientSwitcher />
           <NotificationBell />
           <ThemeToggle />
 

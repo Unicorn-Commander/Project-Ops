@@ -223,6 +223,8 @@ export interface TaskFilters {
   search?: string;
   sortBy?: TaskSortBy;
   sortDir?: TaskSortDir;
+  /** PO-CLIENT-PICK-1: narrow to tasks on projects of one client. */
+  organizationId?: string;
   /** Only tasks with dueDate strictly before this ISO timestamp. */
   dueBefore?: string;
   /** Only tasks with dueDate at or after this ISO timestamp. */
@@ -300,6 +302,7 @@ export const getMyTasks = async (params?: {
   skip?: number;
   take?: number;
   status?: TaskStatus;
+  organizationId?: string;
 }): Promise<TasksResponse> => {
   const response = await api.get('/tasks/my-tasks', { params });
   return response.data;
@@ -309,6 +312,7 @@ export const getMyTasks = async (params?: {
 export const getOverdueTasks = async (params?: {
   skip?: number;
   take?: number;
+  organizationId?: string;
 }): Promise<TasksResponse> => {
   const response = await api.get('/tasks/overdue', { params });
   return response.data;

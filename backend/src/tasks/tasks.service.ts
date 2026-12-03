@@ -50,6 +50,7 @@ import {
   resolveGuestScope,
 } from '../common/workspace/project-visibility';
 import { tenancyEnabled } from '../common/workspace/feature-flags';
+import { assertOrganizationInWorkspace } from '../common/workspace/organization-scope';
 import { AmbiguousIdPrefixError, resolveTaskIdByPrefix } from '../common/workspace/task-id-prefix';
 
 /**
@@ -181,6 +182,20 @@ export class TasksService {
   /** AND the guest fence into a task filter. Identity when `guest` is null. */
   private fenced(where: Prisma.TaskWhereInput, guest: GuestScope | null): Prisma.TaskWhereInput {
     return guest ? { AND: [where, { project: guest.fence }] } : where;
+  }
+
+  /**
+   * B3 tenancy: a client (organization) filter must name an organization of
+   * the ACTIVE workspace. Runs inside the call's workspace tx; a foreign id
+   * 404s before any task row is read. The filter is then ANDed into the where
+   * (via `project`), never replacing the guest fence or the workspace scope.
+   */
+  private async assertClientScope(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    organizationId: string | undefined,
+  ): Promise<void> {
+    await assertOrganizationInWorkspace(tx, workspaceId, organizationId);
   }
 
   /** Operations a project guest never performs, whatever their project role. */
@@ -516,6 +531,7 @@ export class TasksService {
       assignedToId?: string;
       createdById?: string;
       parentTaskId?: string;
+      organizationId?: string;
       status?: TaskStatus;
       priority?: TaskPriority;
       search?: string;
@@ -532,6 +548,7 @@ export class TasksService {
       assignedToId,
       createdById,
       parentTaskId,
+      organizationId,
       status,
       priority,
       search,
@@ -571,11 +588,15 @@ export class TasksService {
     }
 
     const orderBy = this.buildOrderBy(sortBy, sortDir);
-    const where = this.fenced(filters, await this.guestScope(user, workspaceId));
 
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        await this.assertClientScope(tx, workspaceId, organizationId);
+        const where = this.fenced(
+          { ...filters, ...(organizationId ? { project: { organizationId } } : {}) },
+          await this.guestScope(user, workspaceId),
+        );
         const [tasks, total] = await Promise.all([
           tx.task.findMany({
             where,
@@ -1577,19 +1598,26 @@ export class TasksService {
   /**
    * Get all tasks assigned to a specific user
    */
-  async getUserTasks(workspaceId: string, user: User, userId: string) {
+  async getUserTasks(workspaceId: string, user: User, userId: string, organizationId?: string) {
     // Ownership: a CLIENT may only enumerate their OWN task list. Staff roles
     // (STAFF/MANAGER/ADMIN) may query any user's list (team views, reassignment).
     if (user.role === UserRole.CLIENT && userId !== user.id) {
       throw new ForbiddenException("You do not have permission to view another user's tasks");
     }
 
-    const guest = await this.guestScope(user, workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        await this.assertClientScope(tx, workspaceId, organizationId);
+        const guest = await this.guestScope(user, workspaceId);
         const tasks = await tx.task.findMany({
-          where: this.fenced({ assignedToId: userId }, guest),
+          where: this.fenced(
+            {
+              assignedToId: userId,
+              ...(organizationId ? { project: { organizationId } } : {}),
+            },
+            guest,
+          ),
           orderBy: [{ priority: 'desc' }, { dueDate: 'asc' }, { createdAt: 'desc' }],
           include: {
             project: {
@@ -1632,13 +1660,14 @@ export class TasksService {
    * Get overdue tasks that are actually open work. BACKLOG is filed and is
    * not reminded about. COMPLETED and CANCELLED stay excluded.
    */
-  async getOverdueTasks(workspaceId: string, user: User) {
+  async getOverdueTasks(workspaceId: string, user: User, organizationId?: string) {
     const overdueCutoff = overdueDateCutoffUtc(new Date());
-    const guest = await this.guestScope(user, workspaceId);
 
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        await this.assertClientScope(tx, workspaceId, organizationId);
+        const guest = await this.guestScope(user, workspaceId);
         const tasks = await tx.task.findMany({
           where: this.fenced(
             {
@@ -1648,6 +1677,7 @@ export class TasksService {
               status: {
                 notIn: EXCLUDED_FROM_OPEN_WORK,
               },
+              ...(organizationId ? { project: { organizationId } } : {}),
             },
             guest,
           ),

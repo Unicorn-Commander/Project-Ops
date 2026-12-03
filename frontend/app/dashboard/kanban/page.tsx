@@ -26,6 +26,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useToast } from '@/components/ui/use-toast';
+import { useClient } from '@/components/client-provider';
 import { priorityBadgeClass } from '@/lib/badge-styles';
 import {
   Task,
@@ -49,7 +50,6 @@ import {
 } from 'lucide-react';
 import { EmptyState } from '@/components/ui/empty-state';
 import { TASK_TYPES, taskTypeIcon } from '@/lib/task-types';
-import type { Organization } from '@/lib/organizations-api';
 import { projectColorClasses } from '@/lib/project-colors';
 import { statusBadgeClass } from '@/lib/badge-styles';
 import { TaskDetailsModal } from '@/components/modals/task-details-modal';
@@ -328,18 +328,17 @@ export default function KanbanPage() {
   const [loading, setLoading] = useState(true);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);
+  const { activeClientId, setClient } = useClient();
   const { toast } = useToast();
 
   // Filter states
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedProjectId, setSelectedProjectId] = useState<string>('ALL');
-  const [selectedOrgId, setSelectedOrgId] = useState<string>('ALL');
   const [selectedAssigneeId, setSelectedAssigneeId] = useState<string>('ALL');
   const [selectedPriority, setSelectedPriority] = useState<string>('ALL');
   const [selectedType, setSelectedType] = useState<string>('ALL');
 
   // Filter data
-  const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [projects, setProjects] = useState<any[]>([]); // Using any for projects since structure varies
   const [users, setUsers] = useState<UserItem[]>([]);
 
@@ -364,12 +363,17 @@ export default function KanbanPage() {
     setMounted(true);
     fetchTasks();
     fetchFilterData();
-  }, []);
+    // PO-CLIENT-PICK-1: the client filter now rides the server query; refetch
+    // when the shared pick changes. fetchTasks reads it via closure.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeClientId]);
 
   const fetchTasks = async () => {
     try {
       setLoading(true);
-      const response = await getTasks();
+      const response = await getTasks(
+        activeClientId ? { organizationId: activeClientId } : undefined,
+      );
       setTasks(response.data || []);
     } catch (error) {
       // Error handling - always show errors
@@ -386,11 +390,9 @@ export default function KanbanPage() {
 
   const fetchFilterData = async () => {
     try {
-      // Fetch organizations (the post-Project-Ops replacement for the old
-      // /clients endpoint, which 404s post-rebrand).
-      const orgsResponse = await api.get('/organizations', { params: { page: 1, limit: 1000 } });
-      setOrganizations(orgsResponse.data.data || orgsResponse.data || []);
-
+      // PO-CLIENT-PICK-1: organizations no longer feed a kanban filter — the
+      // client pick lives in the shared ClientSwitcher (server-side
+      // organizationId narrowing) — so only projects + users are fetched.
       // Fetch projects
       const projectsResponse = await api.get('/projects', { params: { page: 1, limit: 1000 } });
       setProjects(projectsResponse.data.projects || projectsResponse.data.data || projectsResponse.data || []);
@@ -400,7 +402,6 @@ export default function KanbanPage() {
       setUsers(usersResponse.data.data || usersResponse.data || []);
     } catch (error) {
       // Error handling - reset data on error
-      setOrganizations([]);
       setProjects([]);
       setUsers([]);
     }
@@ -424,20 +425,10 @@ export default function KanbanPage() {
       );
     }
 
-    // Organization filter — match the project's organizationId. Falls back
-    // to clientName comparison when a project is filed under a free-text
-    // client and we know the organization name.
-    if (selectedOrgId && selectedOrgId !== 'ALL') {
-      const orgName = organizations.find((o) => o.id === selectedOrgId)?.name?.toLowerCase();
-      filtered = filtered.filter((task) => {
-        const projectOrgId = (task.project as any)?.organizationId;
-        if (projectOrgId === selectedOrgId) return true;
-        if (orgName) {
-          return task.project?.clientName?.toLowerCase() === orgName;
-        }
-        return false;
-      });
-    }
+    // PO-CLIENT-PICK-1: the client (organization) filter now rides the server
+    // query via the shared ClientSwitcher pick (activeClientId), so the rows
+    // returned here are already client-scoped — the old in-memory match is
+    // gone.
 
     // Project filter
     if (selectedProjectId && selectedProjectId !== 'ALL') {
@@ -467,7 +458,7 @@ export default function KanbanPage() {
     }
 
     return filtered;
-  }, [tasks, searchQuery, selectedOrgId, selectedProjectId, selectedAssigneeId, selectedPriority, selectedType]);
+  }, [tasks, searchQuery, selectedProjectId, selectedAssigneeId, selectedPriority, selectedType]);
 
   const getTasksByStatus = (status: TaskStatus) => {
     return filteredTasks.filter((task) => task.status === status);
@@ -531,7 +522,7 @@ export default function KanbanPage() {
 
   const handleClearFilters = () => {
     setSearchQuery('');
-    setSelectedOrgId('ALL');
+    setClient(null);
     setSelectedProjectId('ALL');
     setSelectedAssigneeId('ALL');
     setSelectedPriority('ALL');
@@ -609,20 +600,8 @@ export default function KanbanPage() {
             </div>
           </div>
 
-          {/* Organization Filter (replaces the old /clients-backed dropdown) */}
-          <Select value={selectedOrgId} onValueChange={setSelectedOrgId}>
-            <SelectTrigger>
-              <SelectValue placeholder="All Organizations" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="ALL">All Organizations</SelectItem>
-              {organizations.map((org) => (
-                <SelectItem key={org.id} value={org.id}>
-                  {org.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {/* PO-CLIENT-PICK-1: the client filter moved to the shared
+              ClientSwitcher in the dashboard header (server-side narrowing). */}
 
           {/* Project Filter */}
           <Select value={selectedProjectId} onValueChange={setSelectedProjectId}>

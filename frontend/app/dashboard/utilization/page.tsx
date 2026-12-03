@@ -41,6 +41,8 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useToast } from "@/components/ui/use-toast";
+import { useClient } from "@/components/client-provider";
+import { clientRequestParams } from "@/lib/client-filter";
 import { iconWellClass } from "@/lib/badge-styles";
 import { useEffectiveRole } from "@/hooks/use-effective-role";
 import {
@@ -143,6 +145,7 @@ function periodRange(key: PeriodKey): { from?: string; to?: string } {
 // ---------------------------------------------------------------------------
 export default function UtilizationPage() {
   const role = useEffectiveRole();
+  const { activeClientId } = useClient();
   const { toast } = useToast();
 
   const [period, setPeriod] = useState<PeriodKey>("month");
@@ -158,12 +161,17 @@ export default function UtilizationPage() {
     setLoading(true);
     setError(false);
     const { from, to } = periodRange(period);
+    // r2 F13: the pick is folded into each request through clientRequestParams,
+    // the helper the lib test asserts on the outgoing params. Realization
+    // stays all-clients: the backend endpoint has no organizationId param.
+    const orgParams = clientRequestParams("", activeClientId);
+    const org = orgParams.get("organizationId");
     try {
       const [utilRes, realRes, wipRes, entriesRes] = await Promise.allSettled([
-        getUtilization({ from, to }),
+        getUtilization({ from, to, ...(org ? { organizationId: org } : {}) }),
         getRealization({ from, to }),
-        getWip(),
-        getTimeEntries({ from, to, limit: 200 }),
+        getWip(org ? { organizationId: org } : {}),
+        getTimeEntries({ from, to, limit: 200, ...(org ? { organizationId: org } : {}) }),
       ]);
 
       // If the core report (utilization) failed, treat the page as errored so
@@ -185,7 +193,7 @@ export default function UtilizationPage() {
     } finally {
       setLoading(false);
     }
-  }, [period]);
+  }, [period, activeClientId]);
 
   useEffect(() => {
     fetchAll();

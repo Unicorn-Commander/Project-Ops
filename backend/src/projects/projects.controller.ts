@@ -123,6 +123,7 @@ export class ProjectsController {
 
     const where: Prisma.ProjectWhereInput = {};
 
+    if (query.organizationId) where.organizationId = query.organizationId;
     if (query.status) where.status = query.status;
     if (query.priority) where.priority = query.priority;
     if (query.assignedToId) where.assignedToId = query.assignedToId;

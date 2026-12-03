@@ -22,6 +22,7 @@ import {
   type TaskSortDir,
 } from "@/lib/tasks-api";
 import { useAuthStore } from "@/lib/store";
+import { useClient } from "@/components/client-provider";
 import { Plus, AlertTriangle, CheckCircle, Clock } from "lucide-react";
 import { iconWellClass } from "@/lib/badge-styles";
 import { Skeleton, SkeletonText } from "@/components/ui/skeleton";
@@ -109,6 +110,7 @@ export default function MyTasksPage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const { starred: pinnedTaskIds, toggle: togglePinnedTask } = useStarred("tasks");
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
+  const { activeClientId } = useClient();
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -116,10 +118,11 @@ export default function MyTasksPage() {
 
   useEffect(() => {
     // The overdue strip is independent of the list's filters/sort — fetch it
-    // once on mount alongside the first list read.
+    // on mount alongside the first list read, and again when the client pick
+    // changes so the strip tracks the same client scope as the list.
     void fetchOverdueTasks();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [activeClientId]);
 
   // Re-fetch the list whenever a server-side control changes (status filter,
   // sort, or search). Search is debounced so each keystroke doesn't fire a
@@ -131,7 +134,7 @@ export default function MyTasksPage() {
     }, searchTerm ? 300 : 0);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentUser?.id, filterStatus, sortBy, searchTerm]);
+  }, [currentUser?.id, filterStatus, sortBy, searchTerm, activeClientId]);
 
   // Deep-link from Cmd+K palette: ?new=1 opens the Create Task modal.
   useEffect(() => {
@@ -154,6 +157,7 @@ export default function MyTasksPage() {
         assignedToId: currentUser.id,
         pageSize: 100,
       };
+      if (activeClientId) params.organizationId = activeClientId;
       if (filterStatus !== "ALL") params.status = filterStatus;
       if (searchTerm.trim()) params.search = searchTerm.trim();
       // Only push server-supported sort fields; "updatedAt" falls back to the
@@ -179,11 +183,13 @@ export default function MyTasksPage() {
       setRefetching(false);
       setInitialLoading(false);
     }
-  }, [currentUser?.id, filterStatus, sortBy, searchTerm, toast]);
+  }, [currentUser?.id, filterStatus, sortBy, searchTerm, activeClientId, toast]);
 
   const fetchOverdueTasks = useCallback(async () => {
     try {
-      const response = await getOverdueTasks();
+      const response = await getOverdueTasks(
+        activeClientId ? { organizationId: activeClientId } : undefined,
+      );
       // Handle both response formats: array directly or { data: [...] }
       const tasksData = Array.isArray(response) ? response : (response.data || []);
       setOverdueTasks(tasksData);
@@ -191,7 +197,7 @@ export default function MyTasksPage() {
       console.error("Error fetching overdue tasks:", logSafeError(error));
       setOverdueTasks([]);
     }
-  }, []);
+  }, [activeClientId]);
 
   const handleTaskClick = useCallback((task: Task) => {
     setSelectedTask(task);

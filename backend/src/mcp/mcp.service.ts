@@ -509,12 +509,15 @@ export class McpService {
           "Optional 'status' filters by ProjectStatus (NEW, IN_PROGRESS, " +
           'UNDER_REVIEW, COMPLETED, ARCHIVED, ON_HOLD). Optional ' +
           'customerOpsCustomerId and contactOpsContactId filters are exact-match UUIDs; ' +
-          'both may be supplied.',
+          'both may be supplied. Optional organizationId narrows to one client ' +
+          '(exact-match UUID of an organization in the active workspace); a ' +
+          'foreign id errors.',
         inputSchema: {
           status: z.string().optional(),
           limit: z.number().int().min(1).max(100).optional(),
           customerOpsCustomerId: federatedUuid('customerOpsCustomerId').optional(),
           contactOpsContactId: federatedUuid('contactOpsContactId').optional(),
+          organizationId: z.string().uuid().optional(),
         },
       },
       async (args: {
@@ -522,6 +525,7 @@ export class McpService {
         limit?: number;
         customerOpsCustomerId?: string;
         contactOpsContactId?: string;
+        organizationId?: string;
       }) => wrap(await tools.listMyProjects(user, args)),
     );
 
@@ -557,14 +561,17 @@ export class McpService {
           `(TaskStatus: ${TASK_STATUS_VALUES.join(' / ')}). Each task includes ` +
           '`isBlocked`, computed with one batched dependency query for the page. Response: ' +
           '{ tasks, count, total, offset, limit }; page with `offset += count` until ' +
-          '`offset >= total`.',
+          '`offset >= total`. Optional organizationId narrows to tasks on projects ' +
+          'of one client (exact-match UUID of an organization in the active ' +
+          'workspace); a foreign id errors.',
         inputSchema: {
           status: taskEnum(TASK_STATUS_VALUES).optional(),
           limit: z.number().int().min(1).max(100).optional(),
           offset: z.number().int().min(0).optional(),
+          organizationId: z.string().uuid().optional(),
         },
       },
-      async (args: { status?: string; limit?: number; offset?: number }) =>
+      async (args: { status?: string; limit?: number; offset?: number; organizationId?: string }) =>
         wrap(await tools.listMyTasks(user, args)),
     );
 
@@ -692,12 +699,15 @@ export class McpService {
           'project number, client name, organization name). Optional ' +
           'customerOpsCustomerId and contactOpsContactId filters are exact-match UUIDs ' +
           'and can be combined with the text query. query may be omitted when an id ' +
-          'filter is given (the Customer-Ops 360 panel looks projects up by id only).',
+          'filter is given (the Customer-Ops 360 panel looks projects up by id only). ' +
+          'Optional organizationId narrows to one client (exact-match UUID of an ' +
+          'organization in the active workspace); a foreign id errors.',
         inputSchema: {
           query: z.string().optional(),
           limit: z.number().int().min(1).max(50).optional(),
           customerOpsCustomerId: federatedUuid('customerOpsCustomerId').optional(),
           contactOpsContactId: federatedUuid('contactOpsContactId').optional(),
+          organizationId: z.string().uuid().optional(),
         },
       },
       async (args: {
@@ -705,6 +715,7 @@ export class McpService {
         limit?: number;
         customerOpsCustomerId?: string;
         contactOpsContactId?: string;
+        organizationId?: string;
       }) => wrap(await tools.searchProjects(user, args)),
     );
 
@@ -1356,8 +1367,12 @@ export class McpService {
         description:
           'Per-project health roll-up + workspace totals: budgeted vs logged ' +
           'hours, accrued billable vs budget amount, % complete, status, and an ' +
-          'over-budget flag. Scoped to the projects the caller can see. Read-only.',
-        inputSchema: {},
+          'over-budget flag. Scoped to the projects the caller can see. Optional ' +
+          'organizationId narrows to one client (exact-match UUID of an organization ' +
+          'in the active workspace); a foreign id errors. Read-only.',
+        inputSchema: {
+          organizationId: z.string().uuid().optional(),
+        },
       },
       async (args: any) => wrap(await tools.getPortfolioReport(user, args)),
     );
@@ -1370,10 +1385,12 @@ export class McpService {
           'Per-project + workspace profitability: billable amount, cost basis, ' +
           'margin, margin %, and realization (billed/billable) over an optional ' +
           'from/to ISO window. Exposes internal cost/margin, so MANAGER/ADMIN only. ' +
-          'Read-only.',
+          'Optional organizationId narrows to one client (exact-match UUID of an ' +
+          'organization in the active workspace); a foreign id errors. Read-only.',
         inputSchema: {
           from: z.string().optional(),
           to: z.string().optional(),
+          organizationId: z.string().uuid().optional(),
         },
       },
       async (args: any) => wrap(await tools.getProfitabilityReport(user, args)),
@@ -1386,10 +1403,13 @@ export class McpService {
         description:
           'Tasks + projects COMPLETED over a window, bucketed by ISO week, plus a ' +
           'status breakdown of tasks created in-window. Defaults to the trailing ' +
-          '12 weeks when from/to are omitted. Read-only.',
+          '12 weeks when from/to are omitted. Optional organizationId narrows to ' +
+          'one client (exact-match UUID of an organization in the active workspace); ' +
+          'a foreign id errors. Read-only.',
         inputSchema: {
           from: z.string().optional(),
           to: z.string().optional(),
+          organizationId: z.string().uuid().optional(),
         },
       },
       async (args: any) => wrap(await tools.getThroughputReport(user, args)),
@@ -1802,13 +1822,17 @@ export class McpService {
           title: 'List time entries',
           description:
             'List the caller-visible time entries, newest first, paginated. Filters: userId, ' +
-            'projectId, taskId, from, to (ISO dates), billable, billed, approvalStatus ' +
-            '(DRAFT/SUBMITTED/APPROVED/REJECTED). CLIENT callers never see cost rates. ' +
+            'projectId, taskId, organizationId, from, to (ISO dates), billable, billed, ' +
+            'approvalStatus (DRAFT/SUBMITTED/APPROVED/REJECTED). organizationId narrows ' +
+            'to entries on projects of one client (exact-match UUID of an organization ' +
+            'in the active workspace); a foreign id errors. CLIENT callers never see ' +
+            'cost rates. ' +
             MCP_ID_PREFIX_HINT,
           inputSchema: {
             userId: z.string().optional(),
             projectId: z.string().optional(),
             taskId: z.string().optional(),
+            organizationId: z.string().uuid().optional(),
             from: z.string().optional(),
             to: z.string().optional(),
             billable: z.boolean().optional(),
@@ -1855,11 +1879,14 @@ export class McpService {
           title: 'Utilization report',
           description:
             'Billable vs total hours per user over an optional period (from/to ISO dates). ' +
-            'Optionally narrow to one userId.',
+            'Optionally narrow to one userId. Optional organizationId narrows to one ' +
+            'client (exact-match UUID of an organization in the active workspace); a ' +
+            'foreign id errors.',
           inputSchema: {
             from: z.string().optional(),
             to: z.string().optional(),
             userId: z.string().optional(),
+            organizationId: z.string().uuid().optional(),
           },
         },
         async (args: any) => wrap(await tools.getUtilization(user, args)),

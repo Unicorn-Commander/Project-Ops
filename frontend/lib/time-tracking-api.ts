@@ -272,6 +272,8 @@ export interface QueryTimeEntriesInput {
   userId?: string;
   projectId?: string;
   taskId?: string;
+  /** PO-CLIENT-PICK-1: narrow to entries on projects of one client. */
+  organizationId?: string;
   from?: string; // ISO
   to?: string; // ISO
   billable?: boolean;
@@ -389,6 +391,7 @@ export const getUtilization = async (params?: {
   from?: string;
   to?: string;
   userId?: string;
+  organizationId?: string;
 }): Promise<UtilizationReport> => {
   const { data } = await api.get('/time-reports/utilization', { params });
   return data;
@@ -402,8 +405,10 @@ export const getRealization = async (params?: {
   return data;
 };
 
-export const getWip = async (): Promise<WipReport> => {
-  const { data } = await api.get('/time-reports/wip');
+export const getWip = async (params?: {
+  organizationId?: string;
+}): Promise<WipReport> => {
+  const { data } = await api.get('/time-reports/wip', { params });
   return data;
 };
 

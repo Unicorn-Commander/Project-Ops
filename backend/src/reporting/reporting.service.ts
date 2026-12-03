@@ -5,6 +5,7 @@ import { Decimal } from '@prisma/client/runtime/library';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { buildTimeEntryVisibilityFilter } from '../common/workspace/time-entry-visibility';
+import { assertOrganizationInWorkspace } from '../common/workspace/organization-scope';
 import { INVOICED_WHERE } from '../time-tracking/billing/claim-ref';
 
 /**
@@ -88,12 +89,13 @@ export class ReportingService {
    * budgeted vs logged hours, billed/accrued vs budget amount, % complete
    * (tasks done / total), status, and an over-budget flag (hours OR amount).
    */
-  async getPortfolio(workspaceId: string, user: User) {
-    const projectWhere = await this.projectVisibilityWhere(user, workspaceId);
+  async getPortfolio(workspaceId: string, user: User, organizationId?: string) {
+    const projectWhere = await this.projectVisibilityWhere(user, workspaceId, organizationId);
 
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        await this.assertClientScopeInTx(tx, workspaceId, organizationId);
         const projects = await tx.project.findMany({
           where: projectWhere,
           select: {
@@ -190,13 +192,18 @@ export class ReportingService {
    *
    * MANAGER/ADMIN only (enforced at the controller). Cost/margin are internal.
    */
-  async getProfitability(workspaceId: string, user: User, period: Period) {
+  async getProfitability(
+    workspaceId: string,
+    user: User,
+    period: Period & { organizationId?: string },
+  ) {
     const isPrivileged = isEffectiveManagerOrAdmin(user);
     const baseWhere = this.timeEntryWhere(user, workspaceId, period);
 
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        await this.assertClientScopeInTx(tx, workspaceId, period.organizationId);
         // One grouped query for billable value + billable seconds (the priced,
         // billable rows), one for the billed slice (realization numerator).
         const [billableGrouped, billedGrouped, entriesForCost] = await Promise.all([
@@ -207,7 +214,11 @@ export class ReportingService {
           }),
           tx.timeEntry.groupBy({
             by: ['projectId'],
-            where: { ...baseWhere, billable: true, AND: [INVOICED_WHERE] },
+            // AND the whole baseWhere in, never spread it: baseWhere carries its
+            // own AND (visibility + client pick) when a client is picked, and a
+            // sibling `AND:` key would replace it, dropping both the pick and
+            // the workspaceId pin.
+            where: { AND: [baseWhere, { billable: true }, INVOICED_WHERE] },
             _sum: { billableAmount: true },
           }),
           // Cost basis can't be aggregated in one groupBy (it's rate × seconds
@@ -316,18 +327,23 @@ export class ReportingService {
    * series is an array of {label, value}. Defaults to the trailing 12 weeks when
    * no window is supplied.
    */
-  async getThroughput(workspaceId: string, user: User, period: Period) {
+  async getThroughput(
+    workspaceId: string,
+    user: User,
+    period: Period & { organizationId?: string },
+  ) {
     const now = new Date();
     const to = period.to ? new Date(period.to) : now;
     const from = period.from ? new Date(period.from) : new Date(to.getTime() - 12 * 7 * 86400000);
+    const org = period.organizationId;
 
     const taskWhere: Prisma.TaskWhereInput = {
-      ...this.taskVisibilityWhere(user),
+      ...this.taskVisibilityWhere(user, org),
       status: TaskStatus.COMPLETED,
       completedAt: { gte: from, lte: to },
     };
     const projectWhere: Prisma.ProjectWhereInput = {
-      ...(await this.projectVisibilityWhere(user, workspaceId)),
+      ...(await this.projectVisibilityWhere(user, workspaceId, org)),
       status: ProjectStatus.COMPLETED,
       completedAt: { gte: from, lte: to },
     };
@@ -335,6 +351,7 @@ export class ReportingService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        await this.assertClientScopeInTx(tx, workspaceId, org);
         const [completedTasks, completedProjects, tasksByStatus] = await Promise.all([
           tx.task.findMany({ where: taskWhere, select: { completedAt: true } }),
           tx.project.findMany({ where: projectWhere, select: { completedAt: true } }),
@@ -342,7 +359,7 @@ export class ReportingService {
           tx.task.groupBy({
             by: ['status'],
             where: {
-              ...this.taskVisibilityWhere(user),
+              ...this.taskVisibilityWhere(user, org),
               createdAt: { gte: from, lte: to },
             },
             _count: { _all: true },
@@ -441,6 +458,18 @@ export class ReportingService {
       .sort((a, b) => a.label.localeCompare(b.label));
   }
 
+  /** B3 tenancy: narrow a report to one client, or 404 on a foreign id.
+   * Runs on the workspace tx (RLS on); a foreign id throws before the caller's
+   * rows are read. The read paths AND the filter into the same tx. */
+  private assertClientScopeInTx(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    organizationId: string | undefined,
+  ): Promise<void> {
+    if (!organizationId) return Promise.resolve();
+    return assertOrganizationInWorkspace(tx, workspaceId, organizationId);
+  }
+
   /**
    * Project where-filter for the active user's role inside the requested
    * workspace. Workspace managers follow GET /projects and see every project
@@ -449,15 +478,22 @@ export class ReportingService {
   private async projectVisibilityWhere(
     user: User,
     workspaceId: string,
+    organizationId?: string,
   ): Promise<Prisma.ProjectWhereInput> {
-    if (user.role === UserRole.CLIENT) return { contactId: user.id };
-    if (
+    // The role branch is the caller's own project scope; the client pick is an
+    // EXTRA narrow, ANDed on top of it. It must apply in EVERY branch — a
+    // global CLIENT or a non-manager STAFF would otherwise ignore the pick.
+    let base: Prisma.ProjectWhereInput;
+    if (user.role === UserRole.CLIENT) base = { contactId: user.id };
+    else if (
       user.role === UserRole.STAFF &&
       !(await this.workspaceContext.hasManagementRole(user, workspaceId))
     ) {
-      return { assignedToId: user.id };
+      base = { assignedToId: user.id };
+    } else {
+      base = {};
     }
-    return {};
+    return organizationId ? { AND: [base, { organizationId }] } : base;
   }
 
   /**
@@ -465,31 +501,40 @@ export class ReportingService {
    * Reads the EFFECTIVE role: a workspace OWNER / ADMIN / MANAGER who is STAFF
    * globally sees the workspace's tasks, as they do its projects.
    */
-  private taskVisibilityWhere(user: User): Prisma.TaskWhereInput {
+  private taskVisibilityWhere(user: User, organizationId?: string): Prisma.TaskWhereInput {
     const role = effectiveRoleOf(user);
     if (role === UserRole.CLIENT) {
-      return { project: { contactId: user.id } };
+      return {
+        project: {
+          AND: [{ contactId: user.id }, ...(organizationId ? [{ organizationId }] : [])],
+        },
+      };
     }
     if (role === UserRole.STAFF) {
-      return {
+      const own = {
         OR: [
           { assignedToId: user.id },
           { createdById: user.id },
           { project: { OR: [{ assignedToId: user.id }, { createdById: user.id }] } },
         ],
       };
+      return organizationId ? { AND: [own, { project: { organizationId } }] } : own;
     }
-    return {};
+    return organizationId ? { project: { organizationId } } : {};
   }
 
-  /** TimeEntry where-filter: role/workspace visibility + completed + period. */
+  /** TimeEntry where-filter: role/workspace visibility + completed + period.
+   * The client filter ANDs in; it must never replace the visibility filter's
+   * `project` fence. */
   private timeEntryWhere(
     user: User,
     workspaceId: string,
-    period: Period,
+    period: Period & { organizationId?: string },
   ): Prisma.TimeEntryWhereInput {
+    const and: Prisma.TimeEntryWhereInput[] = [buildTimeEntryVisibilityFilter(user, workspaceId)];
+    if (period.organizationId) and.push({ project: { organizationId: period.organizationId } });
     const where: Prisma.TimeEntryWhereInput = {
-      ...buildTimeEntryVisibilityFilter(user, workspaceId),
+      ...(and.length === 1 ? and[0] : { AND: and }),
       endedAt: { not: null },
     };
     if (period.from || period.to) {

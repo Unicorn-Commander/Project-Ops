@@ -1,4 +1,4 @@
-import { Controller, Get, Query, UseGuards, Header } from '@nestjs/common';
+import { Controller, Get, Query, UseGuards, Header, ParseUUIDPipe } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { User, UserRole } from '@prisma/client';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -26,8 +26,9 @@ export class ReportsController {
     @Query('from') from?: string,
     @Query('to') to?: string,
     @Query('userId') userId?: string,
+    @Query('organizationId', new ParseUUIDPipe({ optional: true })) organizationId?: string,
   ) {
-    return this.reports.getUtilization(workspaceId, user, { from, to, userId });
+    return this.reports.getUtilization(workspaceId, user, { from, to, userId, organizationId });
   }
 
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
@@ -45,8 +46,12 @@ export class ReportsController {
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get('wip')
   @ApiOperation({ summary: 'Work in progress (approved, unbilled value) by project' })
-  wip(@CurrentWorkspace() workspaceId: string, @CurrentUser() user: User) {
-    return this.reports.getWip(workspaceId, user);
+  wip(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: User,
+    @Query('organizationId', new ParseUUIDPipe({ optional: true })) organizationId?: string,
+  ) {
+    return this.reports.getWip(workspaceId, user, organizationId);
   }
 
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)

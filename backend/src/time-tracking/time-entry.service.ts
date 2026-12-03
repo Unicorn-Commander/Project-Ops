@@ -14,6 +14,7 @@ import { WorkspaceContextService } from '../common/workspace/workspace-context.s
 import { AuditService } from '../audit/audit.service';
 import { EntryFinancialsService } from './entry-financials.service';
 import { buildTimeEntryVisibilityFilter } from '../common/workspace/time-entry-visibility';
+import { assertOrganizationInWorkspace } from '../common/workspace/organization-scope';
 import { buildVisibilityFilter } from '../mcp/mcp.tools';
 import { serializeTimeEntry, serializeTimeEntries } from './serialize';
 import { ENTRY_INCLUDE } from './timer.service';
@@ -291,16 +292,21 @@ export class TimeEntryService {
     const limit = Math.min(query.limit && query.limit > 0 ? query.limit : 50, 200);
     const skip = (page - 1) * limit;
 
+    const visibility = buildTimeEntryVisibilityFilter(user, workspaceId);
+    // The client (organization) filter is ANDed into the where — it must never
+    // assign `where.project`, which would REPLACE the CLIENT contact fence, and
+    // the AND array is built once (the billed filter ANDs into it, never over it).
+    const and: Prisma.TimeEntryWhereInput[] = [visibility];
+    if (query.organizationId) and.push({ project: { organizationId: query.organizationId } });
+    if (query.billed === true) and.push(INVOICED_WHERE);
+    else if (query.billed === false) and.push(NOT_INVOICED_WHERE);
     const where: Prisma.TimeEntryWhereInput = {
-      ...buildTimeEntryVisibilityFilter(user, workspaceId),
+      ...(and.length === 1 ? visibility : { AND: and }),
     };
     if (query.userId) where.userId = query.userId;
     if (query.projectId) where.projectId = query.projectId;
     if (query.taskId) where.taskId = query.taskId;
     if (query.billable !== undefined) where.billable = query.billable;
-    // A claimed entry (in-flight invoicing) is pending, i.e. not billed yet.
-    if (query.billed === true) where.AND = [INVOICED_WHERE];
-    else if (query.billed === false) where.AND = [NOT_INVOICED_WHERE];
     if (query.approvalStatus) where.approvalStatus = query.approvalStatus;
     if (query.from || query.to) {
       where.startedAt = {};
@@ -311,6 +317,10 @@ export class TimeEntryService {
     const { rows, total } = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        // B3 tenancy: a client filter must name an organization of the ACTIVE
+        // workspace; a foreign id 404s before any entry row is read, inside the
+        // same workspace tx the rows are read in.
+        await assertOrganizationInWorkspace(tx, workspaceId, query.organizationId);
         const [entries, count] = await Promise.all([
           tx.timeEntry.findMany({
             where,
