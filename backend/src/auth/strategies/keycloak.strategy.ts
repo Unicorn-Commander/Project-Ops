@@ -6,6 +6,9 @@ import { ConfigService } from '@nestjs/config';
 import { AuthService } from '../auth.service';
 import { KeycloakStateStore } from './keycloak-state';
 
+/** F92-15: hard cap on the userinfo fetch so a hung IdP cannot hang every sign-in. */
+const USERINFO_TIMEOUT_MS = 5000;
+
 @Injectable()
 export class KeycloakStrategy extends PassportStrategy(Strategy, 'keycloak') {
   private readonly logger = new Logger(KeycloakStrategy.name);
@@ -65,6 +68,7 @@ export class KeycloakStrategy extends PassportStrategy(Strategy, 'keycloak') {
     try {
       const response = await fetch(this.userinfoURL, {
         headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(USERINFO_TIMEOUT_MS),
       });
 
       if (response.ok) {

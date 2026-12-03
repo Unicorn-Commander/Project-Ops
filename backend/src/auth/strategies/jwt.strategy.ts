@@ -24,6 +24,12 @@ import {
 } from '../../common/workspace/federation-token';
 
 /**
+ * F92-15: hard cap on the OIDC discovery fetch so a hung IdP cannot hang the
+ * key lookup for every signed request.
+ */
+const OIDC_DISCOVERY_TIMEOUT_MS = 5000;
+
+/**
  * Multi-token JWT strategy.
  *
  * Accepts:
@@ -277,7 +283,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       ) {
         throw new Error('Invalid trusted OIDC issuer URL');
       }
-      const response = await fetch(`${issuer.replace(/\/$/, '')}/.well-known/openid-configuration`);
+      const response = await fetch(
+        `${issuer.replace(/\/$/, '')}/.well-known/openid-configuration`,
+        {
+          signal: AbortSignal.timeout(OIDC_DISCOVERY_TIMEOUT_MS),
+        },
+      );
       if (!response.ok) throw new Error('OIDC discovery failed');
       const document: unknown = await response.json();
       if (!document || typeof document !== 'object')

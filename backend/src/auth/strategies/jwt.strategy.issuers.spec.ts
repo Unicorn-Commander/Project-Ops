@@ -203,6 +203,24 @@ describe('OIDC issuer allowlist', () => {
     expect(validate).toHaveBeenCalledTimes(2);
   });
 
+  it('F92-15: a hung OIDC discovery is time-boxed and the token is refused', async () => {
+    discovery.mockImplementation(async (_input: any, init: any) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      // Stub the IdP as hung: never resolve until the caller's signal fires.
+      await new Promise<void>((_, reject) => {
+        init!.signal.addEventListener('abort', () => reject(init!.signal.reason), {
+          once: true,
+        });
+      });
+      throw new Error('unreachable');
+    });
+    // The discovery rejection propagates to Passport as a failed authentication
+    // (the provider calls done(err), which Passport maps to fail, not error):
+    // the token is refused and validate() is never consulted.
+    expect(await authenticate(strategy, token(issuerA, keyA, 'kid-a'))).toBe('fail');
+    expect(validate).not.toHaveBeenCalled();
+  }, 10_000);
+
   it('ignores token-supplied key URLs and rejects future and wrong-audience tokens', async () => {
     expect(await authenticate(strategy, token(issuerA, keyB, 'kid-b', { jwks_uri: jwksB }))).toBe(
       'fail',
