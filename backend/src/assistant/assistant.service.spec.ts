@@ -55,16 +55,45 @@ describe('AssistantService missing BRIGADE_API_KEY (PO-SEAT-4)', () => {
 
   it('a configured key does not take the refusal path', async () => {
     const svc = makeService('k-test');
-    // With a key the missing-key refusal is gone; the call proceeds to the
-    // Brigade endpoint (which rejects the test key) — whatever comes back,
-    // it must not be the missing-key message.
-    let message = '';
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      return { ok: true, json: async () => ({ content: 'ok' }) } as Response;
+    }) as unknown as typeof fetch;
     try {
-      await svc.chat(user, { message: 'hello' });
-    } catch (e) {
-      message = (e as Error).message;
+      const result = await svc.chat(user, { message: 'hello' });
+      expect(result.content).toBe('ok');
+    } finally {
+      globalThis.fetch = realFetch;
     }
-    expect(message).not.toContain('not configured yet');
-    expect(message).not.toContain('BRIGADE_API_KEY');
   });
+});
+
+/**
+ * F92-15: the Brigade chat fetch is time-boxed. A hung upstream must reject
+ * within the 30 s budget through the same "assistant unreachable" path a
+ * network failure already uses, instead of holding the request open forever.
+ * The stub never resolves on its own and only rejects when the passed signal
+ * aborts, so the test fails if chat() stops passing the signal. The 30 s
+ * budget is the production constant; no env override exists in this file.
+ */
+describe('AssistantService Brigade chat timeout (F92-15)', () => {
+  it('sends a timeout signal and a hang takes the unreachable error path', async () => {
+    const svc = makeService('k-test');
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(
+      (_input: unknown, init: any) =>
+        new Promise((_resolve: unknown, reject: (e?: unknown) => void) => {
+          init.signal.addEventListener('abort', () => reject(init.signal.reason), {
+            once: true,
+          });
+        }),
+    );
+    try {
+      await expect(svc.chat(user, { message: 'hello' })).rejects.toThrow(
+        'The assistant is unreachable right now. Try again in a moment.',
+      );
+      expect(fetchMock.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  }, 40_000);
 });

@@ -19,6 +19,12 @@ import { WithWorkspaceClaim } from '../common/workspace/workspace.util';
 import { redactText } from '../common/logging/redact-error';
 import { computeTurnCostUsd, loadTokenPrices } from './assistant-pricing';
 
+/**
+ * F92-15: hard cap on the Brigade chat fetch so a hung upstream cannot hold
+ * the caller's request open indefinitely. Chat is a non-streaming single call.
+ */
+const BRIGADE_CHAT_TIMEOUT_MS = 30_000;
+
 @Injectable()
 export class AssistantService {
   private readonly logger = new Logger(AssistantService.name);
@@ -92,6 +98,7 @@ export class AssistantService {
           'X-API-Key': this.brigadeApiKey,
         },
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(BRIGADE_CHAT_TIMEOUT_MS),
       });
     } catch (err) {
       this.logger.error(`Brigade unreachable at ${redactText(url)}: ${(err as Error).message}`);

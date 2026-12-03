@@ -262,6 +262,35 @@ describe('Keycloak strategy SSO state + PKCE (PO-SSO-1)', () => {
     expect(tokenCalls).toHaveLength(0);
   });
 
+  it('F92-15: userinfo fetch is time-boxed and a timeout takes the network-failure path', async () => {
+    makeStrategy();
+    const { state, cookieRaw } = await beginLogin();
+    // Stub the IdP as hung: never resolve until the caller's signal aborts.
+    // If validate() stopped passing an AbortSignal this would hang to the
+    // test timeout, so the test pins the signal as well as the error path.
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation((input: unknown, init: any) => {
+        expect(String(input)).toBe(`${KEYCLOAK_URL}/realms/uchub/protocol/openid-connect/userinfo`);
+        expect(init.signal).toBeInstanceOf(AbortSignal);
+        return new Promise((_resolve: unknown, reject: (e?: unknown) => void) => {
+          init.signal.addEventListener('abort', () => reject(init.signal.reason), {
+            once: true,
+          });
+        });
+      });
+    try {
+      const req = await callbackWith({ cookieRaw, state });
+      // The catch in validate() logs and falls back to the callback profile,
+      // so the login still completes (no new refusal), exactly like any
+      // other userinfo network error.
+      expect(req.user).toEqual(userFromValidate);
+      expect(tokenCalls).toHaveLength(1);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  }, 10_000);
+
   it('expired cookie: a state past its 600 s lifetime is refused, 0 token calls', async () => {
     makeStrategy();
     // Mint the state on the real clock (exp = now + 600 s), then run the
