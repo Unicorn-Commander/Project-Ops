@@ -3054,6 +3054,88 @@ describe('ProjectOpsTools.deleteTimeEntry — REST parity thin wrapper', () => {
   });
 });
 
+describe('ProjectOpsTools — time entry id prefixes are fenced to visible projects', () => {
+  // PO-FENCE-2: resolveTimeEntryId resolved a short id prefix with NO
+  // visibility clause, so a staff token could probe whether a time entry id
+  // exists on a project outside its visibility. The prefix lookup must AND in
+  // the caller's project visibility clause (like resolveTaskId) and report an
+  // invisible match the same as no match. Fictional uuids only.
+  const WS = 'ws-te';
+  const VISIBLE = '10d4736f-aaaa-4aaa-8aaa-111111111111';
+  const HIDDEN = '10d4736f-bbbb-4bbb-8bbb-222222222222';
+  const PREFIX = '10d4736f';
+  const staff = baseUser({ id: 'staff-1', role: UserRole.STAFF });
+
+  function makeTeTools(opts?: { queryRaw?: jest.Mock; findMany?: jest.Mock; update?: jest.Mock }) {
+    const queryRaw = opts?.queryRaw ?? jest.fn(async () => [{ id: VISIBLE }]);
+    const findMany = opts?.findMany ?? jest.fn(async () => [{ id: VISIBLE }]);
+    const update = opts?.update ?? jest.fn(async () => ({ message: 'updated' }));
+    const tx = {
+      $queryRaw: queryRaw,
+      timeEntry: { findMany, update },
+    };
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    const tt = {
+      timer: {},
+      timeEntry: { update },
+      timesheet: {},
+      reports: {},
+      rollup: {},
+      workspace,
+    } as any;
+    const tools = new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      tt,
+      null,
+      workspace,
+    );
+    return { tools, queryRaw, findMany, update };
+  }
+
+  it('a prefix matching only an entry on an invisible project is reported as not found', async () => {
+    const { tools, findMany, update } = makeTeTools({
+      queryRaw: jest.fn(async () => [{ id: HIDDEN }]),
+      findMany: jest.fn(async () => []),
+    });
+    await expect(tools.updateTimeEntry(staff, { id: PREFIX })).rejects.toThrow(
+      /Time entry not found or no access/,
+    );
+    // The findMany where ANDs the visibility clause in, never clobbering the id key.
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: [HIDDEN] },
+        project: { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] },
+      },
+      select: { id: true },
+    });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('a unique visible prefix resolves to the entry and delegates the update', async () => {
+    const { tools, queryRaw, findMany, update } = makeTeTools({
+      queryRaw: jest.fn(async () => [{ id: VISIBLE }]),
+      findMany: jest.fn(async () => [{ id: VISIBLE }]),
+    });
+    await tools.updateTimeEntry(staff, { id: PREFIX, description: 'fictional' });
+    expect(queryRaw.mock.calls[0][1]).toBe(`${PREFIX}%`);
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: [VISIBLE] },
+        project: { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] },
+      },
+      select: { id: true },
+    });
+    expect(update).toHaveBeenCalledWith(WS, staff, VISIBLE, { description: 'fictional' });
+  });
+});
+
 describe('ProjectOpsTools.searchProjects — visibility filter must survive the text-search OR', () => {
   // Regression guard for an access-predicate clobber: the old
   // `{ ...buildVisibilityFilter(user), OR: [terms] }` shape let the search

@@ -626,14 +626,14 @@ export class ProjectOpsTools {
 
   private async resolveTimeEntryId(
     tx: WorkspaceTxClient,
-    _user: User,
+    user: User,
     value: string,
   ): Promise<string | null> {
     return resolveClassifiedId(value, async (classified) => {
       const ids = await lookupPrefixIds(tx, 'time_entries', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.timeEntry.findMany({
-        where: { id: { in: ids } },
+        where: { id: { in: ids }, project: this.projectWhere(user) },
         select: { id: true },
       });
       return pickUniquePrefixMatch(classified.display, visible);
