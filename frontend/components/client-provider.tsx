@@ -52,6 +52,11 @@ export function ClientProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
+  // N2 r2: the cache key includes the signed-in user. A client-role login
+  // sees fewer organizations than staff, so in a single-page session the
+  // next user must never be served the previous user's list for the same
+  // workspace id.
+  const userId = useAuthStore((state) => state.user?.id ?? null);
   const [clients, setClients] = useState<Organization[]>([]);
   const [activeClientId, setActiveClientId] = useState<string | null>(seedClientPick);
   const [isLoading, setIsLoading] = useState(true);
@@ -62,10 +67,11 @@ export function ClientProvider({ children }: { children: ReactNode }) {
   // Seed the remembered pick (per workspace) and the ?client=<id> URL param.
   // URL wins over storage: a shared link carries the filter explicitly.
   //
-  // N2: this effect still runs on every navigation (the pick must be
-  // re-validated against the URL on each one), but the LIST itself comes from
-  // loadClientList: one request per workspace, served from the cache on
-  // navigation, refetched on a workspace switch or an explicit refresh.
+    // N2: this effect still runs on every navigation (the pick must be
+    // re-validated against the URL on each one), but the LIST itself comes from
+    // loadClientList: one request per (user, workspace), served from the cache
+    // on navigation, refetched on a workspace switch, a signed-in user change
+    // or an explicit refresh.
   useEffect(() => {
     setActiveClientId(null);
     setClients([]);
@@ -80,7 +86,7 @@ export function ClientProvider({ children }: { children: ReactNode }) {
     const fromStorage = window.localStorage.getItem(clientStorageKey(activeWorkspaceId));
     setActiveClientId(fromStorage);
     setIsLoading(true);
-    loadClientList(activeWorkspaceId, getAllOrganizations)
+    loadClientList(userId, activeWorkspaceId, getAllOrganizations)
       .then((list) => {
         if (cancelled) return;
         setClients(list);
@@ -110,7 +116,7 @@ export function ClientProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, activeWorkspaceId, pathname, router, reloadToken]);
+  }, [isAuthenticated, userId, activeWorkspaceId, pathname, router, reloadToken]);
 
   // N2: explicit refresh — drop the cached list and refetch for the current
   // workspace (e.g. after creating or renaming a client).
