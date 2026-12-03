@@ -44,3 +44,8 @@ if (dsn) {
     ],
   });
 }
+
+// PO-157-G-2: Next.js calls this on every router transition; Sentry records
+// it as a breadcrumb so error events show the route path taken. No-op when
+// Sentry was not initialised above. Sample rates and scrubbing untouched.
+export const onRouterTransitionStart = Sentry.captureRouterTransitionStart;

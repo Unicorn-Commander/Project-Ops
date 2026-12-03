@@ -1,4 +1,4 @@
-import { Controller, Get, Query, UseGuards, Header, ParseUUIDPipe } from '@nestjs/common';
+import { Controller, Get, Query, UseGuards, Res, ParseUUIDPipe } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { User, UserRole } from '@prisma/client';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -56,16 +56,21 @@ export class ReportsController {
 
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Get('export.csv')
-  @Header('Content-Type', 'text/csv')
-  @Header('Content-Disposition', 'attachment; filename="time-entries.csv"')
   @ApiOperation({ summary: 'Export time entries as CSV (never includes cost for CLIENT)' })
-  exportCsv(
+  async exportCsv(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: User,
+    @Res({ passthrough: true }) res: { setHeader(name: string, value: string): void },
     @Query('from') from?: string,
     @Query('to') to?: string,
     @Query('projectId') projectId?: string,
   ) {
-    return this.reports.exportCsv(workspaceId, user, { from, to, projectId });
+    // PO-DOS-L3: the CSV headers belong to the SUCCESS path only. The
+    // over-cap BadRequestException (reports.service.ts, MAX_EXPORT_ROWS)
+    // must answer as a plain 400 JSON error, not as a text/csv attachment.
+    const csv = await this.reports.exportCsv(workspaceId, user, { from, to, projectId });
+    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Disposition', 'attachment; filename="time-entries.csv"');
+    return csv;
   }
 }

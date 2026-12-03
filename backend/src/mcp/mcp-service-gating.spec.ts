@@ -25,6 +25,7 @@ import { setMcpToolRegistration } from '../test-compat/mcp';
 import { McpService } from './mcp.service';
 import { ProjectOpsTools } from './mcp.tools';
 import { getMcpMetricsSnapshot, resetMcpMetricsForTests } from './mcp.metrics';
+import { ToolError } from './tool-error';
 
 setMcpToolRegistration((name, schema, handler) => {
   registered.set(name, handler);
@@ -148,6 +149,33 @@ describe('McpService tool gating (RBAC + workspace)', () => {
     ).toBe(true);
     expect(schema.safeParse({ query: 'corporal' }).success).toBe(true);
     expect(schema.safeParse({ customerOpsCustomerId: 'not-a-uuid' }).success).toBe(false);
+  });
+
+  it('F92-16: create_automation caps conditions and actions at 50 entries', async () => {
+    const svc = makeService('ws-1');
+    await svc.createServerForUser(adminUser(), null, null, null);
+    const schema = z.object(registeredSchemas.get('create_automation').inputSchema);
+    const conds = Array.from({ length: 51 }, (_, i) => ({ field: 'status', op: 'eq', value: i }));
+    const acts = Array.from({ length: 51 }, (_, i) => ({ type: 'notify', n: i }));
+    expect(
+      schema.safeParse({
+        name: 'n',
+        trigger: 'TASK_CREATED',
+        conditions: conds,
+        actions: [acts[0]],
+      }).success,
+    ).toBe(false);
+    expect(schema.safeParse({ name: 'n', trigger: 'TASK_CREATED', actions: acts }).success).toBe(
+      false,
+    );
+    expect(
+      schema.safeParse({
+        name: 'n',
+        trigger: 'TASK_CREATED',
+        conditions: conds.slice(0, 50),
+        actions: acts.slice(0, 50),
+      }).success,
+    ).toBe(true);
   });
 
   it('validates every registered task enum input and keeps lowercase values working', async () => {
@@ -401,6 +429,11 @@ describe('McpService tool gating (RBAC + workspace)', () => {
         }),
       ],
       ['a thrown non-Error', 'raw string from 10.20.30.40'],
+      // PO-154-P3: a plain Error is no longer enough; only ToolError passes.
+      [
+        'a plain Error carrying vendor text',
+        new Error('S3 403 bucket po-docs.internal.example.com denied by bucket policy'),
+      ],
     ])('%s becomes a fixed message with a log reference', async (_label, error) => {
       const { call, logged } = await callWith(error);
       const result = await call;
@@ -413,7 +446,7 @@ describe('McpService tool gating (RBAC + workspace)', () => {
     });
 
     it('a message the tool wrote itself still reaches the caller', async () => {
-      const { call } = await callWith(new Error('Project not found or no access'));
+      const { call } = await callWith(new ToolError('Project not found or no access'));
       await expect(call).rejects.toThrow('Project not found or no access');
     });
   });
