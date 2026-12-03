@@ -14,6 +14,7 @@ import {
   UseGuards,
   ValidationPipe,
 } from '@nestjs/common';
+import { WorkspaceRole } from '@prisma/client';
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
@@ -61,13 +62,18 @@ import { ProvisionedWorkspace, ProvisioningService } from './provisioning.servic
  * → 200 with the workspace
  *
  * POST /api/v1/provisioning/workspaces/{workspace_id}/members/{subject}
- * { "eventAt": ISO-8601-UTC }  (required; the instant Ops-Center decided the
- * add; missing or more than 5 seconds in the future → 400)
+ * { "eventAt": ISO-8601-UTC, "role"?: WorkspaceRole }
+ * eventAt is required: the instant Ops-Center decided the add; missing or
+ * more than 5 seconds in the future → 400. role is optional (POREM-FU-H):
+ * the role granted when the add creates or revives a membership; a missing
+ * or unknown value → 400, a missing role defaults to OWNER, so a body
+ * without one behaves exactly as before.
  * → 200; the explicit, ordered way back for a removed person: creates the
- * OWNER membership when none exists, or flips a REVOKED tombstone back to
- * ACTIVE OWNER only when eventAt is strictly later than the removal (a stale
- * event → 409 code stale_membership_event, the row stays REVOKED). An ACTIVE
- * or SUSPENDED row is left as it is.
+ * membership at the sent role (OWNER when none) when none exists, or flips a
+ * REVOKED tombstone back to ACTIVE at that role only when eventAt is
+ * strictly later than the removal (a stale event → 409 code
+ * stale_membership_event, the row stays REVOKED). An ACTIVE or SUSPENDED
+ * row is left as it is, whatever role is sent.
  *
  * DELETE /api/v1/provisioning/workspaces/{workspace_id}/members/{subject}
  * { "eventAt"?: ISO-8601-UTC } (optional; the tombstone stamps revokedAt with
@@ -167,9 +173,13 @@ export class ProvisioningController {
   @HttpCode(200)
   @ApiOperation({
     summary:
-      'Explicitly (re-)add a person to a workspace as OWNER; the sanctioned way back for a removed member',
+      'Explicitly (re-)add a person to a workspace, with an optional role (OWNER when absent); the sanctioned way back for a removed member',
   })
   @ApiResponse({ status: 200, description: 'Added, reactivated, or already a member' })
+  @ApiResponse({
+    status: 400,
+    description: 'eventAt missing/malformed, or role not a WorkspaceRole value',
+  })
   @ApiResponse({
     status: 409,
     description: 'eventAt does not postdate the removal (stale_membership_event)',
@@ -183,6 +193,7 @@ export class ProvisioningController {
       params.workspaceId,
       params.subject,
       parseEventAt(dto.eventAt, true)!,
+      dto.role ?? WorkspaceRole.OWNER,
     );
   }
 

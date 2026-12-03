@@ -1,7 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { WorkspaceRole } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
   IsArray,
+  IsEnum,
   IsIn,
   IsISO8601,
   IsOptional,
@@ -136,7 +138,10 @@ export const EVENT_AT_PATTERN =
  * UTC). It orders the add against a removal: a REVOKED membership is only
  * reinstated when the event is strictly later than the removal, so a replayed
  * or delayed ADD cannot undo a removal. More than 5 seconds in the future is
- * refused (400), as is a missing value.
+ * refused (400), as is a missing value. `role` (POREM-FU-H) is the role to
+ * grant when the add creates or revives a membership; it is optional and
+ * defaults to OWNER, so a body without it is accepted exactly as before.
+ * A value outside the WorkspaceRole enum is refused (400).
  */
 export class AddProvisionedMemberDto {
   @ApiProperty({
@@ -149,6 +154,16 @@ export class AddProvisionedMemberDto {
     message: 'eventAt must be an ISO 8601 instant with a Z or a ±HH:MM offset',
   })
   eventAt!: string;
+
+  @ApiPropertyOptional({
+    description: 'Role to grant when the add creates or revives the membership; OWNER when absent',
+    enum: WorkspaceRole,
+    default: WorkspaceRole.OWNER,
+    example: WorkspaceRole.VIEWER,
+  })
+  @IsOptional()
+  @IsEnum(WorkspaceRole)
+  role?: WorkspaceRole;
 }
 
 /**

@@ -754,11 +754,11 @@ describe('provisioning workspaces API', () => {
         .set(auth())
         .set('Idempotency-Key', `${ORG}:project-ops`)
         .send(body);
-    const addMember = (id: string, subject: string, eventAt?: string) =>
+    const addMember = (id: string, subject: string, eventAt?: string, role?: string) =>
       request(server())
         .post(`/api/v1/provisioning/workspaces/${id}/members/${encodeURIComponent(subject)}`)
         .set(auth())
-        .send({ eventAt: eventAt ?? new Date().toISOString() });
+        .send({ ...(role ? { role } : {}), eventAt: eventAt ?? new Date().toISOString() });
     const remove = (id: string, subject: string) =>
       request(server())
         .delete(`/api/v1/provisioning/workspaces/${id}/members/${encodeURIComponent(subject)}`)
@@ -1342,11 +1342,11 @@ describe('provisioning workspaces API', () => {
         .set(auth());
     const danaRow = (id: string) =>
       db.members.find((m) => m.userKey === DANA_SUBJECT && m.workspaceId === id);
-    const addMember = (id: string, subject: string, eventAt?: string) =>
+    const addMember = (id: string, subject: string, eventAt?: string, role?: string) =>
       request(server())
         .post(`/api/v1/provisioning/workspaces/${id}/members/${encodeURIComponent(subject)}`)
         .set(auth())
-        .send({ eventAt: eventAt ?? new Date().toISOString() });
+        .send({ ...(role ? { role } : {}), eventAt: eventAt ?? new Date().toISOString() });
 
     it('revokes bound and unbound tokens without a membership row when tenancy is off', async () => {
       const { id, dana, here, elsewhere } = await setUpDana();
@@ -1649,6 +1649,107 @@ describe('provisioning workspaces API', () => {
       await addMember(id, DANA_SUBJECT, after).expect(200);
       await addMember(id, DANA_SUBJECT, after).expect(200);
       expect(danaRow(id)).toMatchObject({ status: 'ACTIVE', role: 'OWNER', revokedAt: null });
+    });
+
+    it('POREM-FU-H: an ADD with role VIEWER on a subject with no membership creates an ACTIVE VIEWER row', async () => {
+      // The main failure: without the role parameter this route writes OWNER
+      // and the row below is OWNER, so the expectation fails on main.
+      const { id } = await setUpDana();
+      db.members.splice(0, db.members.length);
+
+      await addMember(id, DANA_SUBJECT, undefined, 'VIEWER').expect(200);
+      // Dana has no other membership here, so the created row is her default.
+      expect(db.members).toEqual([
+        {
+          userKey: DANA_SUBJECT,
+          workspaceId: id,
+          role: 'VIEWER',
+          status: 'ACTIVE',
+          isDefault: true,
+        },
+      ]);
+      expect(auditRows).toHaveLength(1);
+      expect(auditRows[0].details).toMatchObject({
+        actor: 'ops-center-provisioning',
+        from: null,
+        to: 'VIEWER',
+      });
+    });
+
+    it('POREM-FU-H: an ADD with no role creates an ACTIVE OWNER row exactly as before', async () => {
+      // Pinned: a body without a role is the pre-FU-H contract.
+      const { id } = await setUpDana();
+      db.members.splice(0, db.members.length);
+
+      await addMember(id, DANA_SUBJECT).expect(200);
+      expect(db.members).toEqual([
+        {
+          userKey: DANA_SUBJECT,
+          workspaceId: id,
+          role: 'OWNER',
+          status: 'ACTIVE',
+          isDefault: true,
+        },
+      ]);
+      expect(auditRows).toHaveLength(1);
+      expect(auditRows[0].details).toMatchObject({ to: 'OWNER' });
+    });
+
+    it('POREM-FU-H: an ADD with a role outside the enum is refused with 400 and writes nothing', async () => {
+      const { id } = await setUpDana();
+      db.members.splice(0, db.members.length);
+      const auditBefore = auditRows.length;
+
+      const res = await addMember(id, DANA_SUBJECT, undefined, 'SUPERUSER');
+      expect(res.status).toBe(400);
+      expect(db.members).toHaveLength(0);
+      expect(auditRows).toHaveLength(auditBefore);
+    });
+
+    it('POREM-FU-H: an ADD with role MEMBER on a REVOKED tombstone flips it to ACTIVE MEMBER, audited', async () => {
+      const { id } = await setUpDana();
+      await remove(id, DANA_SUBJECT).expect(204);
+      expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
+      const auditBefore = auditRows.length;
+
+      await addMember(id, DANA_SUBJECT, undefined, 'MEMBER').expect(200);
+      expect(db.members).toEqual([
+        {
+          userKey: DANA_SUBJECT,
+          workspaceId: id,
+          role: 'MEMBER',
+          status: 'ACTIVE',
+          isDefault: false,
+          revokedAt: null,
+        },
+      ]);
+      expect(auditRows).toHaveLength(auditBefore + 1);
+      expect(auditRows[auditRows.length - 1].details).toMatchObject({
+        actor: 'ops-center-provisioning',
+        from: 'REVOKED',
+        to: 'MEMBER',
+      });
+    });
+
+    it('POREM-FU-H: an ADD with role VIEWER on an ACTIVE ADMIN row leaves the row as ADMIN', async () => {
+      // Whatever role is sent, a live row is untouched: no silent demotion or
+      // promotion through this route.
+      const { id } = await setUpDana();
+      db.members.splice(0, db.members.length);
+      db.members.push({
+        userKey: DANA_SUBJECT,
+        workspaceId: id,
+        role: 'ADMIN',
+        status: 'ACTIVE',
+        isDefault: false,
+      });
+      const before = JSON.stringify(db.members);
+      const auditBefore = auditRows.length;
+
+      await addMember(id, DANA_SUBJECT, undefined, 'VIEWER').expect(200);
+      expect(JSON.stringify(db.members)).toBe(before);
+      expect(danaRow(id)).toMatchObject({ role: 'ADMIN', status: 'ACTIVE' });
+      expect(auditRows).toHaveLength(auditBefore);
     });
 
     it('POREM-R4-12: an eventAt with no Z and no offset is refused (400) on ADD and on DELETE and changes nothing', async () => {
