@@ -763,6 +763,10 @@ export class TasksService {
     const { customFields, force, overrideDependencies, ...updateData } = updateTaskDto;
     const dependencyOverrideRequested = force === true || overrideDependencies === true;
     const guest = await this.guestScope(user, workspaceId);
+    // PO-FENCE-1b: a cross-project move may need to clear parentTaskId, which
+    // the UpdateTaskDto does not expose (re-parenting is not an input). Stash
+    // it here and fold it into the Prisma `data` below, never the DTO.
+    let parentClear: { parentTaskId: null } | null = null;
 
     const { updatedTask, fromStatus, prevAssignedToId, dependencyOverrideBlockers } =
       await this.workspaceContext.runForUser(
@@ -816,6 +820,20 @@ export class TasksService {
             });
             if (!target) {
               throw new NotFoundException(`Project with ID ${updateData.projectId} not found`);
+            }
+            // PO-FENCE-1b: subtasks do not cross projects (createInTx enforces a
+            // same-project parent), so a cross-project MOVE must drop the
+            // task's parentTaskId unless the parent already sits in the
+            // destination project. Leaving it dangling is what let PO-FENCE-1
+            // leak a moved subtask to callers who cannot see its new project.
+            if (task.parentTaskId) {
+              const parent = await tx.task.findFirst({
+                where: { id: task.parentTaskId },
+                select: { projectId: true },
+              });
+              if (parent?.projectId !== updateData.projectId) {
+                parentClear = { parentTaskId: null };
+              }
             }
           }
 
@@ -880,6 +898,7 @@ export class TasksService {
             where: { id },
             data: {
               ...updateData,
+              ...(parentClear ?? {}),
               ...(metadata !== undefined && { metadata }),
               ...((pinChanged || suppliedMetadata !== undefined) &&
                 metadata === undefined && {

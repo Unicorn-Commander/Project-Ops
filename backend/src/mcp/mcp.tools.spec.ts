@@ -2079,13 +2079,9 @@ describe('ProjectOpsTools.listTaskSubtasks — PO-FENCE-1 child visibility', () 
       child('child-p', 'Still in P'),
       child('child-q', 'Moved to Q'),
     ]);
-    let findFirstCalls = 0;
     const tx = {
       task: {
-        findFirst: async (args: any) => {
-          findFirstCalls += 1;
-          return parentFindFirst(args);
-        },
+        findFirst: async (args: any) => parentFindFirst(args),
         findMany: taskFindMany,
       },
     };
@@ -2148,7 +2144,7 @@ describe('ProjectOpsTools.updateTask — PO-FENCE-1b cross-project move', () => 
   const WS_ID = 'ws-1';
 
   function makeMoveTools(
-    overrides: { found?: any; taskFindFirstExtra?: (args: any) => Promise<any> } = {},
+    overrides: { found?: any; parentIn?: { id: string; projectId: string } | null } = {},
   ) {
     const found =
       overrides.found ??
@@ -2160,16 +2156,13 @@ describe('ProjectOpsTools.updateTask — PO-FENCE-1b cross-project move', () => 
         fixedAmount: null,
         invoicedAt: null,
         assignedToId: null,
+        parentTaskId: 'parent-1',
       } as any);
-    let findFirstCalls = 0;
-    const projectFindFirst = jest.fn(async (_args?: any) => ({ id: 'p2' }));
     const taskFindFirst = jest.fn(async (args: any) => {
-      findFirstCalls += 1;
-      if (findFirstCalls === 1) return found;
-      return overrides.taskFindFirstExtra
-        ? overrides.taskFindFirstExtra(args)
-        : Promise.resolve(null);
+      if (args.where?.id === 't1') return found;
+      return overrides.parentIn ?? null;
     });
+    const projectFindFirst = jest.fn(async (_args?: any) => ({ id: 'p2' }));
     const taskUpdate = jest.fn(async (args: any) => ({
       id: 't1',
       projectId: 'p2',
@@ -2202,7 +2195,7 @@ describe('ProjectOpsTools.updateTask — PO-FENCE-1b cross-project move', () => 
   }
 
   it('clears parentTaskId when a task moves to another project', async () => {
-    const { tools, taskUpdate } = makeMoveTools({
+    const { tools, taskUpdate, taskFindFirst } = makeMoveTools({
       found: {
         id: 't1',
         projectId: 'p1',
@@ -2211,18 +2204,28 @@ describe('ProjectOpsTools.updateTask — PO-FENCE-1b cross-project move', () => 
         fixedAmount: null,
         invoicedAt: null,
         assignedToId: null,
+        parentTaskId: 'parent-1',
       },
+      // The parent sits in the SOURCE project (p1), so it is not in the
+      // destination (p2) and the link must be dropped.
+      parentIn: { id: 'parent-1', projectId: 'p1' },
     });
     await tools.updateTask(baseUser({ role: UserRole.STAFF }), {
       taskId: 't1',
       projectId: 'p2',
     });
     expect((taskUpdate.mock.calls as any[][])[0][0].data.parentTaskId).toBeNull();
+    // A parent lookup ran (id = the stored parentTaskId).
+    expect(
+      (taskFindFirst.mock.calls as any[][]).some((c) => (c[0].where as any).id === 'parent-1'),
+    ).toBe(true);
   });
 
   it('keeps parentTaskId when the parent is in the destination project', async () => {
     const { tools, taskUpdate } = makeMoveTools({
-      taskFindFirstExtra: async () => ({ id: 'parent-1', projectId: 'p2' }),
+      // The parent already sits in the destination project (p2), so the
+      // cross-project move keeps the link.
+      parentIn: { id: 'parent-1', projectId: 'p2' },
     });
     await tools.updateTask(baseUser({ role: UserRole.STAFF }), {
       taskId: 't1',

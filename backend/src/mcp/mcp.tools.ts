@@ -2489,6 +2489,7 @@ export class ProjectOpsTools {
             fixedAmount: true,
             invoicedAt: true,
             assignedToId: true,
+            parentTaskId: true,
           },
         });
         if (!found) {
@@ -2541,6 +2542,28 @@ export class ProjectOpsTools {
             throw new Error('Target project not found or no access');
           }
           data.project = { connect: { id: target.id } };
+          // PO-FENCE-1b: subtasks do not cross projects (createInTx enforces a
+          // same-project parent), so a cross-project MOVE must drop the child's
+          // parentTaskId unless the parent already sits in the destination
+          // project. Leaving it dangling is what let PO-FENCE-1 leak a moved
+          // subtask to callers who cannot see the child's project. A move that
+          // stays inside the task's current project never reaches this branch.
+          // (parentTaskId lives on the UNCHECKED update input; `data` mixes in
+          // `project`/`assignedTo` relations, which Prisma accepts in the same
+          // update call.)
+          if (target.id !== found.projectId) {
+            let keepParent = false;
+            if (found.parentTaskId) {
+              const parent = await tx.task.findFirst({
+                where: { id: found.parentTaskId },
+                select: { projectId: true },
+              });
+              keepParent = parent?.projectId === target.id;
+            }
+            if (!keepParent) {
+              (data as Prisma.TaskUncheckedUpdateInput).parentTaskId = null;
+            }
+          }
         }
 
         // Custom-field VALUES: validate on this tx and merge into the EXISTING
