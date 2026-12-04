@@ -560,7 +560,9 @@ export class McpService {
           'Return tasks assigned to the calling user, sorted by due date. Window (explicit): ' +
           'offset/limit pagination - limit defaults to 25 (max 100), offset defaults to 0. ' +
           "Optional 'status' filters by TaskStatus " +
-          `(TaskStatus: ${TASK_STATUS_VALUES.join(' / ')}). Each task includes ` +
+          `(TaskStatus: ${TASK_STATUS_VALUES.join(' / ')}); when omitted, COMPLETED ` +
+          'and CANCELLED tasks are excluded (an explicit status still wins, ' +
+          'including listing COMPLETED). Each task includes ' +
           '`isBlocked`, computed with one batched dependency query for the page. Response: ' +
           '{ tasks, count, total, offset, limit }; page with `offset += count` until ' +
           '`offset >= total`. Optional organizationId narrows to tasks on projects ' +

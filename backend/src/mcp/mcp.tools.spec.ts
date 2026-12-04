@@ -333,7 +333,13 @@ describe('ProjectOpsTools.listMyTasks — filters + pagination window', () => {
 
     expect(result).toEqual({ tasks: [], count: 0, total: 3, offset: 10, limit: 2 });
     expect((taskFindMany.mock.calls[0] as any[])[0]).toMatchObject({ skip: 10, take: 2 });
-    expect(taskCount).toHaveBeenCalledWith({ where: { assignedToId: 'staff-1' } });
+    // PO-MCP-LIST-1: no explicit status → closed states are excluded.
+    expect(taskCount).toHaveBeenCalledWith({
+      where: {
+        assignedToId: 'staff-1',
+        status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
+      },
+    });
     expect(depFindMany).not.toHaveBeenCalled();
   });
 
@@ -390,6 +396,48 @@ describe('ProjectOpsTools.listMyTasks — filters + pagination window', () => {
     expect(where.project).toEqual({
       AND: [guestFence, { organizationId: '550e8400-e29b-41d4-a716-446655440000' }],
     });
+  });
+
+  // PO-MCP-LIST-1: with no explicit status, list_my_tasks must not return
+  // finished work; COMPLETED and CANCELLED are excluded by default. An
+  // explicit status argument still wins (including "show me completed").
+  it('PO-MCP-LIST-1: no status excludes COMPLETED and CANCELLED by default', async () => {
+    const { tools, taskFindMany, taskCount } = makeTools({
+      taskFindMany: jest.fn(async () => []),
+      taskCount: jest.fn(async () => 0),
+    });
+    await tools.listMyTasks(baseUser({ id: 'staff-1' }), {});
+
+    const where = (taskFindMany.mock.calls[0] as any[])[0].where;
+    expect(where).toMatchObject({
+      assignedToId: 'staff-1',
+      status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
+    });
+    expect(taskCount).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
+        }),
+      }),
+    );
+  });
+
+  it('PO-MCP-LIST-1: an explicit status argument wins over the default exclusion', async () => {
+    for (const status of [
+      TaskStatus.COMPLETED,
+      TaskStatus.CANCELLED,
+      TaskStatus.PENDING,
+    ] as const) {
+      const { tools, taskFindMany } = makeTools({
+        taskFindMany: jest.fn(async () => []),
+        taskCount: jest.fn(async () => 0),
+      });
+      await tools.listMyTasks(baseUser({ id: 'staff-1' }), { status });
+
+      const where = (taskFindMany.mock.calls[0] as any[])[0].where;
+      expect(where).toMatchObject({ assignedToId: 'staff-1', status });
+      expect(where.status).not.toHaveProperty('notIn');
+    }
   });
 });
 
