@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'timers/promises';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma, Project } from '@prisma/client';
@@ -7,6 +8,7 @@ import { WorkspaceContextService } from '../common/workspace/workspace-context.s
 import { projectTemplateFields, ProjectsService } from './projects.service';
 import { nextOccurrenceAfter, parseRecurrenceRule } from './recurrence.util';
 import { BUSINESS_TIME_ZONE } from '../common/time/business-time';
+import { RECURRING_INSTANCE_RETRY_DELAY_MS } from '../tasks/tasks-recurrence.service';
 
 /**
  * Materializes recurring-project instances on a schedule (Wave 2).
@@ -116,10 +118,28 @@ export class ProjectsRecurrenceService {
   }
 
   /**
+   * Idempotency guard: is there already an instance of this template carrying
+   * this occurrence's dueDate? PO-SW-3 re-runs this on a retry so a partial
+   * first attempt (row committed, response lost) is never written twice.
+   */
+  private async existingInstanceAt(
+    tx: WorkspaceTxClient,
+    templateId: string,
+    dueDate: Date,
+  ): Promise<{ id: string } | null> {
+    return tx.project.findFirst({
+      where: { recurrenceParentId: templateId, dueDate },
+      select: { id: true },
+    });
+  }
+
+  /**
    * Materialize the next due instance for a single template, if any. Returns
    * true when an instance was created. Idempotent: anchors on the latest
    * existing instance dueDate and skips if an instance already exists at the
-   * computed occurrence.
+   * computed occurrence. PO-SW-3: the create is retried once (with a short
+   * back-off and a fresh idempotency re-read) when it fails transiently, so a
+   * one-off DB hiccup does not drop an occurrence for the whole day.
    */
   private async spawnNextInstance(
     tx: WorkspaceTxClient,
@@ -154,11 +174,7 @@ export class ProjectsRecurrenceService {
     }
 
     // Idempotency guard: never create two instances for the same occurrence.
-    const existing = await tx.project.findFirst({
-      where: { recurrenceParentId: template.id, dueDate: nextDue },
-      select: { id: true },
-    });
-    if (existing) {
+    if (await this.existingInstanceAt(tx, template.id, nextDue)) {
       return false;
     }
 
@@ -166,21 +182,45 @@ export class ProjectsRecurrenceService {
     // sequence, in this same tx.
     const projectNumber = await this.projects.nextProjectNumber(tx);
 
-    await tx.project.create({
-      data: {
-        workspaceId,
-        projectNumber,
-        // Copy the descriptive + classification + billing-policy fields; the
-        // instance is a concrete, NON-template project.
-        ...projectTemplateFields(template),
-        // status defaults to NEW; the instance is a fresh, open project.
-        createdById: template.createdById,
-        // Instance-specific:
-        recurrenceParentId: template.id,
-        recurrenceRule: null,
-        dueDate: nextDue,
-      } as Prisma.ProjectUncheckedCreateInput,
-    });
+    const data = {
+      workspaceId,
+      projectNumber,
+      // Copy the descriptive + classification + billing-policy fields; the
+      // instance is a concrete, NON-template project.
+      ...projectTemplateFields(template),
+      // status defaults to NEW; the instance is a fresh, open project.
+      createdById: template.createdById,
+      // Instance-specific:
+      recurrenceParentId: template.id,
+      recurrenceRule: null,
+      dueDate: nextDue,
+    } as Prisma.ProjectUncheckedCreateInput;
+
+    try {
+      await tx.project.create({ data });
+    } catch (error) {
+      // PO-SW-3: retry once after a short back-off. Re-read the idempotency
+      // probe first: if the first attempt actually committed, there is now a
+      // sibling at this occurrence and we must NOT write it a second time.
+      await delay(RECURRING_INSTANCE_RETRY_DELAY_MS);
+      if (await this.existingInstanceAt(tx, template.id, nextDue)) {
+        this.logger.warn(
+          `Recurrence: instance of template ${template.projectNumber} due ${nextDue.toISOString()} already exists after a failed write (ws=${workspaceId}); treating as created`,
+        );
+        return true;
+      }
+      try {
+        await tx.project.create({ data });
+      } catch (retryError) {
+        // Both attempts failed: log at ERROR with the parent id so the dropped
+        // occurrence is visible, and rethrow so the workspace pass (and the
+        // sweep summary) records the failure.
+        this.logger.error(
+          `Recurrence: failed to spawn instance of template ${template.projectNumber} (parent=${template.id}) due ${nextDue.toISOString()} (ws=${workspaceId}) after retry: ${redactError(retryError)}`,
+        );
+        throw retryError;
+      }
+    }
 
     this.logger.log(
       `Recurrence: spawned instance of template ${template.projectNumber} due ${nextDue.toISOString()} (ws=${workspaceId})`,

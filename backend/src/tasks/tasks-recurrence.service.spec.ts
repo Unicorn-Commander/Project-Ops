@@ -10,12 +10,13 @@ function makeService(opts: {
   templates?: any[];
   latestInstance?: (args: any) => Promise<any>;
   existingAtOccurrence?: (args: any) => Promise<any>;
+  createImpl?: (a: any) => any;
   workspaces?: { id: string }[];
   env?: Record<string, string>;
   userFindUnique?: (args: any) => Promise<any>;
   membershipFindUnique?: (args: any) => Promise<any>;
 }) {
-  const taskCreate = jest.fn(async (a: any) => ({ id: 'inst', ...a.data }));
+  const taskCreate = jest.fn(opts.createImpl ?? (async (a: any) => ({ id: 'inst', ...a.data })));
 
   // findFirst is used twice with different where-shapes: latest instance
   // (orderBy dueDate desc) and the idempotency probe (where.dueDate set).
@@ -186,6 +187,66 @@ describe('TasksRecurrenceService.materializeForWorkspace', () => {
     const created = await svc.materializeForWorkspace('ws1', new Date('2026-12-31T00:00:00.000Z'));
     expect(created).toBe(0);
     expect(taskCreate).not.toHaveBeenCalled();
+  });
+
+  it('PO-SW-3: retries the instance write once when the first attempt fails transiently', async () => {
+    let createCalls = 0;
+    const { svc, taskCreate } = makeService({
+      templates: [baseTemplate],
+      createImpl: async (a: any) => {
+        createCalls += 1;
+        if (createCalls === 1) throw new Error('connection reset by peer');
+        return { id: 'inst', ...a.data };
+      },
+    });
+    const created = await svc.materializeForWorkspace('ws1', new Date('2026-06-08T09:00:00.000Z'));
+    expect(created).toBe(1);
+    expect(taskCreate).toHaveBeenCalledTimes(2);
+    // The retry wrote the same occurrence (same template + dueDate).
+    expect(taskCreate.mock.calls[1][0].data.recurrenceParentId).toBe('tmpl1');
+  });
+
+  it('PO-SW-3: does not double-write when the first attempt committed but the response was lost', async () => {
+    let firstWriteFailed = false;
+    const { svc, taskCreate } = makeService({
+      templates: [baseTemplate],
+      createImpl: async (a: any) => {
+        if (!firstWriteFailed) {
+          // First attempt: the row commits but the response is lost (an error
+          // propagates to the caller).
+          firstWriteFailed = true;
+          throw new Error('connection reset by peer');
+        }
+        return { id: 'inst', ...a.data };
+      },
+      // Idempotency probe: empty before the write, but the committed row is
+      // visible once the first attempt has run (the retry re-reads it).
+      existingAtOccurrence: async () => (firstWriteFailed ? { id: 'committed' } : null),
+    });
+    const created = await svc.materializeForWorkspace('ws1', new Date('2026-06-08T09:00:00.000Z'));
+    expect(created).toBe(1);
+    // Only the first write happened; the retry was short-circuited by the
+    // re-read idempotency probe.
+    expect(taskCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('PO-SW-3: logs at ERROR (with the parent id) and rethrows when both attempts fail', async () => {
+    const { svc, taskCreate } = makeService({
+      templates: [baseTemplate],
+      createImpl: async () => {
+        throw new Error('connection reset by peer');
+      },
+    });
+    const error = jest.spyOn((svc as any).logger, 'error').mockImplementation(() => undefined);
+    // materializeForWorkspace runs inside the tx callback; the rethrow surfaces
+    // out of the (stubbed) runInWorkspace.
+    await expect(
+      svc.materializeForWorkspace('ws1', new Date('2026-06-08T09:00:00.000Z')),
+    ).rejects.toThrow('connection reset by peer');
+    expect(taskCreate).toHaveBeenCalledTimes(2);
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining('parent=tmpl1'),
+    );
   });
 });
 
