@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'timers/promises';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma, Project } from '@prisma/client';
@@ -7,6 +8,7 @@ import { WorkspaceContextService } from '../common/workspace/workspace-context.s
 import { projectTemplateFields, ProjectsService } from './projects.service';
 import { nextOccurrenceAfter, parseRecurrenceRule } from './recurrence.util';
 import { BUSINESS_TIME_ZONE } from '../common/time/business-time';
+import { RECURRENCE_WORKSPACE_RETRY_DELAY_MS } from '../tasks/tasks-recurrence.service';
 
 /**
  * Materializes recurring-project instances on a schedule (Wave 2).
@@ -72,20 +74,41 @@ export class ProjectsRecurrenceService {
     }
 
     let totalCreated = 0;
+    let failures = 0;
     for (const ws of workspaces) {
       try {
-        totalCreated += await this.materializeForWorkspace(ws.id, now);
+        totalCreated += await this.materializeWorkspaceWithRetry(ws.id, now);
       } catch (err) {
-        this.logger.warn(
-          `Recurrence materialization failed for ws=${ws.id}: ${(err as Error).message}`,
-        );
+        failures += 1;
+        this.logger.error(`Recurrence materialization failed for ws=${ws.id}: ${redactError(err)}`);
       }
     }
 
-    if (totalCreated) {
-      this.logger.log(
-        `Recurrence: spawned ${totalCreated} project instance(s) across ${workspaces.length} workspace(s)`,
+    // One summary line for the sweep so a single failing tenant cannot hide
+    // behind a quiet run (PO-SW-3b; counts mean "after retry").
+    this.logger.log(
+      `Recurrence sweep: ${workspaces.length} workspace(s), ${totalCreated} instance(s) spawned, ${failures} failure(s)`,
+    );
+  }
+
+  /**
+   * PO-SW-3b: run one workspace's recurrence pass, retrying ONCE in a NEW
+   * transaction when it throws (mirrors TasksRecurrenceService). A failed
+   * runInWorkspace call aborts its whole transaction (Postgres: SQLSTATE 25P02
+   * for every later statement), so a retry inside the same tx can never work;
+   * the re-run opens a fresh workspace-scoped tx. Safe because the failed
+   * attempt rolled back as a whole and spawnNextInstance skips an occurrence
+   * that already exists.
+   */
+  private async materializeWorkspaceWithRetry(workspaceId: string, now: Date): Promise<number> {
+    try {
+      return await this.materializeForWorkspace(workspaceId, now);
+    } catch (err) {
+      this.logger.warn(
+        `Recurrence materialization failed for ws=${workspaceId} (retrying once in a new transaction): ${redactError(err)}`,
       );
+      await delay(RECURRENCE_WORKSPACE_RETRY_DELAY_MS);
+      return await this.materializeForWorkspace(workspaceId, now);
     }
   }
 
