@@ -1,4 +1,5 @@
 import { ArgumentsHost } from '@nestjs/common';
+import * as Sentry from '@sentry/node';
 import { ProblemDocumentException } from '../http/problem-document';
 import { SentryFilter, sentryUserScope } from './sentry.filter';
 
@@ -97,6 +98,44 @@ describe('SentryFilter', () => {
     expect(sentryUserScope({})).toBeUndefined();
     expect(sentryUserScope(undefined)).toBeUndefined();
     expect(sentryUserScope(null)).toBeUndefined();
+  });
+
+  // PO-TESTGAP-1c (F196, PR #218): catch() must call sentryUserScope with the
+  // request user and set the result on the Sentry scope for 5xx errors.
+  // @sentry/node's ESM namespace is sealed under jest, so we spy on
+  // Scope.prototype.setUser (the method withScope hands to the filter) to
+  // observe what the filter passes to the scope.
+  it('PO-TESTGAP-1c: catch() sets the Sentry scope user from the request user on a 5xx', () => {
+    const adapter = { isHeadersSent: () => false, reply: jest.fn() };
+    const filter = new SentryFilter({ httpAdapter: adapter } as any);
+    const logger = jest.spyOn((filter as any).logger, 'error').mockImplementation();
+    const scopeUsers: unknown[] = [];
+    const setUserSpy = jest.spyOn(Sentry.Scope.prototype, 'setUser').mockImplementation(function (
+      this: Sentry.Scope,
+      user,
+    ) {
+      scopeUsers.push(user);
+      return this;
+    });
+    const response = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    const request = {
+      method: 'GET',
+      originalUrl: '/api/v1/tasks',
+      headers: {},
+      user: { id: 'user-7', email: 'someone@example.com', role: 'STAFF' },
+    };
+    const host = {
+      switchToHttp: () => ({ getRequest: () => request, getResponse: () => response }),
+      getArgByIndex: (index: number) => (index === 1 ? response : request),
+    } as unknown as ArgumentsHost;
+
+    filter.catch(new Error('boom'), host);
+
+    expect(setUserSpy).toHaveBeenCalledTimes(1);
+    expect(setUserSpy.mock.calls[0][0]).toEqual({ id: 'user-7' });
+
+    setUserSpy.mockRestore();
+    logger.mockRestore();
   });
 
   it('writes a suspended-workspace refusal as a problem document', () => {
