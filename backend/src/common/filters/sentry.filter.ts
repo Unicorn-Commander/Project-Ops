@@ -37,9 +37,9 @@ import { redactRequestUrl, redactText } from '../logging/redact-error';
  * triage a 5xx. Returns `undefined` when the request carries no user id (the
  * caller then leaves the scope user unset).
  */
-export function sentryUserScope(req: Record<string, unknown> | null | undefined): {
-  id: string;
-} | undefined {
+export function sentryUserScope(
+  req: Record<string, unknown> | null | undefined,
+): { id: string } | undefined {
   const user = (req as { user?: { id?: unknown } } | null | undefined)?.user;
   if (user && typeof user.id === 'string' && user.id.length > 0) {
     return { id: user.id };
