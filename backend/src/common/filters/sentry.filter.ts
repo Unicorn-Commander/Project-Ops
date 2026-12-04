@@ -29,6 +29,24 @@ import { Request, Response } from 'express';
 import { ProblemDocumentException } from '../http/problem-document';
 import { redactRequestUrl, redactText } from '../logging/redact-error';
 
+/**
+ * Build the Sentry user scope for a 5xx event.
+ *
+ * SN-1: the user id only. The email and username are personal data that do
+ * not belong in a third-party error sink, and the role is not needed to
+ * triage a 5xx. Returns `undefined` when the request carries no user id (the
+ * caller then leaves the scope user unset).
+ */
+export function sentryUserScope(
+  req: Record<string, unknown> | null | undefined,
+): { id: string } | undefined {
+  const user = (req as { user?: { id?: unknown } } | null | undefined)?.user;
+  if (user && typeof user.id === 'string' && user.id.length > 0) {
+    return { id: user.id };
+  }
+  return undefined;
+}
+
 @Catch()
 export class SentryFilter extends BaseExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(SentryFilter.name);
@@ -78,14 +96,11 @@ export class SentryFilter extends BaseExceptionFilter implements ExceptionFilter
         scope.setTag('http.method', req?.method);
         scope.setTag('http.url', redactedUrl);
         // The user is set by Passport — exists on most authenticated routes.
-        const user = (req as any)?.user;
-        if (user?.id) {
-          scope.setUser({
-            id: user.id,
-            email: user.email,
-            username: user.username,
-            role: user.role,
-          });
+        // SN-1: id only (see sentryUserScope); email/username stay out of the
+        // third-party error sink.
+        const sentryUser = sentryUserScope(req as { user?: unknown });
+        if (sentryUser) {
+          scope.setUser(sentryUser);
         }
         Sentry.captureException(exception);
       });

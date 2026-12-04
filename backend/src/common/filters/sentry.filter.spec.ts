@@ -1,6 +1,6 @@
 import { ArgumentsHost } from '@nestjs/common';
 import { ProblemDocumentException } from '../http/problem-document';
-import { SentryFilter } from './sentry.filter';
+import { SentryFilter, sentryUserScope } from './sentry.filter';
 
 describe('SentryFilter', () => {
   it('logs an unhandled 500 with method, path, message, and request id', () => {
@@ -68,6 +68,35 @@ describe('SentryFilter', () => {
     const logged = logger.mock.calls.map((c) => c.join(' ')).join('\n');
     expect(logged).toContain('/auth/client-signup/[REDACTED]');
     expect(logged).not.toContain(inviteToken);
+  });
+
+  // SN-1: @sentry/node's ESM namespace is sealed under jest (read-only,
+  // non-extensible, and `jest.mock` does not reach the filter's import), so
+  // the user-scope building is extracted to `sentryUserScope` and tested
+  // directly. It must carry the id only: the email/username are personal data
+  // that do not belong in a third-party error sink.
+  it('SN-1: the Sentry user scope carries the id only, no email or username', () => {
+    const user = sentryUserScope({
+      user: {
+        id: 'user-123',
+        email: 'someone@example.com',
+        username: 'somebody',
+        role: 'STAFF',
+      },
+    });
+    expect(user).toEqual({ id: 'user-123' });
+    expect(JSON.stringify(user)).not.toContain('someone@example.com');
+    expect(JSON.stringify(user)).not.toContain('somebody');
+    expect(JSON.stringify(user)).not.toContain('STAFF');
+  });
+
+  it('SN-1: the Sentry user scope is omitted when the request has no user id', () => {
+    expect(
+      sentryUserScope({ user: { email: 'someone@example.com', username: 'somebody' } }),
+    ).toBeUndefined();
+    expect(sentryUserScope({})).toBeUndefined();
+    expect(sentryUserScope(undefined)).toBeUndefined();
+    expect(sentryUserScope(null)).toBeUndefined();
   });
 
   it('writes a suspended-workspace refusal as a problem document', () => {

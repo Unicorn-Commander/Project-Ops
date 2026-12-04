@@ -71,6 +71,7 @@ import { HelpHint } from "@/components/guidance";
 import { commentAuthorName } from "@/lib/comment-author";
 import { formatDateOnly, isDateOnlyBeforeToday } from "@/lib/date-only";
 import { logSafeError } from '@/lib/log-safe-error';
+import { fetchPagedCollection } from '@/lib/time-tracking-api';
 
 function taskStatusLabel(status: string): string {
   if (status === TaskStatus.BACKLOG) return "Backlog";
@@ -157,25 +158,15 @@ export function TaskDetailsModal({
 
   const fetchUsers = async () => {
     try {
-      const response = await api.get("/users", {
-        params: {
-          role: "ADMIN,MANAGER,STAFF",
-          limit: 100  // Get all users for assignment
-        },
+      // PO-DOS-L2: /users caps `limit` at 100; page through it so the
+      // assignment picker still sees every eligible user (not just the first
+      // page). Each request stays at the 100 cap.
+      const userData = await fetchPagedCollection<any>("/users", 100, {
+        role: "ADMIN,MANAGER,STAFF",
       });
-      console.log("Users API response:", response.data);
-
-      // Handle paginated response structure: { data: [...], meta: {...} }
-      let userData = [];
-      if (response.data?.data && Array.isArray(response.data.data)) {
-        userData = response.data.data;
-      } else if (Array.isArray(response.data)) {
-        userData = response.data;
-      }
 
       // Filter out any null/undefined entries
       const validUsers = userData.filter((user: any) => user && user.id);
-      console.log("Valid users for assignment:", validUsers.length, validUsers);
       setUsers(validUsers);
     } catch (error: any) {
       console.error("Error fetching users:", logSafeError(error));

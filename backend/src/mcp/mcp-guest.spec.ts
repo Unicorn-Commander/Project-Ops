@@ -10,7 +10,7 @@
 const registered = new Map<string, (args: any) => Promise<any> | any>();
 
 import { Logger } from '@nestjs/common';
-import { ProjectRole, UserRole, WorkspaceRole } from '@prisma/client';
+import { ProjectRole, TaskStatus, UserRole, WorkspaceRole } from '@prisma/client';
 import { setMcpToolRegistration } from '../test-compat/mcp';
 import { McpService } from './mcp.service';
 import { buildVisibilityFilter, ProjectOpsTools } from './mcp.tools';
@@ -281,8 +281,10 @@ describe('ProjectOpsTools visibility for a workspace GUEST', () => {
   it('a guest sees only their own assignments on their projects', async () => {
     const { tools, calls } = makeTools(callerWith(WorkspaceRole.GUEST));
     await tools.listMyTasks(userWith(UserRole.STAFF), {});
+    // PO-MCP-LIST-1: no explicit status → closed states are excluded.
     expect(calls['task.findMany'][0].where).toEqual({
       assignedToId: 'u-guest',
+      status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
       project: MEMBERS_CLAUSE,
     });
   });
@@ -366,7 +368,11 @@ describe('ProjectOpsTools visibility for a workspace GUEST', () => {
         await tools.listMyProjects(userWith(role), {});
         expect(calls['project.findMany'][0].where).toEqual({});
         await tools.listMyTasks(userWith(role), {});
-        expect(calls['task.findMany'][0].where).toEqual({ assignedToId: 'u-guest' });
+        // PO-MCP-LIST-1: no explicit status → closed states are excluded.
+        expect(calls['task.findMany'][0].where).toEqual({
+          assignedToId: 'u-guest',
+          status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
+        });
       },
     );
 

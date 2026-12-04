@@ -554,11 +554,42 @@ export interface UserOption {
   role: string;
 }
 
+// PO-DOS-L2: list endpoints are capped server-side (users/tasks at 100,
+// projects at 1000 per page). A picker that wants its full candidate set must
+// walk the pages at the cap instead of asking for one unbounded page: a single
+// 1000-row response was a memory/latency footgun and an amplification vector.
+// `fetchPagedCollection` pages through `{ data, meta: { totalPages } }`
+// (or a bare array) at `pageSize`, stopping at `maxPages` as a hard bound so a
+// buggy `totalPages` cannot loop forever. Each request stays at the cap.
+export async function fetchPagedCollection<T>(
+  path: string,
+  pageSize: number,
+  extraParams?: Record<string, string | number | undefined>,
+  maxPages = 50,
+): Promise<T[]> {
+  const items: T[] = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const { data } = await api.get(path, {
+      params: { page, limit: pageSize, ...extraParams },
+    });
+    const body = data as
+      | { data?: T[]; meta?: { totalPages?: number } }
+      | T[]
+      | undefined;
+    const pageItems: T[] = Array.isArray(body) ? body : (body?.data ?? []);
+    items.push(...pageItems);
+    if (Array.isArray(body)) break; // bare-array shape has no paging
+    const totalPages = body?.meta?.totalPages;
+    if (typeof totalPages !== 'number' || page >= totalPages || pageItems.length === 0) {
+      break;
+    }
+  }
+  return items;
+}
+
 export const getProjectOptions = async (): Promise<ProjectOption[]> => {
-  const { data } = await api.get('/projects', {
-    params: { page: 1, limit: 1000 },
-  });
-  return data.data ?? data ?? [];
+  // The /projects endpoint caps `limit` at 1000; page through it.
+  return fetchPagedCollection<ProjectOption>('/projects', 1000);
 };
 
 export const getProjectTaskOptions = async (projectId: string): Promise<TaskOption[]> => {

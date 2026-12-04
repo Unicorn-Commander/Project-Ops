@@ -1241,6 +1241,10 @@ export class ProjectOpsTools {
     args: { status?: string; limit?: number; offset?: number; organizationId?: string },
   ) {
     const status = normalizeTaskStatus(args.status);
+    // PO-MCP-LIST-1: an unfiltered list would drown the agent in finished work.
+    // Without an explicit status, hide the closed states (COMPLETED/CANCELLED);
+    // an explicit status argument still wins, including "show me completed".
+    const excludeClosed = status === undefined;
     const limit = Math.min(Math.max(1, Math.floor(args.limit ?? 25)), 100);
     const offset = Math.max(0, Math.floor(args.offset ?? 0));
     await this.assertMcpClientScope(user, args.organizationId);
@@ -1262,6 +1266,9 @@ export class ProjectOpsTools {
       const where: Prisma.TaskWhereInput = {
         assignedToId: user.id,
         ...(status ? { status } : {}),
+        ...(!status && excludeClosed
+          ? { status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] } }
+          : {}),
         ...(projectWhere ? { project: projectWhere } : {}),
       };
       const [taskRows, total] = await Promise.all([
