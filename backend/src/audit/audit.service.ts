@@ -76,15 +76,31 @@ export class AuditService {
       // inserted but not committed. Otherwise runInWorkspace opens that scope
       // on a new connection. It performs no membership check: audit is a
       // system write, already authorized by the calling request.
+      // PO-MASS-4: pick the audit columns explicitly, like email.service's
+      // saveConfig/updateConfig do. Handing the whole DTO to `data` lets any
+      // extra key a caller passes (real column or not) ride into the create;
+      // id and timestamp must stay under the database defaults only.
+      const data: Prisma.AuditLogUncheckedCreateInput = {
+        workspaceId: createAuditLogDto.workspaceId,
+        userId: createAuditLogDto.userId,
+        projectId: createAuditLogDto.projectId,
+        action: createAuditLogDto.action,
+        resource: createAuditLogDto.resource,
+        resourceId: createAuditLogDto.resourceId,
+        details: createAuditLogDto.details,
+        ipAddress: createAuditLogDto.ipAddress,
+        userAgent: createAuditLogDto.userAgent,
+      };
+
       const auditLog = tx
-        ? await tx.auditLog.create({ data: createAuditLogDto })
+        ? await tx.auditLog.create({ data })
         : createAuditLogDto.workspaceId
           ? await this.workspaceContext.runInWorkspace(
               createAuditLogDto.workspaceId,
               createAuditLogDto.userId ?? '',
-              (inner) => inner.auditLog.create({ data: createAuditLogDto }),
+              (inner) => inner.auditLog.create({ data }),
             )
-          : await this.prisma.auditLog.create({ data: createAuditLogDto });
+          : await this.prisma.auditLog.create({ data });
 
       this.logger.debug(
         `Audit log created: ${createAuditLogDto.action} on ${createAuditLogDto.resource}`,

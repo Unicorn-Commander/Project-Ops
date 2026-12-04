@@ -98,6 +98,57 @@ describe('AuditService.log', () => {
 });
 
 /**
+ * PO-MASS-4: log() must not hand the whole DTO to Prisma. A caller that
+ * smuggles a real AuditLog column it must not control (id, timestamp) into the
+ * object must see it dropped; the normal fields must land unchanged.
+ */
+describe('AuditService.log explicit picks (PO-MASS-4)', () => {
+  it('drops caller-supplied id and timestamp from the create data on the tx path', async () => {
+    const { svc, callerTx, txCreate } = makeService();
+    const smuggled = {
+      ...dto,
+      id: 'attacker-chosen-id',
+      timestamp: new Date('1999-01-01T00:00:00Z'),
+    };
+
+    await svc.log(smuggled as any, callerTx as any);
+
+    const { data } = txCreate.mock.calls[0][0];
+    expect(data).not.toHaveProperty('id');
+    expect(data).not.toHaveProperty('timestamp');
+    expect(data).toEqual({
+      workspaceId: 'ws1',
+      userId: 'u1',
+      projectId: 'p-new',
+      action: AuditAction.CREATE,
+      resource: 'Project',
+      resourceId: 'p-new',
+      details: { projectNumber: 'PROJ-2026-000001' },
+      ipAddress: undefined,
+      userAgent: undefined,
+    });
+  });
+
+  it('drops caller-supplied id and timestamp on the bare-create fallback path', async () => {
+    const { svc, prismaCreate } = makeService();
+    const smuggled = {
+      ...dto,
+      workspaceId: undefined,
+      id: 'attacker-chosen-id',
+      timestamp: new Date('1999-01-01T00:00:00Z'),
+    };
+
+    await svc.log(smuggled as any);
+
+    const { data } = prismaCreate.mock.calls[0][0];
+    expect(data).not.toHaveProperty('id');
+    expect(data).not.toHaveProperty('timestamp');
+    expect(data.projectId).toBe('p-new');
+    expect(data.action).toBe(AuditAction.CREATE);
+  });
+});
+
+/**
  * PO-SILENT-4: a failed standalone audit write must be a loud, countable
  * ERROR (action name + lost-row counter), while the user's request still
  * succeeds (the method resolves, never throws, for the no-tx shape).
