@@ -217,15 +217,104 @@ describe('TasksRecurrenceService.materializeDueRecurrences (cron entry)', () => 
       workspaces: [{ id: 'wsA' }, { id: 'wsB' }],
       templates: [],
     });
+    // PO-SW-3b: the failing workspace now gets TWO attempts (retry in a new
+    // tx); both fail, then the sweep moves on to wsB.
     (workspaceContext.runInWorkspace as jest.Mock)
       .mockRejectedValueOnce(new Error('boom'))
+      .mockRejectedValueOnce(new Error('boom again'))
       .mockImplementationOnce(async (_ws: string, _uid: any, fn: (t: any) => any) =>
         fn({ task: { findMany: async () => [] } }),
       );
-    // Should not throw despite wsA failing.
+    // Should not throw despite wsA failing both times.
     await expect(
       svc.materializeDueRecurrences(new Date('2026-06-08T09:00:00.000Z')),
     ).resolves.toBeUndefined();
+  });
+
+  it('PO-SW-3b: retries a failed workspace pass once in a new transaction', async () => {
+    const { svc, tx, workspaceContext } = makeService({
+      workspaces: [{ id: 'wsA' }],
+      templates: [baseTemplate],
+    });
+    const warn = jest.spyOn((svc as any).logger, 'warn').mockImplementation(() => undefined);
+    const log = jest.spyOn((svc as any).logger, 'log').mockImplementation(() => undefined);
+    // First pass (wsA) throws; the retry (same ws, fresh runInWorkspace) passes.
+    (workspaceContext.runInWorkspace as jest.Mock)
+      .mockRejectedValueOnce(new Error('connection reset by peer'))
+      .mockImplementation(async (_ws: string, _uid: any, fn: (t: any) => any) => fn(tx));
+
+    await expect(
+      svc.materializeDueRecurrences(new Date('2026-06-08T09:00:00.000Z')),
+    ).resolves.toBeUndefined();
+
+    // One pass per attempt for wsA: initial + one retry in a NEW transaction.
+    expect(workspaceContext.runInWorkspace).toHaveBeenCalledTimes(2);
+    expect(workspaceContext.runInWorkspace).toHaveBeenNthCalledWith(
+      1,
+      'wsA',
+      '',
+      expect.any(Function),
+    );
+    expect(workspaceContext.runInWorkspace).toHaveBeenNthCalledWith(
+      2,
+      'wsA',
+      '',
+      expect.any(Function),
+    );
+    // WARN (redacted) on the first failure, then a successful second pass.
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('ws=wsA');
+    expect(warn.mock.calls[0][0]).toContain('connection reset by peer');
+    // Summary counts mean "after retry": 1 spawned (the retry), 0 failures.
+    expect(log).toHaveBeenCalledWith(
+      'Recurrence sweep: 1 workspace(s), 1 instance(s) spawned, 0 failure(s)',
+    );
+  });
+
+  it('PO-SW-3b: counts one failure (ERROR logged once) when the retry also throws', async () => {
+    const { svc, tx, workspaceContext } = makeService({
+      workspaces: [{ id: 'wsA' }, { id: 'wsB' }],
+      templates: [baseTemplate],
+    });
+    const warn = jest.spyOn((svc as any).logger, 'warn').mockImplementation(() => undefined);
+    const error = jest.spyOn((svc as any).logger, 'error').mockImplementation(() => undefined);
+    const log = jest.spyOn((svc as any).logger, 'log').mockImplementation(() => undefined);
+    // wsA fails both attempts; wsB succeeds on its first pass.
+    (workspaceContext.runInWorkspace as jest.Mock)
+      .mockRejectedValueOnce(new Error('connection reset by peer'))
+      .mockRejectedValueOnce(new Error('connection reset by peer'))
+      .mockImplementation(async (_ws: string, _uid: any, fn: (t: any) => any) => fn(tx));
+
+    await expect(
+      svc.materializeDueRecurrences(new Date('2026-06-08T09:00:00.000Z')),
+    ).resolves.toBeUndefined();
+
+    // wsA: initial + retry (both failed); wsB: exactly one pass.
+    expect(workspaceContext.runInWorkspace).toHaveBeenCalledTimes(3);
+    // One failure counted; the existing ERROR line logged exactly once.
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error.mock.calls[0][0]).toContain('Recurrence materialization failed for ws=wsA');
+    expect(error.mock.calls[0][0]).toContain('connection reset by peer');
+    expect(warn).toHaveBeenCalledTimes(1);
+    // Summary: 1 spawned (wsB), 1 failure (wsA after retry).
+    expect(log).toHaveBeenCalledWith(
+      'Recurrence sweep: 2 workspace(s), 1 instance(s) spawned, 1 failure(s)',
+    );
+  });
+
+  it('PO-SW-3b: a workspace that succeeds first time is passed exactly once', async () => {
+    const { svc, workspaceContext } = makeService({
+      workspaces: [{ id: 'wsA' }, { id: 'wsB' }],
+      templates: [baseTemplate],
+    });
+    const warn = jest.spyOn((svc as any).logger, 'warn').mockImplementation(() => undefined);
+
+    await expect(
+      svc.materializeDueRecurrences(new Date('2026-06-08T09:00:00.000Z')),
+    ).resolves.toBeUndefined();
+
+    expect(workspaceContext.runInWorkspace).toHaveBeenCalledTimes(2);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('ends the run cleanly (ERROR log) when the workspace list read fails (PO-SILENT-5)', async () => {
