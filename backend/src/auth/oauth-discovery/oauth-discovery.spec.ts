@@ -331,7 +331,10 @@ describe('Project Ops MCP OAuth discovery and resource-server boundary', () => {
       user: { findMany: jest.fn().mockResolvedValue([]) },
       workspaceInvitation: { findMany: jest.fn().mockResolvedValue([]) },
     };
-    const membership = { ensureEntitledWorkspace: jest.fn() };
+    const membership = {
+      ensureEntitledWorkspace: jest.fn(),
+      assertWorkspaceOpenForSignIn: jest.fn().mockResolvedValue(undefined),
+    };
     const auth = new AuthService(
       users as any,
       {} as any,
@@ -545,6 +548,7 @@ describe('Project Ops MCP OAuth discovery and resource-server boundary', () => {
     };
     const membership = {
       ensureEntitledWorkspace: jest.fn().mockResolvedValue('01924a3c-0000-7000-8000-000000000123'),
+      assertWorkspaceOpenForSignIn: jest.fn().mockResolvedValue(undefined),
     };
     const actualAuth = new AuthService(
       users as any,

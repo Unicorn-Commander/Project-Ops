@@ -367,6 +367,14 @@ export class AuthService {
       }
     }
 
+    // PO-STATE-1 R3-4: take the workspace lifecycle fence before linking an
+    // existing local identity or creating a new User. The provisioning step
+    // repeats the locked check in its write transaction; this earlier check
+    // ensures a denied SSO callback cannot leave a persistent identity change.
+    if (resolvedAccess?.allowed && resolvedAccess.orgId) {
+      await this.membershipService.assertWorkspaceOpenForSignIn(resolvedAccess.orgId);
+    }
+
     // First try to find by keycloakId, then fall back to email match
     let user = await this.usersService.findByKeycloakId(keycloakId);
 

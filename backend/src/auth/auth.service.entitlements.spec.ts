@@ -6,6 +6,7 @@ import { OwnershipReconcileException } from '../common/workspace/ownership-recon
 import { NoWorkspaceAccessException } from './no-workspace-access.exception';
 import { __resetAccessListCacheForTests } from './access-list';
 import { userinfoEndpointForIssuer } from './userinfo';
+import { ProblemDocumentException } from '../common/http/problem-document';
 
 const REALM_ISSUER = 'https://auth.fictional.example/realms/fictional';
 const ENTITLEMENTS_URL = 'https://ops.fictional.example/api/v1/entitlements';
@@ -52,6 +53,7 @@ function makeService(overrides: Record<string, string | undefined> = {}) {
   };
   const membership = {
     ensureEntitledWorkspace: jest.fn().mockResolvedValue(ORG_ID),
+    assertWorkspaceOpenForSignIn: jest.fn().mockResolvedValue(undefined),
   };
   const auth = new AuthService(
     users as any,
@@ -110,6 +112,44 @@ describe('AuthService bearer entitlement path', () => {
       'Fictional Acme Studio',
       { freshRole: expect.any(Function) },
     );
+  });
+
+  it('refuses a locked entitled workspace before any identity mutation', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      entitlementResponse({
+        org_id: ORG_ID,
+        tier: 'byok',
+        role: 'member',
+        entitlements: ['project_ops_access'],
+      }),
+    );
+    const { auth, users, membership } = makeService();
+    const refusal = new ProblemDocumentException({
+      type: 'https://projectops.fictional.example/problems/workspace-unavailable',
+      title: 'Workspace unavailable',
+      status: 403,
+      detail: 'Workspace is suspended.',
+      code: 'workspace_suspended',
+      workspace_id: ORG_ID,
+      workspace_status: 'suspended',
+    });
+    membership.assertWorkspaceOpenForSignIn.mockRejectedValueOnce(refusal);
+
+    await expect(
+      auth.validateKeycloakUser(
+        'fictional-keycloak-sub',
+        {
+          email: 'owner@fictional.example',
+          email_verified: true,
+          preferred_username: 'fictional-owner',
+        },
+        FIXTURE_BEARER,
+      ),
+    ).rejects.toBe(refusal);
+    expect(membership.assertWorkspaceOpenForSignIn).toHaveBeenCalledWith(ORG_ID);
+    expect(users.findByKeycloakId).not.toHaveBeenCalled();
+    expect(users.create).not.toHaveBeenCalled();
+    expect(membership.ensureEntitledWorkspace).not.toHaveBeenCalled();
   });
 
   // AUD-PO-5 fix: a token `slug` claim is not a display name. With no org name
