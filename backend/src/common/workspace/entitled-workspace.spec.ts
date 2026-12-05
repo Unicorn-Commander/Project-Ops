@@ -67,6 +67,16 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
           workspaces.push({ ...data });
           return { ...data };
         }),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          let count = 0;
+          for (const workspace of workspaces) {
+            if (workspace.id === where.id && workspace.displayName === where.displayName) {
+              Object.assign(workspace, data);
+              count++;
+            }
+          }
+          return { count };
+        }),
       },
       membership: {
         findFirst: jest.fn(
@@ -216,6 +226,26 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
         expect(prisma._memberships).toHaveLength(0);
       },
     );
+
+    it('locks an existing workspace before rename and membership writes', async () => {
+      const prisma = lockedPrisma('active');
+      const svc = make(ENV_ON, prisma);
+
+      await svc.ensureEntitledWorkspace(
+        customer,
+        CUSTOMER_ORG,
+        WorkspaceRole.OWNER,
+        'Fictional Acme Studio',
+      );
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.workspace.updateMany).toHaveBeenCalledWith({
+        where: { id: CUSTOMER_ORG, displayName: 'New workspace' },
+        data: { displayName: 'Fictional Acme Studio' },
+      });
+      expect(prisma.membership.upsert).toHaveBeenCalledTimes(1);
+    });
 
     it('a brand-new org still provisions when no row exists yet', async () => {
       const prisma = fakePrisma();
