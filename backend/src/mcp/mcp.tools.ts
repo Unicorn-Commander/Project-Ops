@@ -674,7 +674,11 @@ export class ProjectOpsTools {
       const ids = await lookupPrefixIds(tx, 'task_comments', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.taskComment.findMany({
-        where: { id: { in: ids }, task: { project: this.projectWhere(user) } },
+        where: {
+          id: { in: ids },
+          workspaceId: this.workspaceOf(user),
+          task: { workspaceId: this.workspaceOf(user), project: this.projectWhere(user) },
+        },
         select: { id: true },
       });
       return pickUniquePrefixMatch(classified.display, visible);
@@ -692,8 +696,15 @@ export class ProjectOpsTools {
       const visible = await tx.taskDependency.findMany({
         where: {
           id: { in: ids },
-          predecessor: { project: this.projectWhere(user) },
-          successor: { project: this.projectWhere(user) },
+          workspaceId: this.workspaceOf(user),
+          predecessor: {
+            workspaceId: this.workspaceOf(user),
+            project: this.projectWhere(user),
+          },
+          successor: {
+            workspaceId: this.workspaceOf(user),
+            project: this.projectWhere(user),
+          },
         },
         select: { id: true },
       });
@@ -710,7 +721,11 @@ export class ProjectOpsTools {
       const ids = await lookupPrefixIds(tx, 'time_entries', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.timeEntry.findMany({
-        where: { id: { in: ids }, project: this.projectWhere(user) },
+        where: {
+          id: { in: ids },
+          workspaceId: this.workspaceOf(user),
+          project: this.projectWhere(user),
+        },
         select: { id: true },
       });
       return pickUniquePrefixMatch(classified.display, visible);
@@ -1785,8 +1800,7 @@ export class ProjectOpsTools {
           withTaskMetadataForRole(
             {
               ...t,
-              parentTaskId:
-                parentTask?.workspaceId === workspaceId ? t.parentTaskId : null,
+              parentTaskId: parentTask?.workspaceId === workspaceId ? t.parentTaskId : null,
               commentsCount: _count.comments,
               subtasksCount: _count.subtasks,
               isBlocked: blockedTaskIds.has(t.id),
@@ -1940,6 +1954,7 @@ export class ProjectOpsTools {
       const task = await tx.task.findFirst({
         where: {
           id: resolvedId,
+          workspaceId,
           project: this.projectWhere(user),
         },
         select: { id: true, projectId: true },
@@ -2008,6 +2023,7 @@ export class ProjectOpsTools {
       const task = await tx.task.findFirst({
         where: {
           id: resolvedId,
+          workspaceId,
           project: this.projectWhere(user),
         },
         select: { id: true },
@@ -2072,7 +2088,7 @@ export class ProjectOpsTools {
       throw new ToolError('content must be at most 5000 characters');
     }
 
-    const updated = await this.runScoped(user, async (tx) => {
+    const updated = await this.runScoped(user, async (tx, workspaceId) => {
       const resolvedId = await this.resolveCommentId(tx, user, String(args.commentId).trim());
       if (!resolvedId) {
         throw new ToolError("Comment not found or you don't have access");
@@ -2080,7 +2096,8 @@ export class ProjectOpsTools {
       const comment = await tx.taskComment.findFirst({
         where: {
           id: resolvedId,
-          task: { project: this.projectWhere(user) },
+          workspaceId,
+          task: { workspaceId, project: this.projectWhere(user) },
         },
         select: { id: true, authorId: true, taskId: true },
       });
@@ -2090,7 +2107,7 @@ export class ProjectOpsTools {
       const guest = this.guestOf(user);
       if (guest) {
         const task = await tx.task.findFirst({
-          where: { id: comment.taskId, project: guest.fence },
+          where: { id: comment.taskId, workspaceId, project: guest.fence },
           select: { projectId: true },
         });
         if (!task) throw new ToolError("Comment not found or you don't have access");
@@ -2133,7 +2150,7 @@ export class ProjectOpsTools {
       throw new ToolError('commentId is required');
     }
 
-    return this.runScoped(user, async (tx) => {
+    return this.runScoped(user, async (tx, workspaceId) => {
       const resolvedId = await this.resolveCommentId(tx, user, String(args.commentId).trim());
       if (!resolvedId) {
         throw new ToolError("Comment not found or you don't have access");
@@ -2141,7 +2158,8 @@ export class ProjectOpsTools {
       const comment = await tx.taskComment.findFirst({
         where: {
           id: resolvedId,
-          task: { project: this.projectWhere(user) },
+          workspaceId,
+          task: { workspaceId, project: this.projectWhere(user) },
         },
         select: { id: true, authorId: true, taskId: true },
       });
@@ -2789,6 +2807,7 @@ export class ProjectOpsTools {
         const found = await tx.task.findFirst({
           where: {
             id: resolvedTaskId,
+            workspaceId,
             project: this.projectWhere(user),
           },
           select: {
@@ -3356,6 +3375,7 @@ export class ProjectOpsTools {
         const found = await tx.task.findFirst({
           where: {
             id: resolvedTaskId,
+            workspaceId,
             project: this.projectWhere(user),
           },
           select: { id: true, projectId: true, status: true },
@@ -3427,11 +3447,11 @@ export class ProjectOpsTools {
       }
       const [successor, predecessor] = await Promise.all([
         tx.task.findFirst({
-          where: { id: successorId, project: this.projectWhere(user) },
+          where: { id: successorId, workspaceId, project: this.projectWhere(user) },
           select: { id: true, workspaceId: true },
         }),
         tx.task.findFirst({
-          where: { id: predecessorId, project: this.projectWhere(user) },
+          where: { id: predecessorId, workspaceId, project: this.projectWhere(user) },
           select: { id: true, workspaceId: true },
         }),
       ]);
@@ -3484,7 +3504,7 @@ export class ProjectOpsTools {
         throw new ToolError('Dependency not found or no access');
       }
       const dependency = await tx.taskDependency.findUnique({
-        where: { id: resolvedDepId },
+        where: { id: resolvedDepId, workspaceId },
         select: { id: true, workspaceId: true, predecessorId: true, successorId: true },
       });
       if (!dependency || dependency.workspaceId !== workspaceId) {
@@ -3493,11 +3513,11 @@ export class ProjectOpsTools {
 
       const [predecessor, successor] = await Promise.all([
         tx.task.findFirst({
-          where: { id: dependency.predecessorId, project: this.projectWhere(user) },
+          where: { id: dependency.predecessorId, workspaceId, project: this.projectWhere(user) },
           select: { id: true },
         }),
         tx.task.findFirst({
-          where: { id: dependency.successorId, project: this.projectWhere(user) },
+          where: { id: dependency.successorId, workspaceId, project: this.projectWhere(user) },
           select: { id: true },
         }),
       ]);
@@ -3527,7 +3547,7 @@ export class ProjectOpsTools {
     if (!args?.taskId) {
       throw new ToolError("'taskId' is required.");
     }
-    const result = await this.runScoped(user, async (tx) => {
+    const result = await this.runScoped(user, async (tx, workspaceId) => {
       const resolvedTaskId = await this.resolveTaskId(tx, user, args.taskId);
       if (!resolvedTaskId) {
         throw new ToolError('Task not found or no access');
@@ -3535,6 +3555,7 @@ export class ProjectOpsTools {
       const found = await tx.task.findFirst({
         where: {
           id: resolvedTaskId,
+          workspaceId,
           project: this.projectWhere(user),
         },
         select: { id: true },
@@ -3628,6 +3649,7 @@ export class ProjectOpsTools {
         return tx.document.findFirst({
           where: {
             fileName: args.fileName!,
+            workspaceId,
             project: {
               ...this.projectWhere(user),
               projectNumber: args.projectNumber!,

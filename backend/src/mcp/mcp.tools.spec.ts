@@ -3362,6 +3362,7 @@ describe('ProjectOpsTools — time entry id prefixes are fenced to visible proje
     expect(findMany).toHaveBeenCalledWith({
       where: {
         id: { in: [HIDDEN] },
+        workspaceId: WS,
         project: {
           OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
           workspaceId: WS,
@@ -3382,6 +3383,7 @@ describe('ProjectOpsTools — time entry id prefixes are fenced to visible proje
     expect(findMany).toHaveBeenCalledWith({
       where: {
         id: { in: [VISIBLE] },
+        workspaceId: WS,
         project: {
           OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
           workspaceId: WS,
