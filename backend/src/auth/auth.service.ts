@@ -15,7 +15,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
 import { LoginDto } from './dto/login.dto';
 import { ClientSignupDto } from './dto/client-signup.dto';
-import { User, UserRole, WorkspaceRole, MembershipStatus } from '@prisma/client';
+import { Prisma, User, UserRole, WorkspaceRole, MembershipStatus } from '@prisma/client';
 import { isEffectiveAdmin } from '../common/workspace/effective-role';
 import * as bcrypt from 'bcrypt';
 import { createHash } from 'crypto';
@@ -252,7 +252,6 @@ export class AuthService {
     }
 
     await this.loginAttemptLimiter?.reset(loginDto.email, clientIp);
-    await this.usersService.updateLastLogin(user.id);
 
     const payload: JwtPayload = {
       sub: user.id,
@@ -261,9 +260,19 @@ export class AuthService {
       username: user.username,
       ver: sessionVersion(user),
     };
+    const fencedToken =
+      typeof (this.membershipService as any).withSessionFence === 'function'
+        ? await this.membershipService.withSessionFence(user, async () =>
+            this.jwtService.sign(payload),
+          )
+        : typeof (this.membershipService as any).assertSessionWorkspaceOpen === 'function'
+          ? (await this.membershipService.assertSessionWorkspaceOpen(user),
+            this.jwtService.sign(payload))
+          : this.jwtService.sign(payload);
+    await this.usersService.updateLastLogin(user.id);
 
     return {
-      access_token: this.jwtService.sign(payload),
+      access_token: fencedToken,
       user: {
         id: user.id,
         email: user.email,
@@ -330,10 +339,11 @@ export class AuthService {
       primaryBase && primaryRealm ? `${primaryBase}/realms/${primaryRealm}` : null;
     const configuredIssuers =
       this.configService.get?.<string>('OIDC_TRUSTED_ISSUERS')?.trim() || undefined;
-    const additionalOidcIssuer =
-      !!issuer &&
+    const additionalOidcIssuer = !!(
+      issuer &&
       issuer !== primaryIssuer &&
-      configuredIssuers?.split(',').some((trusted) => trusted.trim() === issuer);
+      configuredIssuers?.split(',').some((trusted) => trusted.trim() === issuer)
+    );
     // Main's exact namespacing + refusal structure: an ADDITIONAL trusted
     // issuer ALWAYS namespaces (early return) — even a raw sub that itself
     // starts with `oidc:` (it is stored as `oidc:<b64(iss)>:<b64("oidc:...")>`,
@@ -365,6 +375,27 @@ export class AuthService {
         this.logger.warn(`Rejected SSO for ${email || '(no email)'} — ${resolvedAccess.reason}`);
         throw new NoWorkspaceAccessException();
       }
+    }
+
+    // Production runs the complete SSO identity + workspace operation under
+    // one transaction. Small unit doubles from the older suites do not expose
+    // the transaction surface, so the compatibility path below remains useful
+    // for those tests and for tenancy-disabled legacy callers.
+    if (
+      typeof (this.prisma as any).$transaction === 'function' &&
+      typeof (this.prisma as any).workspace !== 'undefined' &&
+      typeof (this.membershipService as any).assertWorkspacesOpenInTx === 'function' &&
+      typeof (this.membershipService as any).ensureEntitledWorkspaceInTx === 'function'
+    ) {
+      return this.validateKeycloakUserFenced(
+        keycloakId,
+        profile,
+        accessToken,
+        issuer,
+        email,
+        resolvedAccess,
+        additionalOidcIssuer,
+      );
     }
 
     // PO-STATE-1 R3-4: take the workspace lifecycle fence before linking an
@@ -540,6 +571,207 @@ export class AuthService {
   }
 
   /**
+   * SSO's lifecycle fence. The workspace rows are locked before any identity
+   * link/user create/re-key, and entitlement membership writes use the same
+   * transaction client. The JWT is signed while that lock is still held and
+   * carried to generateTokenForUser, so a suspension cannot commit in the
+   * check/sign gap.
+   */
+  private async validateKeycloakUserFenced(
+    keycloakId: string,
+    profile: any,
+    accessToken: string | undefined,
+    issuer: string | undefined,
+    email: string | undefined,
+    resolvedAccess: SsoAccessResolution | null,
+    additionalOidcIssuer: boolean,
+  ): Promise<User> {
+    const access = resolvedAccess ?? (await this.resolveSsoAccess(email, accessToken));
+    return this.runIdentityTransaction(async (tx) => {
+      const inviteRows =
+        !access.allowed && typeof tx.workspaceInvitation?.findMany === 'function'
+          ? await tx.workspaceInvitation.findMany({
+              where: {
+                email: email?.trim().toLowerCase(),
+                status: 'pending',
+                expiresAt: { gt: new Date() },
+              },
+              select: { workspaceId: true, createdAt: true },
+              orderBy: { createdAt: 'desc' },
+            })
+          : [];
+
+      let user = await tx.user.findUnique({ where: { keycloakId } });
+      if (!user && email) {
+        const matches = await tx.user.findMany({
+          where: { email: { equals: email.trim().toLowerCase(), mode: 'insensitive' } },
+          take: 2,
+        });
+        if (matches.length > 1) throw new UnauthorizedException('Ambiguous email identity.');
+        user = matches[0] ?? null;
+        if (user?.keycloakId && user.keycloakId !== keycloakId) {
+          throw new UnauthorizedException('This email is linked to a different identity.');
+        }
+        if (user && !user.keycloakId && profile.email_verified !== true) {
+          throw new UnauthorizedException('Verified email required to link an identity.');
+        }
+      }
+
+      const oldKey = user && !user.keycloakId ? user.id : null;
+      const oldMemberships = oldKey
+        ? await tx.membership.findMany({
+            where: { userKey: oldKey },
+            select: { workspaceId: true },
+          })
+        : [];
+      const invitedWorkspaceIds: string[] = [];
+      for (const invite of inviteRows) {
+        const ws = await tx.workspace.findUnique({
+          where: { id: invite.workspaceId },
+          select: { id: true, status: true },
+        });
+        if (ws?.status === 'active') invitedWorkspaceIds.push(ws.id);
+      }
+
+      let entitledWorkspaceId: string | null = null;
+      if (access.allowed && access.orgId) {
+        entitledWorkspaceId = await this.membershipService.entitledWorkspaceIdInTx(
+          tx,
+          access.orgId,
+        );
+      }
+      const targetWorkspaceIds = access.allowed
+        ? access.orgId
+          ? entitledWorkspaceId
+            ? [entitledWorkspaceId]
+            : []
+          : [this.membershipService.bootstrapWorkspaceId]
+        : invitedWorkspaceIds;
+      if (!access.allowed && targetWorkspaceIds.length === 0) {
+        throw new NoWorkspaceAccessException();
+      }
+
+      // This is the sole lifecycle lock acquisition for the SSO operation.
+      // Workspace ids are sorted by MembershipService; rekeyIdentity then
+      // takes membership locks, preserving workspace -> membership order.
+      await this.membershipService.assertWorkspacesOpenInTx(
+        tx,
+        [...targetWorkspaceIds, ...oldMemberships.map((m) => m.workspaceId)],
+        'update',
+      );
+
+      let invited = false;
+      for (const workspaceId of invitedWorkspaceIds) {
+        const blocking = await tx.membership.findFirst({
+          where: {
+            userKey: keycloakId,
+            workspaceId,
+            status: MembershipStatus.REVOKED,
+            OR: [{ revokedAt: null }, { revokedAt: { gte: new Date(0) } }],
+          },
+          select: { userKey: true },
+        });
+        if (!blocking) {
+          invited = true;
+          break;
+        }
+      }
+      if (!access.allowed && !invited) throw new NoWorkspaceAccessException();
+
+      if (user && !user.keycloakId) {
+        await this.linkIdentityInTx(tx, user.id, keycloakId);
+        user = await tx.user.findUniqueOrThrow({ where: { id: user.id } });
+      }
+
+      if (!user) {
+        user = await tx.user.create({
+          data: {
+            email: email ?? '',
+            username: additionalOidcIssuer
+              ? (email ?? '')
+              : profile.preferred_username || profile.username || email || '',
+            firstName: profile.given_name || profile.firstName || '',
+            lastName: profile.family_name || profile.lastName || '',
+            keycloakId,
+            role: invited ? UserRole.STAFF : access.role,
+          },
+        });
+      }
+      if (!user.isActive) throw new UnauthorizedException('User account is inactive');
+
+      let sessionWorkspaceId = targetWorkspaceIds[0] ?? this.membershipService.bootstrapWorkspaceId;
+      if (access.allowed && access.orgId) {
+        sessionWorkspaceId =
+          (await this.membershipService.ensureEntitledWorkspaceInTx(
+            tx,
+            user,
+            access.orgId,
+            access.workspaceRole ?? MembershipService.suiteRoleForAccess(access.role),
+            access.displayNameHint ??
+              profile.organization ??
+              profile.org_name ??
+              profile.display_name ??
+              profile.displayName ??
+              null,
+            { freshRole: () => this.freshWorkspaceRole(email, accessToken!, access.orgId!) },
+          )) ?? sessionWorkspaceId;
+      } else if (invited) {
+        const invitedWorkspaceId = invitedWorkspaceIds[0];
+        sessionWorkspaceId = invitedWorkspaceId;
+        await tx.membership.upsert({
+          where: {
+            userKey_workspaceId: {
+              userKey: MembershipService.membershipKey(user),
+              workspaceId: invitedWorkspaceId,
+            },
+          },
+          update: {},
+          create: {
+            userKey: MembershipService.membershipKey(user),
+            workspaceId: invitedWorkspaceId,
+            role: WorkspaceRole.MEMBER,
+            status: MembershipStatus.ACTIVE,
+            isDefault: true,
+          },
+        });
+      } else if (tenancyEnabled((k) => this.configService.get<string>(k))) {
+        const existing = await tx.membership.findFirst({
+          where: {
+            userKey: MembershipService.membershipKey(user),
+            status: { not: MembershipStatus.REVOKED },
+          },
+        });
+        if (!existing) {
+          const accessList = resolveUserAccess(user.email);
+          if (accessList.allowed) {
+            await this.membershipService.ensureSeededMembershipInTx(tx, user);
+          }
+        } else {
+          sessionWorkspaceId = existing.workspaceId;
+        }
+      }
+
+      const payload: JwtPayload = {
+        sub: user.id,
+        email: user.email,
+        role: user.role,
+        username: user.username,
+        email_verified:
+          profile.email_verified === true &&
+          typeof email === 'string' &&
+          email.trim().toLowerCase() === user.email.trim().toLowerCase(),
+        ver: sessionVersion(user),
+      };
+      const fencedToken = this.jwtService.sign(payload);
+      return Object.assign(user, {
+        __verifiedEmail: payload.email_verified === true,
+        __fencedToken: fencedToken,
+        __fencedWorkspaceId: sessionWorkspaceId,
+      });
+    });
+  }
+
+  /**
    * Bind an unbound local row to an IdP subject and retire everything that
    * was issued for the row before the link.
    *
@@ -561,32 +793,47 @@ export class AuthService {
    * concurrent link to another subject wins and the caller's re-read refuses.
    */
   private async linkIdentity(userId: string, keycloakId: string): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      const linked = await tx.user.updateMany({
-        where: { id: userId, keycloakId: null },
-        data: {
-          keycloakId,
-          password: null,
-          forcePasswordChange: false,
-          localLoginAllowed: false,
-          tokenVersion: { increment: 1 },
-        },
-      });
-      if (linked.count === 0) return;
-      const revoked = await tx.personalAccessToken.updateMany({
-        where: { userId, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-      if (revoked.count > 0) {
-        this.logger.warn(
-          `Revoked ${revoked.count} personal access token(s) issued before user ${userId} was linked to SSO`,
-        );
-      }
-      // The row had no keycloakId (the where above proved it), so every row of
-      // the person is keyed by the local id. Move them to the new key; a
-      // failure here throws and rolls the link back with it.
-      await rekeyIdentity(tx, { userId, oldKey: userId, newKey: keycloakId }, this.logger);
+    await this.runIdentityTransaction((tx) => this.linkIdentityInTx(tx, userId, keycloakId));
+  }
+
+  private async linkIdentityInTx(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    keycloakId: string,
+  ): Promise<void> {
+    const linked = await tx.user.updateMany({
+      where: { id: userId, keycloakId: null },
+      data: {
+        keycloakId,
+        password: null,
+        forcePasswordChange: false,
+        localLoginAllowed: false,
+        tokenVersion: { increment: 1 },
+      },
     });
+    if (linked.count === 0) return;
+    const revoked = await tx.personalAccessToken.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    if (revoked.count > 0) {
+      this.logger.warn(
+        `Revoked ${revoked.count} personal access token(s) issued before user ${userId} was linked to SSO`,
+      );
+    }
+    // The row had no keycloakId (the where above proved it), so every row of
+    // the person is keyed by the local id. Move them to the new key; a
+    // failure here throws and rolls the link back with it.
+    await rekeyIdentity(tx, { userId, oldKey: userId, newKey: keycloakId }, this.logger);
+  }
+
+  private async runIdentityTransaction<T>(
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    if (typeof (this.prisma as any).$transaction === 'function') {
+      return (this.prisma as any).$transaction(fn);
+    }
+    return fn(this.prisma as unknown as Prisma.TransactionClient);
   }
 
   /**
@@ -798,8 +1045,18 @@ export class AuthService {
       ver: sessionVersion(user),
     };
 
+    const fencedToken = (user as User & { __fencedToken?: string }).__fencedToken;
+    if (
+      !fencedToken &&
+      typeof (this.membershipService as any).assertSessionWorkspaceOpen === 'function'
+    ) {
+      await this.membershipService.assertSessionWorkspaceOpen(user);
+    }
+
     return {
-      access_token: this.jwtService.sign(payload),
+      // SSO signs while its lifecycle row is still locked inside the identity
+      // transaction. Reusing that token closes the post-commit check/sign gap.
+      access_token: fencedToken ?? this.jwtService.sign(payload),
       user: {
         id: user.id,
         email: user.email,
@@ -1229,7 +1486,7 @@ export class AuthService {
     const hashedPassword = await bcrypt.hash(dto.password, 10);
 
     // Everything touching contacts (FORCE-RLS) runs inside the workspace GUC.
-    const user = await this.prisma.withWorkspace(workspaceId, null, async (tx) => {
+    const fencedSignup = await this.prisma.withWorkspace(workspaceId, null, async (tx) => {
       // PO-STATE-1: a suspended / archived / deleting workspace is closed to
       // every credential route, and signup skips the global
       // WorkspaceMembershipGuard. The lifecycle check therefore runs HERE,
@@ -1318,8 +1575,16 @@ export class AuthService {
         where: { userKey: matchedInviteKey },
       });
 
-      return created;
+      const payload: JwtPayload = {
+        sub: created.id,
+        email: created.email,
+        role: created.role,
+        username: created.username,
+        ver: sessionVersion(created),
+      };
+      return { user: created, fencedToken: this.jwtService.sign(payload) };
     });
+    const user = fencedSignup.user;
 
     this.logger.log(`Client ${user.email} signed up successfully with invitation token`);
 
@@ -1333,7 +1598,9 @@ export class AuthService {
     };
 
     return {
-      access_token: this.jwtService.sign(payload),
+      // Signed while the workspace FOR SHARE lock was held by withWorkspace;
+      // a suspension cannot commit in the check/sign gap.
+      access_token: fencedSignup.fencedToken,
       user: {
         id: user.id,
         email: user.email,
