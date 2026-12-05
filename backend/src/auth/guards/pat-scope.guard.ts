@@ -21,25 +21,19 @@ export const PAT_ROUTE_UNMAPPED_MESSAGE =
  * (deny unmapped). There is no exemption: a route a PAT may call names its
  * resource, everything else answers 403 PAT_ROUTE_UNMAPPED.
  *
- * The guard is handed a `resolveRoute` callback that returns the resource
- * name (mapped) or `undefined` (unmapped). JwtAuthGuard
- * supplies it: it first tries the Nest Reflector and, when that is
- * unavailable (some DI graphs do not inject it), falls back to reading the
- * decorator metadata directly off the controller + handler name.
+ * JwtAuthGuard passes the resource it read through the Nest Reflector
+ * (`undefined` when the route has no @PatScope or there is no Reflector).
  */
-export type PatRouteResolution = string | undefined;
 
 export function assertPatMayCall(
   context: ExecutionContext,
   request: { method?: string },
   pat: { scopes?: readonly string[] | null },
-  resolveRoute?: (handler: unknown, klass: unknown) => PatRouteResolution,
+  resource: string | undefined,
 ): void {
   if (context.getClass?.()?.name === 'McpController') return;
 
-  const resource = resolveRoute?.(context.getHandler(), context.getClass());
-
-  if (resource === undefined) {
+  if (typeof resource !== 'string' || resource === '') {
     throw new ForbiddenException(PAT_ROUTE_UNMAPPED_MESSAGE);
   }
 

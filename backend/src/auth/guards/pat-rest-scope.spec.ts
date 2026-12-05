@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { ExecutionContext, ForbiddenException, Get } from '@nestjs/common';
+import { ExecutionContext, ForbiddenException, Get, Post } from '@nestjs/common';
 import { ModuleRef, Reflector } from '@nestjs/core';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { PAT_READ_ONLY_MESSAGE, PAT_ROUTE_UNMAPPED_MESSAGE } from './pat-scope.guard';
@@ -9,31 +9,71 @@ import { WorkspacesController } from '../../workspaces/workspaces.controller';
 const WS = '0190a000-7e57-7000-8000-00000000b007';
 const PAT = 'po_pat_example';
 
-// Decorated fixture classes: the guard reads the resource via Reflector, so
-// the fixture classes must carry real @PatScope metadata.
-class TasksHandler {
+// Decorated fixture classes, written the way a real controller is: the guard
+// reads the resource through the Nest Reflector only, so the metadata must sit
+// where @PatScope puts it (constructor for a class, handler for a method).
+@PatScope('tasks')
+class TasksController {
+  @Get()
+  list() {}
+  @Post()
+  create() {}
+}
+
+@PatScope('documents')
+class DocumentsController {
   @Get()
   list() {}
 }
-class TasksController {}
-PatScope('tasks')(TasksController);
-PatScope('tasks')(TasksController, 'list');
 
-class DocumentsHandler {
-  @Get()
-  list() {}
+@PatScope('projects')
+class ProjectsController {
+  @Post()
+  create() {}
 }
-class DocumentsController {}
-PatScope('documents')(DocumentsController);
-PatScope('documents')(DocumentsController, 'list');
 
-class ProjectsController {}
-PatScope('projects')(ProjectsController);
-
-class BillingController {}
 // no @PatScope: PAT is refused on every route (deny unmapped).
+class BillingController {
+  @Get()
+  list() {}
+}
 
-function makeGuard(scopes: string[], workspaceId: string | null = WS): JwtAuthGuard {
+// A handler-level @PatScope overrides the controller's resource.
+@PatScope('tasks')
+class MixedController {
+  @Get()
+  list() {}
+  @PatScope('documents')
+  @Get(':id/documents')
+  documents() {}
+}
+
+// Only one handler is mapped; the other is unmapped (deny).
+class HandlerOnlyController {
+  @PatScope('tasks')
+  @Get('mapped')
+  mapped() {}
+  @Get('unmapped')
+  unmapped() {}
+}
+
+const EVERY_SCOPE = [
+  'read:projects',
+  'write:projects',
+  'read:tasks',
+  'write:tasks',
+  'read:documents',
+  'write:documents',
+  'read:organizations',
+  'write:organizations',
+  'write:billing',
+];
+
+function makeGuard(
+  scopes: string[],
+  workspaceId: string | null = WS,
+  reflector: Reflector | null = new Reflector(),
+): JwtAuthGuard {
   const patService = {
     findByPlaintext: async () => ({
       workspaceId,
@@ -42,8 +82,7 @@ function makeGuard(scopes: string[], workspaceId: string | null = WS): JwtAuthGu
     }),
   };
   const moduleRef = { get: () => patService } as unknown as ModuleRef;
-  const reflector = new Reflector();
-  const guard = new JwtAuthGuard(reflector, moduleRef);
+  const guard = new JwtAuthGuard(reflector as Reflector, moduleRef);
   // A session JWT: the Passport branch resolves a user with no req.pat.
   (guard as any).__proto__.__proto__.canActivate = jest.fn(async () => true);
   return guard;
@@ -67,6 +106,19 @@ function ctx(
     getHandler: () => ({}) as any,
     getClass: () => controller,
   } as unknown as ExecutionContext;
+}
+
+/** A context whose handler is the real method of a decorated fixture class. */
+function ctxFor(
+  method: string,
+  path: string,
+  controller: object,
+  handler: string,
+  bearer = PAT,
+): ExecutionContext {
+  const c: any = ctx(method, path, controller, bearer);
+  c.getHandler = () => (controller as any).prototype[handler];
+  return c as ExecutionContext;
 }
 
 const WRITE_ROUTES: Array<[string, string]> = [
@@ -188,57 +240,54 @@ describe('PO-CDX30-A1 PAT route scopes (resource-mapped, deny unmapped)', () => 
     await expect(guard.canActivate(c)).resolves.toBe(true);
   });
 
-  it('handler-level @PatScope overrides controller-level', async () => {
-    const guard = makeGuard(['read:documents']);
-    class HandlerController {}
-    class Handler {
-      read() {}
-    }
-    PatScope('documents')(HandlerController, 'read');
-    const c: any = ctx('GET', '/api/v1/tasks/documents');
-    c.getHandler = () => Handler.prototype.read;
-    c.getClass = () => HandlerController;
-    await expect(guard.canActivate(c)).resolves.toBe(true);
+  it('handler-level @PatScope overrides the controller-level resource', async () => {
+    const docs = makeGuard(['read:documents']);
+    // The documents-scoped handler on a tasks controller is a documents route.
+    await expect(
+      docs.canActivate(ctxFor('GET', '/api/v1/tasks/t-1/documents', MixedController, 'documents')),
+    ).resolves.toBe(true);
+    // The undecorated handler on the same controller stays a tasks route.
+    const p = docs.canActivate(ctxFor('GET', '/api/v1/tasks', MixedController, 'list'));
+    await expect(p).rejects.toThrow(PAT_READ_ONLY_MESSAGE);
   });
 
   it('handler-level @PatScope mismatch is refused', async () => {
-    const guard = makeGuard(['read:tasks']);
-    class HandlerController {}
-    class Handler {
-      read() {}
-    }
-    PatScope('documents')(HandlerController, 'read');
-    const c: any = ctx('GET', '/api/v1/tasks/documents');
-    c.getHandler = () => Handler.prototype.read;
-    c.getClass = () => HandlerController;
-    const p = guard.canActivate(c);
+    const tasks = makeGuard(['read:tasks', 'write:tasks']);
+    const p = tasks.canActivate(
+      ctxFor('GET', '/api/v1/tasks/t-1/documents', MixedController, 'documents'),
+    );
     await expect(p).rejects.toThrow(ForbiddenException);
     await expect(p).rejects.toThrow(PAT_READ_ONLY_MESSAGE);
   });
 
-  it('handler-level @PatScope resolves through the prototype-chain handler', async () => {
+  it('handler-level @PatScope on an undecorated controller maps only that handler', async () => {
     const guard = makeGuard(['read:tasks']);
-    const c: any = ctx('GET', '/api/v1/tasks');
-    c.getHandler = () => TasksHandler.prototype.list;
-    c.getClass = () => TasksController;
-    await expect(guard.canActivate(c)).resolves.toBe(true);
-
-    // A route mapped to documents via its handler is refused for a tasks
-    // read-only PAT (resource mismatch, 403).
-    const mismatch: any = ctx('GET', '/api/v1/documents');
-    mismatch.getHandler = () => DocumentsHandler.prototype.list;
-    mismatch.getClass = () => DocumentsController;
-    const p = guard.canActivate(mismatch);
+    await expect(
+      guard.canActivate(ctxFor('GET', '/api/v1/odd/mapped', HandlerOnlyController, 'mapped')),
+    ).resolves.toBe(true);
+    const p = guard.canActivate(
+      ctxFor('GET', '/api/v1/odd/unmapped', HandlerOnlyController, 'unmapped'),
+    );
     await expect(p).rejects.toThrow(ForbiddenException);
-    await expect(p).rejects.toThrow(PAT_READ_ONLY_MESSAGE);
+    await expect(p).rejects.toThrow(PAT_ROUTE_UNMAPPED_MESSAGE);
+  });
+
+  it('rv223r2 MAJOR: with no Reflector the PAT is refused (fail closed, no fallback read)', async () => {
+    const guard = makeGuard(EVERY_SCOPE, WS, null);
+    for (const [method, path, controller, handler] of [
+      ['GET', '/api/v1/tasks', TasksController, 'list'],
+      ['POST', '/api/v1/tasks', TasksController, 'create'],
+      ['GET', '/api/v1/tasks/t-1/documents', MixedController, 'documents'],
+    ] as Array<[string, string, object, string]>) {
+      const p = guard.canActivate(ctxFor(method, path, controller, handler));
+      await expect(p).rejects.toThrow(ForbiddenException);
+      await expect(p).rejects.toThrow(PAT_ROUTE_UNMAPPED_MESSAGE);
+    }
   });
 
   it('no @PatScope is refused (deny unmapped)', async () => {
-    class PlainController {}
     const guard = makeGuard(['read:projects', 'write:projects']);
-    const c: any = ctx('GET', '/api/v1/billing', PlainController);
-    c.getHandler = () => undefined;
-    const p = guard.canActivate(c);
+    const p = guard.canActivate(ctxFor('GET', '/api/v1/billing', BillingController, 'list'));
     await expect(p).rejects.toThrow(ForbiddenException);
     await expect(p).rejects.toThrow(PAT_ROUTE_UNMAPPED_MESSAGE);
   });
@@ -262,11 +311,8 @@ describe('PO-CDX30-A1 PAT route scopes (resource-mapped, deny unmapped)', () => 
     'write:approvals',
   ];
 
-  function workspacesCtx(method: string, path: string, handler: string, bearer = PAT) {
-    const c: any = ctx(method, path, WorkspacesController, bearer);
-    c.getHandler = () => (WorkspacesController.prototype as any)[handler];
-    return c as ExecutionContext;
-  }
+  const workspacesCtx = (method: string, path: string, handler: string, bearer = PAT) =>
+    ctxFor(method, path, WorkspacesController, handler, bearer);
 
   it.each(WORKSPACE_ROUTES)(
     'read-only PAT is refused %s %s on WorkspacesController (403 unmapped)',
