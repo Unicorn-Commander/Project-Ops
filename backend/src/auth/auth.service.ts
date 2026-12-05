@@ -1217,16 +1217,20 @@ export class AuthService {
     }
     const workspaceId = invite.workspaceId;
 
-    // PO-STATE-1: a suspended / archived / deleting workspace is closed to
-    // every credential route. Signup skips the global WorkspaceMembershipGuard,
-    // so enforce the same lifecycle check here, BEFORE any write.
-    await this.membershipService.assertWorkspaceOpen(workspaceId);
-
     // Hash password
     const hashedPassword = await bcrypt.hash(dto.password, 10);
 
     // Everything touching contacts (FORCE-RLS) runs inside the workspace GUC.
     const user = await this.prisma.withWorkspace(workspaceId, null, async (tx) => {
+      // PO-STATE-1: a suspended / archived / deleting workspace is closed to
+      // every credential route, and signup skips the global
+      // WorkspaceMembershipGuard. The lifecycle check therefore runs HERE,
+      // inside this transaction and before its first write, taking a FOR
+      // SHARE lock on the workspace row on this very client (same pattern as
+      // the invitation accept): a lock that commits first is seen and
+      // refused, and one that wants the row waits for this transaction.
+      await this.membershipService.assertWorkspaceOpenInTx(tx, workspaceId);
+
       // PO-KEY-1: the column holds sha256(token); look the presented token up
       // by its hash first. The raw-token fallback is gated on the legacy shape
       // (LEGACY_RAW_TOKEN_RE): only pre-deploy rows still store the raw 32-hex

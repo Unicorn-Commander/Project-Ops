@@ -454,7 +454,7 @@ describe('AuthService.clientSignup invite lifetime', () => {
     const jwt = { sign: jest.fn(() => 'signed-session') };
     const membershipService = {
       listActiveWorkspaces: jest.fn(async () => []),
-      assertWorkspaceOpen: jest.fn(async () => undefined),
+      assertWorkspaceOpenInTx: jest.fn(async () => undefined),
     };
     const auth = new AuthService(
       {} as never,
@@ -567,7 +567,7 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
     const jwt = { sign: jest.fn(() => 'signed-session') };
     const membershipService = {
       listActiveWorkspaces: jest.fn(async () => []),
-      assertWorkspaceOpen: jest.fn(async () => undefined),
+      assertWorkspaceOpenInTx: jest.fn(async () => undefined),
     };
     const auth = new AuthService(
       {} as never,
@@ -775,7 +775,7 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
     const jwt = { sign: jest.fn(() => 'signed-session') };
     const membershipService = {
       listActiveWorkspaces: jest.fn(async () => []),
-      assertWorkspaceOpen: jest.fn(async () => undefined),
+      assertWorkspaceOpenInTx: jest.fn(async () => undefined),
     };
     const auth = new AuthService(
       {} as never,
@@ -836,7 +836,7 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
     const jwt = { sign: jest.fn(() => 'signed-session') };
     const membershipService = {
       listActiveWorkspaces: jest.fn(async () => []),
-      assertWorkspaceOpen: jest.fn(async () => undefined),
+      assertWorkspaceOpenInTx: jest.fn(async () => undefined),
     };
     const auth = new AuthService(
       {} as never,
@@ -986,29 +986,75 @@ describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () 
     ['suspended', 'workspace_suspended'],
     ['archived', 'workspace_archived'],
     ['deleting', 'workspace_archived'],
-  ])('refuses a %s workspace with the %s problem and writes nothing', async (status, code) => {
-    const { auth, prisma, userCreate, contactUpdate, membershipUpsert, membershipDeleteMany } =
-      makeAuth(status);
+  ])(
+    'refuses a %s workspace whose lock committed before the check: %s, no writes (PO-STATE-1 R2-2)',
+    async (status, code) => {
+      const {
+        auth,
+        prisma,
+        tx,
+        jwt,
+        userCreate,
+        contactUpdate,
+        membershipUpsert,
+        membershipDeleteMany,
+      } = makeAuth(status);
 
-    let caught: unknown;
-    try {
-      await auth.clientSignup('tok-locked', dto as never);
-    } catch (err) {
-      caught = err;
-    }
+      let caught: unknown;
+      try {
+        await auth.clientSignup('tok-locked', dto as never);
+      } catch (err) {
+        caught = err;
+      }
 
-    expect(caught).toBeInstanceOf(ProblemDocumentException);
-    const body = (caught as ProblemDocumentException).getResponse() as Record<string, unknown>;
-    expect(body.status).toBe(403);
-    expect(body.code).toBe(code);
-    expect(body.workspace_status).toBe(status);
-    // Nothing was written: no user, no contact flip, no membership rows,
-    // and the workspace transaction never even opened.
-    expect(prisma.withWorkspace).not.toHaveBeenCalled();
-    expect(userCreate).not.toHaveBeenCalled();
-    expect(contactUpdate).not.toHaveBeenCalled();
-    expect(membershipUpsert).not.toHaveBeenCalled();
-    expect(membershipDeleteMany).not.toHaveBeenCalled();
+      expect(caught).toBeInstanceOf(ProblemDocumentException);
+      const body = (caught as ProblemDocumentException).getResponse() as Record<string, unknown>;
+      expect(body.status).toBe(403);
+      expect(body.code).toBe(code);
+      expect(body.workspace_status).toBe(status);
+      // The check ran INSIDE the signup transaction, on the tx client, under
+      // a FOR SHARE row lock taken before any write.
+      expect(prisma.withWorkspace).toHaveBeenCalled();
+      expect(tx.$queryRaw).toHaveBeenCalled();
+      expect(String((tx.$queryRaw as jest.Mock).mock.calls[0][0])).toContain('FOR SHARE');
+      // Nothing was written: no user, no contact flip, no membership rows,
+      // and no session was issued.
+      expect(userCreate).not.toHaveBeenCalled();
+      expect(contactUpdate).not.toHaveBeenCalled();
+      expect(membershipUpsert).not.toHaveBeenCalled();
+      expect(membershipDeleteMany).not.toHaveBeenCalled();
+      expect(jwt.sign).not.toHaveBeenCalled();
+    },
+  );
+
+  // PO-STATE-1 R2-2: the status check uses the transaction client and runs
+  // BEFORE the first write (user.create), so a lock that commits first is
+  // seen under the lock and nothing can slip in between check and write.
+  it('takes the FOR SHARE lock on the tx client before user.create', async () => {
+    const created = {
+      id: 'user-1',
+      email: 'pat.example@example.com',
+      username: 'pat.example@example.com',
+      firstName: 'Pat',
+      lastName: 'Example',
+      role: 'CLIENT',
+    };
+    const { auth, calls, tx, userCreate, contactUpdate, membershipUpsert, membershipDeleteMany } =
+      makeAuth('active');
+    userCreate.mockImplementation(async () => {
+      calls.push('user.create');
+      return created;
+    });
+    contactUpdate.mockImplementation(async () => ({}));
+    membershipUpsert.mockImplementation(async () => ({}));
+    membershipDeleteMany.mockImplementation(async () => ({ count: 1 }));
+
+    await auth.clientSignup('tok-open', dto as never);
+
+    expect(tx.$queryRaw).toHaveBeenCalled();
+    expect(calls).toContain('workspace.for-share-lock');
+    expect(calls).toContain('user.create');
+    expect(calls.indexOf('workspace.for-share-lock')).toBeLessThan(calls.indexOf('user.create'));
   });
 
   // PO-STATE-1 R2-1: the bootstrap (DEFAULT_WORKSPACE_ID) workspace is not

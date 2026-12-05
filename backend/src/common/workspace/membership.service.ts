@@ -1,7 +1,7 @@
 import { ForbiddenException, HttpException, Injectable, Logger } from '@nestjs/common';
 import { workspaceUnavailableProblem } from '../http/problem-document';
 import { ConfigService } from '@nestjs/config';
-import { Membership, MembershipStatus, User, WorkspaceRole } from '@prisma/client';
+import { Membership, MembershipStatus, Prisma, User, WorkspaceRole } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
 import { PrismaService } from '../../prisma/prisma.service';
 import { resolveUserAccess } from '../../auth/access-list';
@@ -213,6 +213,28 @@ export class MembershipService {
    */
   async assertWorkspaceOpen(workspaceId: string): Promise<void> {
     const status = await this.getWorkspaceStatus(workspaceId);
+    if (status !== null && LOCKED_WORKSPACE_STATUSES.includes(status)) {
+      throw workspaceUnavailableProblem(workspaceId, status);
+    }
+  }
+
+  /**
+   * The FOR SHARE-locked form of `assertWorkspaceOpen` (PO-STATE-1 R2-2), for
+   * a transaction that is about to WRITE to `workspaceId`: the workspace row
+   * is locked FOR SHARE on the caller's own transaction client first (same
+   * pattern as the invitation accept in workspace-invitations.service), so a
+   * suspend / archive / delete that commits BEFORE the lock is taken is seen
+   * by the read below, and one that wants the row WAITS for this transaction.
+   * Same statuses, same problem documents, same missing-row-is-open rule as
+   * the unlocked check.
+   */
+  async assertWorkspaceOpenInTx(tx: Prisma.TransactionClient, workspaceId: string): Promise<void> {
+    await tx.$queryRaw`SELECT id FROM workspaces WHERE id=${workspaceId} FOR SHARE`;
+    const workspace = await tx.workspace.findUnique({
+      where: { id: workspaceId },
+      select: { status: true },
+    });
+    const status = workspace?.status ?? null;
     if (status !== null && LOCKED_WORKSPACE_STATUSES.includes(status)) {
       throw workspaceUnavailableProblem(workspaceId, status);
     }
