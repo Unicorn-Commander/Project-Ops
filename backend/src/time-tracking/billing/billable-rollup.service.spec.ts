@@ -429,6 +429,68 @@ describe('PO-CDX30-B1 flat-fee sources are claimed before the AO call', () => {
     expect(parts.events.emit).not.toHaveBeenCalled();
   });
 
+  it('PO-CDX30-B-R2-C5: a task fee whose amount or project changed after pricing is a 409 before AO', async () => {
+    for (const change of [
+      { fixedAmount: '999.00' },
+      { projectId: 'p-other' },
+      { invoicedAt: new Date('2026-12-01T00:00:00Z') },
+    ]) {
+      const parts = makeService({
+        createResult: draftInvoice,
+        issueResult: issued,
+        entries: [],
+        projects: [{ ...flatProject, flatFeeAmount: null }],
+        tasks: [
+          {
+            id: 't1',
+            projectId: 'p1',
+            title: 'Fixed work',
+            description: null,
+            fixedAmount: '250.00',
+            invoicedAt: null,
+          },
+        ],
+      });
+      let reads = 0;
+      parts.tx.task.findMany = jest.fn(async () => {
+        reads += 1;
+        return [
+          {
+            id: 't1',
+            projectId: 'p1',
+            title: 'Fixed work',
+            description: null,
+            fixedAmount: '250.00',
+            invoicedAt: null,
+            ...(reads > 1 ? change : {}),
+          },
+        ];
+      }) as any;
+      await expect(
+        parts.svc.createBillableDraft('ws-1', user, dto, { bearerToken: 't' }),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(parts.ao.createInvoiceFromDraft).not.toHaveBeenCalled();
+    }
+  });
+
+  it('PO-CDX30-B-R2-C5: a project fee whose amount changed after pricing is a 409 before AO', async () => {
+    const parts = makeService({
+      createResult: draftInvoice,
+      issueResult: issued,
+      entries: [],
+      projects: [flatProject],
+    });
+    let reads = 0;
+    parts.tx.project.findMany = jest.fn(async () => {
+      reads += 1;
+      return [{ ...flatProject, flatFeeAmount: reads > 1 ? '77.00' : '500.00' }];
+    }) as any;
+    await expect(
+      parts.svc.createBillableDraft('ws-1', user, dto, { bearerToken: 't' }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(parts.ao.createInvoiceFromDraft).not.toHaveBeenCalled();
+  });
+
   it('PO-CDX30-B-R2-C3: ANY settlement error after the AO id leaves the AO id on the claimed fee (fee-only claim)', async () => {
     const parts = makeService({
       createResult: draftInvoice,

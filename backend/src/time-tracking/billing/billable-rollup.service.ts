@@ -68,6 +68,15 @@ function mapPaymentStatus(aoStatus?: string | null): PaymentStatus {
   }
 }
 
+/** PO-CDX30-B-R2-C5: money equality against the priced snapshot (2 dp, like fixed-fee money()). */
+function sameMoney(db: unknown, priced: Decimal): boolean {
+  try {
+    return new Decimal(String(db)).toDecimalPlaces(2).equals(priced);
+  } catch {
+    return false;
+  }
+}
+
 @Injectable()
 export class BillableRollupService {
   private readonly logger = new Logger(BillableRollupService.name);
@@ -247,15 +256,7 @@ export class BillableRollupService {
       .map((line) => line.projectId);
     let claimed = false;
     if (this.ao.isLive() && claimIds.length + claimTaskIds.length + claimProjectIds.length > 0) {
-      await this.claimEntries(
-        user,
-        workspaceId,
-        claimIds,
-        claimToken,
-        claimTaskIds,
-        claimProjectIds,
-        claimStamp,
-      );
+      await this.claimEntries(user, workspaceId, claimIds, claimToken, fees.lines, claimStamp);
       claimed = true;
     }
     try {
@@ -917,10 +918,13 @@ export class BillableRollupService {
     workspaceId: string,
     ids: string[],
     token: string,
-    fixedTaskIds: string[],
-    flatFeeProjectIds: string[],
+    feeLines: FixedFeeLine[],
     claimStamp: Date,
   ) {
+    const fixedTaskLines = feeLines.filter((line) => line.kind === 'fixed_task' && line.taskId);
+    const projectLines = feeLines.filter((line) => line.kind === 'fixed_project');
+    const fixedTaskIds = fixedTaskLines.map((line) => line.taskId as string);
+    const flatFeeProjectIds = projectLines.map((line) => line.projectId);
     await this.workspaceContext.runForUser(
       user,
       async (tx) => {
@@ -945,7 +949,30 @@ export class BillableRollupService {
         // PO-CDX30-B1: claim the flat-fee rows the same conditional way, in the
         // same tx, into the columns that already record their invoicing. A
         // concurrent rollup (any scope) loses the race here, not on the AO side.
-        if (fixedTaskIds.length) {
+        if (fixedTaskLines.length) {
+          // PO-CDX30-B-R2-C5: inside the claim tx re-check every claimed task
+          // fee against the snapshot the draft was priced from (amount AND
+          // project AND still-uninvoiced). A changed snapshot is a stale
+          // draft: 409 BEFORE Accounting-Ops is called, never a silent
+          // re-price of money the customer never saw.
+          const rows = await tx.task.findMany({
+            where: { id: { in: fixedTaskIds }, workspaceId },
+            select: { id: true, fixedAmount: true, projectId: true, invoicedAt: true },
+          });
+          const byId = new Map(rows.map((r) => [r.id, r]));
+          for (const line of fixedTaskLines) {
+            const row = byId.get(line.taskId as string);
+            if (
+              !row ||
+              row.invoicedAt ||
+              row.projectId !== line.projectId ||
+              !sameMoney(row.fixedAmount, line.amount)
+            ) {
+              throw new ConflictException(
+                'A flat fee changed after this draft was priced. Start a new draft.',
+              );
+            }
+          }
           const res = await tx.task.updateMany({
             where: { id: { in: fixedTaskIds }, workspaceId, invoicedAt: null },
             data: { invoicedAt: claimStamp, invoiceExternalRef: token },
@@ -956,7 +983,22 @@ export class BillableRollupService {
             );
           }
         }
-        if (flatFeeProjectIds.length) {
+        if (projectLines.length) {
+          // PO-CDX30-B-R2-C5: same re-check for project flat fees (amount AND
+          // still-uninvoiced) before the conditional claim stamp.
+          const rows = await tx.project.findMany({
+            where: { id: { in: flatFeeProjectIds }, workspaceId },
+            select: { id: true, flatFeeAmount: true, flatFeeInvoicedAt: true },
+          });
+          const byId = new Map(rows.map((r) => [r.id, r]));
+          for (const line of projectLines) {
+            const row = byId.get(line.projectId);
+            if (!row || row.flatFeeInvoicedAt || !sameMoney(row.flatFeeAmount, line.amount)) {
+              throw new ConflictException(
+                'A project flat fee changed after this draft was priced. Start a new draft.',
+              );
+            }
+          }
           const res = await tx.project.updateMany({
             where: { id: { in: flatFeeProjectIds }, workspaceId, flatFeeInvoicedAt: null },
             data: { flatFeeInvoicedAt: claimStamp },
