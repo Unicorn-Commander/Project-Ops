@@ -185,4 +185,19 @@ describe('AuthService SSO lifecycle fence', () => {
     expect(result.access_token).toBe('fenced-token');
     expect(t.jwt.sign).toHaveBeenCalledTimes(1);
   });
+
+  it('takes the lifecycle lock before the transaction user write', async () => {
+    const t = make('active');
+
+    await t.auth.validateKeycloakUser('sub-5', {
+      email: 'member3@fictional.example',
+      email_verified: true,
+    });
+
+    expect(t.prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(t.prisma.$queryRaw).toHaveBeenCalled();
+    expect(t.prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      t.prisma.user.create.mock.invocationCallOrder[0],
+    );
+  });
 });
