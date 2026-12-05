@@ -575,6 +575,7 @@ export class MembershipService {
       let workspace = isUuid
         ? await tx.workspace.findUnique({ where: { id: org } })
         : await tx.workspace.findUnique({ where: { slug } });
+      let workspaceLocked = false;
 
       if (!workspace) {
         const id = isUuid ? org : uuidv4();
@@ -606,13 +607,17 @@ export class MembershipService {
             );
             return null;
           }
+          // The winner is checked before leaving the recovery branch, so a
+          // locked row can never reach the rename or membership writes below.
+          await this.assertWorkspaceOpenInTx(tx, workspace.id);
+          workspaceLocked = true;
         }
       }
 
       // PO-STATE-1 R3: every existing or recovered workspace is locked before
       // any rename or membership write. A newly inserted row is locked by its
       // insert; FOR SHARE makes that protection explicit for the read below.
-      await this.assertWorkspaceOpenInTx(tx, workspace.id);
+      if (!workspaceLocked) await this.assertWorkspaceOpenInTx(tx, workspace.id);
 
       // A workspace created before the org name was known adopts it on the
       // first sign-in that carries one. A name anyone has chosen is kept.

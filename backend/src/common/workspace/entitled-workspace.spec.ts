@@ -247,6 +247,35 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
       expect(prisma.membership.upsert).toHaveBeenCalledTimes(1);
     });
 
+    it('rechecks a locked winner after a concurrent create conflict', async () => {
+      const prisma = fakePrisma();
+      const winner = {
+        id: CUSTOMER_ORG,
+        slug: `org-${CUSTOMER_ORG.slice(0, 8)}`,
+        displayName: 'New workspace',
+        status: 'suspended',
+      };
+      prisma.workspace.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(winner)
+        .mockResolvedValue(winner);
+      prisma.workspace.create.mockRejectedValueOnce(new Error('unique constraint'));
+      const svc = make(ENV_ON, prisma);
+
+      await expect(
+        svc.ensureEntitledWorkspace(
+          customer,
+          CUSTOMER_ORG,
+          WorkspaceRole.OWNER,
+          'Fictional Acme Studio',
+        ),
+      ).rejects.toBeInstanceOf(ProblemDocumentException);
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.workspace.updateMany).not.toHaveBeenCalled();
+      expect(prisma.membership.upsert).not.toHaveBeenCalled();
+    });
+
     it('a brand-new org still provisions when no row exists yet', async () => {
       const prisma = fakePrisma();
       const svc = make(ENV_ON, prisma);
