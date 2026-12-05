@@ -14,6 +14,7 @@ import { User, UserRole } from '@prisma/client';
 import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PatScopeExempt } from '../auth/guards/pat-scope.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
 import { SkipWorkspaceMembership } from '../common/workspace/skip-workspace-membership.decorator';
@@ -39,6 +40,14 @@ import { UpdateMemberRoleDto } from './dto/update-member-role.dto';
  * JwtAuthGuard + WorkspaceMembershipGuard are also registered GLOBALLY in
  * AppModule; listing them here is idempotent and keeps the controller's intent
  * explicit (matching ContactsController).
+ *
+ * PO-CDX30-A1: the controller has no @PatScope (no "workspaces" resource in
+ * PAT_AVAILABLE_SCOPES) so PATs are denied by default. The two routes a PAT
+ * legitimately reaches instead — creating a workspace (no membership to check
+ * yet, any workspace member may do it) and renaming one (OWNER/ADMIN) — carry
+ * @PatScopeExempt(): no mapped resource, so the PAT resource check does not
+ * apply; WorkspaceMembershipGuard (suspended/archived lock, write policy, the
+ * caller's effective role) and RolesGuard keep authorizing every call.
  */
 @ApiTags('workspaces')
 @ApiBearerAuth()
@@ -49,6 +58,7 @@ export class WorkspacesController {
 
   @Post()
   @SkipWorkspaceMembership()
+  @PatScopeExempt
   @ApiOperation({ summary: 'Create a workspace (caller becomes OWNER)' })
   @ApiResponse({ status: 201, description: 'Workspace created' })
   create(@CurrentUser() user: User, @Body() dto: CreateWorkspaceDto) {
@@ -56,6 +66,7 @@ export class WorkspacesController {
   }
 
   @Patch(':workspaceId')
+  @PatScopeExempt
   @ApiOperation({ summary: 'Rename a workspace (OWNER or ADMIN)' })
   @ApiResponse({ status: 200, description: 'Workspace renamed' })
   @ApiResponse({ status: 403, description: 'Requires OWNER or ADMIN' })

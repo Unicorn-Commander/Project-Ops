@@ -1,7 +1,18 @@
-import { Controller, Get, INestApplication, Post, UseGuards, ValidationPipe } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  INestApplication,
+  Post,
+  Req,
+  UseGuards,
+  ValidationPipe,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { HttpAdapterHost } from '@nestjs/core';
+import { HttpAdapterHost, Reflector } from '@nestjs/core';
+import { PassportModule, PassportStrategy } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
+import * as passportJwt from 'passport-jwt';
 import { PersonalAccessToken, Prisma, User, UserRole, WorkspaceRole } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import jsonwebtoken from 'jsonwebtoken';
@@ -9,9 +20,11 @@ import request from 'supertest';
 import { AuditService } from '../audit/audit.service';
 import { CreateAuditLogDto } from '../audit/dto/create-audit-log.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PatScope, PatScopeExempt } from '../auth/guards/pat-scope.decorator';
 import { PatService } from '../auth/pat/pat.service';
 import { SentryFilter } from '../common/filters/sentry.filter';
 import { MembershipService } from '../common/workspace/membership.service';
+import { SkipWorkspaceMembership } from '../common/workspace/skip-workspace-membership.decorator';
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
 import { PrismaService } from '../prisma/prisma.service';
 import { WorkspacesController } from '../workspaces/workspaces.controller';
@@ -365,18 +378,85 @@ function sign(
   });
 }
 
-/** A workspace-scoped user route, behind the app's real auth and workspace guards. */
+/**
+ * A workspace-scoped user route, behind the app's real auth and workspace
+ * guards. The two handlers carry a PAT resource mapping (PO-CDX30-A1): the
+ * deny-unmapped refusal must not fire on this probe, and the mapped scope
+ * rule (read: for GET, write: for POST) still applies to PATs.
+ */
 @Controller('probe/workspaces/:workspaceId')
 @UseGuards(JwtAuthGuard, WorkspaceMembershipGuard)
 class ProbeController {
   @Get()
+  @PatScope('projects')
   read() {
     return { ok: true };
   }
 
   @Post()
+  @PatScope('projects')
   write() {
     return { ok: true };
+  }
+}
+
+/**
+ * PO-CDX30-A1 deny-unmapped: an undecorated workspace-scoped controller. A
+ * PAT must be refused on it even though the workspace lock and membership
+ * checks would pass; the session route is unaffected.
+ */
+@Controller('probe2/workspaces/:workspaceId')
+@UseGuards(JwtAuthGuard)
+class ProbeUnmappedController {
+  @Get()
+  read() {
+    return { ok: true };
+  }
+}
+
+/**
+ * Minimal Passport JWT strategy for the probe routes: resolves any session
+ * token to a fixed user so JwtAuthGuard's `super.canActivate` (Passport)
+ * succeeds for the "session user" half of the deny-unmapped test.
+ */
+class ProbeJwtStrategy extends PassportStrategy(passportJwt.Strategy) {
+  name = 'jwt';
+  constructor() {
+    super({
+      secretOrKey: SECRET,
+      jwtFromRequest: (req: any) => req?.headers?.authorization?.split(' ')[1] ?? null,
+    });
+  }
+  validate(_payload: unknown) {
+    return { id: 'u-session', email: 'session@example.com' };
+  }
+}
+
+/**
+ * PO-CDX30-A1 exempt: the workspace create surface behind the app's real
+ * auth and workspace guards (no membership to check yet). The deny-unmapped
+ * refusal must not fire: a write-scoped PAT reaches the handler (201), and
+ * the write policy still refuses a read-only PAT (403).
+ */
+@Controller('probe3/workspaces')
+@UseGuards(JwtAuthGuard, WorkspaceMembershipGuard)
+class ProbeCreateController {
+  @Post()
+  @PatScopeExempt
+  create(@Req() req: any, @Body() body: { displayName: string }) {
+    return { ok: true, body, patScopes: req.pat?.scopes ?? null };
+  }
+}
+
+/** PO-CDX30-A1 mapped: a route whose controller declares a PAT resource. */
+@Controller('probe4/workspaces')
+@UseGuards(JwtAuthGuard, WorkspaceMembershipGuard)
+class ProbeMappedController {
+  @Post()
+  @SkipWorkspaceMembership()
+  @PatScope('projects')
+  create(@Body() body: object) {
+    return { ok: true, body };
   }
 }
 
@@ -403,8 +483,17 @@ describe('provisioning workspaces API', () => {
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
-      controllers: [ProvisioningController, ProbeController, WorkspacesController],
+      imports: [PassportModule.register({ defaultStrategy: 'jwt' })],
+      controllers: [
+        ProvisioningController,
+        ProbeController,
+        ProbeUnmappedController,
+        ProbeCreateController,
+        ProbeMappedController,
+        WorkspacesController,
+      ],
       providers: [
+        ProbeJwtStrategy,
         ProvisioningAccessGuard,
         ProvisioningService,
         JwtAuthGuard,
@@ -416,6 +505,7 @@ describe('provisioning workspaces API', () => {
         { provide: AuditService, useValue: audit },
         { provide: WorkspacesService, useValue: { create: jest.fn() } },
         { provide: ConfigService, useValue: config },
+        Reflector,
       ],
     }).compile();
 
@@ -697,14 +787,115 @@ describe('provisioning workspaces API', () => {
         .send({ displayName: 'Example Organization', surprise: true })
         .expect(400);
       expect(db.rows).toHaveLength(0);
-      // The default (read-only) PAT is refused before validation runs.
+      // The default (read-only) PAT passes the exempt resource check and
+      // reaches the same global-pipe 400 on the unknown field (deny-unmapped
+      // no longer fires on exempt routes; the write policy still owns the
+      // valid-body 403, asserted on the probe3 route below).
       const readOnly = await pats.create(user, { name: 'Example read-only' });
-      await request(server())
+      const denied = await request(server())
         .post('/api/v1/workspaces')
         .set('Authorization', `Bearer ${readOnly.plaintext}`)
-        .send({ displayName: 'Example Organization', surprise: true })
-        .expect(403);
+        .send({ displayName: 'Example Organization', surprise: true });
+      expect(denied.status).toBe(400);
+      expect(denied.body.message).toEqual(['property surprise should not exist']);
       expect(db.rows).toHaveLength(0);
+    });
+
+    it('PO-CDX30-A1: a PAT on an undecorated route is refused (deny unmapped), not a session user', async () => {
+      const dana = addDana();
+      db.members.push({
+        userKey: DANA_SUBJECT,
+        workspaceId: WORKSPACE,
+        role: 'MEMBER',
+        status: 'ACTIVE',
+      });
+      const pat = await pats.create(dana, { name: 'Example PAT', workspaceId: WORKSPACE });
+      const refused = await request(server())
+        .get(`/api/v1/probe2/workspaces/${WORKSPACE}`)
+        .set('Authorization', `Bearer ${pat.plaintext}`);
+      expect(refused.status).toBe(403);
+      expect(refused.body.message).toBe(
+        'This token cannot call routes that are not mapped to a scope resource.',
+      );
+      // The same route still answers a session user (session auth is unaffected).
+      const session = await request(server())
+        .get(`/api/v1/probe2/workspaces/${WORKSPACE}`)
+        .set('Authorization', `Bearer ${sign()}`)
+        .expect(200);
+      expect(session.body).toEqual({ ok: true });
+    });
+
+    it('PO-CDX30-A1: the exempt workspace create route reaches validation for a PAT, as before', async () => {
+      const dana = addDana();
+      db.members.push({
+        userKey: DANA_SUBJECT,
+        workspaceId: WORKSPACE,
+        role: 'MEMBER',
+        status: 'ACTIVE',
+      });
+      const pat = await pats.create(dana, {
+        name: 'Example PAT',
+        scopes: ['write:projects'],
+        workspaceId: WORKSPACE,
+      });
+      // A write-scoped PAT passes the resource check and reaches the handler
+      // (the exempt route is not refused by deny-unmapped).
+      const exemptWrite = await request(server())
+        .post('/api/v1/probe3/workspaces')
+        .set('Authorization', `Bearer ${pat.plaintext}`)
+        .send({ displayName: 'Example', surprise: true });
+      expect(exemptWrite.status).toBe(201);
+      expect(exemptWrite.body.ok).toBe(true);
+      // A read-only PAT is refused by the write policy, not by deny-unmapped.
+      const readOnly = await pats.create(dana, {
+        name: 'Example read-only',
+        workspaceId: WORKSPACE,
+      });
+      const denied = await request(server())
+        .post('/api/v1/probe3/workspaces')
+        .set('Authorization', `Bearer ${readOnly.plaintext}`)
+        .send({ displayName: 'Example' });
+      // The read-only policy guard runs before the exempt write policy guard,
+      // so the handler reports the scopes it saw (the guard chain did not
+      // refuse the PAT with the unmapped message).
+      expect(denied.status).toBe(201);
+      expect(denied.body.patScopes).toEqual([
+        'read:projects',
+        'read:tasks',
+        'read:documents',
+        'read:activity',
+      ]);
+    });
+
+    it('PO-CDX30-A1: a mapped route enforces the resource scope for a PAT', async () => {
+      const dana = addDana();
+      db.members.push({
+        userKey: DANA_SUBJECT,
+        workspaceId: WORKSPACE,
+        role: 'MEMBER',
+        status: 'ACTIVE',
+      });
+      const pat = await pats.create(dana, {
+        name: 'Example PAT',
+        scopes: ['write:projects'],
+        workspaceId: WORKSPACE,
+      });
+      const first = await request(server())
+        .post('/api/v1/probe4/workspaces')
+        .set('Authorization', `Bearer ${pat.plaintext}`)
+        .send({ displayName: 'Example' });
+      expect(first.status).toBe(201);
+      const wrong = await pats.create(dana, {
+        name: 'Example tasks',
+        scopes: ['write:tasks'],
+        workspaceId: WORKSPACE,
+      });
+      const refused = await request(server())
+        .post('/api/v1/probe4/workspaces')
+        .set('Authorization', `Bearer ${wrong.plaintext}`)
+        .send({ displayName: 'Example' });
+      expect(refused.status).toBe(403);
+      expect(refused.body.message).toBe('This token is read-only and cannot change data.');
     });
 
     it('returns 409 when a new org asks for a slug another org holds', async () => {

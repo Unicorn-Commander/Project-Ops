@@ -1,6 +1,4 @@
 import { ExecutionContext, ForbiddenException } from '@nestjs/common';
-import { Reflector } from '@nestjs/core';
-import { PAT_RESOURCE_KEY } from './pat-scope.decorator';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -20,25 +18,33 @@ export const PAT_ROUTE_UNMAPPED_MESSAGE =
  * PAT_RESOURCE_KEY. GET/HEAD/OPTIONS needs read:<resource> or
  * write:<resource>; any other method needs write:<resource>. A controller
  * or handler with no @PatScope is refused for both reads and mutations
- * (deny unmapped).
+ * (deny unmapped). A route flagged @PatScopeExempt() has no mapped
+ * resource by design (no workspace data of a named resource; its own guard
+ * chain authorizes) and is allowed for PATs.
+ *
+ * The guard is handed a `resolveRoute` callback that returns the resource
+ * name (mapped), `null` (exempt), or `undefined` (unmapped). JwtAuthGuard
+ * supplies it: it first tries the Nest Reflector and, when that is
+ * unavailable (some DI graphs do not inject it), falls back to reading the
+ * decorator metadata directly off the controller + handler name.
  */
+export type PatRouteResolution = string | null | undefined;
+
 export function assertPatMayCall(
   context: ExecutionContext,
   request: { method?: string },
   pat: { scopes?: readonly string[] | null },
-  reflector?: Reflector,
+  resolveRoute?: (handler: unknown, klass: unknown) => PatRouteResolution,
 ): void {
   if (context.getClass?.()?.name === 'McpController') return;
 
-  const resource = reflector
-    ? reflector.getAllAndOverride<string>(PAT_RESOURCE_KEY, [
-        context.getHandler(),
-        context.getClass(),
-      ])
-    : undefined;
+  const resource = resolveRoute?.(context.getHandler(), context.getClass());
 
   if (resource === undefined) {
     throw new ForbiddenException(PAT_ROUTE_UNMAPPED_MESSAGE);
+  }
+  if (resource === null) {
+    return;
   }
 
   const scopes = pat.scopes ?? [];

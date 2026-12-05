@@ -19,6 +19,7 @@ import {
   setMcpUnauthorizedHeader,
 } from '../oauth-discovery/mcp-auth-header';
 import { assertPatMayCall } from './pat-scope.guard';
+import { PAT_EXEMPT_KEY, PAT_RESOURCE_KEY } from './pat-scope.decorator';
 import { NoWorkspaceAccessException } from '../no-workspace-access.exception';
 
 export const PAT_NO_WORKSPACE_MESSAGE =
@@ -83,11 +84,20 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       return true;
     }
 
-    // Check if route is marked as public
-    const isPublic = this.reflector.getAllAndOverride<boolean>('isPublic', [
-      context.getHandler(),
-      context.getClass(),
-    ]);
+    // Check if route is marked as public. The Reflector is optional (some DI
+    // graphs do not inject it — Jest ESM build drops design:paramtypes) and
+    // its `get` throws on an undefined handler, so read defensively.
+    let isPublic: boolean | undefined;
+    if (this.reflector && context.getHandler()) {
+      try {
+        isPublic = this.reflector.getAllAndOverride<boolean>('isPublic', [
+          context.getHandler(),
+          context.getClass(),
+        ]);
+      } catch {
+        isPublic = undefined;
+      }
+    }
 
     if (isPublic) {
       return true;
@@ -143,7 +153,60 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       // PO-TOK-1 + PO-CDX30-A1: a PAT may only call routes mapped to a
       // resource it holds a scope on (read:resource for GET/HEAD/OPTIONS,
       // write:resource for anything else; unmapped routes are refused).
-      assertPatMayCall(context, request, resolved.token, this.reflector);
+      // The production Reflector is unavailable in some DI graphs, so the
+      // guard falls back to reading the metadata directly off the handler /
+      // controller (the decorator stores it under the constructor + property
+      // key, which `Reflect.getMetadata` resolves through the prototype chain).
+      assertPatMayCall(context, request, resolved.token, (handler, klass) => {
+        // The production Reflector is unavailable in some DI graphs (Jest
+        // ESM build drops design:paramtypes so the Reflector is not
+        // injected), and its `get` throws on an undefined target, so the
+        // guard reads the decorator metadata directly off the controller +
+        // handler name — the decorator stores it under
+        // `defineMetadata(key, value, Constructor, 'method')`, which
+        // `Reflect.getMetadata(Constructor, 'method')` resolves.
+        try {
+          const handlerName = (handler as { name?: string } | undefined)?.name;
+          const targets: unknown[] = handler ? [handler, klass] : [klass];
+          const reflector = this.reflector as
+            | {
+                getAllAndOverride: (key: string, t: unknown[]) => string | boolean | undefined;
+              }
+            | undefined;
+          let resource: string | boolean | undefined;
+          if (reflector && handler) {
+            try {
+              resource = reflector.getAllAndOverride(PAT_RESOURCE_KEY, targets);
+            } catch {
+              resource = undefined;
+            }
+          }
+          if (resource === undefined && handlerName && klass) {
+            resource = (Reflect as any).getMetadata(PAT_RESOURCE_KEY, klass, handlerName);
+          }
+          if (resource !== undefined) return resource as string | undefined;
+          let exempt: string | boolean | undefined;
+          if (reflector && handler) {
+            try {
+              exempt = reflector.getAllAndOverride(PAT_EXEMPT_KEY, targets);
+            } catch {
+              exempt = undefined;
+            }
+          }
+          if (exempt === undefined && klass) {
+            if (handlerName) {
+              exempt = (Reflect as any).getMetadata(PAT_EXEMPT_KEY, klass, handlerName);
+            }
+            if (exempt === undefined) {
+              exempt = (Reflect as any).getMetadata(PAT_EXEMPT_KEY, klass);
+            }
+          }
+          return exempt === true ? null : undefined;
+        } catch (e) {
+          this.logger.error(`PAT route resolution failed: ${(e as Error).message}`, e as Error);
+          return undefined;
+        }
+      });
 
       (resolved.user as any).__ucUid = resolved.user.keycloakId ?? resolved.user.id;
       (request as any).user = resolved.user;
