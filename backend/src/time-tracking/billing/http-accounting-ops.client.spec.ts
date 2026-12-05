@@ -99,6 +99,63 @@ describe('HttpAccountingOpsClient responses', () => {
     expect(await client.getInvoice('i', { bearerToken: 't' })).toBeNull();
   });
 
+  it('PO-CDX30-B2: a 4xx is a definite failure (ERROR), so the claim may be released', async () => {
+    const { client } = makeClient();
+    respond(400, '{"error":"bad line"}');
+    expect(await client.createInvoiceFromDraft(input, { bearerToken: 't' })).toMatchObject({
+      ok: false,
+      reason: 'ERROR',
+    });
+    respond(400, '{"error":"bad state"}');
+    expect(await client.issueInvoice('inv-1', { bearerToken: 't' })).toMatchObject({
+      ok: false,
+      reason: 'ERROR',
+    });
+  });
+
+  it('PO-CDX30-B2: a 502 after send is ambiguous (INVALID_RESPONSE), not a clean failure', async () => {
+    const { client, errorSpy } = makeClient();
+    const warnSpy = jest.spyOn((client as any).logger, 'warn').mockImplementation(() => undefined);
+    respond(502, 'bad gateway');
+    expect(await client.createInvoiceFromDraft(input, { bearerToken: 't' })).toMatchObject({
+      ok: false,
+      reason: 'INVALID_RESPONSE',
+    });
+    respond(502, 'bad gateway');
+    expect(await client.issueInvoice('inv-1', { bearerToken: 't' })).toMatchObject({
+      ok: false,
+      reason: 'INVALID_RESPONSE',
+    });
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('create_invoice'));
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it('PO-CDX30-B2: a reset after send is ambiguous; a refused connection before send stays definite', async () => {
+    const { client } = makeClient();
+    (global as any).fetch = jest.fn(async () => {
+      const e: any = new Error('connection reset by peer');
+      e.code = 'ECONNRESET';
+      throw e;
+    });
+    expect(await client.createInvoiceFromDraft(input, { bearerToken: 't' })).toMatchObject({
+      ok: false,
+      reason: 'INVALID_RESPONSE',
+    });
+    expect(await client.issueInvoice('inv-1', { bearerToken: 't' })).toMatchObject({
+      ok: false,
+      reason: 'INVALID_RESPONSE',
+    });
+    (global as any).fetch = jest.fn(async () => {
+      const e: any = new Error('connect ECONNREFUSED 127.0.0.1:443');
+      e.code = 'ECONNREFUSED';
+      throw e;
+    });
+    expect(await client.createInvoiceFromDraft(input, { bearerToken: 't' })).toMatchObject({
+      ok: false,
+      reason: 'UNREACHABLE',
+    });
+  });
+
   it('P3-3: ACCOUNTING_OPS_TIMEOUT_MS is clamped to 1s..120s and the clamp is logged once', () => {
     const t = (v: string | undefined) => {
       const { client } = makeClient(v === undefined ? {} : { ACCOUNTING_OPS_TIMEOUT_MS: v });

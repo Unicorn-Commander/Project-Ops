@@ -1,6 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { BillableRollupService } from './billable-rollup.service';
+import { HttpAccountingOpsClient } from './http-accounting-ops.client';
 import { ObjectStorageNotConfiguredException } from '../../documents/object-storage.exception';
 import { BillableDraftAssembler } from './billable-draft.assembler';
 import { assertSyncNotDenied } from './billing.controller';
@@ -15,6 +16,7 @@ function makeService(options: {
   projects?: any[];
   tasks?: any[];
   contact?: any;
+  aoOverride?: any;
 }) {
   const entryProject = {
     id: 'p1',
@@ -75,12 +77,14 @@ function makeService(options: {
   const workspaceContext = {
     runForUser: jest.fn(async (_user: any, fn: (scopedTx: any) => any) => fn(tx)),
   };
-  const ao = {
-    isLive: jest.fn(() => true),
-    createInvoiceFromDraft: jest.fn(async () => options.createResult),
-    issueInvoice: jest.fn(async () => options.issueResult),
-    getInvoice: jest.fn(),
-  };
+  const ao =
+    options.aoOverride ??
+    ({
+      isLive: jest.fn(() => true),
+      createInvoiceFromDraft: jest.fn(async () => options.createResult),
+      issueInvoice: jest.fn(async () => options.issueResult),
+      getInvoice: jest.fn(),
+    } as any);
   const audit = { log: jest.fn(async () => undefined) };
   const events = { emit: jest.fn() };
   const config = { get: jest.fn((_key: string, fallback: string) => fallback) };
@@ -476,6 +480,101 @@ describe('PO-CDX30-B1 flat-fee sources are claimed before the AO call', () => {
     expect(claim.data.invoiceExternalRef).toMatch(/^claim:/);
     expect(rows.get('t1')!.invoiceExternalRef).toBe('ao-invoice-1');
     expect(rows.get('t1')!.invoicedAt).toBeTruthy();
+  });
+});
+
+describe('PO-CDX30-B2 ambiguous AO answers keep the claim (real HTTP client)', () => {
+  const entry = {
+    id: 'e1',
+    startedAt: new Date('2026-10-01T10:00:00Z'),
+    description: 'w',
+    roundingAppliedSeconds: 3600,
+    durationSeconds: 3600,
+    billRateApplied: '100.00',
+    billableAmount: '100.00',
+    currency: 'USD',
+    taskId: null,
+    userId: 'u1',
+    task: null,
+    user: { role: UserRole.STAFF },
+    project: {
+      id: 'p1',
+      projectNumber: 'P-1',
+      title: 'P',
+      clientName: 'C',
+      clientEmail: null,
+      contactId: null,
+      contact: null,
+    },
+  };
+  const dto = { projectId: 'p1', issue: true } as any;
+
+  function liveParts(fetchImpl: any) {
+    const cfg: Record<string, string> = {
+      ACCOUNTING_OPS_BASE_URL: 'https://ao.example.com',
+      ACCOUNTING_OPS_WORKSPACE_ID: 'ws-ao',
+      ACCOUNTING_OPS_ENTITY_ID: 'ent',
+      BILLABLE_ROLLUP_LIVE: 'true',
+    };
+    const liveClient = new HttpAccountingOpsClient({ get: (k: string) => cfg[k] } as any);
+    jest.spyOn((liveClient as any).logger, 'warn').mockImplementation(() => undefined);
+    jest.spyOn((liveClient as any).logger, 'error').mockImplementation(() => undefined);
+    const parts = makeService({ createResult: null, entries: [entry], aoOverride: liveClient });
+    jest.spyOn((parts.svc as any).logger, 'error').mockImplementation(() => undefined);
+    const rows = new Map([['e1', { billed: false, invoiceRef: null as any }]]);
+    parts.tx.timeEntry.findMany = jest.fn(async () =>
+      rows.get('e1')!.billed ? [] : [entry],
+    ) as any;
+    parts.tx.timeEntry.updateMany = jest.fn(async (args: any) => {
+      const r = rows.get('e1')!;
+      const inIds = !args.where.id || args.where.id.in.includes('e1');
+      const billedOk = args.where.billed === undefined || args.where.billed === r.billed;
+      const refOk = args.where.invoiceRef === undefined || args.where.invoiceRef === r.invoiceRef;
+      if (inIds && billedOk && refOk) {
+        Object.assign(r, args.data);
+        return { count: 1 };
+      }
+      return { count: 0 };
+    }) as any;
+    (global as any).fetch = fetchImpl;
+    return { parts, rows };
+  }
+
+  afterEach(() => {
+    delete (global as any).fetch;
+    jest.restoreAllMocks();
+  });
+
+  it('a 400 is definite: the claim is released (as today)', async () => {
+    const { parts, rows } = liveParts(async () => new Response('{"error":"no"}', { status: 400 }));
+    const r = await parts.svc.createBillableDraft('ws-1', user, dto, { bearerToken: 't' });
+    expect(r.status).toBe('DRAFT_ONLY');
+    expect(rows.get('e1')).toEqual({ billed: false, invoiceRef: null });
+  });
+
+  it('a 502 keeps the claim: no release call', async () => {
+    const { parts, rows } = liveParts(async () => new Response('bad gateway', { status: 502 }));
+    await expect(
+      parts.svc.createBillableDraft('ws-1', user, dto, { bearerToken: 't' }),
+    ).rejects.toThrow(/may exist/);
+    expect(rows.get('e1')!.billed).toBe(true);
+    expect(rows.get('e1')!.invoiceRef).toMatch(/^claim:/);
+    const calls = parts.tx.timeEntry.updateMany.mock.calls as any[];
+    expect(calls.find((c) => c[0].data.billed === false)).toBeUndefined();
+  });
+
+  it('a connection reset after send keeps the claim: no release call', async () => {
+    const { parts, rows } = liveParts(async () => {
+      const e: any = new Error('socket hang up');
+      e.code = 'ECONNRESET';
+      throw e;
+    });
+    await expect(
+      parts.svc.createBillableDraft('ws-1', user, dto, { bearerToken: 't' }),
+    ).rejects.toThrow(/may exist/);
+    expect(rows.get('e1')!.billed).toBe(true);
+    const calls = parts.tx.timeEntry.updateMany.mock.calls as any[];
+    expect(calls.find((c) => c[0].data.billed === false)).toBeUndefined();
   });
 });
 

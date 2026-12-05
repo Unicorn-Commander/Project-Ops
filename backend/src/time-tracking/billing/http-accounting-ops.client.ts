@@ -72,6 +72,46 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
     return name === 'TimeoutError' || name === 'AbortError';
   }
 
+  /**
+   * PO-CDX30-B2: a network error AFTER the request was sent (reset, hang-up,
+   * post-connect abort) is not a definite failure: AO may have received it and
+   * created the invoice. A pre-send failure (DNS, refused connection) never
+   * reached AO and stays a definite UNREACHABLE.
+   */
+  private isPostSendError(err: unknown): boolean {
+    const e = err as { code?: string; cause?: { code?: string }; message?: string };
+    const code = String(e?.code ?? e?.cause?.code ?? '');
+    if (
+      [
+        'ECONNRESET',
+        'ECONNABORTED',
+        'ETIMEDOUT',
+        'EPIPE',
+        'ERR_NETWORK',
+        'UND_ERR_SOCKET',
+      ].includes(code)
+    )
+      return true;
+    return /socket hang up|connection reset|other side closed/i.test(String(e?.message ?? ''));
+  }
+
+  /**
+   * PO-CDX30-B2: an ambiguous write. AO may have created the invoice, so this
+   * is never a clean failure: the caller keeps the claim (claim-ref stays on
+   * the entries) and one warning names the op for operator reconciliation.
+   */
+  private ambiguous(op: string, detail: string): AoCreateResult {
+    this.logger.warn(
+      `Accounting-Ops ${op} outcome unknown (${detail}); the invoice may exist. ` +
+        `Keep the claim and reconcile with Accounting-Ops.`,
+    );
+    return {
+      ok: false,
+      reason: 'INVALID_RESPONSE',
+      message: 'Accounting-Ops did not answer cleanly; the invoice may exist.',
+    };
+  }
+
   isLive(): boolean {
     return (
       billableRollupLive((k) => this.config.get<string>(k)) &&
@@ -147,6 +187,7 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
       });
     } catch (err) {
       if (this.isTimeout(err)) return this.timedOut('create_invoice');
+      if (this.isPostSendError(err)) return this.ambiguous('create_invoice', 'connection reset');
       this.logger.error(
         `Accounting-Ops unreachable at ${redactText(url)}: ${(err as Error).message}`,
       );
@@ -169,6 +210,9 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
       };
     }
     if (!res.ok) {
+      // PO-CDX30-B2: a 5xx after the create was sent is ambiguous (AO may have
+      // created the invoice); only a 4xx is a definite rejection.
+      if (res.status >= 500) return this.ambiguous('create_invoice', `HTTP ${res.status}`);
       const text = await res.text().catch(() => '');
       this.logger.warn(`Accounting-Ops invoice failed ${res.status}: ${text.slice(0, 300)}`);
       return { ok: false, reason: 'ERROR', message: `Accounting-Ops error ${res.status}.` };
@@ -214,6 +258,7 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
       });
     } catch (err) {
       if (this.isTimeout(err)) return this.timedOut('issue_invoice');
+      if (this.isPostSendError(err)) return this.ambiguous('issue_invoice', 'connection reset');
       this.logger.error(
         `Accounting-Ops unreachable at ${redactText(url)}: ${(err as Error).message}`,
       );
@@ -231,6 +276,9 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
       };
     }
     if (!res.ok) {
+      // PO-CDX30-B2: a 5xx after the issue was sent is ambiguous; only a 4xx
+      // is a definite rejection.
+      if (res.status >= 500) return this.ambiguous('issue_invoice', `HTTP ${res.status}`);
       return { ok: false, reason: 'ERROR', message: `Accounting-Ops error ${res.status}.` };
     }
     return this.readInvoice(res, 'issue_invoice');
