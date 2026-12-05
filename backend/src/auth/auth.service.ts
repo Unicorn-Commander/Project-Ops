@@ -1217,6 +1217,11 @@ export class AuthService {
     }
     const workspaceId = invite.workspaceId;
 
+    // PO-STATE-1: a suspended / archived / deleting workspace is closed to
+    // every credential route. Signup skips the global WorkspaceMembershipGuard,
+    // so enforce the same lifecycle check here, BEFORE any write.
+    await this.membershipService.assertWorkspaceOpen(workspaceId);
+
     // Hash password
     const hashedPassword = await bcrypt.hash(dto.password, 10);
 

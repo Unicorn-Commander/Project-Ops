@@ -2,6 +2,8 @@ import { GoneException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { AuthService } from '../auth/auth.service';
+import { MembershipService } from '../common/workspace/membership.service';
+import { ProblemDocumentException } from '../common/http/problem-document';
 import { ContactsService } from './contacts.service';
 import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
 import {
@@ -450,7 +452,10 @@ describe('AuthService.clientSignup invite lifetime', () => {
       ),
     };
     const jwt = { sign: jest.fn(() => 'signed-session') };
-    const membershipService = { listActiveWorkspaces: jest.fn(async () => []) };
+    const membershipService = {
+      listActiveWorkspaces: jest.fn(async () => []),
+      assertWorkspaceOpen: jest.fn(async () => undefined),
+    };
     const auth = new AuthService(
       {} as never,
       jwt as never,
@@ -560,7 +565,10 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
       ),
     };
     const jwt = { sign: jest.fn(() => 'signed-session') };
-    const membershipService = { listActiveWorkspaces: jest.fn(async () => []) };
+    const membershipService = {
+      listActiveWorkspaces: jest.fn(async () => []),
+      assertWorkspaceOpen: jest.fn(async () => undefined),
+    };
     const auth = new AuthService(
       {} as never,
       jwt as never,
@@ -765,7 +773,10 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
       ),
     };
     const jwt = { sign: jest.fn(() => 'signed-session') };
-    const membershipService = { listActiveWorkspaces: jest.fn(async () => []) };
+    const membershipService = {
+      listActiveWorkspaces: jest.fn(async () => []),
+      assertWorkspaceOpen: jest.fn(async () => undefined),
+    };
     const auth = new AuthService(
       {} as never,
       jwt as never,
@@ -823,7 +834,10 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
       ),
     };
     const jwt = { sign: jest.fn(() => 'signed-session') };
-    const membershipService = { listActiveWorkspaces: jest.fn(async () => []) };
+    const membershipService = {
+      listActiveWorkspaces: jest.fn(async () => []),
+      assertWorkspaceOpen: jest.fn(async () => undefined),
+    };
     const auth = new AuthService(
       {} as never,
       jwt as never,
@@ -888,5 +902,114 @@ describe('ContactsService.update PO-KEY-1 audit details never carry the token', 
         data: expect.objectContaining({ invitationToken: 'raw-or-hashed-value' }),
       }),
     );
+  });
+});
+
+describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () => {
+  const dto = { password: 'correct-horse', confirmPassword: 'correct-horse' };
+
+  // The REAL MembershipService is wired in so the lifecycle check exercised
+  // here is the same assertWorkspaceOpen the global guard runs; only the
+  // prisma workspace row is faked.
+  function makeAuth(workspaceStatus: string) {
+    const userCreate = jest.fn();
+    const contactUpdate = jest.fn();
+    const membershipUpsert = jest.fn();
+    const membershipDeleteMany = jest.fn();
+    const tx = {
+      contact: {
+        findUnique: jest.fn(async () => ({
+          id: 'contact-1',
+          email: 'pat.example@example.com',
+          firstName: 'Pat',
+          lastName: 'Example',
+          userId: null,
+          invitationSentAt: new Date(),
+        })),
+        update: contactUpdate,
+      },
+      user: { create: userCreate },
+      membership: { upsert: membershipUpsert, deleteMany: membershipDeleteMany },
+    };
+    const prisma = {
+      membership: {
+        findFirst: jest.fn(async () => ({ workspaceId: 'ws-locked-1' })),
+        findMany: jest.fn(async () => []),
+      },
+      workspace: { findUnique: jest.fn(async () => ({ status: workspaceStatus })) },
+      withWorkspace: jest.fn(
+        async (_ws: string, _user: unknown, fn: (client: typeof tx) => unknown) => fn(tx),
+      ),
+    };
+    const membershipService = new MembershipService(
+      prisma as never,
+      {
+        get: (_key: string, fallback?: string) => fallback,
+      } as never,
+    );
+    const jwt = { sign: jest.fn(() => 'signed-session') };
+    const auth = new AuthService(
+      {} as never,
+      jwt as never,
+      {} as never,
+      prisma as never,
+      {} as never,
+      membershipService as never,
+    );
+    return { auth, prisma, userCreate, contactUpdate, membershipUpsert, membershipDeleteMany };
+  }
+
+  it.each([
+    ['suspended', 'workspace_suspended'],
+    ['archived', 'workspace_archived'],
+    ['deleting', 'workspace_archived'],
+  ])('refuses a %s workspace with the %s problem and writes nothing', async (status, code) => {
+    const { auth, prisma, userCreate, contactUpdate, membershipUpsert, membershipDeleteMany } =
+      makeAuth(status);
+
+    let caught: unknown;
+    try {
+      await auth.clientSignup('tok-locked', dto as never);
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(ProblemDocumentException);
+    const body = (caught as ProblemDocumentException).getResponse() as Record<string, unknown>;
+    expect(body.status).toBe(403);
+    expect(body.code).toBe(code);
+    expect(body.workspace_status).toBe(status);
+    // Nothing was written: no user, no contact flip, no membership rows,
+    // and the workspace transaction never even opened.
+    expect(prisma.withWorkspace).not.toHaveBeenCalled();
+    expect(userCreate).not.toHaveBeenCalled();
+    expect(contactUpdate).not.toHaveBeenCalled();
+    expect(membershipUpsert).not.toHaveBeenCalled();
+    expect(membershipDeleteMany).not.toHaveBeenCalled();
+  });
+
+  it('still signs up normally when the workspace is active', async () => {
+    const created = {
+      id: 'user-1',
+      email: 'pat.example@example.com',
+      username: 'pat.example@example.com',
+      firstName: 'Pat',
+      lastName: 'Example',
+      role: 'CLIENT',
+    };
+    const { auth, userCreate, contactUpdate, membershipUpsert, membershipDeleteMany } =
+      makeAuth('active');
+    userCreate.mockImplementation(async () => created);
+    contactUpdate.mockImplementation(async () => ({}));
+    membershipUpsert.mockImplementation(async () => ({}));
+    membershipDeleteMany.mockImplementation(async () => ({ count: 1 }));
+
+    const result = await auth.clientSignup('tok-open', dto as never);
+
+    expect(result.access_token).toBe('signed-session');
+    expect(userCreate).toHaveBeenCalled();
+    expect(contactUpdate).toHaveBeenCalled();
+    expect(membershipUpsert).toHaveBeenCalled();
+    expect(membershipDeleteMany).toHaveBeenCalled();
   });
 });
