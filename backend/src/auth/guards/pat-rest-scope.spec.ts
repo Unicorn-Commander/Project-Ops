@@ -3,7 +3,8 @@ import { ExecutionContext, ForbiddenException, Get } from '@nestjs/common';
 import { ModuleRef, Reflector } from '@nestjs/core';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { PAT_READ_ONLY_MESSAGE, PAT_ROUTE_UNMAPPED_MESSAGE } from './pat-scope.guard';
-import { PatScope, PatScopeExempt } from './pat-scope.decorator';
+import { PatScope } from './pat-scope.decorator';
+import { WorkspacesController } from '../../workspaces/workspaces.controller';
 
 const WS = '0190a000-7e57-7000-8000-00000000b007';
 const PAT = 'po_pat_example';
@@ -215,23 +216,6 @@ describe('PO-CDX30-A1 PAT route scopes (resource-mapped, deny unmapped)', () => 
     await expect(p).rejects.toThrow(PAT_READ_ONLY_MESSAGE);
   });
 
-  it('handler-level @PatScopeExempt is allowed (unmapped route, any PAT, any method)', async () => {
-    class ExemptHandlerController {}
-    class ExemptHandler {
-      create() {}
-    }
-    PatScopeExempt(ExemptHandlerController, 'create');
-    const guard = makeGuard(['read:tasks']);
-    const c: any = ctx('POST', '/api/v1/workspaces');
-    c.getHandler = () => ExemptHandler.prototype.create;
-    c.getClass = () => ExemptHandlerController;
-    await expect(guard.canActivate(c)).resolves.toBe(true);
-    const read: any = ctx('GET', '/api/v1/workspaces');
-    read.getHandler = () => ExemptHandler.prototype.create;
-    read.getClass = () => ExemptHandlerController;
-    await expect(guard.canActivate(read)).resolves.toBe(true);
-  });
-
   it('handler-level @PatScope resolves through the prototype-chain handler', async () => {
     const guard = makeGuard(['read:tasks']);
     const c: any = ctx('GET', '/api/v1/tasks');
@@ -249,66 +233,7 @@ describe('PO-CDX30-A1 PAT route scopes (resource-mapped, deny unmapped)', () => 
     await expect(p).rejects.toThrow(PAT_READ_ONLY_MESSAGE);
   });
 
-  it('controller-level @PatScopeExempt resolves through the prototype-chain handler', async () => {
-    class ExemptController {}
-    PatScopeExempt(ExemptController, undefined as unknown as string | symbol, undefined);
-    class ExemptRouteHandler {
-      create() {}
-    }
-    const guard = makeGuard(['read:tasks']);
-    const c: any = ctx('POST', '/api/v1/workspaces');
-    c.getHandler = () => ExemptRouteHandler.prototype.create;
-    c.getClass = () => ExemptController;
-    await expect(guard.canActivate(c)).resolves.toBe(true);
-  });
-
-  it('handler-level @PatScope takes precedence over controller-level @PatScopeExempt', async () => {
-    class ExemptController {}
-    class Handler {
-      read() {}
-    }
-    PatScopeExempt(ExemptController, undefined as unknown as string | symbol, undefined);
-    PatScope('tasks')(ExemptController, 'read');
-    const guard = makeGuard(['read:documents']);
-    const c: any = ctx('GET', '/api/v1/tasks');
-    c.getHandler = () => Handler.prototype.read;
-    c.getClass = () => ExemptController;
-    const p = guard.canActivate(c);
-    await expect(p).rejects.toThrow(ForbiddenException);
-    await expect(p).rejects.toThrow(PAT_READ_ONLY_MESSAGE);
-  });
-
-  it('controller-level @PatScopeExempt is allowed (unmapped route, any PAT, any method)', async () => {
-    class ExemptController {}
-    PatScopeExempt(ExemptController, undefined as unknown as string | symbol, undefined);
-    const guard = makeGuard(['write:projects']);
-    for (const [method, path] of [
-      ['GET', '/api/v1/workspaces/ws-1'],
-      ['POST', '/api/v1/workspaces'],
-      ['PATCH', '/api/v1/workspaces/ws-1'],
-    ] as Array<[string, string]>) {
-      const c: any = ctx(method, path, ExemptController);
-      c.getHandler = () => undefined;
-      await expect(guard.canActivate(c)).resolves.toBe(true);
-    }
-  });
-
-  it('@PatScopeExempt does not loosen a mapped route: scope rule still applies', async () => {
-    class MappedExemptController {}
-    PatScope('tasks')(MappedExemptController);
-    PatScopeExempt(MappedExemptController, undefined as unknown as string | symbol, undefined);
-    const guard = makeGuard(['read:tasks']);
-    // A read-only tasks PAT is still refused a POST (write method) on the
-    // mapped route: @PatScopeExempt only suppresses the deny-unmapped
-    // refusal, it does not grant write access on a mapped resource.
-    const c: any = ctx('POST', '/api/v1/tasks', MappedExemptController);
-    c.getHandler = () => TasksHandler.prototype.list;
-    const p = guard.canActivate(c);
-    await expect(p).rejects.toThrow(ForbiddenException);
-    await expect(p).rejects.toThrow(PAT_READ_ONLY_MESSAGE);
-  });
-
-  it('no @PatScope and no @PatScopeExempt is still refused (deny unmapped)', async () => {
+  it('no @PatScope is refused (deny unmapped)', async () => {
     class PlainController {}
     const guard = makeGuard(['read:projects', 'write:projects']);
     const c: any = ctx('GET', '/api/v1/billing', PlainController);
@@ -316,5 +241,59 @@ describe('PO-CDX30-A1 PAT route scopes (resource-mapped, deny unmapped)', () => 
     const p = guard.canActivate(c);
     await expect(p).rejects.toThrow(ForbiddenException);
     await expect(p).rejects.toThrow(PAT_ROUTE_UNMAPPED_MESSAGE);
+  });
+
+  // rv223r2 BLOCKER: the workspaces controller has no PAT resource, so a PAT is
+  // refused on it, read-only or write-scoped, before the method rule runs.
+  // A read-only PAT must never create or rename a workspace.
+  const WORKSPACE_ROUTES: Array<[string, string, 'create' | 'rename' | 'listMembers']> = [
+    ['POST', '/api/v1/workspaces', 'create'],
+    ['PATCH', `/api/v1/workspaces/${WS}`, 'rename'],
+    ['GET', `/api/v1/workspaces/${WS}/members`, 'listMembers'],
+  ];
+  const EVERY_WRITE_SCOPE = [
+    'write:projects',
+    'write:tasks',
+    'write:documents',
+    'write:organizations',
+    'write:billing',
+    'write:time',
+    'write:automations',
+    'write:approvals',
+  ];
+
+  function workspacesCtx(method: string, path: string, handler: string, bearer = PAT) {
+    const c: any = ctx(method, path, WorkspacesController, bearer);
+    c.getHandler = () => (WorkspacesController.prototype as any)[handler];
+    return c as ExecutionContext;
+  }
+
+  it.each(WORKSPACE_ROUTES)(
+    'read-only PAT is refused %s %s on WorkspacesController (403 unmapped)',
+    async (method, path, handler) => {
+      const guard = makeGuard(['read:projects', 'read:tasks', 'read:documents', 'read:activity']);
+      const p = guard.canActivate(workspacesCtx(method, path, handler));
+      await expect(p).rejects.toThrow(ForbiddenException);
+      await expect(p).rejects.toThrow(PAT_ROUTE_UNMAPPED_MESSAGE);
+    },
+  );
+
+  it.each(WORKSPACE_ROUTES)(
+    'PAT holding every write scope is refused %s %s on WorkspacesController (403 unmapped)',
+    async (method, path, handler) => {
+      const guard = makeGuard(EVERY_WRITE_SCOPE);
+      const p = guard.canActivate(workspacesCtx(method, path, handler));
+      await expect(p).rejects.toThrow(ForbiddenException);
+      await expect(p).rejects.toThrow(PAT_ROUTE_UNMAPPED_MESSAGE);
+    },
+  );
+
+  it('a session user still passes the guard on WorkspacesController', async () => {
+    const guard = makeGuard([]);
+    for (const [method, path, handler] of WORKSPACE_ROUTES) {
+      await expect(
+        guard.canActivate(workspacesCtx(method, path, handler, 'session.jwt.value')),
+      ).resolves.toBe(true);
+    }
   });
 });

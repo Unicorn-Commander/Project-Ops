@@ -4,7 +4,6 @@ import {
   Get,
   INestApplication,
   Post,
-  Req,
   UseGuards,
   ValidationPipe,
 } from '@nestjs/common';
@@ -20,7 +19,8 @@ import request from 'supertest';
 import { AuditService } from '../audit/audit.service';
 import { CreateAuditLogDto } from '../audit/dto/create-audit-log.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { PatScope, PatScopeExempt } from '../auth/guards/pat-scope.decorator';
+import { PatScope } from '../auth/guards/pat-scope.decorator';
+import { PAT_ROUTE_UNMAPPED_MESSAGE } from '../auth/guards/pat-scope.guard';
 import { PatService } from '../auth/pat/pat.service';
 import { SentryFilter } from '../common/filters/sentry.filter';
 import { MembershipService } from '../common/workspace/membership.service';
@@ -379,6 +379,15 @@ function sign(
 }
 
 /**
+ * A user session JWT for the probe Passport strategy below (NOT the service
+ * token: no Ops-Center issuer or audience). Used where a test proves a
+ * workspaces-route behaviour that a PAT is not allowed to reach.
+ */
+function sessionJwt(): string {
+  return jsonwebtoken.sign({ sub: 'u-session' }, SECRET, { algorithm: 'HS256', expiresIn: 60 });
+}
+
+/**
  * A workspace-scoped user route, behind the app's real auth and workspace
  * guards. The two handlers carry a PAT resource mapping (PO-CDX30-A1): the
  * deny-unmapped refusal must not fire on this probe, and the mapped scope
@@ -432,22 +441,6 @@ class ProbeJwtStrategy extends PassportStrategy(passportJwt.Strategy) {
   }
 }
 
-/**
- * PO-CDX30-A1 exempt: the workspace create surface behind the app's real
- * auth and workspace guards (no membership to check yet). The deny-unmapped
- * refusal must not fire: a write-scoped PAT reaches the handler (201), and
- * the write policy still refuses a read-only PAT (403).
- */
-@Controller('probe3/workspaces')
-@UseGuards(JwtAuthGuard, WorkspaceMembershipGuard)
-class ProbeCreateController {
-  @Post()
-  @PatScopeExempt
-  create(@Req() req: any, @Body() body: { displayName: string }) {
-    return { ok: true, body, patScopes: req.pat?.scopes ?? null };
-  }
-}
-
 /** PO-CDX30-A1 mapped: a route whose controller declares a PAT resource. */
 @Controller('probe4/workspaces')
 @UseGuards(JwtAuthGuard, WorkspaceMembershipGuard)
@@ -476,6 +469,7 @@ describe('provisioning workspaces API', () => {
       return null;
     },
   };
+  const workspacesService = { create: jest.fn(), rename: jest.fn() };
   let app: INestApplication;
 
   const server = () => app.getHttpServer();
@@ -488,7 +482,6 @@ describe('provisioning workspaces API', () => {
         ProvisioningController,
         ProbeController,
         ProbeUnmappedController,
-        ProbeCreateController,
         ProbeMappedController,
         WorkspacesController,
       ],
@@ -503,7 +496,7 @@ describe('provisioning workspaces API', () => {
         { provide: MembershipService, useValue: membership },
         { provide: PatService, useValue: pats },
         { provide: AuditService, useValue: audit },
-        { provide: WorkspacesService, useValue: { create: jest.fn() } },
+        { provide: WorkspacesService, useValue: workspacesService },
         { provide: ConfigService, useValue: config },
         Reflector,
       ],
@@ -526,6 +519,8 @@ describe('provisioning workspaces API', () => {
   });
 
   beforeEach(() => {
+    workspacesService.create.mockReset();
+    workspacesService.rename.mockReset();
     fakeNow = null;
     db.rows.splice(0, db.rows.length);
     db.members.splice(0, db.members.length);
@@ -778,27 +773,71 @@ describe('provisioning workspaces API', () => {
     });
 
     it('still refuses an unknown field on the user-facing workspace create route', async () => {
-      const user = addDana();
-      // PO-TOK-1: a mutating call needs a write scope, so this PAT has one.
-      const pat = await pats.create(user, { name: 'Example laptop', scopes: ['write:projects'] });
+      addDana();
+      // The create route is a session action (a PAT is refused on the whole
+      // workspaces controller, asserted below), so the unknown-field refusal
+      // is proved with a session JWT: the global pipe answers 400, nothing stored.
+      const refused = await request(server())
+        .post('/api/v1/workspaces')
+        .set('Authorization', `Bearer ${sessionJwt()}`)
+        .send({ displayName: 'Example Organization', surprise: true });
+      expect(refused.status).toBe(400);
+      expect(refused.body.message).toEqual(['property surprise should not exist']);
+      expect(db.rows).toHaveLength(0);
+      expect(workspacesService.create).not.toHaveBeenCalled();
+    });
+
+    it('PO-CDX30-A1: a PAT, read-only or write, gets 403 PAT_ROUTE_UNMAPPED on POST /workspaces and PATCH /workspaces/:id', async () => {
+      const dana = addDana();
+      db.members.push({
+        userKey: DANA_SUBJECT,
+        workspaceId: WORKSPACE,
+        role: 'OWNER',
+        status: 'ACTIVE',
+      });
+      const readOnly = await pats.create(dana, {
+        name: 'Example read-only',
+        workspaceId: WORKSPACE,
+      });
+      const write = await pats.create(dana, {
+        name: 'Example write',
+        workspaceId: WORKSPACE,
+        scopes: [
+          'read:projects',
+          'write:projects',
+          'read:organizations',
+          'write:organizations',
+          'write:tasks',
+          'write:billing',
+        ],
+      });
+      for (const pat of [readOnly, write]) {
+        // A valid body, so nothing but the PAT rule can refuse it.
+        const created = await request(server())
+          .post('/api/v1/workspaces')
+          .set('Authorization', `Bearer ${pat.plaintext}`)
+          .send({ displayName: 'Example Organization' });
+        expect(created.status).toBe(403);
+        expect(created.body.message).toBe(PAT_ROUTE_UNMAPPED_MESSAGE);
+
+        const renamed = await request(server())
+          .patch(`/api/v1/workspaces/${WORKSPACE}`)
+          .set('Authorization', `Bearer ${pat.plaintext}`)
+          .send({ displayName: 'Renamed Organization' });
+        expect(renamed.status).toBe(403);
+        expect(renamed.body.message).toBe(PAT_ROUTE_UNMAPPED_MESSAGE);
+      }
+      expect(workspacesService.create).not.toHaveBeenCalled();
+      expect(workspacesService.rename).not.toHaveBeenCalled();
+      expect(db.rows).toHaveLength(0);
+
+      // The same create call from a session user reaches the service.
       await request(server())
         .post('/api/v1/workspaces')
-        .set('Authorization', `Bearer ${pat.plaintext}`)
-        .send({ displayName: 'Example Organization', surprise: true })
-        .expect(400);
-      expect(db.rows).toHaveLength(0);
-      // The default (read-only) PAT passes the exempt resource check and
-      // reaches the same global-pipe 400 on the unknown field (deny-unmapped
-      // no longer fires on exempt routes; the write policy still owns the
-      // valid-body 403, asserted on the probe3 route below).
-      const readOnly = await pats.create(user, { name: 'Example read-only' });
-      const denied = await request(server())
-        .post('/api/v1/workspaces')
-        .set('Authorization', `Bearer ${readOnly.plaintext}`)
-        .send({ displayName: 'Example Organization', surprise: true });
-      expect(denied.status).toBe(400);
-      expect(denied.body.message).toEqual(['property surprise should not exist']);
-      expect(db.rows).toHaveLength(0);
+        .set('Authorization', `Bearer ${sessionJwt()}`)
+        .send({ displayName: 'Example Organization' })
+        .expect(201);
+      expect(workspacesService.create).toHaveBeenCalledTimes(1);
     });
 
     it('PO-CDX30-A1: a PAT on an undecorated route is refused (deny unmapped), not a session user', async () => {
@@ -823,48 +862,6 @@ describe('provisioning workspaces API', () => {
         .set('Authorization', `Bearer ${sign()}`)
         .expect(200);
       expect(session.body).toEqual({ ok: true });
-    });
-
-    it('PO-CDX30-A1: the exempt workspace create route reaches validation for a PAT, as before', async () => {
-      const dana = addDana();
-      db.members.push({
-        userKey: DANA_SUBJECT,
-        workspaceId: WORKSPACE,
-        role: 'MEMBER',
-        status: 'ACTIVE',
-      });
-      const pat = await pats.create(dana, {
-        name: 'Example PAT',
-        scopes: ['write:projects'],
-        workspaceId: WORKSPACE,
-      });
-      // A write-scoped PAT passes the resource check and reaches the handler
-      // (the exempt route is not refused by deny-unmapped).
-      const exemptWrite = await request(server())
-        .post('/api/v1/probe3/workspaces')
-        .set('Authorization', `Bearer ${pat.plaintext}`)
-        .send({ displayName: 'Example', surprise: true });
-      expect(exemptWrite.status).toBe(201);
-      expect(exemptWrite.body.ok).toBe(true);
-      // A read-only PAT is refused by the write policy, not by deny-unmapped.
-      const readOnly = await pats.create(dana, {
-        name: 'Example read-only',
-        workspaceId: WORKSPACE,
-      });
-      const denied = await request(server())
-        .post('/api/v1/probe3/workspaces')
-        .set('Authorization', `Bearer ${readOnly.plaintext}`)
-        .send({ displayName: 'Example' });
-      // The read-only policy guard runs before the exempt write policy guard,
-      // so the handler reports the scopes it saw (the guard chain did not
-      // refuse the PAT with the unmapped message).
-      expect(denied.status).toBe(201);
-      expect(denied.body.patScopes).toEqual([
-        'read:projects',
-        'read:tasks',
-        'read:documents',
-        'read:activity',
-      ]);
     });
 
     it('PO-CDX30-A1: a mapped route enforces the resource scope for a PAT', async () => {

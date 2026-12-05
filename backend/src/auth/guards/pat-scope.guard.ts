@@ -18,17 +18,16 @@ export const PAT_ROUTE_UNMAPPED_MESSAGE =
  * PAT_RESOURCE_KEY. GET/HEAD/OPTIONS needs read:<resource> or
  * write:<resource>; any other method needs write:<resource>. A controller
  * or handler with no @PatScope is refused for both reads and mutations
- * (deny unmapped). A route flagged @PatScopeExempt() has no mapped
- * resource by design (no workspace data of a named resource; its own guard
- * chain authorizes) and is allowed for PATs.
+ * (deny unmapped). There is no exemption: a route a PAT may call names its
+ * resource, everything else answers 403 PAT_ROUTE_UNMAPPED.
  *
  * The guard is handed a `resolveRoute` callback that returns the resource
- * name (mapped), `null` (exempt), or `undefined` (unmapped). JwtAuthGuard
+ * name (mapped) or `undefined` (unmapped). JwtAuthGuard
  * supplies it: it first tries the Nest Reflector and, when that is
  * unavailable (some DI graphs do not inject it), falls back to reading the
  * decorator metadata directly off the controller + handler name.
  */
-export type PatRouteResolution = string | null | undefined;
+export type PatRouteResolution = string | undefined;
 
 export function assertPatMayCall(
   context: ExecutionContext,
@@ -42,9 +41,6 @@ export function assertPatMayCall(
 
   if (resource === undefined) {
     throw new ForbiddenException(PAT_ROUTE_UNMAPPED_MESSAGE);
-  }
-  if (resource === null) {
-    return;
   }
 
   const scopes = pat.scopes ?? [];

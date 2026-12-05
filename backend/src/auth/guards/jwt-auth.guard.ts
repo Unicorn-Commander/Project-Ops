@@ -19,7 +19,7 @@ import {
   setMcpUnauthorizedHeader,
 } from '../oauth-discovery/mcp-auth-header';
 import { assertPatMayCall } from './pat-scope.guard';
-import { PAT_EXEMPT_KEY, PAT_RESOURCE_KEY } from './pat-scope.decorator';
+import { PAT_RESOURCE_KEY } from './pat-scope.decorator';
 import { NoWorkspaceAccessException } from '../no-workspace-access.exception';
 
 export const PAT_NO_WORKSPACE_MESSAGE =
@@ -184,24 +184,7 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
           if (resource === undefined && handlerName && klass) {
             resource = (Reflect as any).getMetadata(PAT_RESOURCE_KEY, klass, handlerName);
           }
-          if (resource !== undefined) return resource as string | undefined;
-          let exempt: string | boolean | undefined;
-          if (reflector && handler) {
-            try {
-              exempt = reflector.getAllAndOverride(PAT_EXEMPT_KEY, targets);
-            } catch {
-              exempt = undefined;
-            }
-          }
-          if (exempt === undefined && klass) {
-            if (handlerName) {
-              exempt = (Reflect as any).getMetadata(PAT_EXEMPT_KEY, klass, handlerName);
-            }
-            if (exempt === undefined) {
-              exempt = (Reflect as any).getMetadata(PAT_EXEMPT_KEY, klass);
-            }
-          }
-          return exempt === true ? null : undefined;
+          return typeof resource === 'string' ? resource : undefined;
         } catch (e) {
           this.logger.error(`PAT route resolution failed: ${(e as Error).message}`, e as Error);
           return undefined;
