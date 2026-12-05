@@ -144,6 +144,22 @@ test("the utilization page passes the pick to getWip (F12)", () => {
   );
 });
 
+// PO-CDX30-C3: the backend /time-reports/realization endpoint has no
+// organizationId param, so the realization figure stays all-clients. With a
+// client picked the card must therefore say so — its label reads
+// "Realization (All clients)" instead of the bare "Realization" — so the page
+// never shows a client-filtered mix it cannot back up.
+test("C3: the realization card is labelled All clients when a client is picked", () => {
+  ok(
+    utilizationSource.includes(
+      'label={activeClientId ? "Realization (All clients)" : "Realization"}',
+    ),
+    "with a client picked the realization card label must read " +
+      '"Realization (All clients)"; the backend realization endpoint has no ' +
+      "organizationId param, so the figure is never client-filtered",
+  );
+});
+
 const providerSource = readFileSync(
   fileURLToPath(new URL("../components/client-provider.tsx", import.meta.url)),
   "utf8",
