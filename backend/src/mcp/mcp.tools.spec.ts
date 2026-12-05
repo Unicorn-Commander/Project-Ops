@@ -12,7 +12,12 @@
  * to prevent.
  */
 
-import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Readable } from 'stream';
 import { TaskStatus, User, UserRole, WorkspaceRole } from '@prisma/client';
 import { MCP_CONTENT_EXTRACT_LIMIT } from '../documents/document-keys';
@@ -31,6 +36,7 @@ import {
   CLIENT_MASKED_PROJECT_FIELDS,
 } from './mcp.tools';
 import { ProjectCaller } from '../common/workspace/project-visibility';
+import { ToolError } from './tool-error';
 
 const baseUser = (overrides: Partial<User>): User =>
   ({
@@ -4123,14 +4129,80 @@ describe('ProjectOpsTools — PO-CDX30-C2-R2-W2 exact ids are verified in the ca
     );
     const admin = baseUser({ role: UserRole.ADMIN });
 
-    await expect(tools.setAutomationEnabled(admin, { id: RULE, enabled: false })).rejects.toThrow(
-      /Automation not found or no access/,
+    // R3-CI1: the answer is the one AutomationsService gave a rule outside
+    // the workspace before W2 (404, 'Automation rule <id> not found'), not a
+    // new MCP message; iso2b-mcp B5 pins that text.
+    const err = await tools.setAutomationEnabled(admin, { id: RULE, enabled: false }).then(
+      () => null,
+      (e) => e,
     );
+    expect(err).toBeInstanceOf(NotFoundException);
+    expect(err.message).toBe(`Automation rule ${RULE} not found`);
     expect(findFirst).toHaveBeenCalledWith({
       where: { id: RULE, workspaceId: WS },
       select: { id: true },
     });
     expect(update).not.toHaveBeenCalled();
+  });
+
+  it('PO-CDX30-C2 r3 R3-CI1: set_automation_enabled and delete_automation answer a foreign full rule id exactly like a missing one (the service 404 text), nothing written', async () => {
+    const MISSING = '61c5847a-eeee-4eee-8eee-777777777777';
+    const findFirst = foreignOnly({ id: RULE });
+    const update = jest.fn(async () => ({ id: RULE, enabled: false }));
+    const remove = jest.fn(async () => ({ message: 'Automation rule deleted successfully' }));
+    const tools = makeTools(
+      { automationRule: { findFirst } },
+      { wave2: { automations: { update, remove } } },
+    );
+    const admin = baseUser({ role: UserRole.ADMIN });
+    const caught = (p: Promise<unknown>) =>
+      p.then(
+        () => null,
+        (e: any) => ({ cls: e?.constructor?.name, message: e?.message, status: e?.getStatus?.() }),
+      );
+
+    for (const id of [RULE, MISSING]) {
+      const expected = {
+        cls: 'NotFoundException',
+        message: `Automation rule ${id} not found`,
+        status: 404,
+      };
+      expect(await caught(tools.setAutomationEnabled(admin, { id, enabled: true }))).toEqual(
+        expected,
+      );
+      expect(await caught(tools.deleteAutomation(admin, { id }))).toEqual(expected);
+      // A padded id is trimmed exactly as before (the service saw the trimmed id).
+      expect(await caught(tools.deleteAutomation(admin, { id: `  ${id} ` }))).toEqual(expected);
+    }
+    expect(update).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('PO-CDX30-C2 r3 R3-CI1: an automation PREFIX with no match keeps its old MCP answer', async () => {
+    const tools = makeTools(
+      { $queryRaw: jest.fn(async () => []), automationRule: { findMany: jest.fn() } },
+      { wave2: { automations: { update: jest.fn(), remove: jest.fn() } } },
+    );
+    const admin = baseUser({ role: UserRole.ADMIN });
+    await expect(tools.deleteAutomation(admin, { id: '60c5847a' })).rejects.toThrow(
+      new ToolError('Automation not found or no access'),
+    );
+  });
+
+  it('PO-CDX30-C2 r3 R3-CI1: a full rule id in the caller workspace still reaches the service', async () => {
+    const findFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? { id: RULE } : null,
+    );
+    const remove = jest.fn(async () => ({ message: 'Automation rule deleted successfully' }));
+    const tools = makeTools(
+      { automationRule: { findFirst } },
+      { wave2: { automations: { remove } } },
+    );
+    const admin = baseUser({ role: UserRole.ADMIN });
+    await expect(tools.deleteAutomation(admin, { id: RULE })).resolves.toEqual({
+      message: 'Automation rule deleted successfully',
+    });
+    expect(remove).toHaveBeenCalledWith(WS, admin, RULE);
   });
 });
 

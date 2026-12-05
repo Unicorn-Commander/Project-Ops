@@ -19,6 +19,7 @@ import {
   ConflictException,
   BadGatewayException,
   ForbiddenException,
+  NotFoundException,
 } from '@nestjs/common';
 import {
   ApprovalEntityType,
@@ -332,6 +333,15 @@ import {
   resolveClassifiedId,
   resolveTaskIdByPrefix,
 } from '../common/workspace/task-id-prefix';
+
+/**
+ * PO-CDX30-C2 r3 R3-CI1: the answer AutomationsService.update / remove give a
+ * rule that is not in the workspace (automations.service.ts), reproduced for
+ * a full UUID that fails the MCP workspace check, so a foreign rule and a
+ * missing one get the same 404 and the same text as before W2.
+ */
+const automationRuleNotFound = (id: string): Error =>
+  new NotFoundException(`Automation rule ${id} not found`);
 
 export class ProjectOpsTools {
   constructor(
@@ -783,6 +793,13 @@ export class ProjectOpsTools {
    * Full UUIDs go THROUGH the resolver too (PO-CDX30-C2-R2-W2): resolvers
    * without an exact-id check return them unchanged, the organization / triage
    * / automation resolvers verify them against the caller's workspace.
+   *
+   * `exactNotFound` (PO-CDX30-C2 r3): before W2 a full UUID went straight to
+   * the delegated service, which answered a missing row with its OWN error.
+   * A foreign UUID that fails the workspace check must get exactly that
+   * answer (same class, same text), so foreign and non-existent stay
+   * indistinguishable and the tool's contract does not change. A prefix miss
+   * keeps `notFound`, as before.
    */
   private async resolveDelegatedId(
     user: User,
@@ -794,6 +811,7 @@ export class ProjectOpsTools {
       workspaceId: string,
     ) => Promise<string | null>,
     notFound: string,
+    exactNotFound?: (id: string) => Error,
   ): Promise<string | undefined> {
     if (value == null) return undefined;
     const trimmed = String(value).trim();
@@ -803,7 +821,10 @@ export class ProjectOpsTools {
     const resolved = await this.runScoped(user, (tx, workspaceId) =>
       resolveInTx(tx, user, trimmed, workspaceId),
     );
-    if (!resolved) throw new ToolError(notFound);
+    if (!resolved) {
+      if (kind === 'uuid' && exactNotFound) throw exactNotFound(trimmed);
+      throw new ToolError(notFound);
+    }
     return resolved;
   }
 
@@ -4171,6 +4192,7 @@ export class ProjectOpsTools {
       args.id,
       (tx, u, v, workspaceId) => this.resolveAutomationId(tx, u, v, workspaceId),
       'Automation not found or no access',
+      automationRuleNotFound,
     );
     const res = await w2.automations.update(await this.resolveWorkspace(user), user, ruleId!, {
       enabled: args.enabled,
@@ -4191,6 +4213,7 @@ export class ProjectOpsTools {
       args.id,
       (tx, u, v, workspaceId) => this.resolveAutomationId(tx, u, v, workspaceId),
       'Automation not found or no access',
+      automationRuleNotFound,
     );
     const res = await w2.automations.remove(await this.resolveWorkspace(user), user, ruleId!);
     this.logger.log(`MCP delete_automation: user=${user.email} rule=${ruleId}`);
