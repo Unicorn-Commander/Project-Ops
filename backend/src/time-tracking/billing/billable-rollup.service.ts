@@ -1225,13 +1225,27 @@ export class BillableRollupService {
               );
             }
           }
-          const res = await tx.task.updateMany({
-            where: { id: { in: fixedTaskIds }, workspaceId, invoicedAt: null },
-            data: { invoicedAt: claimStamp, invoiceExternalRef: token },
-          });
-          if (res.count !== fixedTaskIds.length) {
+          // PO-CDX30-B-R3-C5: the priced amount AND project go INTO the
+          // conditional predicate (per fee), so a fee edit committed between
+          // the re-check read and this update loses the race instead of being
+          // billed at the stale price.
+          let claimedTasks = 0;
+          for (const line of fixedTaskLines) {
+            const res = await tx.task.updateMany({
+              where: {
+                id: { in: [line.taskId as string] },
+                workspaceId,
+                invoicedAt: null,
+                projectId: line.projectId,
+                fixedAmount: line.amount as any,
+              },
+              data: { invoicedAt: claimStamp, invoiceExternalRef: token },
+            });
+            claimedTasks += res.count;
+          }
+          if (claimedTasks !== fixedTaskIds.length) {
             throw new ConflictException(
-              'Some of these flat fees are being invoiced by another request. Retry shortly.',
+              'A flat fee changed or is being invoiced by another request. Start a new draft.',
             );
           }
         }
@@ -1251,13 +1265,26 @@ export class BillableRollupService {
               );
             }
           }
-          const res = await tx.project.updateMany({
-            where: { id: { in: flatFeeProjectIds }, workspaceId, flatFeeInvoicedAt: null },
-            data: { flatFeeInvoicedAt: claimStamp },
-          });
-          if (res.count !== flatFeeProjectIds.length) {
+          // PO-CDX30-B-R3-C5: the priced amount goes INTO the conditional
+          // predicate (per project), so an edit committed between the
+          // re-check read and this update loses the race.
+          let claimedProjects = 0;
+          for (const line of projectLines) {
+            const res = await tx.project.updateMany({
+              where: {
+                id: { in: [line.projectId] },
+                workspaceId,
+                flatFeeInvoicedAt: null,
+                flatFeeAmount: line.amount as any,
+              },
+              data: { flatFeeInvoicedAt: claimStamp },
+            });
+            claimedProjects += res.count;
+          }
+          if (claimedProjects !== flatFeeProjectIds.length) {
             throw new ConflictException(
-              'Some of these flat fees are being invoiced by another request. Retry shortly.',
+              'A project flat fee changed or is being invoiced by another request. ' +
+                'Start a new draft.',
             );
           }
         }

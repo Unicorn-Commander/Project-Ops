@@ -1369,3 +1369,92 @@ describe('PO-CDX30-B-R3-C3 the AO id survives a failed settlement of a fee-only 
     expect(claim.knownAoInvoiceId).toBe('ao-9');
   });
 });
+
+describe('PO-CDX30-B-R3-C5 the claim update carries the priced snapshot', () => {
+  const flatProject = {
+    id: 'p1',
+    projectNumber: 'P-1',
+    title: 'Project One',
+    flatFeeAmount: '500.00',
+    flatFeeInvoicedAt: null as Date | null,
+    customerOpsCustomerId: null,
+    contactOpsContactId: null,
+    clientName: 'Client One',
+    clientEmail: 'client@example.com',
+    contactId: null,
+    contact: null,
+  };
+  const issued = { ok: true, invoice: { ...draftInvoice.invoice, status: 'issued' } };
+  const dto = { projectId: 'p1', issue: true } as any;
+
+  it('a task fee edited between the re-check read and the claim update is a 409 before AO', async () => {
+    const parts = makeService({
+      createResult: draftInvoice,
+      issueResult: issued,
+      entries: [],
+      projects: [{ ...flatProject, flatFeeAmount: null }],
+      tasks: [
+        {
+          id: 't1',
+          projectId: 'p1',
+          title: 'Fixed work',
+          description: null,
+          fixedAmount: '250.00',
+          invoicedAt: null,
+        },
+      ],
+    });
+    // Every read still shows the priced snapshot; the row the UPDATE hits has
+    // already moved to a different amount (the edit committed in between).
+    parts.tx.task.findMany.mockImplementation((async () => [
+      {
+        id: 't1',
+        projectId: 'p1',
+        title: 'Fixed work',
+        description: null,
+        fixedAmount: '250.00',
+        invoicedAt: null,
+      },
+    ]) as any);
+    parts.tx.task.updateMany.mockImplementation((async (args: any) => {
+      const db = { fixedAmount: '999.00', projectId: 'p1', invoicedAt: null as Date | null };
+      if (args.where.id?.in && !args.where.id.in.includes('t1')) return { count: 0 };
+      if ('invoicedAt' in args.where && args.where.invoicedAt !== db.invoicedAt)
+        return { count: 0 };
+      if ('fixedAmount' in args.where && String(args.where.fixedAmount) !== db.fixedAmount)
+        return { count: 0 };
+      if ('projectId' in args.where && args.where.projectId !== db.projectId) return { count: 0 };
+      return { count: 1 };
+    }) as any);
+    await expect(
+      parts.svc.createBillableDraft('ws-1', user, dto, { bearerToken: 't' }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(parts.ao.createInvoiceFromDraft).not.toHaveBeenCalled();
+  });
+
+  it('a project fee edited between the re-check read and the claim update is a 409 before AO', async () => {
+    const parts = makeService({
+      createResult: draftInvoice,
+      issueResult: issued,
+      entries: [],
+      projects: [flatProject],
+    });
+    parts.tx.project.findMany.mockImplementation((async () => [{ ...flatProject }]) as any);
+    parts.tx.project.updateMany.mockImplementation((async (args: any) => {
+      const db = { flatFeeAmount: '77.00', flatFeeInvoicedAt: null as Date | null };
+      if (args.where.id?.in && !args.where.id.in.includes('p1')) return { count: 0 };
+      if (
+        'flatFeeInvoicedAt' in args.where &&
+        args.where.flatFeeInvoicedAt !== db.flatFeeInvoicedAt
+      )
+        return { count: 0 };
+      if ('flatFeeAmount' in args.where && String(args.where.flatFeeAmount) !== db.flatFeeAmount)
+        return { count: 0 };
+      return { count: 1 };
+    }) as any);
+    await expect(
+      parts.svc.createBillableDraft('ws-1', user, dto, { bearerToken: 't' }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(parts.ao.createInvoiceFromDraft).not.toHaveBeenCalled();
+  });
+});
