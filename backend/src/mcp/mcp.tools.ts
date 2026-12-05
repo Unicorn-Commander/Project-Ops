@@ -647,6 +647,7 @@ export class ProjectOpsTools {
     tx: WorkspaceTxClient,
     user: User,
     value: string,
+    workspaceId: string,
   ): Promise<string | null> {
     return resolveClassifiedId(value, async (classified) => {
       const ids = await lookupPrefixIds(tx, 'organizations', classified.hex);
@@ -660,7 +661,7 @@ export class ProjectOpsTools {
         return pickUniquePrefixMatch(classified.display, visible);
       }
       const visible = await tx.organization.findMany({
-        where: { id: { in: ids } },
+        where: { id: { in: ids }, workspaceId },
         select: { id: true },
       });
       return pickUniquePrefixMatch(classified.display, visible);
@@ -671,12 +672,13 @@ export class ProjectOpsTools {
     tx: WorkspaceTxClient,
     _user: User,
     value: string,
+    workspaceId: string,
   ): Promise<string | null> {
     return resolveClassifiedId(value, async (classified) => {
       const ids = await lookupPrefixIds(tx, 'triage_proposals', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.triageProposal.findMany({
-        where: { id: { in: ids } },
+        where: { id: { in: ids }, workspaceId },
         select: { id: true },
       });
       return pickUniquePrefixMatch(classified.display, visible);
@@ -687,12 +689,13 @@ export class ProjectOpsTools {
     tx: WorkspaceTxClient,
     _user: User,
     value: string,
+    workspaceId: string,
   ): Promise<string | null> {
     return resolveClassifiedId(value, async (classified) => {
       const ids = await lookupPrefixIds(tx, 'automation_rules', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.automationRule.findMany({
-        where: { id: { in: ids } },
+        where: { id: { in: ids }, workspaceId },
         select: { id: true },
       });
       return pickUniquePrefixMatch(classified.display, visible);
@@ -721,14 +724,21 @@ export class ProjectOpsTools {
   private async resolveDelegatedId(
     user: User,
     value: string | undefined,
-    resolveInTx: (tx: WorkspaceTxClient, user: User, v: string) => Promise<string | null>,
+    resolveInTx: (
+      tx: WorkspaceTxClient,
+      user: User,
+      v: string,
+      workspaceId: string,
+    ) => Promise<string | null>,
     notFound: string,
   ): Promise<string | undefined> {
     if (value == null) return undefined;
     const trimmed = String(value).trim();
     if (!trimmed) return value;
     if (classifyMcpId(trimmed).kind !== 'prefix') return trimmed;
-    const resolved = await this.runScoped(user, (tx) => resolveInTx(tx, user, trimmed));
+    const resolved = await this.runScoped(user, (tx, workspaceId) =>
+      resolveInTx(tx, user, trimmed, workspaceId),
+    );
     if (!resolved) throw new ToolError(notFound);
     return resolved;
   }
@@ -1998,8 +2008,8 @@ export class ProjectOpsTools {
 
   async getOrganization(user: User, args: { id: string }) {
     if (!args.id) throw new ToolError("'id' is required.");
-    const organization = await this.runScoped(user, async (tx) => {
-      const orgId = await this.resolveOrganizationId(tx, user, args.id);
+    const organization = await this.runScoped(user, async (tx, workspaceId) => {
+      const orgId = await this.resolveOrganizationId(tx, user, args.id, workspaceId);
       if (!orgId) throw new ToolError('Organization not found or no access.');
       if (user.role === UserRole.CLIENT) {
         const contact = await tx.contact.findFirst({
@@ -2074,8 +2084,8 @@ export class ProjectOpsTools {
     if (args.isActive !== undefined) data.isActive = args.isActive;
     if (args.notes !== undefined) data.notes = args.notes;
 
-    const updated = await this.runScoped(user, async (tx) => {
-      const orgId = await this.resolveOrganizationId(tx, user, args.id);
+    const updated = await this.runScoped(user, async (tx, workspaceId) => {
+      const orgId = await this.resolveOrganizationId(tx, user, args.id, workspaceId);
       if (!orgId) throw new ToolError(`Organization '${args.id}' not found.`);
       const existing = await tx.organization.findUnique({
         where: { id: orgId },
@@ -2085,7 +2095,12 @@ export class ProjectOpsTools {
 
       if (args.parentOrgId !== undefined) {
         if (args.parentOrgId) {
-          const parentOrgId = await this.resolveOrganizationId(tx, user, args.parentOrgId);
+          const parentOrgId = await this.resolveOrganizationId(
+            tx,
+            user,
+            args.parentOrgId,
+            workspaceId,
+          );
           if (!parentOrgId) {
             throw new ToolError(`Parent organization '${args.parentOrgId}' not found.`);
           }
@@ -2152,7 +2167,8 @@ export class ProjectOpsTools {
     const organization = await this.runScoped(user, async (tx, workspaceId) => {
       let parentOrgId = args.parentOrgId;
       if (args.parentOrgId) {
-        parentOrgId = (await this.resolveOrganizationId(tx, user, args.parentOrgId)) ?? undefined;
+        parentOrgId =
+          (await this.resolveOrganizationId(tx, user, args.parentOrgId, workspaceId)) ?? undefined;
         if (!parentOrgId) {
           throw new ToolError(`Parent organization '${args.parentOrgId}' not found.`);
         }
@@ -2392,7 +2408,7 @@ export class ProjectOpsTools {
       await this.assertAssignee(tx, workspaceId, args.assignedToId, found.assignedToId);
 
       if (args.organizationId) {
-        const orgId = await this.resolveOrganizationId(tx, user, args.organizationId);
+        const orgId = await this.resolveOrganizationId(tx, user, args.organizationId, workspaceId);
         if (!orgId) {
           throw new ToolError(`Organization '${args.organizationId}' not found.`);
         }
@@ -2953,7 +2969,7 @@ export class ProjectOpsTools {
           (await this.resolveDelegatedId(
             user,
             next.proposalId,
-            (tx, u, v) => this.resolveTriageProposalId(tx, u, v),
+            (tx, u, v, workspaceId) => this.resolveTriageProposalId(tx, u, v, workspaceId),
             'Proposal not found or no access',
           )) ?? next.proposalId;
       }
@@ -4055,7 +4071,7 @@ export class ProjectOpsTools {
     const ruleId = await this.resolveDelegatedId(
       user,
       args.id,
-      (tx, u, v) => this.resolveAutomationId(tx, u, v),
+      (tx, u, v, workspaceId) => this.resolveAutomationId(tx, u, v, workspaceId),
       'Automation not found or no access',
     );
     const res = await w2.automations.update(await this.resolveWorkspace(user), user, ruleId!, {
@@ -4075,7 +4091,7 @@ export class ProjectOpsTools {
     const ruleId = await this.resolveDelegatedId(
       user,
       args.id,
-      (tx, u, v) => this.resolveAutomationId(tx, u, v),
+      (tx, u, v, workspaceId) => this.resolveAutomationId(tx, u, v, workspaceId),
       'Automation not found or no access',
     );
     const res = await w2.automations.remove(await this.resolveWorkspace(user), user, ruleId!);

@@ -3825,3 +3825,108 @@ describe('ProjectOpsTools — unambiguous id prefixes', () => {
     );
   });
 });
+
+describe('ProjectOpsTools — PO-CDX30-C2 org / triage / automation prefix resolution carries the workspace predicate', () => {
+  // resolveOrganizationId / resolveTriageProposalId / resolveAutomationId
+  // looked the prefix follow-up up by id with NO workspace predicate. Under
+  // RLS the database hid other tenants' rows, but with RLS off or a bypass
+  // role a tool call scoped to workspace A resolved (and the tool then read
+  // or changed) a workspace B organization / triage proposal / automation.
+  // The follow-up must AND in the caller's resolved workspaceId, and a row
+  // that only exists in a foreign workspace must resolve to not-found.
+  // Fictional uuids only.
+  const WS = 'ws-cdx30';
+  const FOREIGN = '20c5847a-aaaa-4aaa-8aaa-333333333333';
+  const PREFIX = '20c5847a';
+
+  // Simulates a database whose only matching row lives in ANOTHER workspace:
+  // a query carrying the workspace predicate returns nothing; a query
+  // without it (the pre-fix shape) returns the foreign row.
+  const foreignOnly = (id: string) =>
+    jest.fn(async (args: any) => (args.where.workspaceId === WS ? [] : [{ id }]));
+
+  function makeTools(tx: any, opts?: { triage?: any; wave2?: any }) {
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    const tools = new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      opts?.triage,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      opts?.wave2 as any,
+    );
+    return { tools };
+  }
+
+  it('get_organization fences the prefix follow-up to the caller workspace; a foreign org is not-found', async () => {
+    const findMany = foreignOnly(FOREIGN);
+    const findUnique = jest.fn(async () => ({ id: FOREIGN }));
+    const { tools } = makeTools({
+      $queryRaw: jest.fn(async () => [{ id: FOREIGN }]),
+      organization: { findMany, findUnique },
+    });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    await expect(tools.getOrganization(staff, { id: PREFIX })).rejects.toThrow(
+      /Organization not found or no access/,
+    );
+    expect(findMany).toHaveBeenCalledWith({
+      where: { id: { in: [FOREIGN] }, workspaceId: WS },
+      select: { id: true },
+    });
+    expect(findUnique).not.toHaveBeenCalled();
+  });
+
+  it('rule_triage_proposals fences the prefix follow-up to the caller workspace; a foreign proposal is not-found', async () => {
+    const findMany = foreignOnly(FOREIGN);
+    const applyDecisions = jest.fn(async () => []);
+    const { tools } = makeTools(
+      {
+        $queryRaw: jest.fn(async () => [{ id: FOREIGN }]),
+        triageProposal: { findMany },
+      },
+      { triage: { applyDecisions } },
+    );
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    await expect(
+      tools.ruleTriageProposals(staff, {
+        decisions: [{ proposalId: PREFIX, action: 'approve' }] as any,
+      }),
+    ).rejects.toThrow(/Proposal not found or no access/);
+    expect(findMany).toHaveBeenCalledWith({
+      where: { id: { in: [FOREIGN] }, workspaceId: WS },
+      select: { id: true },
+    });
+    expect(applyDecisions).not.toHaveBeenCalled();
+  });
+
+  it('set_automation_enabled fences the prefix follow-up to the caller workspace; a foreign rule is not-found', async () => {
+    const findMany = foreignOnly(FOREIGN);
+    const update = jest.fn(async () => ({ id: FOREIGN, enabled: false }));
+    const { tools } = makeTools(
+      {
+        $queryRaw: jest.fn(async () => [{ id: FOREIGN }]),
+        automationRule: { findMany },
+      },
+      { wave2: { automations: { update } } },
+    );
+    const admin = baseUser({ role: UserRole.ADMIN });
+
+    await expect(tools.setAutomationEnabled(admin, { id: PREFIX, enabled: false })).rejects.toThrow(
+      /Automation not found or no access/,
+    );
+    expect(findMany).toHaveBeenCalledWith({
+      where: { id: { in: [FOREIGN] }, workspaceId: WS },
+      select: { id: true },
+    });
+    expect(update).not.toHaveBeenCalled();
+  });
+});
