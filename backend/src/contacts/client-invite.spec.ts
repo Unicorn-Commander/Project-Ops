@@ -907,16 +907,28 @@ describe('ContactsService.update PO-KEY-1 audit details never carry the token', 
 
 describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () => {
   const dto = { password: 'correct-horse', confirmPassword: 'correct-horse' };
+  const BOOTSTRAP = '0190a000-7e57-7000-8000-0000b007';
 
   // The REAL MembershipService is wired in so the lifecycle check exercised
-  // here is the same assertWorkspaceOpen the global guard runs; only the
-  // prisma workspace row is faked.
-  function makeAuth(workspaceStatus: string) {
+  // here is the same one the global guard runs; only the prisma workspace
+  // row is faked. `calls` records the order the workspace lock and the
+  // writes happen in.
+  function makeAuth(workspaceStatus: string, workspaceId = 'ws-locked-1') {
+    const calls: string[] = [];
     const userCreate = jest.fn();
     const contactUpdate = jest.fn();
     const membershipUpsert = jest.fn();
     const membershipDeleteMany = jest.fn();
     const tx = {
+      // A FOR SHARE row lock is a no-op in this fake; the real-lock proof is
+      // the SQL itself, asserted below and in the ordering test.
+      $queryRaw: jest.fn(async () => {
+        calls.push('workspace.for-share-lock');
+        return [];
+      }),
+      workspace: {
+        findUnique: jest.fn(async () => ({ status: workspaceStatus })),
+      },
       contact: {
         findUnique: jest.fn(async () => ({
           id: 'contact-1',
@@ -933,7 +945,7 @@ describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () 
     };
     const prisma = {
       membership: {
-        findFirst: jest.fn(async () => ({ workspaceId: 'ws-locked-1' })),
+        findFirst: jest.fn(async () => ({ workspaceId })),
         findMany: jest.fn(async () => []),
       },
       workspace: { findUnique: jest.fn(async () => ({ status: workspaceStatus })) },
@@ -944,7 +956,8 @@ describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () 
     const membershipService = new MembershipService(
       prisma as never,
       {
-        get: (_key: string, fallback?: string) => fallback,
+        get: (key: string, fallback?: string) =>
+          key === 'DEFAULT_WORKSPACE_ID' ? BOOTSTRAP : fallback,
       } as never,
     );
     const jwt = { sign: jest.fn(() => 'signed-session') };
@@ -956,7 +969,17 @@ describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () 
       {} as never,
       membershipService as never,
     );
-    return { auth, prisma, userCreate, contactUpdate, membershipUpsert, membershipDeleteMany };
+    return {
+      auth,
+      prisma,
+      tx,
+      jwt,
+      calls,
+      userCreate,
+      contactUpdate,
+      membershipUpsert,
+      membershipDeleteMany,
+    };
   }
 
   it.each([
@@ -987,6 +1010,39 @@ describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () 
     expect(membershipUpsert).not.toHaveBeenCalled();
     expect(membershipDeleteMany).not.toHaveBeenCalled();
   });
+
+  // PO-STATE-1 R2-1: the bootstrap (DEFAULT_WORKSPACE_ID) workspace is not
+  // exempt either: a locked row refuses the signup, writes nothing and
+  // issues no JWT.
+  it.each([
+    ['suspended', 'workspace_suspended'],
+    ['archived', 'workspace_archived'],
+    ['deleting', 'workspace_archived'],
+  ])(
+    'refuses the BOOTSTRAP workspace when its row is %s (PO-STATE-1 R2-1)',
+    async (status, code) => {
+      const { auth, jwt, userCreate, contactUpdate, membershipUpsert, membershipDeleteMany } =
+        makeAuth(status, BOOTSTRAP);
+
+      let caught: unknown;
+      try {
+        await auth.clientSignup('tok-locked', dto as never);
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(ProblemDocumentException);
+      const body = (caught as ProblemDocumentException).getResponse() as Record<string, unknown>;
+      expect(body.status).toBe(403);
+      expect(body.code).toBe(code);
+      expect(body.workspace_status).toBe(status);
+      expect(userCreate).not.toHaveBeenCalled();
+      expect(contactUpdate).not.toHaveBeenCalled();
+      expect(membershipUpsert).not.toHaveBeenCalled();
+      expect(membershipDeleteMany).not.toHaveBeenCalled();
+      expect(jwt.sign).not.toHaveBeenCalled();
+    },
+  );
 
   it('still signs up normally when the workspace is active', async () => {
     const created = {

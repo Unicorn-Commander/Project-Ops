@@ -469,10 +469,29 @@ describe('MembershipService', () => {
       },
     );
 
-    it('exempts the operator workspace even when its row is suspended', async () => {
-      const svc = svcFor('suspended', { DEFAULT_WORKSPACE_ID: 'ws-operator' });
+    // PO-STATE-1 R2-1: the bootstrap workspace is NOT exempt. Its real row
+    // status decides, exactly like any other workspace id.
+    it.each([
+      ['suspended', 'workspace_suspended'],
+      ['archived', 'workspace_archived'],
+      ['deleting', 'workspace_archived'],
+    ])(
+      'refuses the bootstrap workspace when its row is %s (PO-STATE-1 R2-1)',
+      async (status, code) => {
+        const svc = svcFor(status, { DEFAULT_WORKSPACE_ID: 'ws-operator' });
+        const err = await refusalOf(svc, 'ws-operator');
+        expect(err).toBeInstanceOf(ProblemDocumentException);
+        const body = (err as ProblemDocumentException).getResponse() as Record<string, unknown>;
+        expect((err as ProblemDocumentException).getStatus()).toBe(403);
+        expect(body.code).toBe(code);
+        expect(body.workspace_status).toBe(status);
+        expect(body.workspace_id).toBe('ws-operator');
+      },
+    );
+
+    it('still treats a MISSING bootstrap workspace row as open (PO-STATE-1 R2-1)', async () => {
+      const svc = svcFor(null, { DEFAULT_WORKSPACE_ID: 'ws-operator' });
       await expect(svc.assertWorkspaceOpen('ws-operator')).resolves.toBeUndefined();
-      expect(await refusalOf(svc, 'ws-1')).toBeInstanceOf(ProblemDocumentException);
     });
   });
 

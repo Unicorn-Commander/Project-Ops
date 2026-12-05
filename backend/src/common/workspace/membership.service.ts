@@ -206,13 +206,14 @@ export class MembershipService {
   /**
    * A suspended, archived, or deleting workspace is closed to every
    * workspace-scoped request, reads included: 403 `workspace_suspended` or
-   * `workspace_archived`. The operator workspace is exempt. Routes that skip
-   * the membership guard (health, auth, provisioning) never reach this check.
+   * `workspace_archived`. PO-STATE-1 R2-1: the bootstrap workspace is NOT
+   * exempt. A locked row is a locked workspace whatever id it carries, so the
+   * real status is checked for every workspace id; a missing row stays open,
+   * exactly as before.
    */
   async assertWorkspaceOpen(workspaceId: string): Promise<void> {
-    if (workspaceId === this.bootstrapWorkspaceId) return;
     const status = await this.getWorkspaceStatus(workspaceId);
-    if (status === 'suspended' || status === 'archived' || status === 'deleting') {
+    if (status !== null && LOCKED_WORKSPACE_STATUSES.includes(status)) {
       throw workspaceUnavailableProblem(workspaceId, status);
     }
   }
