@@ -240,6 +240,16 @@ export class MembershipService {
     }
   }
 
+  /**
+   * Check a workspace before an SSO identity can be linked or created. The
+   * transaction is deliberately short: it takes the same row lock as the
+   * later entitlement-provisioning transaction, and returns the stable
+   * lifecycle problem before any identity mutation is attempted.
+   */
+  async assertWorkspaceOpenForSignIn(workspaceId: string): Promise<void> {
+    await this.prisma.$transaction((tx) => this.assertWorkspaceOpenInTx(tx, workspaceId));
+  }
+
   /** True iff the user has an ACTIVE membership in `workspaceId`. */
   async isActiveMember(
     user: Pick<User, 'id' | 'keycloakId'>,
@@ -523,6 +533,7 @@ export class MembershipService {
 
     // NEVER route an entitled customer into the operator's bootstrap tenant.
     if (org === this.bootstrapWorkspaceId) {
+      await this.assertWorkspaceOpenForSignIn(org);
       return this.bootstrapWorkspaceId;
     }
 

@@ -46,9 +46,11 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
   function fakePrisma() {
     const workspaces: any[] = [];
     const memberships: any[] = [];
-    return {
+    const prisma = {
       _workspaces: workspaces,
       _memberships: memberships,
+      $transaction: jest.fn(async (fn: any) => fn(prisma)),
+      $queryRaw: jest.fn(),
       workspace: {
         findUnique: jest.fn(
           async ({ where }: any) =>
@@ -96,6 +98,7 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
         }),
       },
     };
+    return prisma;
   }
 
   beforeEach(() => {
@@ -400,4 +403,24 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     expect(id).toBe(BOOTSTRAP);
     expect(prisma.workspace.create).not.toHaveBeenCalled();
   });
+
+  it.each(['suspended', 'archived', 'deleting'])(
+    'refuses a locked bootstrap workspace during entitled sign-in (%s)',
+    async (status) => {
+      const prisma = fakePrisma();
+      prisma._workspaces.push({ id: BOOTSTRAP, status });
+      const svc = make(ENV_ON, prisma);
+
+      await expect(
+        svc.ensureEntitledWorkspace(customer, BOOTSTRAP, WorkspaceRole.OWNER),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({
+          status: 403,
+          workspace_id: BOOTSTRAP,
+          workspace_status: status,
+        }),
+      });
+      expect(prisma._memberships).toHaveLength(0);
+    },
+  );
 });
