@@ -12,6 +12,7 @@ import {
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { User, UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PatScope } from '../auth/guards/pat-scope.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -27,6 +28,7 @@ import { CreateBillingRateDto } from './dto/create-billing-rate.dto';
 @UseGuards(JwtAuthGuard, RolesGuard, TimeTrackingEnabledGuard, WorkspaceMembershipGuard)
 @Roles(UserRole.ADMIN, UserRole.MANAGER)
 @Controller('billing-rates')
+@PatScope('billing')
 export class BillingRatesController {
   constructor(private readonly rates: BillingRateService) {}
 

@@ -13,13 +13,19 @@
  * future refactor can't quietly weaken it.
  */
 
-import { ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import {
+  ExecutionContext,
+  ForbiddenException,
+  SetMetadata,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ModuleRef, Reflector } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import { PersonalAccessToken, User, UserRole } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { MembershipService } from '../../common/workspace/membership.service';
 import { JwtAuthGuard, PAT_NO_WORKSPACE_MESSAGE } from '../guards/jwt-auth.guard';
+import { PatScope } from '../guards/pat-scope.decorator';
 import { PatService } from './pat.service';
 
 const BOOTSTRAP_WS = '0190a000-7e57-7000-8000-00000000b007';
@@ -97,6 +103,12 @@ function makeUser(): User {
   } as User;
 }
 
+// A decorated controller fixture: the guard reads the route resource via
+// Reflector (PO-CDX30-A1), so the PAT-flow contexts need a real @PatScope
+// class for the PAT branch to resolve a resource.
+class ProjectsController {}
+PatScope('projects')(ProjectsController);
+
 function makeContext(
   authHeader?: string,
   extra?: { headers?: Record<string, any>; params?: Record<string, any> },
@@ -114,13 +126,34 @@ function makeContext(
     // a real ExecutionContext always exposes getType(), so the mock must too.
     getType: () => 'http',
     switchToHttp: () => ({ getRequest: () => req }) as any,
-    getHandler: () => undefined as any,
-    getClass: () => undefined as any,
+    getHandler: () => ({}) as any,
+    getClass: () => ProjectsController,
   } as ExecutionContext;
 }
 
 function makeReflector(isPublic = false): Reflector {
-  return { getAllAndOverride: () => isPublic } as unknown as Reflector;
+  if (!isPublic) {
+    // Every key (isPublic, the PO-CDX30-A1 PAT_RESOURCE_KEY, ...) resolves to
+    // the real metadata on the controller fixture, as the production
+    // Reflector does; isPublic metadata is absent so the route stays
+    // protected.
+    return new Reflector();
+  }
+  // The @Public() metadata is set inline on a local class so the production
+  // Reflector reads it, and the route is treated as public before auth.
+  const Public = (target: object) => {
+    (SetMetadata('isPublic', true) as (t: object) => object)(target);
+    return target;
+  };
+  class PublicController {}
+  Public(PublicController);
+  const reflector = new Reflector();
+  return {
+    getAllAndOverride: (key: string, targets: unknown[]) => {
+      if (key === 'isPublic') return true;
+      return reflector.getAllAndOverride(key, [PublicController, ...(targets ?? [])] as any);
+    },
+  } as unknown as Reflector;
 }
 
 function makeGuard(patService: PatService, config?: ConfigService): JwtAuthGuard {

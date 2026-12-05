@@ -2,6 +2,7 @@ import { Controller, Get, Param, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { User, UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PatScope } from '../auth/guards/pat-scope.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { CurrentWorkspace } from '../common/workspace/current-workspace.decorator';
@@ -22,6 +23,7 @@ import { ProjectsService } from '../projects/projects.service';
 @ApiBearerAuth('JWT-auth')
 @UseGuards(JwtAuthGuard, RolesGuard, WorkspaceMembershipGuard)
 @Controller('projects')
+@PatScope('projects')
 export class QuotePanelController {
   constructor(
     private readonly projects: ProjectsService,

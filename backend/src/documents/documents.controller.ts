@@ -43,6 +43,7 @@ import {
   magicMatches,
 } from './document-keys';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PatScope } from '../auth/guards/pat-scope.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { CurrentWorkspace } from '../common/workspace/current-workspace.decorator';
@@ -63,6 +64,7 @@ import { UserRole, User, DocumentStatus } from '@prisma/client';
 @Controller('documents')
 @UseGuards(JwtAuthGuard, RolesGuard, WorkspaceMembershipGuard)
 @ApiBearerAuth('JWT-auth')
+@PatScope('documents')
 export class DocumentsController {
   private readonly logger = new Logger(DocumentsController.name);
 

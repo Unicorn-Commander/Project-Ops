@@ -19,6 +19,7 @@ import {
   setMcpUnauthorizedHeader,
 } from '../oauth-discovery/mcp-auth-header';
 import { assertPatMayCall } from './pat-scope.guard';
+import { PAT_RESOURCE_KEY } from './pat-scope.decorator';
 import { NoWorkspaceAccessException } from '../no-workspace-access.exception';
 
 export const PAT_NO_WORKSPACE_MESSAGE =
@@ -83,8 +84,9 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       return true;
     }
 
-    // Check if route is marked as public
-    const isPublic = this.reflector.getAllAndOverride<boolean>('isPublic', [
+    // Check if route is marked as public. One read path: the Nest Reflector.
+    // A missing Reflector reads as "not public", so auth still runs (fail closed).
+    const isPublic = this.reflector?.getAllAndOverride<boolean>('isPublic', [
       context.getHandler(),
       context.getClass(),
     ]);
@@ -140,8 +142,16 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       (resolved.user as any).__workspaceClaim = patWorkspaceId;
       (request as any).workspaceId = patWorkspaceId;
 
-      // PO-TOK-1: a read-only PAT may not use a mutating method on REST.
-      assertPatMayCall(context, request, resolved.token);
+      // PO-TOK-1 + PO-CDX30-A1: a PAT may only call routes mapped to a
+      // resource it holds a scope on (read:resource for GET/HEAD/OPTIONS,
+      // write:resource for anything else). The resource comes from @PatScope
+      // (handler first, then controller) through the Nest Reflector, the one
+      // read path. No @PatScope, or no Reflector, means no resource: refused.
+      const patResource = this.reflector?.getAllAndOverride<string | undefined>(PAT_RESOURCE_KEY, [
+        context.getHandler(),
+        context.getClass(),
+      ]);
+      assertPatMayCall(context, request, resolved.token, patResource);
 
       (resolved.user as any).__ucUid = resolved.user.keycloakId ?? resolved.user.id;
       (request as any).user = resolved.user;
