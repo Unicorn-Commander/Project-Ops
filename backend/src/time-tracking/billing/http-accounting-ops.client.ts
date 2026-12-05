@@ -336,8 +336,11 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
     } catch {
       data = null;
     }
-    const id = data && typeof data === 'object' ? data.id : null;
-    if (id === null || id === undefined || String(id) === '') {
+    // PO-CDX30-B4: a non-string or blank id ({} or {"id":{}}) must NOT pass:
+    // entries would be marked billed against "[object Object]". Anything that
+    // is not a non-empty string is ambiguous per PO-CDX30-B2.
+    const id = data && typeof data === 'object' ? (data as any).id : undefined;
+    if (typeof id !== 'string' || id.trim() === '') {
       this.logger.error(
         `Accounting-Ops ${op} returned ${res.status} with an unusable body (no invoice id); ` +
           `the invoice may exist, reconcile before retrying. body: ${redactText(text.slice(0, 200))}`,

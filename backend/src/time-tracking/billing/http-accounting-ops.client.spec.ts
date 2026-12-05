@@ -44,6 +44,30 @@ describe('HttpAccountingOpsClient responses', () => {
     },
   );
 
+  it.each([
+    ['{}', '{}'],
+    ['{"id":{}}', '{"id":{}}'],
+    ['{"id":""}', '{"id":""}'],
+    ['{"id":"  "}', '{"id":"  "}'],
+    ['{"id":123}', '{"id":123}'],
+  ])(
+    'PO-CDX30-B4: a 2xx body %s without a non-empty string id is ambiguous, never a bad-id success',
+    async (_n, body) => {
+      const { client } = makeClient();
+      respond(201, body);
+      const r = await client.createInvoiceFromDraft(input, { bearerToken: 't' });
+      expect(r).toMatchObject({ ok: false, reason: 'INVALID_RESPONSE' });
+      if (r.ok) expect(r.invoice.id).not.toBe('[object Object]');
+    },
+  );
+
+  it('PO-CDX30-B4: a 2xx with a normal string id is still ok', async () => {
+    const { client } = makeClient();
+    respond(201, '{"id":"inv_1","status":"draft"}');
+    const r = await client.createInvoiceFromDraft(input, { bearerToken: 't' });
+    expect(r).toMatchObject({ ok: true, invoice: { id: 'inv_1' } });
+  });
+
   it('a 2xx with an id is still ok', async () => {
     const { client } = makeClient();
     respond(201, '{"id":"inv-1","status":"draft"}');
