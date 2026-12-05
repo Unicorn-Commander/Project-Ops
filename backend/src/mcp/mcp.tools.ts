@@ -1997,7 +1997,7 @@ export class ProjectOpsTools {
     const take = clampLimit(args.limit, 50);
     const skip = clampOffset(args.offset);
 
-    return this.runScoped(user, async (tx) => {
+    return this.runScoped(user, async (tx, workspaceId) => {
       const resolvedId = await this.resolveTaskId(tx, user, taskId);
       if (!resolvedId) {
         throw new ToolError("Task not found or you don't have access");
@@ -2013,7 +2013,7 @@ export class ProjectOpsTools {
         throw new ToolError("Task not found or you don't have access");
       }
 
-      const where = { taskId: task.id };
+      const where = { taskId: task.id, workspaceId };
       const [comments, total] = await Promise.all([
         tx.taskComment.findMany({
           where,

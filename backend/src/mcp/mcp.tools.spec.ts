@@ -2461,7 +2461,7 @@ describe('ProjectOpsTools — task comment list/update/delete parity (G-05)', ()
     };
     const workspace = {
       resolveAuthorized: async () => WS_ID,
-      runForUser: async (_user: User, fn: (t: any) => Promise<any>) => fn(tx),
+      runForUser: async (_user: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS_ID),
     } as any;
     const tools = new ProjectOpsTools(
       {} as any,
@@ -2496,6 +2496,13 @@ describe('ProjectOpsTools — task comment list/update/delete parity (G-05)', ()
     expect(where.project).toEqual({
       OR: [{ assignedToId: 'u1' }, { createdById: 'u1' }],
       workspaceId: WS_ID,
+    });
+    expect((tx.taskComment.findMany as jest.Mock).mock.calls[0][0].where).toEqual({
+      taskId: 'task1',
+      workspaceId: WS_ID,
+    });
+    expect((tx.taskComment.count as jest.Mock).mock.calls[0][0]).toEqual({
+      where: { taskId: 'task1', workspaceId: WS_ID },
     });
   });
 
