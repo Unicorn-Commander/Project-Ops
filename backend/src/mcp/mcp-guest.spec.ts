@@ -268,14 +268,17 @@ describe('ProjectOpsTools visibility for a workspace GUEST', () => {
     async (role) => {
       const { tools, calls } = makeTools(callerWith(WorkspaceRole.GUEST, role));
       await tools.listMyProjects(userWith(role), {});
-      expect(calls['project.findMany'][0].where).toEqual(MEMBERS_CLAUSE);
+      expect(calls['project.findMany'][0].where).toEqual({ ...MEMBERS_CLAUSE, workspaceId: WS });
     },
   );
 
   it('a guest search is ANDed with the project_members clause, never the legacy filter', async () => {
     const { tools, calls } = makeTools(callerWith(WorkspaceRole.GUEST, UserRole.ADMIN));
     await tools.searchProjects(userWith(UserRole.ADMIN), { query: 'fictional' });
-    expect(calls['project.findMany'][0].where.AND[0]).toEqual(MEMBERS_CLAUSE);
+    expect(calls['project.findMany'][0].where.AND[0]).toEqual({
+      ...MEMBERS_CLAUSE,
+      workspaceId: WS,
+    });
   });
 
   it('a guest sees only their own assignments on their projects', async () => {
@@ -284,8 +287,12 @@ describe('ProjectOpsTools visibility for a workspace GUEST', () => {
     // PO-MCP-LIST-1: no explicit status → closed states are excluded.
     expect(calls['task.findMany'][0].where).toEqual({
       assignedToId: 'u-guest',
+      // PO-CDX30-C2 r4 R4-1: the global assignee id is fenced to the workspace.
+      workspaceId: WS,
       status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
       project: MEMBERS_CLAUSE,
+      // R4-S2: the returned project must be in the workspace too.
+      AND: [{ project: { workspaceId: WS } }],
     });
   });
 
@@ -294,7 +301,10 @@ describe('ProjectOpsTools visibility for a workspace GUEST', () => {
     await tools.listTaskSubtasks(userWith(UserRole.MANAGER), {
       taskId: '11111111-1111-4111-8111-111111111111',
     });
-    expect(calls['task.findFirst'][0].where.project).toEqual(MEMBERS_CLAUSE);
+    expect(calls['task.findFirst'][0].where.project).toEqual({
+      ...MEMBERS_CLAUSE,
+      workspaceId: WS,
+    });
   });
 
   it('a guest contributor may add a task on their project; a viewer and a stranger may not', async () => {
@@ -346,6 +356,7 @@ describe('ProjectOpsTools visibility for a workspace GUEST', () => {
       await tools.listMyProjects(staff, {});
       expect(calls['project.findMany'][0].where).toEqual({
         OR: [buildVisibilityFilter(staff), MEMBERS_CLAUSE],
+        workspaceId: WS,
       });
     });
 
@@ -357,21 +368,24 @@ describe('ProjectOpsTools visibility for a workspace GUEST', () => {
         await tools.listMyProjects(staff, {});
         expect(calls['project.findMany'][0].where).toEqual({
           OR: [buildVisibilityFilter(staff), MEMBERS_CLAUSE],
+          workspaceId: WS,
         });
       },
     );
 
     it.each([UserRole.ADMIN, UserRole.MANAGER])(
-      'a global %s still gets every project, with no extra clause',
+      'a global %s still gets every project of the active workspace',
       async (role) => {
         const { tools, calls } = makeTools(callerWith(WorkspaceRole.MEMBER, role));
         await tools.listMyProjects(userWith(role), {});
-        expect(calls['project.findMany'][0].where).toEqual({});
+        expect(calls['project.findMany'][0].where).toEqual({ workspaceId: WS });
         await tools.listMyTasks(userWith(role), {});
         // PO-MCP-LIST-1: no explicit status → closed states are excluded.
         expect(calls['task.findMany'][0].where).toEqual({
           assignedToId: 'u-guest',
+          workspaceId: WS,
           status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
+          AND: [{ project: { workspaceId: WS } }],
         });
       },
     );
@@ -380,7 +394,10 @@ describe('ProjectOpsTools visibility for a workspace GUEST', () => {
       const staff = userWith(UserRole.STAFF);
       const { tools, calls } = makeTools(undefined);
       await tools.listMyProjects(staff, {});
-      expect(calls['project.findMany'][0].where).toEqual(buildVisibilityFilter(staff));
+      expect(calls['project.findMany'][0].where).toEqual({
+        ...buildVisibilityFilter(staff),
+        workspaceId: WS,
+      });
     });
   });
 });

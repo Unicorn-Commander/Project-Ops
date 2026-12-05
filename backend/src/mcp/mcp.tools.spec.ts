@@ -12,7 +12,12 @@
  * to prevent.
  */
 
-import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Readable } from 'stream';
 import { TaskStatus, User, UserRole, WorkspaceRole } from '@prisma/client';
 import { MCP_CONTENT_EXTRACT_LIMIT } from '../documents/document-keys';
@@ -31,6 +36,7 @@ import {
   CLIENT_MASKED_PROJECT_FIELDS,
 } from './mcp.tools';
 import { ProjectCaller } from '../common/workspace/project-visibility';
+import { ToolError } from './tool-error';
 
 const baseUser = (overrides: Partial<User>): User =>
   ({
@@ -141,7 +147,7 @@ describe('ProjectOpsTools.getProject — project-number-in-id forgiveness', () =
     const where = (findFirst.mock.calls[0] as any[])[0].where;
     // visibility OR is preserved (not clobbered) and the key matches either column.
     expect(where.AND).toEqual([
-      { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] },
+      { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }], workspaceId: WS_ID },
       { OR: [{ id: 'P-00110' }, { projectNumber: 'P-00110' }] },
     ]);
   });
@@ -337,10 +343,45 @@ describe('ProjectOpsTools.listMyTasks — filters + pagination window', () => {
     expect(taskCount).toHaveBeenCalledWith({
       where: {
         assignedToId: 'staff-1',
+        workspaceId: WS_ID,
         status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
+        // PO-CDX30-C2 r4 R4-S2: the returned project must be local too.
+        AND: [{ project: { workspaceId: WS_ID } }],
       },
     });
     expect(depFindMany).not.toHaveBeenCalled();
+  });
+
+  // PO-CDX30-C2 r4 R4-1: the assignee id is global. A table holding the same
+  // user's task in a FOREIGN workspace answers it whenever the query carries no
+  // workspace predicate; with the predicate it is neither listed nor counted.
+  it('PO-CDX30-C2 r4 R4-1: a task assigned to the same user in a foreign workspace is not listed and not counted', async () => {
+    const rows = [
+      { ...task('task-local'), workspaceId: WS_ID, assignedToId: 'staff-1' },
+      { ...task('task-foreign'), workspaceId: 'ws-foreign', assignedToId: 'staff-1' },
+    ];
+    const matches = (where: any) =>
+      rows.filter(
+        (row) =>
+          row.assignedToId === where.assignedToId &&
+          (where.workspaceId === undefined || row.workspaceId === where.workspaceId),
+      );
+    const taskFindMany = jest.fn(async ({ where, skip, take }: any) =>
+      matches(where)
+        .slice(skip, skip + take)
+        .map(({ workspaceId: _ws, assignedToId: _a, ...row }) => row),
+    );
+    const taskCount = jest.fn(async ({ where }: any) => matches(where).length);
+    const { tools } = makeTools({ taskFindMany, taskCount });
+
+    for (const args of [{}, { status: TaskStatus.PENDING }]) {
+      const result = await tools.listMyTasks(baseUser({ id: 'staff-1' }), args);
+      expect(result.tasks.map((t: any) => t.id)).toEqual(['task-local']);
+      expect(result.total).toBe(1);
+    }
+    for (const [args] of [...taskFindMany.mock.calls, ...taskCount.mock.calls] as any[]) {
+      expect(args.where.workspaceId).toBe(WS_ID);
+    }
   });
 
   // PO-CLIENT-PICK-1 B5: a client (organization) filter narrows list_my_tasks
@@ -1347,8 +1388,10 @@ describe('ProjectOpsTools.getTask — full detail + visibility', () => {
 
     const where = (taskFindFirst.mock.calls[0] as any[])[0].where;
     expect(where.id).toBe('t1');
+    expect(where.workspaceId).toBe(WS_ID);
     expect(where.project).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+      workspaceId: WS_ID,
     });
     // Flattened counters + dependency graph for agents.
     expect(result.commentsCount).toBe(3);
@@ -1495,13 +1538,15 @@ describe('ProjectOpsTools.listProjectTasks — filters + pagination window', () 
 
     const projWhere = (projectFindFirst.mock.calls[0] as any[])[0].where;
     expect(projWhere.AND).toEqual([
-      { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] },
+      { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }], workspaceId: WS_ID },
       { OR: [{ id: 'P-00110' }, { projectNumber: 'P-00110' }] },
     ]);
 
     const taskArgs = (taskFindMany.mock.calls[0] as any[])[0];
     expect(taskArgs.where).toEqual({
       projectId: 'p1',
+      // PO-CDX30-C2 r4 R4-S1: every branch carries the workspace.
+      workspaceId: WS_ID,
       status: 'PENDING',
       priority: 'HIGH',
     });
@@ -1561,6 +1606,7 @@ describe('ProjectOpsTools.listProjectTasks — filters + pagination window', () 
     });
     expect((taskFindMany.mock.calls[0] as any[])[0].where).toEqual({
       projectId: 'p1',
+      workspaceId: WS_ID,
       status: 'BACKLOG',
     });
   });
@@ -1596,6 +1642,83 @@ describe('ProjectOpsTools.listProjectTasks — filters + pagination window', () 
         projectId: 'missing',
       }),
     ).rejects.toThrow(/Project not found or you don't have access/);
+  });
+
+  it('nulls a parentTaskId whose parent is outside the workspace', async () => {
+    const taskFindMany = jest.fn(async () => [
+      {
+        id: 'child-1',
+        title: 'Child',
+        description: null,
+        type: 'TASK',
+        status: 'PENDING',
+        priority: 'HIGH',
+        dueDate: null,
+        completedAt: null,
+        estimatedHours: null,
+        parentTaskId: 'foreign-parent',
+        parentTask: { workspaceId: 'ws-foreign' },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        assignedTo: null,
+        createdBy: null,
+        _count: { comments: 0, subtasks: 0 },
+      },
+    ]);
+    const { tools } = makeTools({ taskFindMany });
+
+    const result = await tools.listProjectTasks(baseUser({ role: UserRole.ADMIN }), {
+      projectId: 'p1',
+    });
+
+    expect(result.tasks[0].parentTaskId).toBeNull();
+    expect((taskFindMany.mock.calls as any[][])[0][0].select.parentTask).toEqual({
+      select: { workspaceId: true },
+    });
+  });
+});
+
+describe('ProjectOpsTools.getRecentActivity — child rows carry the workspace', () => {
+  const WS_ID = 'ws-1';
+
+  it('scopes both comments and tasks by their own workspace', async () => {
+    const commentFindMany = jest.fn(async () => []);
+    const taskFindMany = jest.fn(async () => []);
+    const tx = {
+      comment: { findMany: commentFindMany },
+      task: { findMany: taskFindMany },
+    };
+    const workspace = {
+      resolveAuthorized: async () => WS_ID,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS_ID),
+    } as any;
+    const tools = new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+
+    await tools.getRecentActivity(baseUser({ id: 'staff-1', role: UserRole.STAFF }), {});
+
+    expect((commentFindMany.mock.calls as any[][])[0][0].where).toEqual({
+      workspaceId: WS_ID,
+      project: {
+        OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+        workspaceId: WS_ID,
+      },
+    });
+    expect((taskFindMany.mock.calls as any[][])[0][0].where).toEqual({
+      workspaceId: WS_ID,
+      project: {
+        OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+        workspaceId: WS_ID,
+      },
+    });
   });
 });
 
@@ -1867,7 +1990,7 @@ describe('ProjectOpsTools.createTask — parentTaskId subtask validation', () =>
       ...arg.data,
       project: { projectNumber: 'P-00001', title: 'Proj' },
     }));
-    const taskFindUnique = jest.fn(async () =>
+    const taskFindFirst = jest.fn(async () =>
       overrides && 'parent' in overrides ? overrides.parent : { id: 'parent-1', projectId: 'p1' },
     );
     const tx = {
@@ -1877,7 +2000,7 @@ describe('ProjectOpsTools.createTask — parentTaskId subtask validation', () =>
           projectNumber: 'P-00001',
         }),
       },
-      task: { create: taskCreate, findUnique: taskFindUnique },
+      task: { create: taskCreate, findFirst: taskFindFirst },
     };
     const workspace = {
       resolveAuthorized: async () => WS_ID,
@@ -1893,11 +2016,11 @@ describe('ProjectOpsTools.createTask — parentTaskId subtask validation', () =>
       null,
       workspace,
     );
-    return { tools, taskCreate, taskFindUnique };
+    return { tools, taskCreate, taskFindFirst };
   }
 
   it('rejects a missing parent task', async () => {
-    const { tools, taskCreate, taskFindUnique } = makeTools({ parent: null });
+    const { tools, taskCreate, taskFindFirst } = makeTools({ parent: null });
     await expect(
       tools.createTask(baseUser({ role: UserRole.STAFF }), {
         projectId: 'p1',
@@ -1905,8 +2028,8 @@ describe('ProjectOpsTools.createTask — parentTaskId subtask validation', () =>
         parentTaskId: 'missing',
       }),
     ).rejects.toThrow(/Parent task with ID missing not found/);
-    expect(taskFindUnique).toHaveBeenCalledWith({
-      where: { id: 'missing' },
+    expect(taskFindFirst).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: 'missing', workspaceId: WS_ID }),
       select: { id: true, projectId: true },
     });
     expect(taskCreate).not.toHaveBeenCalled();
@@ -1989,12 +2112,12 @@ describe('ProjectOpsTools.createTask — parentTaskId subtask validation', () =>
   });
 
   it('omits parentTaskId when not provided', async () => {
-    const { tools, taskCreate, taskFindUnique } = makeTools();
+    const { tools, taskCreate, taskFindFirst } = makeTools();
     await tools.createTask(baseUser({ role: UserRole.STAFF }), {
       projectId: 'p1',
       title: 'Root',
     });
-    expect(taskFindUnique).not.toHaveBeenCalled();
+    expect(taskFindFirst).not.toHaveBeenCalled();
     expect(taskCreate.mock.calls[0][0].data.parentTaskId).toBeUndefined();
   });
 });
@@ -2074,8 +2197,10 @@ describe('ProjectOpsTools.listTaskSubtasks', () => {
 
     const parentWhere = (parentFindFirst.mock.calls[0] as any[])[0].where;
     expect(parentWhere.id).toBe('parent-1');
+    expect(parentWhere.workspaceId).toBe(WS_ID);
     expect(parentWhere.project).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+      workspaceId: WS_ID,
     });
 
     // PO-FENCE-1: children are fenced to the caller's visible projects, the
@@ -2083,7 +2208,15 @@ describe('ProjectOpsTools.listTaskSubtasks', () => {
     // another project (parentTaskId not cleared) is not returned.
     expect((taskFindMany.mock.calls[0] as any[])[0].where).toEqual({
       parentTaskId: 'parent-1',
-      AND: [{ project: { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] } }],
+      workspaceId: WS_ID,
+      AND: [
+        {
+          project: {
+            OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+            workspaceId: WS_ID,
+          },
+        },
+      ],
     });
     expect(taskFindMany.mock.calls[0][0].orderBy).toEqual([
       { priority: 'desc' },
@@ -2180,7 +2313,8 @@ describe('ProjectOpsTools.listTaskSubtasks — PO-FENCE-1 child visibility', () 
     });
     expect((taskFindMany.mock.calls as any[][])[0][0].where).toEqual({
       parentTaskId: 'parent-1',
-      AND: [{ project: STAFF_CLAUSE }],
+      workspaceId: WS_ID,
+      AND: [{ project: { ...STAFF_CLAUSE, workspaceId: WS_ID } }],
     });
   });
 
@@ -2202,7 +2336,8 @@ describe('ProjectOpsTools.listTaskSubtasks — PO-FENCE-1 child visibility', () 
     );
     expect((taskFindMany.mock.calls as any[][])[0][0].where).toEqual({
       parentTaskId: 'parent-1',
-      AND: [{ project: GUEST_CLAUSE }],
+      workspaceId: WS_ID,
+      AND: [{ project: { ...GUEST_CLAUSE, workspaceId: WS_ID } }],
     });
   });
 });
@@ -2305,6 +2440,217 @@ describe('ProjectOpsTools.updateTask — PO-FENCE-1b cross-project move', () => 
   });
 });
 
+describe('ProjectOpsTools — PO-CDX30-C2 r5 own-row predicates fail-if-removed', () => {
+  const WS = 'ws-r5-tests';
+  const OTHER_WS = 'ws-r5-foreign';
+  const TASK = 'aaaaaaaa-1111-4111-8111-111111111111';
+  const COMMENT = 'bbbbbbbb-2222-4222-8222-222222222222';
+  const DEPENDENCY = 'cccccccc-3333-4333-8333-333333333333';
+  const DOCUMENT = 'dddddddd-4444-4444-8444-444444444444';
+  const TASK_PREFIX = 'aaaaaaaa';
+  const COMMENT_PREFIX = 'bbbbbbbb';
+  const DEPENDENCY_PREFIX = 'cccccccc';
+  const staff = baseUser({ id: 'staff-r5', role: UserRole.STAFF });
+
+  function makeTools(tx: any, minio: any = {}) {
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      minio,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+  }
+
+  const foreignComment = { id: COMMENT, authorId: staff.id, taskId: TASK };
+
+  it('refuses update_task_comment when the comment row is foreign', async () => {
+    const findFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? null : foreignComment,
+    );
+    const update = jest.fn(async () => foreignComment);
+    const tools = makeTools({ taskComment: { findFirst, update } });
+
+    await expect(
+      tools.updateTaskComment(staff, { commentId: COMMENT, content: 'foreign edit' }),
+    ).rejects.toThrow(/Comment not found or you don't have access/);
+    expect(findFirst.mock.calls[0][0].where).toEqual({
+      id: COMMENT,
+      workspaceId: WS,
+      task: { workspaceId: WS, project: { workspaceId: WS, OR: expect.any(Array) } },
+    });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('refuses delete_task_comment when the comment row is foreign', async () => {
+    const findFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? null : foreignComment,
+    );
+    const remove = jest.fn(async () => undefined);
+    const tools = makeTools({ taskComment: { findFirst, delete: remove } });
+
+    await expect(tools.deleteTaskComment(staff, { commentId: COMMENT })).rejects.toThrow(
+      /Comment not found or you don't have access/,
+    );
+    expect(findFirst.mock.calls[0][0].where).toEqual({
+      id: COMMENT,
+      workspaceId: WS,
+      task: { workspaceId: WS, project: { workspaceId: WS, OR: expect.any(Array) } },
+    });
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('refuses get_document_content by filename when the document row is foreign', async () => {
+    const findFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS
+        ? null
+        : {
+            id: DOCUMENT,
+            fileName: 'foreign.txt',
+            workspaceId: OTHER_WS,
+            projectId: 'local-project',
+            s3Key: `documents/${OTHER_WS}/foreign.txt`,
+            status: 'UPLOADED',
+            fileSize: 1,
+            mimeType: 'text/plain',
+          },
+    );
+    const minio = {
+      getPresignedDownloadUrl: jest.fn(),
+      getObjectStream: jest.fn(),
+    };
+    const tools = makeTools({ document: { findFirst }, project: { findFirst: jest.fn() } }, minio);
+
+    await expect(
+      tools.getDocumentContent(baseUser({ role: UserRole.ADMIN }), {
+        fileName: 'foreign.txt',
+        projectNumber: 'P-LOCAL',
+      }),
+    ).rejects.toThrow(/Document not found or you don't have access/);
+    expect(findFirst.mock.calls[0][0].where).toEqual({
+      fileName: 'foreign.txt',
+      workspaceId: WS,
+      project: { workspaceId: WS, projectNumber: 'P-LOCAL' },
+    });
+    expect(minio.getPresignedDownloadUrl).not.toHaveBeenCalled();
+    expect(minio.getObjectStream).not.toHaveBeenCalled();
+  });
+
+  it('does not resolve a foreign task through the id prefix resolver', async () => {
+    const taskFindMany = jest.fn(async (args: any) => {
+      if (args.where.id?.in) return args.where.workspaceId === WS ? [] : [{ id: TASK }];
+      return [];
+    });
+    const taskFindFirst = jest.fn(async () => ({
+      id: TASK,
+      title: 'foreign task',
+      status: TaskStatus.PENDING,
+      project: { id: 'local-project', projectNumber: 'P-LOCAL', title: 'Local' },
+    }));
+    const tools = makeTools({
+      $queryRaw: jest.fn(async () => [{ id: TASK }]),
+      task: { findMany: taskFindMany, findFirst: taskFindFirst },
+    });
+
+    await expect(tools.listTaskSubtasks(staff, { taskId: TASK_PREFIX })).rejects.toThrow(
+      /Task not found or you don't have access/,
+    );
+    expect(taskFindMany.mock.calls[0][0].where).toEqual({
+      id: { in: [TASK] },
+      workspaceId: WS,
+      project: { workspaceId: WS, OR: expect.any(Array) },
+    });
+    expect(taskFindFirst).not.toHaveBeenCalled();
+  });
+
+  it('does not resolve a foreign comment through the id prefix resolver', async () => {
+    const findMany = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? [] : [{ id: COMMENT }],
+    );
+    const findFirst = jest.fn(async () => foreignComment);
+    const update = jest.fn(async () => foreignComment);
+    const tools = makeTools({
+      $queryRaw: jest.fn(async () => [{ id: COMMENT }]),
+      taskComment: { findMany, findFirst, update },
+    });
+
+    await expect(
+      tools.updateTaskComment(staff, { commentId: COMMENT_PREFIX, content: 'foreign edit' }),
+    ).rejects.toThrow(/Comment not found or you don't have access/);
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      id: { in: [COMMENT] },
+      workspaceId: WS,
+      task: { workspaceId: WS, project: { workspaceId: WS, OR: expect.any(Array) } },
+    });
+    expect(findFirst).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('does not resolve a foreign dependency through the id prefix resolver', async () => {
+    const dependency = {
+      id: DEPENDENCY,
+      workspaceId: WS,
+      predecessorId: 'predecessor-r5',
+      successorId: 'successor-r5',
+    };
+    const findMany = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? [] : [{ id: DEPENDENCY }],
+    );
+    const findUnique = jest.fn(async () => dependency);
+    const remove = jest.fn(async () => undefined);
+    const tools = makeTools({
+      $queryRaw: jest.fn(async () => [{ id: DEPENDENCY }]),
+      taskDependency: { findMany, findUnique, delete: remove },
+      task: { findFirst: jest.fn(async (args: any) => ({ id: args.where.id })) },
+    });
+
+    await expect(
+      tools.removeTaskDependency(staff, { dependencyId: DEPENDENCY_PREFIX }),
+    ).rejects.toThrow(/Dependency not found or no access/);
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      id: { in: [DEPENDENCY] },
+      workspaceId: WS,
+      predecessor: { workspaceId: WS, project: { workspaceId: WS, OR: expect.any(Array) } },
+      successor: { workspaceId: WS, project: { workspaceId: WS, OR: expect.any(Array) } },
+    });
+    expect(findUnique).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('includes the workspace in the exact dependency lookup for a foreign row', async () => {
+    const foreignDependency = {
+      id: DEPENDENCY,
+      workspaceId: OTHER_WS,
+      predecessorId: 'predecessor-r5',
+      successorId: 'successor-r5',
+    };
+    const findUnique = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? null : foreignDependency,
+    );
+    const remove = jest.fn(async () => undefined);
+    const tools = makeTools({
+      taskDependency: { findUnique, delete: remove },
+      task: { findFirst: jest.fn() },
+    });
+
+    await expect(tools.removeTaskDependency(staff, { dependencyId: DEPENDENCY })).rejects.toThrow(
+      /Dependency not found or no access/,
+    );
+    expect(findUnique).toHaveBeenCalledWith({
+      where: { id: DEPENDENCY, workspaceId: WS },
+      select: { id: true, workspaceId: true, predecessorId: true, successorId: true },
+    });
+    expect(remove).not.toHaveBeenCalled();
+  });
+});
+
 describe('ProjectOpsTools — task comment list/update/delete parity (G-05)', () => {
   const WS_ID = 'ws-1';
 
@@ -2359,7 +2705,7 @@ describe('ProjectOpsTools — task comment list/update/delete parity (G-05)', ()
     };
     const workspace = {
       resolveAuthorized: async () => WS_ID,
-      runForUser: async (_user: User, fn: (t: any) => Promise<any>) => fn(tx),
+      runForUser: async (_user: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS_ID),
     } as any;
     const tools = new ProjectOpsTools(
       {} as any,
@@ -2393,6 +2739,14 @@ describe('ProjectOpsTools — task comment list/update/delete parity (G-05)', ()
     expect(where.id).toBe('task1');
     expect(where.project).toEqual({
       OR: [{ assignedToId: 'u1' }, { createdById: 'u1' }],
+      workspaceId: WS_ID,
+    });
+    expect((tx.taskComment.findMany as jest.Mock).mock.calls[0][0].where).toEqual({
+      taskId: 'task1',
+      workspaceId: WS_ID,
+    });
+    expect((tx.taskComment.count as jest.Mock).mock.calls[0][0]).toEqual({
+      where: { taskId: 'task1', workspaceId: WS_ID },
     });
   });
 
@@ -2558,9 +2912,10 @@ describe('ProjectOpsTools.deleteTask', () => {
         select: { id: true },
       }),
     );
-    // ADMIN visibility filter is open ({}); project key is still present.
+    // ADMIN visibility filter is open apart from the workspace; the project
+    // key is still present.
     const where = (findFirst.mock.calls[0] as any[])[0].where;
-    expect(where.project).toEqual({});
+    expect(where.project).toEqual({ workspaceId: WS_ID });
     expect(deleteFn).toHaveBeenCalledWith({ where: { id: 'task-1' } });
   });
 });
@@ -2686,7 +3041,10 @@ describe('ProjectOpsTools — document update/delete MCP parity', () => {
       expect.arrayContaining([
         {
           project: {
-            is: { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] },
+            is: {
+              OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+              workspaceId: WS_ID,
+            },
           },
           projectId: { not: null },
         },
@@ -2800,6 +3158,40 @@ describe('ProjectOpsTools — document update/delete MCP parity', () => {
       /Document not found/,
     );
     expect(documents.remove).not.toHaveBeenCalled();
+  });
+});
+
+describe('ProjectOpsTools.listProjectDocuments — child rows carry the workspace', () => {
+  const WS_ID = 'ws-1';
+
+  it('scopes documents by their own workspace', async () => {
+    const projectFindFirst = jest.fn(async () => ({ id: 'p1', projectNumber: 'P-00001' }));
+    const documentFindMany = jest.fn(async () => []);
+    const tx = {
+      project: { findFirst: projectFindFirst },
+      document: { findMany: documentFindMany },
+    };
+    const workspace = {
+      resolveAuthorized: async () => WS_ID,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS_ID),
+    } as any;
+    const tools = new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+
+    await tools.listProjectDocuments(baseUser({ role: UserRole.ADMIN }), { projectId: 'p1' });
+
+    expect((documentFindMany.mock.calls as any[][])[0][0].where).toEqual({
+      projectId: 'p1',
+      workspaceId: WS_ID,
+    });
   });
 });
 
@@ -3181,7 +3573,11 @@ describe('ProjectOpsTools — time entry id prefixes are fenced to visible proje
     expect(findMany).toHaveBeenCalledWith({
       where: {
         id: { in: [HIDDEN] },
-        project: { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] },
+        workspaceId: WS,
+        project: {
+          OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+          workspaceId: WS,
+        },
       },
       select: { id: true },
     });
@@ -3198,7 +3594,11 @@ describe('ProjectOpsTools — time entry id prefixes are fenced to visible proje
     expect(findMany).toHaveBeenCalledWith({
       where: {
         id: { in: [VISIBLE] },
-        project: { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] },
+        workspaceId: WS,
+        project: {
+          OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+          workspaceId: WS,
+        },
       },
       select: { id: true },
     });
@@ -3244,6 +3644,7 @@ describe('ProjectOpsTools.searchProjects — visibility filter must survive the 
     // The access predicate is ANDed with the search terms — not clobbered.
     expect(where.AND[0]).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+      workspaceId: WS_ID,
     });
     expect(where.AND[1].OR).toEqual(
       expect.arrayContaining([
@@ -3265,7 +3666,7 @@ describe('ProjectOpsTools.searchProjects — visibility filter must survive the 
     });
 
     const where = (findMany.mock.calls[0] as any[])[0].where;
-    expect(where.AND[0]).toEqual({});
+    expect(where.AND[0]).toEqual({ workspaceId: WS_ID });
     expect(where.AND[1].OR.length).toBe(5);
   });
 
@@ -3284,6 +3685,7 @@ describe('ProjectOpsTools.searchProjects — visibility filter must survive the 
     const where = (findMany.mock.calls[0] as any[])[0].where;
     expect(where.AND[0]).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+      workspaceId: WS_ID,
     });
     expect(where.AND[1]).toEqual(
       expect.objectContaining({ customerOpsCustomerId, contactOpsContactId }),
@@ -3305,6 +3707,7 @@ describe('ProjectOpsTools.searchProjects — visibility filter must survive the 
     const where = (findMany.mock.calls[0] as any[])[0].where;
     expect(where.AND[0]).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+      workspaceId: WS_ID,
     });
     expect(where.AND[1]).toEqual({ customerOpsCustomerId });
     expect(where.OR).toBeUndefined();
@@ -3338,6 +3741,7 @@ describe('ProjectOpsTools.searchProjects — visibility filter must survive the 
     const where = (findMany.mock.calls[0] as any[])[0].where;
     expect(where).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+      workspaceId: WS_ID,
       status: 'IN_PROGRESS',
       customerOpsCustomerId,
       contactOpsContactId,
@@ -3540,8 +3944,10 @@ describe('ProjectOpsTools.getProject — metadata.quote exposure (QUOTES-CONTRAC
     const tools = makeTools(findFirst);
     await tools.getProject(baseUser({ role: UserRole.CLIENT, id: 'client-1' }), { id: 'p1' });
     await tools.getProject(baseUser({ role: UserRole.ADMIN }), { id: 'p1' });
-    expect(seen[0]).toEqual({ isInternal: false });
-    expect(seen[1]).toBeUndefined();
+    // PO-CDX30-C2 r4 R4-S1: both carry the workspace; only the CLIENT's
+    // read also drops internal comments.
+    expect(seen[0]).toEqual({ workspaceId: WS_ID, isInternal: false });
+    expect(seen[1]).toEqual({ workspaceId: WS_ID });
   });
 
   it('quote is null when the project did not come from a quote', async () => {
@@ -3694,6 +4100,7 @@ describe('ProjectOpsTools — unambiguous id prefixes', () => {
     expect(findFirst.mock.calls[0][0].where.id).toBe(VISIBLE);
     expect(findFirst.mock.calls[0][0].where.project).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+      workspaceId: WS_ID,
     });
   });
 
@@ -3707,7 +4114,10 @@ describe('ProjectOpsTools — unambiguous id prefixes', () => {
       expect.objectContaining({
         where: expect.objectContaining({
           id: { in: [VISIBLE] },
-          project: { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] },
+          project: {
+            OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+            workspaceId: WS_ID,
+          },
         }),
       }),
     );
@@ -3760,6 +4170,7 @@ describe('ProjectOpsTools — unambiguous id prefixes', () => {
     expect(findMany.mock.calls[0][0].where.id).toEqual({ in: [VISIBLE, HIDDEN] });
     expect(findMany.mock.calls[0][0].where.project).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+      workspaceId: WS_ID,
     });
     expect(findFirst.mock.calls[0][0].where.id).toBe(VISIBLE);
     expect(findFirst.mock.calls[0][0].where.id).not.toBe(HIDDEN);
@@ -3773,7 +4184,7 @@ describe('ProjectOpsTools — unambiguous id prefixes', () => {
     expect(projectFindMany).toHaveBeenCalled();
     const where = projectFindFirst.mock.calls[0][0].where;
     expect(where.AND).toEqual([
-      { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] },
+      { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }], workspaceId: WS_ID },
       { id: VISIBLE },
     ]);
   });
@@ -3823,6 +4234,1379 @@ describe('ProjectOpsTools — unambiguous id prefixes', () => {
       'task.comment.created',
       expect.objectContaining({ taskId: VISIBLE }),
     );
+  });
+});
+
+describe('ProjectOpsTools — PO-CDX30-C2 org / triage / automation prefix resolution carries the workspace predicate', () => {
+  // resolveOrganizationId / resolveTriageProposalId / resolveAutomationId
+  // looked the prefix follow-up up by id with NO workspace predicate. Under
+  // RLS the database hid other tenants' rows, but with RLS off or a bypass
+  // role a tool call scoped to workspace A resolved (and the tool then read
+  // or changed) a workspace B organization / triage proposal / automation.
+  // The follow-up must AND in the caller's resolved workspaceId, and a row
+  // that only exists in a foreign workspace must resolve to not-found.
+  // Fictional uuids only.
+  const WS = 'ws-cdx30';
+  const FOREIGN = '20c5847a-aaaa-4aaa-8aaa-333333333333';
+  const PREFIX = '20c5847a';
+
+  // Simulates a database whose only matching row lives in ANOTHER workspace:
+  // a query carrying the workspace predicate returns nothing; a query
+  // without it (the pre-fix shape) returns the foreign row.
+  const foreignOnly = (id: string) =>
+    jest.fn(async (args: any) => (args.where.workspaceId === WS ? [] : [{ id }]));
+
+  function makeTools(tx: any, opts?: { triage?: any; wave2?: any }) {
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    const tools = new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      opts?.triage,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      opts?.wave2 as any,
+    );
+    return { tools };
+  }
+
+  it('get_organization fences the prefix follow-up to the caller workspace; a foreign org is not-found', async () => {
+    const findMany = foreignOnly(FOREIGN);
+    const findUnique = jest.fn(async () => ({ id: FOREIGN }));
+    const { tools } = makeTools({
+      $queryRaw: jest.fn(async () => [{ id: FOREIGN }]),
+      organization: { findMany, findUnique },
+    });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    await expect(tools.getOrganization(staff, { id: PREFIX })).rejects.toThrow(
+      /Organization not found or no access/,
+    );
+    expect(findMany).toHaveBeenCalledWith({
+      where: { id: { in: [FOREIGN] }, workspaceId: WS },
+      select: { id: true },
+    });
+    expect(findUnique).not.toHaveBeenCalled();
+  });
+
+  it('rule_triage_proposals fences the prefix follow-up to the caller workspace; a foreign proposal is not-found', async () => {
+    const findMany = foreignOnly(FOREIGN);
+    const applyDecisions = jest.fn(async () => []);
+    const { tools } = makeTools(
+      {
+        $queryRaw: jest.fn(async () => [{ id: FOREIGN }]),
+        triageProposal: { findMany },
+      },
+      { triage: { applyDecisions } },
+    );
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    await expect(
+      tools.ruleTriageProposals(staff, {
+        decisions: [{ proposalId: PREFIX, action: 'approve' }] as any,
+      }),
+    ).rejects.toThrow(/Proposal not found or no access/);
+    expect(findMany).toHaveBeenCalledWith({
+      where: { id: { in: [FOREIGN] }, workspaceId: WS },
+      select: { id: true },
+    });
+    expect(applyDecisions).not.toHaveBeenCalled();
+  });
+
+  it('set_automation_enabled fences the prefix follow-up to the caller workspace; a foreign rule is not-found', async () => {
+    const findMany = foreignOnly(FOREIGN);
+    const update = jest.fn(async () => ({ id: FOREIGN, enabled: false }));
+    const { tools } = makeTools(
+      {
+        $queryRaw: jest.fn(async () => [{ id: FOREIGN }]),
+        automationRule: { findMany },
+      },
+      { wave2: { automations: { update } } },
+    );
+    const admin = baseUser({ role: UserRole.ADMIN });
+
+    await expect(tools.setAutomationEnabled(admin, { id: PREFIX, enabled: false })).rejects.toThrow(
+      /Automation not found or no access/,
+    );
+    expect(findMany).toHaveBeenCalledWith({
+      where: { id: { in: [FOREIGN] }, workspaceId: WS },
+      select: { id: true },
+    });
+    expect(update).not.toHaveBeenCalled();
+  });
+});
+
+describe('ProjectOpsTools — PO-CDX30-C2-R2-W1 project filters always carry the workspace', () => {
+  // projectWhere / documentVisibilityWhere returned `{}` for ADMIN/MANAGER
+  // (buildVisibilityFilter), so under RLS-off / bypass-role the MCP project,
+  // task, comment, document and prefix follow-up rows could reach another
+  // workspace. The caller's runScoped workspace must be ANDed into every
+  // project filter, and a row that only exists in a foreign workspace must
+  // resolve to not-found with the downstream write never called.
+  const WS = 'ws-r2w1';
+  const FOREIGN_PROJECT = { id: 'p-foreign', projectNumber: 'P-999' };
+  const DOC_ID = '30c5847a-bbbb-4bbb-8bbb-444444444444';
+
+  function makeTools(tx: any) {
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      undefined,
+    );
+  }
+
+  // Simulates a database whose only matching row lives in ANOTHER workspace:
+  // a query carrying the caller's workspaceId sees nothing; a query without
+  // it (the pre-fix ADMIN shape) returns the foreign row.
+  const foreignUnlessScoped = (row: any) =>
+    jest.fn(async (args: any) => (args.where.workspaceId === WS ? null : row));
+
+  it('update_project_status ANDs the caller workspace for ADMIN; a foreign project is not-found and never updated', async () => {
+    const findFirst = foreignUnlessScoped(FOREIGN_PROJECT);
+    const update = jest.fn();
+    const tools = makeTools({ project: { findFirst, update } });
+    const admin = baseUser({ role: UserRole.ADMIN });
+
+    await expect(
+      tools.updateProjectStatus(admin, { projectNumber: 'P-999', status: 'COMPLETED' }),
+    ).rejects.toThrow(/Project not found or no access/);
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: WS }) }),
+    );
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('update_document ANDs the caller workspace into the document visibility filter; a foreign document is not-found and never updated', async () => {
+    const findFirst = foreignUnlessScoped({ id: DOC_ID });
+    const update = jest.fn();
+    const tools = makeTools({ document: { findFirst, update } });
+    const admin = baseUser({ role: UserRole.ADMIN });
+
+    await expect(
+      tools.updateDocument(admin, { documentId: DOC_ID, description: 'x' }),
+    ).rejects.toThrow(/Document not found or you don't have access/);
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: WS }) }),
+    );
+    expect(update).not.toHaveBeenCalled();
+  });
+});
+
+describe('ProjectOpsTools — PO-CDX30-C2-R2-W2 exact ids are verified in the caller workspace', () => {
+  // resolveClassifiedId passed a full UUID through with NO check, so an exact
+  // id for an organization / triage proposal / automation in ANOTHER
+  // workspace resolved (and the tool then read or wrote it) whenever RLS was
+  // off or the role bypassed it. Exact ids must be verified to exist in the
+  // caller's workspace first, with the same not-found message, and the final
+  // organization read/write must carry workspaceId too.
+  const WS = 'ws-r2w2';
+  const ORG = '40c5847a-cccc-4ccc-8ccc-555555555555';
+  const PROPOSAL = '50c5847a-dddd-4ddd-8ddd-666666666666';
+  const RULE = '60c5847a-eeee-4eee-8eee-777777777777';
+
+  // A database whose only matching row lives in ANOTHER workspace: a query
+  // carrying the caller's workspaceId sees nothing; one without it returns
+  // the foreign row.
+  const foreignOnly = (row: any) =>
+    jest.fn(async (args: any) => (args.where.workspaceId === WS ? null : row));
+
+  function makeTools(tx: any, opts?: { triage?: any; wave2?: any }) {
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      opts?.triage,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      opts?.wave2 as any,
+    );
+  }
+
+  it('get_organization verifies a full org id in the caller workspace; a foreign org is not-found and never read', async () => {
+    const findFirst = foreignOnly({ id: ORG });
+    const findUnique = jest.fn(async () => ({ id: ORG }));
+    const tools = makeTools({ organization: { findFirst, findUnique } });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    // R3-O1: the answer a missing org gave staff before W2, exactly.
+    await expect(tools.getOrganization(staff, { id: ORG })).rejects.toThrow(
+      new ToolError('Organization not found.'),
+    );
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { id: ORG, workspaceId: WS },
+      select: { id: true },
+    });
+    expect(findUnique).not.toHaveBeenCalled();
+  });
+
+  it('PO-CDX30-C2 r3 R3-O1: get_organization answers a foreign full org id exactly like a missing one (staff and CLIENT), as before W2', async () => {
+    const MISSING = '41c5847a-cccc-4ccc-8ccc-555555555555';
+    const findFirst = foreignOnly({ id: ORG });
+    const contactFindFirst = jest.fn(async () => ({ id: 'contact-1' }));
+    const tools = makeTools({
+      organization: { findFirst },
+      contact: { findFirst: contactFindFirst },
+    });
+    const caught = (p: Promise<unknown>) =>
+      p.then(
+        () => null,
+        (e: any) => ({ cls: e?.constructor?.name, message: e?.message }),
+      );
+    const staff = baseUser({ role: UserRole.STAFF });
+    const client = baseUser({ role: UserRole.CLIENT });
+
+    for (const id of [ORG, MISSING]) {
+      expect(await caught(tools.getOrganization(staff, { id }))).toEqual({
+        cls: 'ToolError',
+        message: 'Organization not found.',
+      });
+      expect(await caught(tools.getOrganization(client, { id }))).toEqual({
+        cls: 'ToolError',
+        message: 'Organization not found or no access.',
+      });
+    }
+    // The foreign org is never read past the workspace check.
+    expect(findFirst.mock.calls.every(([a]: any) => a.where.workspaceId === WS)).toBe(true);
+    expect(contactFindFirst).not.toHaveBeenCalled();
+  });
+
+  it('update_organization verifies a full org id in the caller workspace; a foreign org is never updated', async () => {
+    const findFirst = foreignOnly({ id: ORG });
+    const update = jest.fn();
+    const tools = makeTools({ organization: { findFirst, update } });
+    const admin = baseUser({ role: UserRole.ADMIN });
+
+    await expect(tools.updateOrganization(admin, { id: ORG, name: 'x' })).rejects.toThrow(
+      /not found/,
+    );
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { id: ORG, workspaceId: WS },
+      select: { id: true },
+    });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('rule_triage_proposals verifies a full proposal id in the caller workspace; a foreign proposal is not-found and the service is never called', async () => {
+    const findFirst = foreignOnly({ id: PROPOSAL });
+    const applyDecisions = jest.fn(async () => []);
+    const tools = makeTools({ triageProposal: { findFirst } }, { triage: { applyDecisions } });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    // R3-T1: the per-decision answer TriageService gave a proposal it could
+    // not see before W2, not a batch-wide MCP error.
+    await expect(
+      tools.ruleTriageProposals(staff, {
+        decisions: [{ proposalId: PROPOSAL, action: 'approve' }] as any,
+      }),
+    ).resolves.toEqual([{ id: PROPOSAL, ok: false, error: 'proposal not found' }]);
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { id: PROPOSAL, workspaceId: WS },
+      select: { id: true },
+    });
+    expect(applyDecisions).not.toHaveBeenCalled();
+  });
+
+  it('PO-CDX30-C2 r3 R3-T1: rule_triage_proposals answers a foreign full proposal id per decision like a missing one; the rest of the batch is applied, in order', async () => {
+    const MISSING = '51c5847a-dddd-4ddd-8ddd-666666666666';
+    const MINE = '52c5847a-dddd-4ddd-8ddd-666666666666';
+    const findFirst = jest.fn(async (args: any) =>
+      args.where.id === MINE && args.where.workspaceId === WS
+        ? { id: MINE }
+        : args.where.id === PROPOSAL && args.where.workspaceId !== WS
+          ? { id: PROPOSAL }
+          : null,
+    );
+    const applyDecisions = jest.fn(async (_ws: string, _u: User, ds: any[]) =>
+      ds.map((d) => ({ id: d.proposalId, ok: true, taskId: 'task-1' })),
+    );
+    const tools = makeTools({ triageProposal: { findFirst } }, { triage: { applyDecisions } });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    const results = await tools.ruleTriageProposals(staff, {
+      decisions: [
+        { proposalId: PROPOSAL, action: 'approve' },
+        { proposalId: MINE, action: 'approve' },
+        { proposalId: ` ${MISSING} `, action: 'reject' },
+        { proposalId: PROPOSAL, action: 'archive' },
+      ] as any,
+    });
+
+    expect(results).toEqual([
+      { id: PROPOSAL, ok: false, error: 'proposal not found' },
+      { id: MINE, ok: true, taskId: 'task-1' },
+      { id: MISSING, ok: false, error: 'proposal not found' },
+      // The service rejects a bad action before it looks the proposal up.
+      { id: PROPOSAL, ok: false, error: 'action must be approve or reject' },
+    ]);
+    // Only the caller-workspace proposal reaches the service.
+    expect(applyDecisions).toHaveBeenCalledTimes(1);
+    expect(applyDecisions).toHaveBeenCalledWith(WS, staff, [
+      { proposalId: MINE, action: 'approve' },
+    ]);
+  });
+
+  it('PO-CDX30-C2 r3 R3-T1: the 200-decision cap still counts a locally refused proposal', async () => {
+    const findFirst = jest.fn(async (args: any) =>
+      args.where.id === PROPOSAL ? null : { id: args.where.id },
+    );
+    const applyDecisions = jest.fn(async () => []);
+    const tools = makeTools({ triageProposal: { findFirst } }, { triage: { applyDecisions } });
+    const staff = baseUser({ role: UserRole.STAFF });
+    const mine = Array.from({ length: 200 }, (_v, i) => ({
+      proposalId: `53c5847a-dddd-4ddd-8ddd-${String(i).padStart(12, '0')}`,
+      action: 'reject',
+    }));
+
+    const err = await tools
+      .ruleTriageProposals(staff, {
+        decisions: [{ proposalId: PROPOSAL, action: 'approve' }, ...mine] as any,
+      })
+      .then(
+        () => null,
+        (e) => e,
+      );
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.message).toBe('a maximum of 200 triage decisions is allowed');
+    expect(applyDecisions).not.toHaveBeenCalled();
+  });
+
+  it('set_automation_enabled verifies a full rule id in the caller workspace; a foreign rule is not-found and never updated', async () => {
+    const findFirst = foreignOnly({ id: RULE });
+    const update = jest.fn(async () => ({ id: RULE, enabled: false }));
+    const tools = makeTools(
+      { automationRule: { findFirst } },
+      { wave2: { automations: { update } } },
+    );
+    const admin = baseUser({ role: UserRole.ADMIN });
+
+    // R3-CI1: the answer is the one AutomationsService gave a rule outside
+    // the workspace before W2 (404, 'Automation rule <id> not found'), not a
+    // new MCP message; iso2b-mcp B5 pins that text.
+    const err = await tools.setAutomationEnabled(admin, { id: RULE, enabled: false }).then(
+      () => null,
+      (e) => e,
+    );
+    expect(err).toBeInstanceOf(NotFoundException);
+    expect(err.message).toBe(`Automation rule ${RULE} not found`);
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { id: RULE, workspaceId: WS },
+      select: { id: true },
+    });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('PO-CDX30-C2 r3 R3-CI1: set_automation_enabled and delete_automation answer a foreign full rule id exactly like a missing one (the service 404 text), nothing written', async () => {
+    const MISSING = '61c5847a-eeee-4eee-8eee-777777777777';
+    const findFirst = foreignOnly({ id: RULE });
+    const update = jest.fn(async () => ({ id: RULE, enabled: false }));
+    const remove = jest.fn(async () => ({ message: 'Automation rule deleted successfully' }));
+    const tools = makeTools(
+      { automationRule: { findFirst } },
+      { wave2: { automations: { update, remove } } },
+    );
+    const admin = baseUser({ role: UserRole.ADMIN });
+    const caught = (p: Promise<unknown>) =>
+      p.then(
+        () => null,
+        (e: any) => ({ cls: e?.constructor?.name, message: e?.message, status: e?.getStatus?.() }),
+      );
+
+    for (const id of [RULE, MISSING]) {
+      const expected = {
+        cls: 'NotFoundException',
+        message: `Automation rule ${id} not found`,
+        status: 404,
+      };
+      expect(await caught(tools.setAutomationEnabled(admin, { id, enabled: true }))).toEqual(
+        expected,
+      );
+      expect(await caught(tools.deleteAutomation(admin, { id }))).toEqual(expected);
+      // A padded id is trimmed exactly as before (the service saw the trimmed id).
+      expect(await caught(tools.deleteAutomation(admin, { id: `  ${id} ` }))).toEqual(expected);
+    }
+    expect(update).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('PO-CDX30-C2 r3 R3-CI1: an automation PREFIX with no match keeps its old MCP answer', async () => {
+    const tools = makeTools(
+      { $queryRaw: jest.fn(async () => []), automationRule: { findMany: jest.fn() } },
+      { wave2: { automations: { update: jest.fn(), remove: jest.fn() } } },
+    );
+    const admin = baseUser({ role: UserRole.ADMIN });
+    await expect(tools.deleteAutomation(admin, { id: '60c5847a' })).rejects.toThrow(
+      new ToolError('Automation not found or no access'),
+    );
+  });
+
+  it('PO-CDX30-C2 r3 R3-CI1: a full rule id in the caller workspace still reaches the service', async () => {
+    const findFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? { id: RULE } : null,
+    );
+    const remove = jest.fn(async () => ({ message: 'Automation rule deleted successfully' }));
+    const tools = makeTools(
+      { automationRule: { findFirst } },
+      { wave2: { automations: { remove } } },
+    );
+    const admin = baseUser({ role: UserRole.ADMIN });
+    await expect(tools.deleteAutomation(admin, { id: RULE })).resolves.toEqual({
+      message: 'Automation rule deleted successfully',
+    });
+    expect(remove).toHaveBeenCalledWith(WS, admin, RULE);
+  });
+});
+
+describe('ProjectOpsTools — PO-CDX30-C2 r3 R3-O2 organization list and CLIENT contact reads carry the workspace', () => {
+  // list_organizations read every org RLS showed, and both CLIENT contact
+  // reads (list_organizations, get_organization) matched the caller's
+  // contact row by userId alone. With RLS off a foreign org was listed and a
+  // CLIENT's contact row in ANOTHER workspace picked the org.
+  const WS = 'ws-r3o2';
+  const ORG = '80c5847a-aaaa-4aaa-8aaa-999999999999';
+  const FOREIGN = '81c5847a-aaaa-4aaa-8aaa-999999999999';
+
+  function makeTools(tx: any) {
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      undefined,
+    );
+  }
+
+  it('list_organizations ANDs the caller workspace; a foreign org is not listed', async () => {
+    const findMany = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? [{ id: ORG }] : [{ id: ORG }, { id: FOREIGN }],
+    );
+    const tools = makeTools({ organization: { findMany } });
+    const admin = baseUser({ role: UserRole.ADMIN });
+
+    const res: any = await tools.listOrganizations(admin, { type: 'client', isActive: true });
+    expect(res.organizations).toEqual([{ id: ORG }]);
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      type: 'CLIENT',
+      isActive: true,
+      workspaceId: WS,
+    });
+  });
+
+  it('list_organizations reads a CLIENT contact row only in the caller workspace; a foreign contact lists nothing', async () => {
+    const contactFindFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? null : { organizationId: FOREIGN },
+    );
+    const findMany = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? [] : [{ id: FOREIGN }],
+    );
+    const tools = makeTools({
+      contact: { findFirst: contactFindFirst },
+      organization: { findMany },
+    });
+    const client = baseUser({ role: UserRole.CLIENT });
+
+    const res: any = await tools.listOrganizations(client, {});
+    expect(res).toEqual({ organizations: [], count: 0 });
+    expect(contactFindFirst).toHaveBeenCalledWith({
+      where: { userId: client.id, workspaceId: WS },
+      select: { organizationId: true },
+    });
+    expect(findMany).not.toHaveBeenCalled();
+  });
+
+  it('get_organization reads the CLIENT contact row only in the caller workspace; a foreign contact is not-found', async () => {
+    const orgFindFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? { id: ORG } : null,
+    );
+    const contactFindFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? null : { id: 'contact-elsewhere' },
+    );
+    const tools = makeTools({
+      organization: { findFirst: orgFindFirst },
+      contact: { findFirst: contactFindFirst },
+    });
+    const client = baseUser({ role: UserRole.CLIENT });
+
+    await expect(tools.getOrganization(client, { id: ORG })).rejects.toThrow(
+      new ToolError('Organization not found or no access.'),
+    );
+    expect(contactFindFirst).toHaveBeenCalledWith({
+      where: { userId: client.id, organizationId: ORG, workspaceId: WS },
+      select: { id: true },
+    });
+    // Only the workspace verification read ran; the org body was never read.
+    expect(orgFindFirst).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ProjectOpsTools — PO-CDX30-C2 r4 R4-2 organization hierarchy reads carry the workspace', () => {
+  // Organization.parentOrgId -> id is an id-only FK (schema.prisma
+  // OrgHierarchy), so a parent/child link can cross workspaces. This double
+  // answers like Prisma with RLS OFF: a nested include or count WITHOUT a
+  // workspace where returns the foreign rows too. Fictional uuids only.
+  const WS = 'ws-r4o2';
+  const OTHER = 'ws-r4o2-foreign';
+  const LOCAL = '90c5847a-aaaa-4aaa-8aaa-000000000001';
+  const LOCAL_CHILD = '90c5847a-aaaa-4aaa-8aaa-000000000002';
+  const FOREIGN_PARENT = '91c5847a-aaaa-4aaa-8aaa-000000000003';
+  const FOREIGN_CHILD = '91c5847a-aaaa-4aaa-8aaa-000000000004';
+  const orgs = [
+    {
+      id: LOCAL,
+      workspaceId: WS,
+      name: 'Local',
+      type: 'CLIENT',
+      isActive: true,
+      parentOrgId: FOREIGN_PARENT,
+    },
+    {
+      id: LOCAL_CHILD,
+      workspaceId: WS,
+      name: 'Local child',
+      type: 'CLIENT',
+      isActive: true,
+      parentOrgId: LOCAL,
+    },
+    {
+      id: FOREIGN_PARENT,
+      workspaceId: OTHER,
+      name: 'Foreign parent',
+      type: 'CLIENT',
+      isActive: true,
+      parentOrgId: null,
+    },
+    {
+      id: FOREIGN_CHILD,
+      workspaceId: OTHER,
+      name: 'Foreign child',
+      type: 'CLIENT',
+      isActive: true,
+      parentOrgId: LOCAL,
+    },
+  ];
+  const projects = [
+    { organizationId: LOCAL, workspaceId: WS },
+    { organizationId: LOCAL, workspaceId: OTHER },
+  ];
+  const contacts = [
+    { organizationId: LOCAL, workspaceId: WS },
+    { organizationId: LOCAL, workspaceId: OTHER },
+  ];
+
+  const matches = (row: any, where: any = {}) =>
+    Object.entries(where).every(([key, value]: [string, any]) =>
+      value && typeof value === 'object' && Array.isArray(value.in)
+        ? value.in.includes(row[key])
+        : row[key] === value,
+    );
+  const pick = (row: any, select: any) =>
+    Object.fromEntries(Object.keys(select).map((key) => [key, row[key]]));
+  const countOf = (spec: any, rows: any[], fk: string, id: string) =>
+    rows.filter((r) => r[fk] === id && matches(r, spec === true ? {} : spec.where)).length;
+  const shape = (row: any, args: any) => {
+    const nested = args.include ?? args.select ?? {};
+    const out: any = args.include ? { ...row } : {};
+    for (const [key, spec] of Object.entries(nested) as [string, any][]) {
+      if (key === 'parentOrg') {
+        const parent = orgs.find((o) => o.id === row.parentOrgId);
+        out.parentOrg = parent ? pick(parent, spec.select) : null;
+      } else if (key === 'childOrgs') {
+        out.childOrgs = orgs
+          .filter((o) => o.parentOrgId === row.id && matches(o, spec.where))
+          .map((o) => pick(o, spec.select));
+      } else if (key === 'createdBy') {
+        out.createdBy = null;
+      } else if (key === '_count') {
+        const sel = spec.select;
+        out._count = {
+          ...(sel.projects
+            ? { projects: countOf(sel.projects, projects, 'organizationId', row.id) }
+            : {}),
+          ...(sel.contacts
+            ? { contacts: countOf(sel.contacts, contacts, 'organizationId', row.id) }
+            : {}),
+          ...(sel.childOrgs
+            ? { childOrgs: countOf(sel.childOrgs, orgs, 'parentOrgId', row.id) }
+            : {}),
+        };
+      } else if (spec === true) {
+        out[key] = row[key];
+      }
+    }
+    return out;
+  };
+  const organization = {
+    findFirst: jest.fn(async (args: any) => {
+      const row = orgs.find((o) => matches(o, args.where));
+      return row ? shape(row, args) : null;
+    }),
+    findMany: jest.fn(async (args: any) =>
+      orgs.filter((o) => matches(o, args.where)).map((o) => shape(o, args)),
+    ),
+  };
+
+  function makeTools() {
+    const tx = { organization };
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      undefined,
+    );
+  }
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('get_organization shows neither a foreign parent nor a foreign child, and its counts exclude foreign rows', async () => {
+    const res: any = await makeTools().getOrganization(baseUser({ role: UserRole.ADMIN }), {
+      id: LOCAL,
+    });
+    expect(res.id).toBe(LOCAL);
+    expect(res.parentOrg).toBeNull();
+    expect(res.parentOrgId).toBeNull();
+    expect(res.childOrgs).toEqual([
+      { id: LOCAL_CHILD, name: 'Local child', type: 'CLIENT', isActive: true },
+    ]);
+    expect(res._count).toEqual({ projects: 1, contacts: 1 });
+    expect(JSON.stringify(res)).not.toContain(FOREIGN_PARENT);
+    expect(JSON.stringify(res)).not.toContain(FOREIGN_CHILD);
+    expect(JSON.stringify(res)).not.toContain('Foreign');
+  });
+
+  it('get_organization still shows a parent in the same workspace', async () => {
+    const res: any = await makeTools().getOrganization(baseUser({ role: UserRole.ADMIN }), {
+      id: LOCAL_CHILD,
+    });
+    expect(res.parentOrgId).toBe(LOCAL);
+    expect(res.parentOrg).toEqual({ id: LOCAL, name: 'Local', type: 'CLIENT' });
+    expect(res.childOrgs).toEqual([]);
+  });
+
+  it('list_organizations counts only same-workspace children and nulls a foreign parent id', async () => {
+    const res: any = await makeTools().listOrganizations(baseUser({ role: UserRole.ADMIN }), {});
+    const byId = Object.fromEntries(res.organizations.map((o: any) => [o.id, o]));
+    expect(Object.keys(byId).sort()).toEqual([LOCAL, LOCAL_CHILD].sort());
+    expect(byId[LOCAL]._count).toEqual({ projects: 1, childOrgs: 1 });
+    expect(byId[LOCAL].parentOrgId).toBeNull();
+    expect(byId[LOCAL_CHILD].parentOrgId).toBe(LOCAL);
+    expect(JSON.stringify(res)).not.toContain(FOREIGN_PARENT);
+  });
+});
+
+describe('ProjectOpsTools — PO-CDX30-C2 r4 R4-S1 child reads and counts under a project or task carry the workspace', () => {
+  // Tasks, comments, documents and subtasks reach their project / task by an
+  // id-only FK, so a row in ANOTHER workspace can hang off a local project or
+  // task. These doubles answer like Prisma with RLS OFF: a nested list, count
+  // or child query WITHOUT where.workspaceId returns the foreign rows too.
+  const WS = 'ws-r4s1';
+  const OTHER = 'ws-r4s1-foreign';
+  const inWs = (where: any, row: any) =>
+    !where ||
+    ((where.workspaceId === undefined || row.workspaceId === where.workspaceId) &&
+      (where.isInternal === undefined || row.isInternal === where.isInternal));
+  const countOf = (spec: any, rows: any[]) =>
+    rows.filter((row) => inWs(spec === true ? undefined : spec.where, row)).length;
+  const children = [
+    { id: 'child-local', workspaceId: WS, isInternal: false },
+    { id: 'child-foreign', workspaceId: OTHER, isInternal: false },
+  ];
+  const taskRow = (id: string, workspaceId: string, sel: any) => ({
+    id,
+    title: id,
+    status: TaskStatus.PENDING,
+    priority: 'HIGH',
+    dueDate: null,
+    workspaceId,
+    projectId: 'p1',
+    parentTaskId: 'parent-1',
+    parentTask: null,
+    project: { id: 'p1', projectNumber: 'P-00001', title: 'Proj' },
+    _count: {
+      comments: countOf(sel._count.select.comments, children),
+      subtasks: countOf(sel._count.select.subtasks, children),
+    },
+  });
+
+  function makeTools(tx: any) {
+    tx.taskDependency = tx.taskDependency ?? { findMany: jest.fn(async () => []) };
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+  }
+  const admin = baseUser({ role: UserRole.ADMIN });
+
+  it('get_project lists and counts only same-workspace tasks, comments and documents', async () => {
+    const findFirst = jest.fn(async (args: any) => ({
+      id: 'p1',
+      projectNumber: 'P-00001',
+      title: 'Proj',
+      metadata: null,
+      tasks: children.filter((row) => inWs(args.include.tasks.where, row)),
+      comments: children.filter((row) => inWs(args.include.comments.where, row)),
+      _count: {
+        tasks: countOf(args.include._count.select.tasks, children),
+        comments: countOf(args.include._count.select.comments, children),
+        documents: countOf(args.include._count.select.documents, children),
+      },
+    }));
+    const out: any = await makeTools({ project: { findFirst } }).getProject(admin, {
+      id: 'P-00001',
+    });
+    expect(out.tasks.map((t: any) => t.id)).toEqual(['child-local']);
+    expect(out.comments.map((c: any) => c.id)).toEqual(['child-local']);
+    expect(out._count).toEqual({ tasks: 1, comments: 1, documents: 1 });
+  });
+
+  it('get_task counts only same-workspace comments and subtasks', async () => {
+    const findFirst = jest.fn(async (args: any) => taskRow('t1', WS, args.select));
+    const out: any = await makeTools({ task: { findFirst } }).getTask(admin, { taskId: 't1' });
+    expect(out.commentsCount).toBe(1);
+    expect(out.subtasksCount).toBe(1);
+  });
+
+  it('list_project_tasks lists, counts and sub-counts only same-workspace tasks on every branch', async () => {
+    const rows = [
+      { id: 'task-local', workspaceId: WS },
+      { id: 'task-foreign', workspaceId: OTHER },
+    ];
+    const findMany = jest.fn(async (args: any) =>
+      rows
+        .filter((row) => inWs(args.where, row))
+        .map((row) => ({
+          ...taskRow(row.id, row.workspaceId, args.select),
+        })),
+    );
+    const count = jest.fn(async (args: any) => rows.filter((row) => inWs(args.where, row)).length);
+    const tools = makeTools({
+      project: { findFirst: jest.fn(async () => ({ id: 'p1', projectNumber: 'P-00001' })) },
+      task: { findMany, count },
+    });
+    for (const status of [undefined, 'pending']) {
+      const out: any = await tools.listProjectTasks(admin, { projectNumber: 'P-00001', status });
+      expect(out.tasks.map((t: any) => t.id)).toEqual(['task-local']);
+      expect(out.total).toBe(1);
+      expect(out.tasks[0].commentsCount).toBe(1);
+      expect(out.tasks[0].subtasksCount).toBe(1);
+    }
+  });
+
+  it('list_task_subtasks sub-counts only same-workspace comments and subtasks', async () => {
+    const tools = makeTools({
+      task: {
+        findFirst: jest.fn(async () => ({
+          id: 'parent-1',
+          title: 'Parent',
+          status: 'IN_PROGRESS',
+          project: { id: 'p1', projectNumber: 'P-00001', title: 'Proj' },
+        })),
+        findMany: jest.fn(async (args: any) => [taskRow('sub-1', WS, args.select)]),
+      },
+    });
+    const out: any = await tools.listTaskSubtasks(admin, { taskId: 'parent-1' });
+    expect(out.subtasks[0].commentsCount).toBe(1);
+    expect(out.subtasks[0].subtasksCount).toBe(1);
+  });
+});
+
+describe('ProjectOpsTools — PO-CDX30-C2 r4 R4-S2 returned to-one ends (task project, dependency endpoints) are in the workspace', () => {
+  // Task.projectId and the dependency endpoints are id-only FKs. A local row
+  // can point at a project or task in ANOTHER workspace; these doubles answer
+  // like Prisma with RLS OFF, so only a where on the related row keeps it out.
+  const WS = 'ws-r4s2';
+  const OTHER = 'ws-r4s2-foreign';
+  const end = (id: string, workspaceId: string) => ({
+    id,
+    title: id,
+    status: TaskStatus.PENDING,
+    priority: 'HIGH',
+    projectId: 'p1',
+    workspaceId,
+  });
+  // Local edges whose OTHER end is a foreign, open task.
+  const edges = [
+    {
+      id: 'edge-in',
+      workspaceId: WS,
+      type: 'FINISH_TO_START',
+      createdAt: new Date('2026-01-01'),
+      successorId: 't1',
+      predecessorId: 'pf',
+      successor: end('t1', WS),
+      predecessor: end('pf', OTHER),
+    },
+    {
+      id: 'edge-out',
+      workspaceId: WS,
+      type: 'FINISH_TO_START',
+      createdAt: new Date('2026-01-01'),
+      successorId: 'sf',
+      predecessorId: 't1',
+      successor: end('sf', OTHER),
+      predecessor: end('t1', WS),
+    },
+  ];
+  const idMatch = (want: any, have: string) =>
+    want === undefined || (typeof want === 'string' ? want === have : want.in.includes(have));
+  const relMatch = (want: any, row: any) =>
+    want?.workspaceId === undefined || row.workspaceId === want.workspaceId;
+  const strip = ({ workspaceId: _ws, ...row }: any) => row;
+  const depFindMany = jest.fn(async (args: any) =>
+    edges
+      .filter(
+        (e) =>
+          (args.where.workspaceId === undefined || e.workspaceId === args.where.workspaceId) &&
+          (args.where.type === undefined || e.type === args.where.type) &&
+          idMatch(args.where.successorId, e.successorId) &&
+          idMatch(args.where.predecessorId, e.predecessorId) &&
+          relMatch(args.where.predecessor, e.predecessor) &&
+          relMatch(args.where.successor, e.successor),
+      )
+      .map((e: any) =>
+        Object.fromEntries(
+          Object.keys(args.select).map((k) => [
+            k,
+            k === 'predecessor' || k === 'successor' ? strip(e[k]) : e[k],
+          ]),
+        ),
+      ),
+  );
+
+  function makeTools(tx: any) {
+    tx.taskDependency = { findMany: depFindMany };
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+      hasManagementRole: jest.fn(async () => false),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { log: jest.fn(async () => null) } as any,
+    );
+  }
+  const staff = baseUser({ id: 'staff-1', role: UserRole.STAFF });
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('update_task_status: a local edge to a FOREIGN open predecessor does not block completion', async () => {
+    const update = jest.fn(async (args: any) => ({ id: 't1', projectId: 'p1', ...args.data }));
+    const tools = makeTools({
+      task: {
+        findFirst: jest.fn(async () => ({
+          id: 't1',
+          workspaceId: WS,
+          projectId: 'p1',
+          status: TaskStatus.IN_PROGRESS,
+        })),
+        update,
+      },
+    });
+    await tools.updateTaskStatus(staff, { taskId: 't1', status: TaskStatus.COMPLETED });
+    expect(update).toHaveBeenCalled();
+  });
+
+  it('get_task: neither edge to a foreign task is returned, and the task is not blocked', async () => {
+    const tools = makeTools({
+      task: {
+        findFirst: jest.fn(async () => ({
+          ...end('t1', WS),
+          parentTask: null,
+          project: { id: 'p1' },
+          _count: { comments: 0, subtasks: 0 },
+        })),
+      },
+    });
+    const out: any = await tools.getTask(staff, { taskId: 't1' });
+    expect(out.dependencies).toEqual({ dependsOn: [], blocks: [] });
+    expect(out.isBlocked).toBe(false);
+    expect(JSON.stringify(out)).not.toMatch(/"(pf|sf)"/);
+  });
+
+  it('list_my_tasks: a local task on a FOREIGN project is neither listed nor counted; a foreign blocker does not block', async () => {
+    const rows = [
+      { ...end('t1', WS), project: { id: 'p1', workspaceId: WS } },
+      { ...end('t-on-foreign-project', WS), project: { id: 'pX', workspaceId: OTHER } },
+    ];
+    const visible = (where: any) =>
+      rows.filter(
+        (row) =>
+          row.workspaceId === where.workspaceId &&
+          (where.AND ?? []).every((clause: any) => relMatch(clause.project, row.project)),
+      );
+    const tools = makeTools({
+      task: {
+        findMany: jest.fn(async (args: any) =>
+          visible(args.where).map((row) => ({ ...strip(row), project: { id: row.project.id } })),
+        ),
+        count: jest.fn(async (args: any) => visible(args.where).length),
+      },
+    });
+    const out: any = await tools.listMyTasks(staff, {});
+    expect(out.tasks.map((t: any) => t.id)).toEqual(['t1']);
+    expect(out.total).toBe(1);
+    expect(out.tasks[0].isBlocked).toBe(false);
+  });
+});
+
+describe('ProjectOpsTools — PO-CDX30-C2 r4 R4-S3 optional to-one links (project client org, task parent) stay in the workspace', () => {
+  // Project.organizationId and Task.parentTaskId are id-only FKs. These
+  // doubles return the related row whatever workspace it is in (Prisma with
+  // RLS OFF); a foreign one must read as no relation, its id included.
+  const WS = 'ws-r4s3';
+  const OTHER = 'ws-r4s3-foreign';
+  const FOREIGN_ORG = {
+    id: 'org-foreign',
+    name: 'Foreign client',
+    type: 'CLIENT',
+    workspaceId: OTHER,
+  };
+  const LOCAL_ORG = { id: 'org-local', name: 'Local client', type: 'CLIENT', workspaceId: WS };
+  const pick = (row: any, select: any) =>
+    row && Object.fromEntries(Object.keys(select).map((key) => [key, row[key]]));
+  const projectRow = (org: any, args: any) => {
+    const nested = args.include ?? args.select;
+    return {
+      id: 'p1',
+      projectNumber: 'P-00001',
+      title: 'Proj',
+      metadata: null,
+      organizationId: org.id,
+      organization: pick(org, nested.organization.select),
+    };
+  };
+
+  function makeTools(tx: any) {
+    tx.taskDependency = { findMany: jest.fn(async () => []) };
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+  }
+  const admin = baseUser({ role: UserRole.ADMIN });
+
+  it('get_project hides a foreign client org (name and organizationId); a local one stays', async () => {
+    for (const [org, expected] of [
+      [FOREIGN_ORG, null],
+      [LOCAL_ORG, { id: 'org-local', name: 'Local client', type: 'CLIENT' }],
+    ] as const) {
+      const findFirst = jest.fn(async (args: any) => projectRow(org, args));
+      const out: any = await makeTools({ project: { findFirst } }).getProject(admin, {
+        id: 'P-00001',
+      });
+      expect(out.organization).toEqual(expected);
+      expect(out.organizationId).toBe(expected ? 'org-local' : null);
+      expect(JSON.stringify(out)).not.toContain(OTHER);
+    }
+  });
+
+  it('list_my_projects, search_projects and update_project return no foreign client org', async () => {
+    const findMany = jest.fn(async (args: any) => [projectRow(FOREIGN_ORG, args)]);
+    const tools = makeTools({
+      project: {
+        findMany,
+        findFirst: jest.fn(async () => ({ id: 'p1', assignedToId: null, metadata: null })),
+        update: jest.fn(async (args: any) => projectRow(FOREIGN_ORG, args)),
+      },
+    });
+    const listed: any = await tools.listMyProjects(admin, {});
+    const found: any = await tools.searchProjects(admin, { query: 'client' });
+    const updated: any = await tools.updateProject(admin, { id: 'P-00001', title: 'New' });
+    for (const project of [listed.projects[0], found.projects[0], updated]) {
+      expect(project.organization).toBeNull();
+    }
+    expect(JSON.stringify([listed, found, updated])).not.toContain('Foreign client');
+    // The text search may only match a client org name inside the workspace.
+    const searchWhere = JSON.stringify(findMany.mock.calls[1][0].where);
+    expect(searchWhere).toContain(
+      JSON.stringify({ name: { contains: 'client', mode: 'insensitive' }, workspaceId: WS }),
+    );
+  });
+
+  it('get_task hides a foreign parent task (title and parentTaskId)', async () => {
+    const findFirst = jest.fn(async (args: any) => ({
+      id: 't1',
+      title: 'Child',
+      status: TaskStatus.PENDING,
+      parentTaskId: 'parent-foreign',
+      parentTask: pick(
+        { id: 'parent-foreign', title: 'Foreign parent', status: 'PENDING', workspaceId: OTHER },
+        args.select.parentTask.select,
+      ),
+      project: { id: 'p1' },
+      _count: { comments: 0, subtasks: 0 },
+    }));
+    const out: any = await makeTools({ task: { findFirst } }).getTask(admin, { taskId: 't1' });
+    expect(out.parentTask).toBeNull();
+    expect(out.parentTaskId).toBeNull();
+    expect(JSON.stringify(out)).not.toContain('parent-foreign');
+  });
+});
+
+describe('ProjectOpsTools — PO-CDX30-C2-R2-W3 CLIENT org lookup carries the workspace', () => {
+  // The CLIENT branch of resolveOrganizationId matched the caller's contact
+  // row by userId + organizationId with NO workspace predicate: with RLS off
+  // a contact row of ANOTHER workspace vouched for that workspace's org and
+  // the prefix resolved to it. The contact lookup must carry the caller's
+  // workspaceId, and a foreign match must resolve to not-found.
+  const WS = 'ws-r2w3';
+  const FOREIGN = '70c5847a-ffff-4fff-8fff-888888888888';
+  const PREFIX = '70c5847a';
+
+  it('get_organization fences the CLIENT contact lookup to the caller workspace; a foreign contact match is not-found', async () => {
+    const contactFindFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? null : { organizationId: FOREIGN },
+    );
+    const orgFindUnique = jest.fn(async () => ({ id: FOREIGN }));
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) =>
+        fn(
+          {
+            $queryRaw: jest.fn(async () => [{ id: FOREIGN }]),
+            contact: { findFirst: contactFindFirst },
+            organization: { findUnique: orgFindUnique },
+          },
+          WS,
+        ),
+    } as any;
+    const tools = new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      undefined,
+    );
+    const client = baseUser({ role: UserRole.CLIENT });
+
+    await expect(tools.getOrganization(client, { id: PREFIX })).rejects.toThrow(
+      /Organization not found or no access/,
+    );
+    expect(contactFindFirst).toHaveBeenCalledWith({
+      where: { userId: client.id, organizationId: { in: [FOREIGN] }, workspaceId: WS },
+      select: { organizationId: true },
+    });
+    expect(orgFindUnique).not.toHaveBeenCalled();
+  });
+});
+
+describe('ProjectOpsTools — PO-CDX30-C2-R2-W4 dependency edges carry the workspace', () => {
+  // taskDependency lookups keyed only by task id (get_task dependsOn/blocks,
+  // the completion-blocker reads, the cycle check) trusted the id alone: with
+  // RLS off an edge of ANOTHER workspace was read (blockers, graph) or walked
+  // (cycle check). Every taskDependency where must carry the caller's
+  // workspaceId, and a foreign edge must be invisible.
+  const WS = 'ws-r2w4';
+  const TASK = '80c5847a-1111-4111-8111-999999999999';
+  const FOREIGN_PRE = '80c5847a-2222-4222-8222-999999999999';
+
+  const foreignEdge = {
+    id: 'dep-foreign',
+    type: 'FINISH_TO_START',
+    createdAt: new Date(),
+    predecessor: {
+      id: FOREIGN_PRE,
+      title: 'Foreign blocker',
+      status: TaskStatus.PENDING,
+      priority: 'MEDIUM',
+      projectId: 'p-foreign',
+    },
+    successor: {
+      id: TASK,
+      title: 't',
+      status: TaskStatus.PENDING,
+      priority: 'MEDIUM',
+      projectId: 'p',
+    },
+  };
+  const edgesUnlessScoped = () =>
+    jest.fn(async (args: any) => (args.where.workspaceId === WS ? [] : [foreignEdge]));
+
+  function makeTools(tx: any) {
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      undefined,
+    );
+  }
+
+  it('get_task dependency reads carry the workspace; a foreign edge is not returned', async () => {
+    const depFindMany = edgesUnlessScoped();
+    const task = {
+      id: TASK,
+      title: 't',
+      description: null,
+      type: 'TASK',
+      status: TaskStatus.PENDING,
+      priority: 'MEDIUM',
+      dueDate: null,
+      completedAt: null,
+      parentTaskId: null,
+      recurrenceRule: null,
+      estimatedHours: null,
+      metadata: null,
+      billable: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      project: { id: 'p1', projectNumber: 'P-1', title: 'Proj', status: 'NEW', priority: 'MEDIUM' },
+      createdBy: null,
+      assignedTo: null,
+      parentTask: null,
+      _count: { comments: 0, subtasks: 0 },
+    };
+    const tools = makeTools({
+      task: { findFirst: jest.fn(async () => task) },
+      taskDependency: { findMany: depFindMany },
+    });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    const result: any = await tools.getTask(staff, { taskId: TASK });
+    expect(result.dependencies.dependsOn).toEqual([]);
+    expect(result.dependencies.blocks).toEqual([]);
+    expect(depFindMany).toHaveBeenCalledTimes(2);
+    for (const call of depFindMany.mock.calls as any[][]) {
+      expect(call[0].where.workspaceId).toBe(WS);
+    }
+  });
+
+  it('update_task_status blocker read carries the workspace; a foreign blocker does not block the completion', async () => {
+    const depFindMany = edgesUnlessScoped();
+    const taskUpdate = jest.fn(async () => ({
+      id: TASK,
+      projectId: 'p1',
+      title: 't',
+      status: TaskStatus.COMPLETED,
+      completedAt: new Date(),
+    }));
+    const tools = makeTools({
+      task: {
+        findFirst: jest.fn(async () => ({ id: TASK, projectId: 'p1', status: TaskStatus.PENDING })),
+        update: taskUpdate,
+      },
+      taskDependency: { findMany: depFindMany },
+    });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    await expect(
+      tools.updateTaskStatus(staff, { taskId: TASK, status: 'COMPLETED' }),
+    ).resolves.toBeTruthy();
+    expect(depFindMany).toHaveBeenCalled();
+    expect((depFindMany.mock.calls[0] as any[])[0].where.workspaceId).toBe(WS);
+    expect(taskUpdate).toHaveBeenCalled();
+  });
+
+  it('add_task_dependency cycle check carries the workspace', async () => {
+    const depFindMany = jest.fn(async () => []);
+    const depCreate = jest.fn(async (args: any) => ({ id: 'dep-1', ...args.data }));
+    const tools = makeTools({
+      task: {
+        findFirst: jest.fn(async (args: any) => ({
+          id: args.where.id,
+          workspaceId: WS,
+        })),
+      },
+      taskDependency: { findMany: depFindMany, create: depCreate },
+    });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    await tools.addTaskDependency(staff, { taskId: TASK, dependsOnTaskId: FOREIGN_PRE });
+    expect(depCreate).toHaveBeenCalled();
+    expect(depFindMany).toHaveBeenCalled();
+    expect((depFindMany.mock.calls[0] as any[])[0].where.workspaceId).toBe(WS);
+  });
+});
+
+describe('ProjectOpsTools — PO-CDX30-C2-R2-W5 task parent by raw id is workspace-checked', () => {
+  // create_task validated the parent with findUnique({ id }) and the
+  // update_task cross-project move read the stored parent by raw id — no
+  // workspace, no visibility. With RLS off a parent task of ANOTHER
+  // workspace was accepted (create) or kept across a move (update). The
+  // parent must live in the caller's workspace and be visible to them.
+  const WS = 'ws-r2w5';
+  const PARENT = '90c5847a-1111-4111-8111-aaaaaaaaaaaa';
+  const TASK = '90c5847a-2222-4222-8222-bbbbbbbbbbbb';
+
+  function makeTools(tx: any) {
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      undefined,
+    );
+  }
+
+  it('create_task requires the parent in the caller workspace and visible; a foreign parent is not-found and nothing is created', async () => {
+    const parentFindFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? null : { id: PARENT, projectId: 'p1' },
+    );
+    const taskCreate = jest.fn();
+    const tools = makeTools({
+      project: { findFirst: jest.fn(async () => ({ id: 'p1', projectNumber: 'P-00001' })) },
+      task: {
+        findFirst: parentFindFirst,
+        findUnique: jest.fn(async () => ({ id: PARENT, projectId: 'p1' })),
+      },
+      taskComment: {},
+    });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    await expect(
+      tools.createTask(staff, { projectId: 'p1', title: 'child', parentTaskId: PARENT }),
+    ).rejects.toThrow(/Parent task with ID .* not found/);
+    const parentCall: any = (parentFindFirst.mock.calls as any[][]).find(
+      (c: any[]) => c[0].where.id === PARENT,
+    );
+    expect(parentCall).toBeDefined();
+    expect(parentCall[0].where.workspaceId).toBe(WS);
+    expect(parentCall[0].where.project).toBeDefined();
+    expect(taskCreate).not.toHaveBeenCalled();
+  });
+
+  it('update_task cross-project move re-checks the stored parent in the caller workspace; a foreign parent is dropped, never trusted', async () => {
+    const taskFindFirst = jest.fn(async (args: any) => {
+      if (args.where.id === TASK) {
+        return {
+          id: TASK,
+          projectId: 'p1',
+          status: TaskStatus.PENDING,
+          metadata: null,
+          fixedAmount: null,
+          invoicedAt: null,
+          assignedToId: null,
+          parentTaskId: PARENT,
+        };
+      }
+      // stored parent lookup: only visible when the query is workspace-scoped
+      return args.where.workspaceId === WS ? null : { projectId: 'p2' };
+    });
+    const taskUpdate = jest.fn(async () => ({
+      id: TASK,
+      projectId: 'p2',
+      title: 't',
+      status: TaskStatus.PENDING,
+      priority: 'MEDIUM',
+      dueDate: null,
+      recurrenceRule: null,
+      estimatedHours: null,
+      fixedAmount: null,
+      invoicedAt: null,
+      metadata: null,
+      project: { id: 'p2', projectNumber: 'P-00002', title: 'Target' },
+      assignedTo: null,
+    }));
+    const tools = makeTools({
+      project: { findFirst: jest.fn(async () => ({ id: 'p2' })) },
+      task: { findFirst: taskFindFirst, update: taskUpdate },
+    });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    await tools.updateTask(staff, { taskId: TASK, projectId: 'p2' });
+    const parentCall: any = (taskFindFirst.mock.calls as any[][]).find(
+      (c: any[]) => c[0].where.id === PARENT,
+    );
+    expect(parentCall).toBeDefined();
+    expect(parentCall[0].where.workspaceId).toBe(WS);
+    expect(parentCall[0].where.project).toBeDefined();
+    // The foreign parent must be dropped from the moved child.
+    expect((taskUpdate.mock.calls[0] as any[])[0].data.parentTaskId).toBeNull();
   });
 });
 

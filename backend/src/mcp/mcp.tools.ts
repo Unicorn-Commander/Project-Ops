@@ -19,6 +19,7 @@ import {
   ConflictException,
   BadGatewayException,
   ForbiddenException,
+  NotFoundException,
 } from '@nestjs/common';
 import {
   ApprovalEntityType,
@@ -46,7 +47,12 @@ import { Decimal } from '@prisma/client/runtime/library';
 // Type-only imports: erased at compile time, so they're safe even when the
 // imported services import helpers (e.g. buildVisibilityFilter) back from this
 // file — `import type` avoids the runtime cycle.
-import type { TriageDecision, TriageListOptions, TriageService } from '../triage/triage.service';
+import type {
+  TriageDecision,
+  TriageDecisionResult,
+  TriageListOptions,
+  TriageService,
+} from '../triage/triage.service';
 import type { TimerService } from '../time-tracking/timer.service';
 import type { TimeEntryService } from '../time-tracking/time-entry.service';
 import type { TimesheetService } from '../time-tracking/timesheet.service';
@@ -337,6 +343,42 @@ import {
   resolveTaskIdByPrefix,
 } from '../common/workspace/task-id-prefix';
 
+/**
+ * PO-CDX30-C2 r3 R3-CI1: the answer AutomationsService.update / remove give a
+ * rule that is not in the workspace (automations.service.ts), reproduced for
+ * a full UUID that fails the MCP workspace check, so a foreign rule and a
+ * missing one get the same 404 and the same text as before W2.
+ */
+const automationRuleNotFound = (id: string): Error =>
+  new NotFoundException(`Automation rule ${id} not found`);
+
+/**
+ * PO-CDX30-C2 r3 R3-T1: a full id that failed the MCP workspace check, for a
+ * tool that answers such a miss itself instead of throwing (triage).
+ */
+class ExactIdMiss extends Error {
+  constructor(readonly id: string) {
+    super(`exact id ${id} not found`);
+  }
+}
+
+/**
+ * PO-CDX30-C2 r4 R4-S3: Prisma cannot put a where on an optional to-one
+ * relation, and the FKs behind Project.organization and Task.parentTask are
+ * id-only, so the related row may sit in another workspace. The nested select
+ * carries the related row's workspaceId; a row outside the caller's workspace
+ * reads as no relation, and workspaceId never leaves in the answer.
+ */
+function sameWorkspaceOrNull<T extends { workspaceId: string }>(
+  related: T | null | undefined,
+  workspaceId: string,
+): Omit<T, 'workspaceId'> | null {
+  if (!related || related.workspaceId !== workspaceId) return null;
+  const { workspaceId: _relatedWorkspaceId, ...rest } = related;
+  void _relatedWorkspaceId;
+  return rest;
+}
+
 export class ProjectOpsTools {
   constructor(
     private readonly prisma: PrismaService,
@@ -494,6 +536,11 @@ export class ProjectOpsTools {
   // that builds a filter outside `runScoped` fails loudly instead of leaking.
   private readonly callers = new Map<string, ProjectCaller | null>();
 
+  /** PO-CDX30-C2-R2-W1: the runScoped workspace of the CURRENT call, so the
+   * project filters below can AND it in even when the role filter is `{}`
+   * (ADMIN/MANAGER). Set by `resolveCaller`, same lifetime as `callers`. */
+  private readonly callerWorkspaces = new Map<string, string>();
+
   private async resolveCaller(user: User, workspaceId: string): Promise<ProjectCaller | null> {
     const ws = this.requireWorkspace() as WorkspaceContextService & {
       projectCaller?: (actingUser: User, activeWorkspaceId: string) => Promise<ProjectCaller>;
@@ -503,6 +550,7 @@ export class ProjectOpsTools {
     const caller =
       typeof ws.projectCaller === 'function' ? await ws.projectCaller(user, workspaceId) : null;
     this.callers.set(user.id, caller);
+    this.callerWorkspaces.set(user.id, workspaceId);
     return caller;
   }
 
@@ -511,6 +559,16 @@ export class ProjectOpsTools {
       throw new ToolError('Project visibility was requested before the caller was resolved');
     }
     return this.callers.get(user.id) ?? null;
+  }
+
+  /** The workspace `runScoped` resolved for this call; refuses to answer
+   * before the caller was resolved, exactly like `callerOf`. */
+  private workspaceOf(user: User): string {
+    const workspaceId = this.callerWorkspaces.get(user.id);
+    if (!workspaceId) {
+      throw new ToolError('Project visibility was requested before the caller was resolved');
+    }
+    return workspaceId;
   }
 
   /** The guest scope for this call, or null when the caller is not a GUEST. */
@@ -541,7 +599,12 @@ export class ProjectOpsTools {
   private projectWhere(user: User): Prisma.ProjectWhereInput {
     const legacy = buildVisibilityFilter(user);
     const caller = this.callerOf(user);
-    return caller ? fenceLegacyProjectWhere(caller, legacy) : legacy;
+    const fenced = caller ? fenceLegacyProjectWhere(caller, legacy) : legacy;
+    // PO-CDX30-C2-R2-W1: ALWAYS AND the caller's resolved workspace, the
+    // ADMIN/MANAGER `{}` case included. RLS is the second fence, not the
+    // only one: with RLS off or a bypass role this filter alone must keep
+    // the query inside the workspace runScoped pinned the GUC to.
+    return { ...fenced, workspaceId: this.workspaceOf(user) };
   }
 
   private async resolveTaskId(
@@ -549,7 +612,10 @@ export class ProjectOpsTools {
     user: User,
     value: string,
   ): Promise<string | null> {
-    return resolveTaskIdByPrefix(tx, value, { project: this.projectWhere(user) });
+    return resolveTaskIdByPrefix(tx, value, {
+      workspaceId: this.workspaceOf(user),
+      project: this.projectWhere(user),
+    });
   }
 
   private async resolveProjectId(
@@ -569,12 +635,20 @@ export class ProjectOpsTools {
   }
 
   private documentVisibilityWhere(user: User): Prisma.DocumentWhereInput {
+    // PO-CDX30-C2-R2-W1: the whole filter is ANDed with the caller's
+    // workspace, and the orphan-document branch carries it too — a
+    // project-less document of ANOTHER workspace must never match
+    // `projectId: null` here.
+    const workspaceId = this.workspaceOf(user);
     return {
+      workspaceId,
       OR: [
         { project: { is: this.projectWhere(user) }, projectId: { not: null } },
         // Documents with no project: admin/manager only, and never a guest
         // (a guest may hold a high global role in another workspace).
-        ...(!this.guestOf(user) && this.isManagerOrAdmin(user) ? [{ projectId: null }] : []),
+        ...(!this.guestOf(user) && this.isManagerOrAdmin(user)
+          ? [{ projectId: null, workspaceId }]
+          : []),
       ],
     };
   }
@@ -604,7 +678,11 @@ export class ProjectOpsTools {
       const ids = await lookupPrefixIds(tx, 'task_comments', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.taskComment.findMany({
-        where: { id: { in: ids }, task: { project: this.projectWhere(user) } },
+        where: {
+          id: { in: ids },
+          workspaceId: this.workspaceOf(user),
+          task: { workspaceId: this.workspaceOf(user), project: this.projectWhere(user) },
+        },
         select: { id: true },
       });
       return pickUniquePrefixMatch(classified.display, visible);
@@ -622,8 +700,15 @@ export class ProjectOpsTools {
       const visible = await tx.taskDependency.findMany({
         where: {
           id: { in: ids },
-          predecessor: { project: this.projectWhere(user) },
-          successor: { project: this.projectWhere(user) },
+          workspaceId: this.workspaceOf(user),
+          predecessor: {
+            workspaceId: this.workspaceOf(user),
+            project: this.projectWhere(user),
+          },
+          successor: {
+            workspaceId: this.workspaceOf(user),
+            project: this.projectWhere(user),
+          },
         },
         select: { id: true },
       });
@@ -640,7 +725,11 @@ export class ProjectOpsTools {
       const ids = await lookupPrefixIds(tx, 'time_entries', classified.hex);
       if (ids.length === 0) return null;
       const visible = await tx.timeEntry.findMany({
-        where: { id: { in: ids }, project: this.projectWhere(user) },
+        where: {
+          id: { in: ids },
+          workspaceId: this.workspaceOf(user),
+          project: this.projectWhere(user),
+        },
         select: { id: true },
       });
       return pickUniquePrefixMatch(classified.display, visible);
@@ -651,56 +740,90 @@ export class ProjectOpsTools {
     tx: WorkspaceTxClient,
     user: User,
     value: string,
+    workspaceId: string,
   ): Promise<string | null> {
-    return resolveClassifiedId(value, async (classified) => {
-      const ids = await lookupPrefixIds(tx, 'organizations', classified.hex);
-      if (ids.length === 0) return null;
-      if (user.role === UserRole.CLIENT) {
-        const contact = await tx.contact.findFirst({
-          where: { userId: user.id, organizationId: { in: ids } },
-          select: { organizationId: true },
+    return resolveClassifiedId(
+      value,
+      async (classified) => {
+        const ids = await lookupPrefixIds(tx, 'organizations', classified.hex);
+        if (ids.length === 0) return null;
+        if (user.role === UserRole.CLIENT) {
+          // PO-CDX30-C2-R2-W3: the contact row vouching for this org must
+          // live in the caller's workspace too — a foreign-workspace contact
+          // may never unlock a foreign org.
+          const contact = await tx.contact.findFirst({
+            where: { userId: user.id, organizationId: { in: ids }, workspaceId },
+            select: { organizationId: true },
+          });
+          const visible = ids.filter((id) => id === contact?.organizationId).map((id) => ({ id }));
+          return pickUniquePrefixMatch(classified.display, visible);
+        }
+        const visible = await tx.organization.findMany({
+          where: { id: { in: ids }, workspaceId },
+          select: { id: true },
         });
-        const visible = ids.filter((id) => id === contact?.organizationId).map((id) => ({ id }));
         return pickUniquePrefixMatch(classified.display, visible);
-      }
-      const visible = await tx.organization.findMany({
-        where: { id: { in: ids } },
-        select: { id: true },
-      });
-      return pickUniquePrefixMatch(classified.display, visible);
-    });
+      },
+      // PO-CDX30-C2-R2-W2: a full UUID passes the prefix path untouched, so
+      // verify the row exists in the caller's workspace before returning it.
+      async (id) =>
+        !!(await tx.organization?.findFirst?.({
+          where: { id, workspaceId },
+          select: { id: true },
+        })),
+    );
   }
 
   private async resolveTriageProposalId(
     tx: WorkspaceTxClient,
     _user: User,
     value: string,
+    workspaceId: string,
   ): Promise<string | null> {
-    return resolveClassifiedId(value, async (classified) => {
-      const ids = await lookupPrefixIds(tx, 'triage_proposals', classified.hex);
-      if (ids.length === 0) return null;
-      const visible = await tx.triageProposal.findMany({
-        where: { id: { in: ids } },
-        select: { id: true },
-      });
-      return pickUniquePrefixMatch(classified.display, visible);
-    });
+    return resolveClassifiedId(
+      value,
+      async (classified) => {
+        const ids = await lookupPrefixIds(tx, 'triage_proposals', classified.hex);
+        if (ids.length === 0) return null;
+        const visible = await tx.triageProposal.findMany({
+          where: { id: { in: ids }, workspaceId },
+          select: { id: true },
+        });
+        return pickUniquePrefixMatch(classified.display, visible);
+      },
+      // PO-CDX30-C2-R2-W2: exact ids are verified in the caller's workspace.
+      async (id) =>
+        !!(await tx.triageProposal?.findFirst?.({
+          where: { id, workspaceId },
+          select: { id: true },
+        })),
+    );
   }
 
   private async resolveAutomationId(
     tx: WorkspaceTxClient,
     _user: User,
     value: string,
+    workspaceId: string,
   ): Promise<string | null> {
-    return resolveClassifiedId(value, async (classified) => {
-      const ids = await lookupPrefixIds(tx, 'automation_rules', classified.hex);
-      if (ids.length === 0) return null;
-      const visible = await tx.automationRule.findMany({
-        where: { id: { in: ids } },
-        select: { id: true },
-      });
-      return pickUniquePrefixMatch(classified.display, visible);
-    });
+    return resolveClassifiedId(
+      value,
+      async (classified) => {
+        const ids = await lookupPrefixIds(tx, 'automation_rules', classified.hex);
+        if (ids.length === 0) return null;
+        const visible = await tx.automationRule.findMany({
+          where: { id: { in: ids }, workspaceId },
+          select: { id: true },
+        });
+        return pickUniquePrefixMatch(classified.display, visible);
+      },
+      // PO-CDX30-C2-R2-W2: exact ids are verified in the caller's workspace.
+      async (id) =>
+        !!(await tx.automationRule?.findFirst?.({
+          where: { id, workspaceId },
+          select: { id: true },
+        })),
+    );
   }
 
   /** Exclusive id vs projectNumber lookup, with prefix resolution on the id. */
@@ -721,30 +844,59 @@ export class ProjectOpsTools {
   /**
    * Resolve a prefix without a surrounding tool tx (delegated time/wave2 tools).
    * Non-prefix values pass through so existing mocks (`p1`, `t1`) stay exact-id.
+   * Full UUIDs go THROUGH the resolver too (PO-CDX30-C2-R2-W2): resolvers
+   * without an exact-id check return them unchanged, the organization / triage
+   * / automation resolvers verify them against the caller's workspace.
+   *
+   * `exactNotFound` (PO-CDX30-C2 r3): before W2 a full UUID went straight to
+   * the delegated service, which answered a missing row with its OWN error.
+   * A foreign UUID that fails the workspace check must get exactly that
+   * answer (same class, same text), so foreign and non-existent stay
+   * indistinguishable and the tool's contract does not change. A prefix miss
+   * keeps `notFound`, as before.
    */
   private async resolveDelegatedId(
     user: User,
     value: string | undefined,
-    resolveInTx: (tx: WorkspaceTxClient, user: User, v: string) => Promise<string | null>,
+    resolveInTx: (
+      tx: WorkspaceTxClient,
+      user: User,
+      v: string,
+      workspaceId: string,
+    ) => Promise<string | null>,
     notFound: string,
+    exactNotFound?: (id: string) => Error,
   ): Promise<string | undefined> {
     if (value == null) return undefined;
     const trimmed = String(value).trim();
     if (!trimmed) return value;
-    if (classifyMcpId(trimmed).kind !== 'prefix') return trimmed;
-    const resolved = await this.runScoped(user, (tx) => resolveInTx(tx, user, trimmed));
-    if (!resolved) throw new ToolError(notFound);
+    const kind = classifyMcpId(trimmed).kind;
+    if (kind !== 'prefix' && kind !== 'uuid') return trimmed;
+    const resolved = await this.runScoped(user, (tx, workspaceId) =>
+      resolveInTx(tx, user, trimmed, workspaceId),
+    );
+    if (!resolved) {
+      if (kind === 'uuid' && exactNotFound) throw exactNotFound(trimmed);
+      throw new ToolError(notFound);
+    }
     return resolved;
   }
 
   private async loadOpenBlockers(
     tx: WorkspaceTxClient,
+    workspaceId: string,
     taskId: string,
   ): Promise<Array<{ id: string; title: string; status: TaskStatus }>> {
     if (!tx.taskDependency?.findMany) return [];
     const dependencies = await tx.taskDependency.findMany({
       where: {
         successorId: taskId,
+        // PO-CDX30-C2-R2-W4: edges are keyed by task id alone — carry the
+        // workspace so a foreign edge can never be read as a blocker.
+        workspaceId,
+        // PO-CDX30-C2 r4 R4-S2: the returned predecessor is a to-one over an
+        // id-only FK; it must sit in the workspace too.
+        predecessor: { workspaceId },
         type: TaskDependencyType.FINISH_TO_START,
       },
       orderBy: { createdAt: 'asc' },
@@ -762,11 +914,18 @@ export class ProjectOpsTools {
       .map((dependency: any) => dependency.predecessor);
   }
 
-  private async loadBlockedTaskIds(tx: WorkspaceTxClient, taskIds: string[]): Promise<Set<string>> {
+  private async loadBlockedTaskIds(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    taskIds: string[],
+  ): Promise<Set<string>> {
     if (taskIds.length === 0 || !tx.taskDependency?.findMany) return new Set();
     const dependencies = await tx.taskDependency.findMany({
       where: {
         successorId: { in: taskIds },
+        // PO-CDX30-C2-R2-W4: workspace-keyed, not task-id-only.
+        workspaceId,
+        predecessor: { workspaceId },
         type: TaskDependencyType.FINISH_TO_START,
       },
       select: {
@@ -804,7 +963,7 @@ export class ProjectOpsTools {
     taskId: string,
     overrideDependencies: boolean,
   ): Promise<Array<{ id: string; title: string; status: TaskStatus }>> {
-    const blockers = await this.loadOpenBlockers(tx, taskId);
+    const blockers = await this.loadOpenBlockers(tx, workspaceId, taskId);
     if (blockers.length === 0) return blockers;
 
     // A guest never overrides the gate and is not shown the blockers: a
@@ -850,6 +1009,7 @@ export class ProjectOpsTools {
 
   private async wouldCreateDependencyCycle(
     tx: WorkspaceTxClient,
+    workspaceId: string,
     predecessorId: string,
     successorId: string,
   ): Promise<boolean> {
@@ -858,7 +1018,8 @@ export class ProjectOpsTools {
     let frontier = [predecessorId];
     while (frontier.length > 0) {
       const edges = await tx.taskDependency.findMany({
-        where: { successorId: { in: frontier } },
+        // PO-CDX30-C2-R2-W4: walk only this workspace's edges.
+        where: { successorId: { in: frontier }, workspaceId },
         select: { predecessorId: true },
       });
       const next: string[] = [];
@@ -1139,8 +1300,8 @@ export class ProjectOpsTools {
         ? { contactOpsContactId: args.contactOpsContactId }
         : {}),
     });
-    const projects = await this.runScoped(user, (tx) =>
-      tx.project.findMany({
+    const projects = await this.runScoped(user, async (tx, workspaceId) => {
+      const rows = await tx.project.findMany({
         where: buildWhere(),
         take: Math.min(args.limit ?? 25, 100),
         orderBy: { updatedAt: 'desc' },
@@ -1152,11 +1313,16 @@ export class ProjectOpsTools {
           priority: true,
           dueDate: true,
           clientName: true,
-          organization: { select: { id: true, name: true } },
+          // R4-S3: the client org is an optional to-one over an id-only FK.
+          organization: { select: { id: true, name: true, workspaceId: true } },
           assignedTo: { select: { id: true, firstName: true, lastName: true, email: true } },
         },
-      }),
-    );
+      });
+      return rows.map((row) => ({
+        ...row,
+        organization: sameWorkspaceOrNull(row.organization, workspaceId),
+      }));
+    });
     return { projects, count: projects.length };
   }
 
@@ -1172,7 +1338,7 @@ export class ProjectOpsTools {
     // An 8–31 hex prefix on either field resolves to the unique visible UUID
     // first; project numbers (non-hex) keep the dual-key path.
     const key = (args.id ?? args.projectNumber)!;
-    const project = await this.runScoped(user, async (tx) => {
+    const project = await this.runScoped(user, async (tx, workspaceId) => {
       const classified = classifyMcpId(key);
       let idOrNumberWhere: Prisma.ProjectWhereInput;
       if (classified.kind === 'prefix') {
@@ -1187,10 +1353,15 @@ export class ProjectOpsTools {
           AND: [this.projectWhere(user), idOrNumberWhere],
         },
         include: {
-          organization: { select: { id: true, name: true, type: true } },
+          // R4-S3: optional to-one over an id-only FK; checked below.
+          organization: { select: { id: true, name: true, type: true, workspaceId: true } },
           assignedTo: { select: { id: true, firstName: true, lastName: true, email: true } },
           createdBy: { select: { id: true, firstName: true, lastName: true, email: true } },
+          // PO-CDX30-C2 r4 R4-S1: tasks, comments and documents hang off the
+          // project by an id-only FK, so the nested reads and counts carry the
+          // workspace too (RLS is the second fence, not the only one).
           tasks: {
+            where: { workspaceId },
             orderBy: { createdAt: 'desc' },
             take: 25,
             select: {
@@ -1207,7 +1378,10 @@ export class ProjectOpsTools {
             // CLIENT never reads an internal comment. Pre-existing gap on this
             // surface, closed here because the quotes seam puts
             // client-commercial projects in front of this tool.
-            ...(user.role === UserRole.CLIENT ? { where: { isInternal: false } } : {}),
+            where: {
+              workspaceId,
+              ...(user.role === UserRole.CLIENT ? { isInternal: false } : {}),
+            },
             orderBy: { createdAt: 'desc' },
             take: 10,
             select: {
@@ -1217,18 +1391,34 @@ export class ProjectOpsTools {
               author: { select: { firstName: true, lastName: true } },
             },
           },
-          _count: { select: { tasks: true, comments: true, documents: true } },
+          _count: {
+            select: {
+              tasks: { where: { workspaceId } },
+              comments: { where: { workspaceId } },
+              documents: { where: { workspaceId } },
+            },
+          },
         },
       });
-      if (!result || !result.tasks) return result;
+      if (!result) return result;
+      // R4-S3: a client org outside the workspace reads as none: neither its
+      // name nor its id (organizationId) leaves through this project.
+      const organization = sameWorkspaceOrNull(result.organization, workspaceId);
+      const scoped = {
+        ...result,
+        organization,
+        organizationId: organization ? result.organizationId : null,
+      };
+      if (!scoped.tasks) return scoped;
 
       const blockedTaskIds = await this.loadBlockedTaskIds(
         tx,
-        result.tasks.map((task) => task.id),
+        workspaceId,
+        scoped.tasks.map((task) => task.id),
       );
       return {
-        ...result,
-        tasks: result.tasks.map((task) => ({
+        ...scoped,
+        tasks: scoped.tasks.map((task) => ({
           ...task,
           isBlocked: blockedTaskIds.has(task.id),
         })),
@@ -1252,7 +1442,7 @@ export class ProjectOpsTools {
     const limit = Math.min(Math.max(1, Math.floor(args.limit ?? 25)), 100);
     const offset = Math.max(0, Math.floor(args.offset ?? 0));
     await this.assertMcpClientScope(user, args.organizationId);
-    const result = await this.runScoped(user, async (tx) => {
+    const result = await this.runScoped(user, async (tx, workspaceId) => {
       // No project filter for members here today (their own assignments on
       // any project). A guest sees only assignments on their projects.
       const guest = this.guestOf(user);
@@ -1269,11 +1459,19 @@ export class ProjectOpsTools {
       }
       const where: Prisma.TaskWhereInput = {
         assignedToId: user.id,
+        // PO-CDX30-C2 r4 R4-1: the user id is global, so a user assigned work
+        // in two workspaces must only get (and count) this workspace's tasks.
+        // RLS is the second fence, not the only one.
+        workspaceId,
         ...(status ? { status } : {}),
         ...(!status && excludeClosed
           ? { status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] } }
           : {}),
         ...(projectWhere ? { project: projectWhere } : {}),
+        // R4-S2: each row returns its project (a to-one over an id-only FK),
+        // so the project must sit in the workspace too. ANDed so the guest /
+        // client `project` filter above is never replaced.
+        AND: [{ project: { workspaceId } }],
       };
       const [taskRows, total] = await Promise.all([
         tx.task.findMany({
@@ -1297,6 +1495,7 @@ export class ProjectOpsTools {
       ]);
       const blockedTaskIds = await this.loadBlockedTaskIds(
         tx,
+        workspaceId,
         taskRows.map((task) => task.id),
       );
       return {
@@ -1332,12 +1531,13 @@ export class ProjectOpsTools {
     }
     const taskId = String(args.taskId).trim();
 
-    const result = await this.runScoped(user, async (tx) => {
+    const result = await this.runScoped(user, async (tx, workspaceId) => {
       const resolvedId = await this.resolveTaskId(tx, user, taskId);
       if (!resolvedId) return null;
       const task = await tx.task.findFirst({
         where: {
           id: resolvedId,
+          workspaceId,
           project: this.projectWhere(user),
         },
         select: {
@@ -1383,11 +1583,16 @@ export class ProjectOpsTools {
               role: true,
             },
           },
+          // R4-S3: optional to-one over an id-only FK; checked below.
           parentTask: {
-            select: { id: true, title: true, status: true },
+            select: { id: true, title: true, status: true, workspaceId: true },
           },
+          // R4-S1: comment and subtask counts carry the workspace.
           _count: {
-            select: { comments: true, subtasks: true },
+            select: {
+              comments: { where: { workspaceId } },
+              subtasks: { where: { workspaceId } },
+            },
           },
         },
       });
@@ -1411,7 +1616,11 @@ export class ProjectOpsTools {
         tx.taskDependency.findMany({
           where: {
             successorId: task.id,
-            ...(guest ? { predecessor: { project: guest.fence } } : {}),
+            // PO-CDX30-C2-R2-W4: edges are keyed by task id alone — carry
+            // the workspace, or a foreign edge joins this task's graph.
+            workspaceId,
+            // R4-S2: the other end is returned too, so it must be local.
+            predecessor: { workspaceId, ...(guest ? { project: guest.fence } : {}) },
           },
           orderBy: { createdAt: 'asc' },
           select: {
@@ -1424,7 +1633,8 @@ export class ProjectOpsTools {
         tx.taskDependency.findMany({
           where: {
             predecessorId: task.id,
-            ...(guest ? { successor: { project: guest.fence } } : {}),
+            workspaceId,
+            successor: { workspaceId, ...(guest ? { project: guest.fence } : {}) },
           },
           orderBy: { createdAt: 'asc' },
           select: {
@@ -1449,8 +1659,13 @@ export class ProjectOpsTools {
           status: predecessor.status,
         }));
 
+      // R4-S3: a parent outside the workspace reads as no parent (neither
+      // its id nor its title leaves through this task).
+      const parentTask = sameWorkspaceOrNull(task.parentTask, workspaceId);
       return {
         ...task,
+        parentTask,
+        parentTaskId: parentTask ? task.parentTaskId : null,
         commentsCount: task._count.comments,
         subtasksCount: task._count.subtasks,
         dependencies: { dependsOn, blocks },
@@ -1533,11 +1748,10 @@ export class ProjectOpsTools {
 
       const where: Prisma.TaskWhereInput = {
         projectId: project.id,
-        ...(openOnly
-          ? { workspaceId, status: { notIn: EXCLUDED_FROM_OPEN_WORK } }
-          : status
-            ? { status }
-            : {}),
+        // R4-S1: tasks reach the project by an id-only FK; the list and the
+        // count carry the workspace on every branch, not only open-only.
+        workspaceId,
+        ...(openOnly ? { status: { notIn: EXCLUDED_FROM_OPEN_WORK } } : status ? { status } : {}),
         ...(priority ? { priority } : {}),
       };
 
@@ -1558,6 +1772,7 @@ export class ProjectOpsTools {
             completedAt: true,
             estimatedHours: true,
             parentTaskId: true,
+            parentTask: { select: { workspaceId: true } },
             createdAt: true,
             updatedAt: true,
             assignedTo: {
@@ -1566,7 +1781,12 @@ export class ProjectOpsTools {
             createdBy: {
               select: { id: true, firstName: true, lastName: true, email: true },
             },
-            _count: { select: { comments: true, subtasks: true } },
+            _count: {
+              select: {
+                comments: { where: { workspaceId } },
+                subtasks: { where: { workspaceId } },
+              },
+            },
           },
         }),
         tx.task.count({ where }),
@@ -1574,15 +1794,17 @@ export class ProjectOpsTools {
 
       const blockedTaskIds = await this.loadBlockedTaskIds(
         tx,
+        workspaceId,
         tasks.map((task) => task.id),
       );
 
       return {
         project,
-        tasks: tasks.map(({ _count, ...t }) =>
+        tasks: tasks.map(({ _count, parentTask, ...t }) =>
           withTaskMetadataForRole(
             {
               ...t,
+              parentTaskId: parentTask?.workspaceId === workspaceId ? t.parentTaskId : null,
               commentsCount: _count.comments,
               subtasksCount: _count.subtasks,
               isBlocked: blockedTaskIds.has(t.id),
@@ -1636,8 +1858,8 @@ export class ProjectOpsTools {
     // so `{ ...visibility, OR: [terms] }` CLOBBERS the access predicate with
     // the search terms and matches every project in the database. Same
     // AND-nesting pattern getProject uses for the id/projectNumber OR.
-    const projects = await this.runScoped(user, (tx) =>
-      tx.project.findMany({
+    const projects = await this.runScoped(user, async (tx, workspaceId) => {
+      const rows = await tx.project.findMany({
         where: {
           AND: [
             this.projectWhere(user),
@@ -1656,7 +1878,13 @@ export class ProjectOpsTools {
                       { description: { contains: q, mode: 'insensitive' } },
                       { projectNumber: { contains: q, mode: 'insensitive' } },
                       { clientName: { contains: q, mode: 'insensitive' } },
-                      { organization: { name: { contains: q, mode: 'insensitive' } } },
+                      // R4-S3: only a client org in this workspace may match.
+                      {
+                        organization: {
+                          name: { contains: q, mode: 'insensitive' },
+                          workspaceId,
+                        },
+                      },
                     ],
                   }
                 : {}),
@@ -1671,10 +1899,14 @@ export class ProjectOpsTools {
           title: true,
           status: true,
           clientName: true,
-          organization: { select: { name: true } },
+          organization: { select: { name: true, workspaceId: true } },
         },
-      }),
-    );
+      });
+      return rows.map((row) => ({
+        ...row,
+        organization: sameWorkspaceOrNull(row.organization, workspaceId),
+      }));
+    });
     return { projects, count: projects.length };
   }
 
@@ -1682,11 +1914,11 @@ export class ProjectOpsTools {
     const limit = Math.min(args.limit ?? 20, 50);
     // R4: both queries run in ONE workspace tx (one GUC scope) so the
     // activity view is a consistent snapshot of the active workspace.
-    const [comments, taskUpdates] = await this.runScoped(user, (tx) => {
+    const [comments, taskUpdates] = await this.runScoped(user, (tx, workspaceId) => {
       const visibility = this.projectWhere(user);
       return Promise.all([
         tx.comment.findMany({
-          where: { project: visibility },
+          where: { workspaceId, project: visibility },
           take: limit,
           orderBy: { createdAt: 'desc' },
           select: {
@@ -1698,7 +1930,7 @@ export class ProjectOpsTools {
           },
         }),
         tx.task.findMany({
-          where: { project: visibility },
+          where: { workspaceId, project: visibility },
           take: limit,
           orderBy: { updatedAt: 'desc' },
           select: {
@@ -1726,6 +1958,7 @@ export class ProjectOpsTools {
       const task = await tx.task.findFirst({
         where: {
           id: resolvedId,
+          workspaceId,
           project: this.projectWhere(user),
         },
         select: { id: true, projectId: true },
@@ -1786,7 +2019,7 @@ export class ProjectOpsTools {
     const take = clampLimit(args.limit, 50);
     const skip = clampOffset(args.offset);
 
-    return this.runScoped(user, async (tx) => {
+    return this.runScoped(user, async (tx, workspaceId) => {
       const resolvedId = await this.resolveTaskId(tx, user, taskId);
       if (!resolvedId) {
         throw new ToolError("Task not found or you don't have access");
@@ -1794,6 +2027,7 @@ export class ProjectOpsTools {
       const task = await tx.task.findFirst({
         where: {
           id: resolvedId,
+          workspaceId,
           project: this.projectWhere(user),
         },
         select: { id: true },
@@ -1802,7 +2036,7 @@ export class ProjectOpsTools {
         throw new ToolError("Task not found or you don't have access");
       }
 
-      const where = { taskId: task.id };
+      const where = { taskId: task.id, workspaceId };
       const [comments, total] = await Promise.all([
         tx.taskComment.findMany({
           where,
@@ -1858,7 +2092,7 @@ export class ProjectOpsTools {
       throw new ToolError('content must be at most 5000 characters');
     }
 
-    const updated = await this.runScoped(user, async (tx) => {
+    const updated = await this.runScoped(user, async (tx, workspaceId) => {
       const resolvedId = await this.resolveCommentId(tx, user, String(args.commentId).trim());
       if (!resolvedId) {
         throw new ToolError("Comment not found or you don't have access");
@@ -1866,7 +2100,8 @@ export class ProjectOpsTools {
       const comment = await tx.taskComment.findFirst({
         where: {
           id: resolvedId,
-          task: { project: this.projectWhere(user) },
+          workspaceId,
+          task: { workspaceId, project: this.projectWhere(user) },
         },
         select: { id: true, authorId: true, taskId: true },
       });
@@ -1876,7 +2111,7 @@ export class ProjectOpsTools {
       const guest = this.guestOf(user);
       if (guest) {
         const task = await tx.task.findFirst({
-          where: { id: comment.taskId, project: guest.fence },
+          where: { id: comment.taskId, workspaceId, project: guest.fence },
           select: { projectId: true },
         });
         if (!task) throw new ToolError("Comment not found or you don't have access");
@@ -1919,7 +2154,7 @@ export class ProjectOpsTools {
       throw new ToolError('commentId is required');
     }
 
-    return this.runScoped(user, async (tx) => {
+    return this.runScoped(user, async (tx, workspaceId) => {
       const resolvedId = await this.resolveCommentId(tx, user, String(args.commentId).trim());
       if (!resolvedId) {
         throw new ToolError("Comment not found or you don't have access");
@@ -1927,7 +2162,8 @@ export class ProjectOpsTools {
       const comment = await tx.taskComment.findFirst({
         where: {
           id: resolvedId,
-          task: { project: this.projectWhere(user) },
+          workspaceId,
+          task: { workspaceId, project: this.projectWhere(user) },
         },
         select: { id: true, authorId: true, taskId: true },
       });
@@ -1971,17 +2207,22 @@ export class ProjectOpsTools {
       ...(args.type ? { type: args.type.toUpperCase() as any } : {}),
       ...(args.isActive !== undefined ? { isActive: args.isActive } : {}),
     };
-    const result = await this.runScoped(user, async (tx) => {
+    const result = await this.runScoped(user, async (tx, workspaceId) => {
+      // PO-CDX30-C2 r3 R3-O2: the list and the CLIENT's contact row carry the
+      // caller's workspace (RLS is the second fence, not the only one). A
+      // CLIENT who is a contact in two workspaces must never be handed the
+      // OTHER workspace's org id here.
+      where.workspaceId = workspaceId;
       // CLIENTs only see orgs they're a contact in (matches REST org tree filter).
       if (user.role === UserRole.CLIENT) {
         const contact = await tx.contact.findFirst({
-          where: { userId: user.id },
+          where: { userId: user.id, workspaceId },
           select: { organizationId: true },
         });
         if (!contact?.organizationId) return [] as any[];
         where.id = contact.organizationId;
       }
-      return tx.organization.findMany({
+      const rows = await tx.organization.findMany({
         where,
         take: Math.min(args.limit ?? 50, 100),
         orderBy: { name: 'asc' },
@@ -1993,37 +2234,104 @@ export class ProjectOpsTools {
           parentOrgId: true,
           portalAccessEnabled: true,
           createdAt: true,
-          _count: { select: { projects: true, childOrgs: true } },
+          // PO-CDX30-C2 r4 R4-2: the hierarchy and project FKs are id-only
+          // (schema.prisma OrgHierarchy), so the counts carry the workspace.
+          _count: {
+            select: {
+              projects: { where: { workspaceId } },
+              childOrgs: { where: { workspaceId } },
+            },
+          },
         },
       });
+      return this.dropForeignParentOrgIds(tx, workspaceId, rows);
     });
     return { organizations: result, count: result.length };
   }
 
   async getOrganization(user: User, args: { id: string }) {
     if (!args.id) throw new ToolError("'id' is required.");
-    const organization = await this.runScoped(user, async (tx) => {
-      const orgId = await this.resolveOrganizationId(tx, user, args.id);
-      if (!orgId) throw new ToolError('Organization not found or no access.');
+    const organization = await this.runScoped(user, async (tx, workspaceId) => {
+      const orgId = await this.resolveOrganizationId(tx, user, args.id, workspaceId);
+      if (!orgId) {
+        // PO-CDX30-C2 r3 R3-O1: before W2 a full UUID skipped the resolver
+        // and a missing org answered below ('Organization not found.' for
+        // staff; a CLIENT's contact check answered first). A UUID that fails
+        // the workspace check gets exactly that answer, so a foreign org
+        // reads like a missing one and the message does not change.
+        const exact = classifyMcpId(args.id).kind === 'uuid';
+        throw new ToolError(
+          exact && user.role !== UserRole.CLIENT
+            ? 'Organization not found.'
+            : 'Organization not found or no access.',
+        );
+      }
       if (user.role === UserRole.CLIENT) {
+        // R3-O2: the vouching contact row must be in the caller's workspace.
         const contact = await tx.contact.findFirst({
-          where: { userId: user.id, organizationId: orgId },
+          where: { userId: user.id, organizationId: orgId, workspaceId },
           select: { id: true },
         });
         if (!contact) throw new ToolError('Organization not found or no access.');
       }
-      return tx.organization.findUnique({
-        where: { id: orgId },
+      // PO-CDX30-C2 r4 R4-2: parentOrgId -> id is an id-only FK
+      // (schema.prisma OrgHierarchy), so a hierarchy link may cross into
+      // another workspace. Children and counts carry the workspace; the
+      // parent is loaded separately, and only in this workspace.
+      const org = await tx.organization.findFirst({
+        where: { id: orgId, workspaceId },
         include: {
-          parentOrg: { select: { id: true, name: true, type: true } },
-          childOrgs: { select: { id: true, name: true, type: true, isActive: true } },
+          childOrgs: {
+            where: { workspaceId },
+            select: { id: true, name: true, type: true, isActive: true },
+          },
           createdBy: { select: { id: true, firstName: true, lastName: true, email: true } },
-          _count: { select: { projects: true, contacts: true } },
+          _count: {
+            select: {
+              projects: { where: { workspaceId } },
+              contacts: { where: { workspaceId } },
+            },
+          },
         },
       });
+      if (!org) return null;
+      const parentOrg = org.parentOrgId
+        ? await tx.organization.findFirst({
+            where: { id: org.parentOrgId, workspaceId },
+            select: { id: true, name: true, type: true },
+          })
+        : null;
+      // A parent outside the workspace reads as no parent: neither its id
+      // nor its name leaves through this org's detail.
+      return { ...org, parentOrgId: parentOrg ? org.parentOrgId : null, parentOrg };
     });
     if (!organization) throw new ToolError('Organization not found.');
     return organization;
+  }
+
+  /**
+   * PO-CDX30-C2 r4 R4-2: list_organizations returns each row's parentOrgId.
+   * The hierarchy FK is id-only, so a parent in another workspace would hand
+   * out a foreign org id. Re-read the parents in the caller's workspace and
+   * null every link that is not there.
+   */
+  private async dropForeignParentOrgIds<T extends { parentOrgId?: string | null }>(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    rows: T[],
+  ): Promise<T[]> {
+    const parentIds = [
+      ...new Set(rows.map((row) => row.parentOrgId).filter((id): id is string => !!id)),
+    ];
+    if (parentIds.length === 0) return rows;
+    const local = await tx.organization.findMany({
+      where: { id: { in: parentIds }, workspaceId },
+      select: { id: true },
+    });
+    const localIds = new Set(local.map((parent: { id: string }) => parent.id));
+    return rows.map((row) =>
+      row.parentOrgId && !localIds.has(row.parentOrgId) ? { ...row, parentOrgId: null } : row,
+    );
   }
 
   async updateOrganization(
@@ -2078,26 +2386,31 @@ export class ProjectOpsTools {
     if (args.isActive !== undefined) data.isActive = args.isActive;
     if (args.notes !== undefined) data.notes = args.notes;
 
-    const updated = await this.runScoped(user, async (tx) => {
-      const orgId = await this.resolveOrganizationId(tx, user, args.id);
+    const updated = await this.runScoped(user, async (tx, workspaceId) => {
+      const orgId = await this.resolveOrganizationId(tx, user, args.id, workspaceId);
       if (!orgId) throw new ToolError(`Organization '${args.id}' not found.`);
-      const existing = await tx.organization.findUnique({
-        where: { id: orgId },
+      const existing = await tx.organization.findFirst({
+        where: { id: orgId, workspaceId },
         select: { id: true },
       });
       if (!existing) throw new ToolError(`Organization '${args.id}' not found.`);
 
       if (args.parentOrgId !== undefined) {
         if (args.parentOrgId) {
-          const parentOrgId = await this.resolveOrganizationId(tx, user, args.parentOrgId);
+          const parentOrgId = await this.resolveOrganizationId(
+            tx,
+            user,
+            args.parentOrgId,
+            workspaceId,
+          );
           if (!parentOrgId) {
             throw new ToolError(`Parent organization '${args.parentOrgId}' not found.`);
           }
           if (parentOrgId === existing.id) {
             throw new ToolError('Organization cannot be its own parent.');
           }
-          const parent = await tx.organization.findUnique({
-            where: { id: parentOrgId },
+          const parent = await tx.organization.findFirst({
+            where: { id: parentOrgId, workspaceId },
             select: { id: true },
           });
           if (!parent) {
@@ -2156,12 +2469,13 @@ export class ProjectOpsTools {
     const organization = await this.runScoped(user, async (tx, workspaceId) => {
       let parentOrgId = args.parentOrgId;
       if (args.parentOrgId) {
-        parentOrgId = (await this.resolveOrganizationId(tx, user, args.parentOrgId)) ?? undefined;
+        parentOrgId =
+          (await this.resolveOrganizationId(tx, user, args.parentOrgId, workspaceId)) ?? undefined;
         if (!parentOrgId) {
           throw new ToolError(`Parent organization '${args.parentOrgId}' not found.`);
         }
-        const parent = await tx.organization.findUnique({
-          where: { id: parentOrgId },
+        const parent = await tx.organization.findFirst({
+          where: { id: parentOrgId, workspaceId },
           select: { id: true },
         });
         if (!parent) {
@@ -2396,13 +2710,13 @@ export class ProjectOpsTools {
       await this.assertAssignee(tx, workspaceId, args.assignedToId, found.assignedToId);
 
       if (args.organizationId) {
-        const orgId = await this.resolveOrganizationId(tx, user, args.organizationId);
+        const orgId = await this.resolveOrganizationId(tx, user, args.organizationId, workspaceId);
         if (!orgId) {
           throw new ToolError(`Organization '${args.organizationId}' not found.`);
         }
         data.organization = { connect: { id: orgId } };
-        const org = await tx.organization.findUnique({
-          where: { id: orgId },
+        const org = await tx.organization.findFirst({
+          where: { id: orgId, workspaceId },
           select: { id: true },
         });
         if (!org) {
@@ -2420,7 +2734,7 @@ export class ProjectOpsTools {
         if (merged !== undefined) data.metadata = merged;
       }
 
-      return tx.project.update({
+      const saved = await tx.project.update({
         where: { id: found.id },
         data,
         select: {
@@ -2432,10 +2746,12 @@ export class ProjectOpsTools {
           dueDate: true,
           recurrenceRule: true,
           metadata: true,
-          organization: { select: { id: true, name: true } },
+          // R4-S3: an untouched stored org link is not re-checked above.
+          organization: { select: { id: true, name: true, workspaceId: true } },
           assignedTo: { select: { id: true, firstName: true, lastName: true } },
         },
       });
+      return { ...saved, organization: sameWorkspaceOrNull(saved.organization, workspaceId) };
     });
     this.logger.log(`MCP update_project: user=${user.email} project=${updated.projectNumber}`);
     return updated;
@@ -2495,6 +2811,7 @@ export class ProjectOpsTools {
         const found = await tx.task.findFirst({
           where: {
             id: resolvedTaskId,
+            workspaceId,
             project: this.projectWhere(user),
           },
           select: {
@@ -2570,8 +2887,15 @@ export class ProjectOpsTools {
           if (target.id !== found.projectId) {
             let keepParent = false;
             if (found.parentTaskId) {
+              // PO-CDX30-C2-R2-W5: the stored parent is re-read by raw id —
+              // require it in the caller's workspace and visible to them, or
+              // the move drops it (fail closed, never trust the raw id).
               const parent = await tx.task.findFirst({
-                where: { id: found.parentTaskId },
+                where: {
+                  id: found.parentTaskId,
+                  workspaceId,
+                  project: this.projectWhere(user),
+                },
                 select: { projectId: true },
               });
               keepParent = parent?.projectId === target.id;
@@ -2700,8 +3024,15 @@ export class ProjectOpsTools {
         if (!resolvedParentTaskId) {
           throw new ToolError(`Parent task with ID ${parentTaskId} not found`);
         }
-        const parent = await tx.task.findUnique({
-          where: { id: resolvedParentTaskId },
+        // PO-CDX30-C2-R2-W5: a full-UUID parent skips the prefix resolver's
+        // visibility follow-up, so the parent read itself must require the
+        // caller's workspace and project visibility.
+        const parent = await tx.task.findFirst({
+          where: {
+            id: resolvedParentTaskId,
+            workspaceId,
+            project: this.projectWhere(user),
+          },
           select: { id: true, projectId: true },
         });
         if (!parent) {
@@ -2773,12 +3104,13 @@ export class ProjectOpsTools {
     }
     const taskId = String(args.taskId).trim();
 
-    const result = await this.runScoped(user, async (tx) => {
+    const result = await this.runScoped(user, async (tx, workspaceId) => {
       const resolvedId = await this.resolveTaskId(tx, user, taskId);
       if (!resolvedId) return null;
       const parent = await tx.task.findFirst({
         where: {
           id: resolvedId,
+          workspaceId,
           project: this.projectWhere(user),
         },
         select: {
@@ -2806,6 +3138,7 @@ export class ProjectOpsTools {
       const subtasks = await tx.task.findMany({
         where: {
           parentTaskId: parent.id,
+          workspaceId,
           AND: [{ project: this.projectWhere(user) }],
         },
         orderBy: [{ priority: 'desc' }, { dueDate: 'asc' }, { createdAt: 'desc' }],
@@ -2838,13 +3171,18 @@ export class ProjectOpsTools {
               lastName: true,
             },
           },
+          // R4-S1: counts carry the workspace.
           _count: {
-            select: { comments: true, subtasks: true },
+            select: {
+              comments: { where: { workspaceId } },
+              subtasks: { where: { workspaceId } },
+            },
           },
         },
       });
       const blockedTaskIds = await this.loadBlockedTaskIds(
         tx,
+        workspaceId,
         subtasks.map((task) => task.id),
       );
 
@@ -2951,16 +3289,40 @@ export class ProjectOpsTools {
       this.requestWorkspaceId,
     );
     const decisions: TriageDecision[] = [];
-    for (const decision of args.decisions) {
+    // PO-CDX30-C2 r3 R3-T1: before W2 a full proposal UUID went straight to
+    // TriageService.applyDecisions, which answers a proposal it cannot see
+    // PER DECISION ({ ok: false, error: 'proposal not found' }) and still
+    // applies the rest of the batch. A UUID that fails the workspace check
+    // gets exactly that result here (never reaching the service), so a
+    // foreign proposal and a missing one stay indistinguishable and one stale
+    // id does not abort the whole batch. Index -> local result.
+    const missed = new Map<number, TriageDecisionResult>();
+    for (const [index, decision] of args.decisions.entries()) {
       const next = { ...decision };
       if (next.proposalId) {
-        next.proposalId =
-          (await this.resolveDelegatedId(
-            user,
-            next.proposalId,
-            (tx, u, v) => this.resolveTriageProposalId(tx, u, v),
-            'Proposal not found or no access',
-          )) ?? next.proposalId;
+        try {
+          next.proposalId =
+            (await this.resolveDelegatedId(
+              user,
+              next.proposalId,
+              (tx, u, v, workspaceId) => this.resolveTriageProposalId(tx, u, v, workspaceId),
+              'Proposal not found or no access',
+              (id) => new ExactIdMiss(id),
+            )) ?? next.proposalId;
+        } catch (error) {
+          if (!(error instanceof ExactIdMiss)) throw error;
+          // The service checks the action before it looks the proposal up.
+          const action = String(next.action);
+          missed.set(index, {
+            id: error.id,
+            ok: false,
+            error:
+              action === 'approve' || action === 'reject'
+                ? 'proposal not found'
+                : 'action must be approve or reject',
+          });
+          next.proposalId = error.id;
+        }
       }
       if (next.targetProjectId) {
         next.targetProjectId =
@@ -2980,9 +3342,17 @@ export class ProjectOpsTools {
             "Task not found or you don't have access",
           )) ?? next.duplicateOfTaskId;
       }
-      decisions.push(next);
+      if (!missed.has(index)) decisions.push(next);
     }
-    return this.triage.applyDecisions(workspaceId, user, decisions);
+    if (missed.size === 0) return this.triage.applyDecisions(workspaceId, user, decisions);
+    // The service's batch cap counts every decision, local misses included.
+    if (args.decisions.length > 200) {
+      throw new BadRequestException('a maximum of 200 triage decisions is allowed');
+    }
+    const applied =
+      decisions.length > 0 ? await this.triage.applyDecisions(workspaceId, user, decisions) : [];
+    let cursor = 0;
+    return args.decisions.map((_decision, index) => missed.get(index) ?? applied[cursor++]);
   }
 
   async updateTaskStatus(
@@ -3010,6 +3380,7 @@ export class ProjectOpsTools {
         const found = await tx.task.findFirst({
           where: {
             id: resolvedTaskId,
+            workspaceId,
             project: this.projectWhere(user),
           },
           select: { id: true, projectId: true, status: true },
@@ -3081,11 +3452,11 @@ export class ProjectOpsTools {
       }
       const [successor, predecessor] = await Promise.all([
         tx.task.findFirst({
-          where: { id: successorId, project: this.projectWhere(user) },
+          where: { id: successorId, workspaceId, project: this.projectWhere(user) },
           select: { id: true, workspaceId: true },
         }),
         tx.task.findFirst({
-          where: { id: predecessorId, project: this.projectWhere(user) },
+          where: { id: predecessorId, workspaceId, project: this.projectWhere(user) },
           select: { id: true, workspaceId: true },
         }),
       ]);
@@ -3098,7 +3469,7 @@ export class ProjectOpsTools {
       if (successor.id === predecessor.id) {
         throw new BadRequestException('A task cannot depend on itself');
       }
-      if (await this.wouldCreateDependencyCycle(tx, predecessor.id, successor.id)) {
+      if (await this.wouldCreateDependencyCycle(tx, workspaceId, predecessor.id, successor.id)) {
         throw new BadRequestException('This dependency would create a cycle in the task graph');
       }
 
@@ -3138,7 +3509,7 @@ export class ProjectOpsTools {
         throw new ToolError('Dependency not found or no access');
       }
       const dependency = await tx.taskDependency.findUnique({
-        where: { id: resolvedDepId },
+        where: { id: resolvedDepId, workspaceId },
         select: { id: true, workspaceId: true, predecessorId: true, successorId: true },
       });
       if (!dependency || dependency.workspaceId !== workspaceId) {
@@ -3147,11 +3518,11 @@ export class ProjectOpsTools {
 
       const [predecessor, successor] = await Promise.all([
         tx.task.findFirst({
-          where: { id: dependency.predecessorId, project: this.projectWhere(user) },
+          where: { id: dependency.predecessorId, workspaceId, project: this.projectWhere(user) },
           select: { id: true },
         }),
         tx.task.findFirst({
-          where: { id: dependency.successorId, project: this.projectWhere(user) },
+          where: { id: dependency.successorId, workspaceId, project: this.projectWhere(user) },
           select: { id: true },
         }),
       ]);
@@ -3181,7 +3552,7 @@ export class ProjectOpsTools {
     if (!args?.taskId) {
       throw new ToolError("'taskId' is required.");
     }
-    const result = await this.runScoped(user, async (tx) => {
+    const result = await this.runScoped(user, async (tx, workspaceId) => {
       const resolvedTaskId = await this.resolveTaskId(tx, user, args.taskId);
       if (!resolvedTaskId) {
         throw new ToolError('Task not found or no access');
@@ -3189,6 +3560,7 @@ export class ProjectOpsTools {
       const found = await tx.task.findFirst({
         where: {
           id: resolvedTaskId,
+          workspaceId,
           project: this.projectWhere(user),
         },
         select: { id: true },
@@ -3208,7 +3580,7 @@ export class ProjectOpsTools {
     if (!args.projectId && !args.projectNumber) {
       throw new ToolError('Either projectId or projectNumber must be provided');
     }
-    const { project, documents } = await this.runScoped(user, async (tx) => {
+    const { project, documents } = await this.runScoped(user, async (tx, workspaceId) => {
       const projectWhere = await this.exclusiveProjectWhere(tx, user, args);
       if (!projectWhere) {
         throw new ToolError('Project not found or no access');
@@ -3221,7 +3593,7 @@ export class ProjectOpsTools {
         throw new ToolError('Project not found or no access');
       }
       const docs = await tx.document.findMany({
-        where: { projectId: proj.id },
+        where: { projectId: proj.id, workspaceId },
         orderBy: { uploadedAt: 'desc' },
         select: {
           id: true,
@@ -3282,6 +3654,7 @@ export class ProjectOpsTools {
         return tx.document.findFirst({
           where: {
             fileName: args.fileName!,
+            workspaceId,
             project: {
               ...this.projectWhere(user),
               projectNumber: args.projectNumber!,
@@ -4061,8 +4434,9 @@ export class ProjectOpsTools {
     const ruleId = await this.resolveDelegatedId(
       user,
       args.id,
-      (tx, u, v) => this.resolveAutomationId(tx, u, v),
+      (tx, u, v, workspaceId) => this.resolveAutomationId(tx, u, v, workspaceId),
       'Automation not found or no access',
+      automationRuleNotFound,
     );
     const res = await w2.automations.update(await this.resolveWorkspace(user), user, ruleId!, {
       enabled: args.enabled,
@@ -4081,8 +4455,9 @@ export class ProjectOpsTools {
     const ruleId = await this.resolveDelegatedId(
       user,
       args.id,
-      (tx, u, v) => this.resolveAutomationId(tx, u, v),
+      (tx, u, v, workspaceId) => this.resolveAutomationId(tx, u, v, workspaceId),
       'Automation not found or no access',
+      automationRuleNotFound,
     );
     const res = await w2.automations.remove(await this.resolveWorkspace(user), user, ruleId!);
     this.logger.log(`MCP delete_automation: user=${user.email} rule=${ruleId}`);
