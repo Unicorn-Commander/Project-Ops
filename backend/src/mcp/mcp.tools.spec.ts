@@ -4428,6 +4428,170 @@ describe('ProjectOpsTools — PO-CDX30-C2 r3 R3-O2 organization list and CLIENT 
   });
 });
 
+describe('ProjectOpsTools — PO-CDX30-C2 r4 R4-2 organization hierarchy reads carry the workspace', () => {
+  // Organization.parentOrgId -> id is an id-only FK (schema.prisma
+  // OrgHierarchy), so a parent/child link can cross workspaces. This double
+  // answers like Prisma with RLS OFF: a nested include or count WITHOUT a
+  // workspace where returns the foreign rows too. Fictional uuids only.
+  const WS = 'ws-r4o2';
+  const OTHER = 'ws-r4o2-foreign';
+  const LOCAL = '90c5847a-aaaa-4aaa-8aaa-000000000001';
+  const LOCAL_CHILD = '90c5847a-aaaa-4aaa-8aaa-000000000002';
+  const FOREIGN_PARENT = '91c5847a-aaaa-4aaa-8aaa-000000000003';
+  const FOREIGN_CHILD = '91c5847a-aaaa-4aaa-8aaa-000000000004';
+  const orgs = [
+    {
+      id: LOCAL,
+      workspaceId: WS,
+      name: 'Local',
+      type: 'CLIENT',
+      isActive: true,
+      parentOrgId: FOREIGN_PARENT,
+    },
+    {
+      id: LOCAL_CHILD,
+      workspaceId: WS,
+      name: 'Local child',
+      type: 'CLIENT',
+      isActive: true,
+      parentOrgId: LOCAL,
+    },
+    {
+      id: FOREIGN_PARENT,
+      workspaceId: OTHER,
+      name: 'Foreign parent',
+      type: 'CLIENT',
+      isActive: true,
+      parentOrgId: null,
+    },
+    {
+      id: FOREIGN_CHILD,
+      workspaceId: OTHER,
+      name: 'Foreign child',
+      type: 'CLIENT',
+      isActive: true,
+      parentOrgId: LOCAL,
+    },
+  ];
+  const projects = [
+    { organizationId: LOCAL, workspaceId: WS },
+    { organizationId: LOCAL, workspaceId: OTHER },
+  ];
+  const contacts = [
+    { organizationId: LOCAL, workspaceId: WS },
+    { organizationId: LOCAL, workspaceId: OTHER },
+  ];
+
+  const matches = (row: any, where: any = {}) =>
+    Object.entries(where).every(([key, value]: [string, any]) =>
+      value && typeof value === 'object' && Array.isArray(value.in)
+        ? value.in.includes(row[key])
+        : row[key] === value,
+    );
+  const pick = (row: any, select: any) =>
+    Object.fromEntries(Object.keys(select).map((key) => [key, row[key]]));
+  const countOf = (spec: any, rows: any[], fk: string, id: string) =>
+    rows.filter((r) => r[fk] === id && matches(r, spec === true ? {} : spec.where)).length;
+  const shape = (row: any, args: any) => {
+    const nested = args.include ?? args.select ?? {};
+    const out: any = args.include ? { ...row } : {};
+    for (const [key, spec] of Object.entries(nested) as [string, any][]) {
+      if (key === 'parentOrg') {
+        const parent = orgs.find((o) => o.id === row.parentOrgId);
+        out.parentOrg = parent ? pick(parent, spec.select) : null;
+      } else if (key === 'childOrgs') {
+        out.childOrgs = orgs
+          .filter((o) => o.parentOrgId === row.id && matches(o, spec.where))
+          .map((o) => pick(o, spec.select));
+      } else if (key === 'createdBy') {
+        out.createdBy = null;
+      } else if (key === '_count') {
+        const sel = spec.select;
+        out._count = {
+          ...(sel.projects
+            ? { projects: countOf(sel.projects, projects, 'organizationId', row.id) }
+            : {}),
+          ...(sel.contacts
+            ? { contacts: countOf(sel.contacts, contacts, 'organizationId', row.id) }
+            : {}),
+          ...(sel.childOrgs
+            ? { childOrgs: countOf(sel.childOrgs, orgs, 'parentOrgId', row.id) }
+            : {}),
+        };
+      } else if (spec === true) {
+        out[key] = row[key];
+      }
+    }
+    return out;
+  };
+  const organization = {
+    findFirst: jest.fn(async (args: any) => {
+      const row = orgs.find((o) => matches(o, args.where));
+      return row ? shape(row, args) : null;
+    }),
+    findMany: jest.fn(async (args: any) =>
+      orgs.filter((o) => matches(o, args.where)).map((o) => shape(o, args)),
+    ),
+  };
+
+  function makeTools() {
+    const tx = { organization };
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      undefined,
+    );
+  }
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('get_organization shows neither a foreign parent nor a foreign child, and its counts exclude foreign rows', async () => {
+    const res: any = await makeTools().getOrganization(baseUser({ role: UserRole.ADMIN }), {
+      id: LOCAL,
+    });
+    expect(res.id).toBe(LOCAL);
+    expect(res.parentOrg).toBeNull();
+    expect(res.parentOrgId).toBeNull();
+    expect(res.childOrgs).toEqual([
+      { id: LOCAL_CHILD, name: 'Local child', type: 'CLIENT', isActive: true },
+    ]);
+    expect(res._count).toEqual({ projects: 1, contacts: 1 });
+    expect(JSON.stringify(res)).not.toContain(FOREIGN_PARENT);
+    expect(JSON.stringify(res)).not.toContain(FOREIGN_CHILD);
+    expect(JSON.stringify(res)).not.toContain('Foreign');
+  });
+
+  it('get_organization still shows a parent in the same workspace', async () => {
+    const res: any = await makeTools().getOrganization(baseUser({ role: UserRole.ADMIN }), {
+      id: LOCAL_CHILD,
+    });
+    expect(res.parentOrgId).toBe(LOCAL);
+    expect(res.parentOrg).toEqual({ id: LOCAL, name: 'Local', type: 'CLIENT' });
+    expect(res.childOrgs).toEqual([]);
+  });
+
+  it('list_organizations counts only same-workspace children and nulls a foreign parent id', async () => {
+    const res: any = await makeTools().listOrganizations(baseUser({ role: UserRole.ADMIN }), {});
+    const byId = Object.fromEntries(res.organizations.map((o: any) => [o.id, o]));
+    expect(Object.keys(byId).sort()).toEqual([LOCAL, LOCAL_CHILD].sort());
+    expect(byId[LOCAL]._count).toEqual({ projects: 1, childOrgs: 1 });
+    expect(byId[LOCAL].parentOrgId).toBeNull();
+    expect(byId[LOCAL_CHILD].parentOrgId).toBe(LOCAL);
+    expect(JSON.stringify(res)).not.toContain(FOREIGN_PARENT);
+  });
+});
+
 describe('ProjectOpsTools — PO-CDX30-C2-R2-W3 CLIENT org lookup carries the workspace', () => {
   // The CLIENT branch of resolveOrganizationId matched the caller's contact
   // row by userId + organizationId with NO workspace predicate: with RLS off

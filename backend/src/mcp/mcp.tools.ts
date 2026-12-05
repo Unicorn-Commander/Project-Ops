@@ -2115,7 +2115,7 @@ export class ProjectOpsTools {
         if (!contact?.organizationId) return [] as any[];
         where.id = contact.organizationId;
       }
-      return tx.organization.findMany({
+      const rows = await tx.organization.findMany({
         where,
         take: Math.min(args.limit ?? 50, 100),
         orderBy: { name: 'asc' },
@@ -2127,9 +2127,17 @@ export class ProjectOpsTools {
           parentOrgId: true,
           portalAccessEnabled: true,
           createdAt: true,
-          _count: { select: { projects: true, childOrgs: true } },
+          // PO-CDX30-C2 r4 R4-2: the hierarchy and project FKs are id-only
+          // (schema.prisma OrgHierarchy), so the counts carry the workspace.
+          _count: {
+            select: {
+              projects: { where: { workspaceId } },
+              childOrgs: { where: { workspaceId } },
+            },
+          },
         },
       });
+      return this.dropForeignParentOrgIds(tx, workspaceId, rows);
     });
     return { organizations: result, count: result.length };
   }
@@ -2159,18 +2167,64 @@ export class ProjectOpsTools {
         });
         if (!contact) throw new ToolError('Organization not found or no access.');
       }
-      return tx.organization.findFirst({
+      // PO-CDX30-C2 r4 R4-2: parentOrgId -> id is an id-only FK
+      // (schema.prisma OrgHierarchy), so a hierarchy link may cross into
+      // another workspace. Children and counts carry the workspace; the
+      // parent is loaded separately, and only in this workspace.
+      const org = await tx.organization.findFirst({
         where: { id: orgId, workspaceId },
         include: {
-          parentOrg: { select: { id: true, name: true, type: true } },
-          childOrgs: { select: { id: true, name: true, type: true, isActive: true } },
+          childOrgs: {
+            where: { workspaceId },
+            select: { id: true, name: true, type: true, isActive: true },
+          },
           createdBy: { select: { id: true, firstName: true, lastName: true, email: true } },
-          _count: { select: { projects: true, contacts: true } },
+          _count: {
+            select: {
+              projects: { where: { workspaceId } },
+              contacts: { where: { workspaceId } },
+            },
+          },
         },
       });
+      if (!org) return null;
+      const parentOrg = org.parentOrgId
+        ? await tx.organization.findFirst({
+            where: { id: org.parentOrgId, workspaceId },
+            select: { id: true, name: true, type: true },
+          })
+        : null;
+      // A parent outside the workspace reads as no parent: neither its id
+      // nor its name leaves through this org's detail.
+      return { ...org, parentOrgId: parentOrg ? org.parentOrgId : null, parentOrg };
     });
     if (!organization) throw new ToolError('Organization not found.');
     return organization;
+  }
+
+  /**
+   * PO-CDX30-C2 r4 R4-2: list_organizations returns each row's parentOrgId.
+   * The hierarchy FK is id-only, so a parent in another workspace would hand
+   * out a foreign org id. Re-read the parents in the caller's workspace and
+   * null every link that is not there.
+   */
+  private async dropForeignParentOrgIds<T extends { parentOrgId?: string | null }>(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    rows: T[],
+  ): Promise<T[]> {
+    const parentIds = [
+      ...new Set(rows.map((row) => row.parentOrgId).filter((id): id is string => !!id)),
+    ];
+    if (parentIds.length === 0) return rows;
+    const local = await tx.organization.findMany({
+      where: { id: { in: parentIds }, workspaceId },
+      select: { id: true },
+    });
+    const localIds = new Set(local.map((parent: { id: string }) => parent.id));
+    return rows.map((row) =>
+      row.parentOrgId && !localIds.has(row.parentOrgId) ? { ...row, parentOrgId: null } : row,
+    );
   }
 
   async updateOrganization(
