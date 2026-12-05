@@ -39,6 +39,9 @@ function make(status = 'active') {
         async ({ where }: any) =>
           workspaces.find((w) => (where.id ? w.id === where.id : w.slug === where.slug)) ?? null,
       ),
+      findMany: jest.fn(async ({ where }: any) =>
+        workspaces.filter((w) => where.id.in.includes(w.id)),
+      ),
       create: jest.fn(async ({ data }: any) => {
         const row = { ...data, status: 'active' };
         workspaces.push(row);
@@ -168,5 +171,18 @@ describe('AuthService SSO lifecycle fence', () => {
     expect(t.jwt.sign).toHaveBeenCalledTimes(1);
     expect((user as any).__fencedToken).toBe('fenced-token');
     expect((user as any).__fencedToken).not.toBe('late-token');
+  });
+
+  it('reuses the fenced session after commit instead of signing outside the fence', async () => {
+    const t = make('active');
+    const user = await t.auth.validateKeycloakUser('sub-4', {
+      email: 'member2@fictional.example',
+      email_verified: true,
+    });
+
+    const result = await t.auth.generateTokenForUser(user);
+
+    expect(result.access_token).toBe('fenced-token');
+    expect(t.jwt.sign).toHaveBeenCalledTimes(1);
   });
 });
