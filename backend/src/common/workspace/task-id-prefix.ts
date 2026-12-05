@@ -134,7 +134,10 @@ export async function pickUniquePrefixMatch(
 }
 
 /**
- * Full UUID → returned unchanged (no prefix query). 8–31 hex (dashes ignored)
+ * Full UUID → returned unchanged (no prefix query), or — when the caller
+ * passes `verifyExact` (PO-CDX30-C2-R2-W2) — only after that check confirms
+ * the row exists in the caller's scope; a failed check is a not-found (null),
+ * the same answer a zero-match prefix gives. 8–31 hex (dashes ignored)
  * → unique visible row. Anything else → original value so existing exact-id
  * / projectNumber paths keep working. Zero prefix matches → null (caller's
  * not-found). Multiple visible matches → ambiguous error.
@@ -142,10 +145,14 @@ export async function pickUniquePrefixMatch(
 export async function resolveClassifiedId(
   value: string,
   lookupPrefix: (classified: Extract<McpIdClass, { kind: 'prefix' }>) => Promise<string | null>,
+  verifyExact?: (id: string) => Promise<boolean>,
 ): Promise<string | null> {
   const classified = classifyMcpId(value);
   if (classified.kind === 'empty') return null;
-  if (classified.kind === 'uuid') return classified.value;
+  if (classified.kind === 'uuid') {
+    if (!verifyExact) return classified.value;
+    return (await verifyExact(classified.value)) ? classified.value : null;
+  }
   if (classified.kind === 'other') return classified.value;
   return lookupPrefix(classified);
 }

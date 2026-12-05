@@ -4026,3 +4026,113 @@ describe('ProjectOpsTools — PO-CDX30-C2-R2-W1 project filters always carry the
     expect(update).not.toHaveBeenCalled();
   });
 });
+
+describe('ProjectOpsTools — PO-CDX30-C2-R2-W2 exact ids are verified in the caller workspace', () => {
+  // resolveClassifiedId passed a full UUID through with NO check, so an exact
+  // id for an organization / triage proposal / automation in ANOTHER
+  // workspace resolved (and the tool then read or wrote it) whenever RLS was
+  // off or the role bypassed it. Exact ids must be verified to exist in the
+  // caller's workspace first, with the same not-found message, and the final
+  // organization read/write must carry workspaceId too.
+  const WS = 'ws-r2w2';
+  const ORG = '40c5847a-cccc-4ccc-8ccc-555555555555';
+  const PROPOSAL = '50c5847a-dddd-4ddd-8ddd-666666666666';
+  const RULE = '60c5847a-eeee-4eee-8eee-777777777777';
+
+  // A database whose only matching row lives in ANOTHER workspace: a query
+  // carrying the caller's workspaceId sees nothing; one without it returns
+  // the foreign row.
+  const foreignOnly = (row: any) =>
+    jest.fn(async (args: any) => (args.where.workspaceId === WS ? null : row));
+
+  function makeTools(tx: any, opts?: { triage?: any; wave2?: any }) {
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      opts?.triage,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      opts?.wave2 as any,
+    );
+  }
+
+  it('get_organization verifies a full org id in the caller workspace; a foreign org is not-found and never read', async () => {
+    const findFirst = foreignOnly({ id: ORG });
+    const findUnique = jest.fn(async () => ({ id: ORG }));
+    const tools = makeTools({ organization: { findFirst, findUnique } });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    await expect(tools.getOrganization(staff, { id: ORG })).rejects.toThrow(
+      /Organization not found or no access/,
+    );
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { id: ORG, workspaceId: WS },
+      select: { id: true },
+    });
+    expect(findUnique).not.toHaveBeenCalled();
+  });
+
+  it('update_organization verifies a full org id in the caller workspace; a foreign org is never updated', async () => {
+    const findFirst = foreignOnly({ id: ORG });
+    const update = jest.fn();
+    const tools = makeTools({ organization: { findFirst, update } });
+    const admin = baseUser({ role: UserRole.ADMIN });
+
+    await expect(tools.updateOrganization(admin, { id: ORG, name: 'x' })).rejects.toThrow(
+      /not found/,
+    );
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { id: ORG, workspaceId: WS },
+      select: { id: true },
+    });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('rule_triage_proposals verifies a full proposal id in the caller workspace; a foreign proposal is not-found and the service is never called', async () => {
+    const findFirst = foreignOnly({ id: PROPOSAL });
+    const applyDecisions = jest.fn(async () => []);
+    const tools = makeTools(
+      { triageProposal: { findFirst } },
+      { triage: { applyDecisions } },
+    );
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    await expect(
+      tools.ruleTriageProposals(staff, {
+        decisions: [{ proposalId: PROPOSAL, action: 'approve' }] as any,
+      }),
+    ).rejects.toThrow(/Proposal not found or no access/);
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { id: PROPOSAL, workspaceId: WS },
+      select: { id: true },
+    });
+    expect(applyDecisions).not.toHaveBeenCalled();
+  });
+
+  it('set_automation_enabled verifies a full rule id in the caller workspace; a foreign rule is not-found and never updated', async () => {
+    const findFirst = foreignOnly({ id: RULE });
+    const update = jest.fn(async () => ({ id: RULE, enabled: false }));
+    const tools = makeTools(
+      { automationRule: { findFirst } },
+      { wave2: { automations: { update } } },
+    );
+    const admin = baseUser({ role: UserRole.ADMIN });
+
+    await expect(tools.setAutomationEnabled(admin, { id: RULE, enabled: false })).rejects.toThrow(
+      /Automation not found or no access/,
+    );
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { id: RULE, workspaceId: WS },
+      select: { id: true },
+    });
+    expect(update).not.toHaveBeenCalled();
+  });
+});

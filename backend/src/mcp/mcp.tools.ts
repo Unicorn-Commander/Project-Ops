@@ -678,23 +678,35 @@ export class ProjectOpsTools {
     value: string,
     workspaceId: string,
   ): Promise<string | null> {
-    return resolveClassifiedId(value, async (classified) => {
-      const ids = await lookupPrefixIds(tx, 'organizations', classified.hex);
-      if (ids.length === 0) return null;
-      if (user.role === UserRole.CLIENT) {
-        const contact = await tx.contact.findFirst({
-          where: { userId: user.id, organizationId: { in: ids } },
-          select: { organizationId: true },
+    return resolveClassifiedId(
+      value,
+      async (classified) => {
+        const ids = await lookupPrefixIds(tx, 'organizations', classified.hex);
+        if (ids.length === 0) return null;
+        if (user.role === UserRole.CLIENT) {
+          const contact = await tx.contact.findFirst({
+            where: { userId: user.id, organizationId: { in: ids } },
+            select: { organizationId: true },
+          });
+          const visible = ids
+            .filter((id) => id === contact?.organizationId)
+            .map((id) => ({ id }));
+          return pickUniquePrefixMatch(classified.display, visible);
+        }
+        const visible = await tx.organization.findMany({
+          where: { id: { in: ids }, workspaceId },
+          select: { id: true },
         });
-        const visible = ids.filter((id) => id === contact?.organizationId).map((id) => ({ id }));
         return pickUniquePrefixMatch(classified.display, visible);
-      }
-      const visible = await tx.organization.findMany({
-        where: { id: { in: ids }, workspaceId },
-        select: { id: true },
-      });
-      return pickUniquePrefixMatch(classified.display, visible);
-    });
+      },
+      // PO-CDX30-C2-R2-W2: a full UUID passes the prefix path untouched, so
+      // verify the row exists in the caller's workspace before returning it.
+      async (id) =>
+        !!(await tx.organization?.findFirst?.({
+          where: { id, workspaceId },
+          select: { id: true },
+        })),
+    );
   }
 
   private async resolveTriageProposalId(
@@ -703,15 +715,24 @@ export class ProjectOpsTools {
     value: string,
     workspaceId: string,
   ): Promise<string | null> {
-    return resolveClassifiedId(value, async (classified) => {
-      const ids = await lookupPrefixIds(tx, 'triage_proposals', classified.hex);
-      if (ids.length === 0) return null;
-      const visible = await tx.triageProposal.findMany({
-        where: { id: { in: ids }, workspaceId },
-        select: { id: true },
-      });
-      return pickUniquePrefixMatch(classified.display, visible);
-    });
+    return resolveClassifiedId(
+      value,
+      async (classified) => {
+        const ids = await lookupPrefixIds(tx, 'triage_proposals', classified.hex);
+        if (ids.length === 0) return null;
+        const visible = await tx.triageProposal.findMany({
+          where: { id: { in: ids }, workspaceId },
+          select: { id: true },
+        });
+        return pickUniquePrefixMatch(classified.display, visible);
+      },
+      // PO-CDX30-C2-R2-W2: exact ids are verified in the caller's workspace.
+      async (id) =>
+        !!(await tx.triageProposal?.findFirst?.({
+          where: { id, workspaceId },
+          select: { id: true },
+        })),
+    );
   }
 
   private async resolveAutomationId(
@@ -720,15 +741,24 @@ export class ProjectOpsTools {
     value: string,
     workspaceId: string,
   ): Promise<string | null> {
-    return resolveClassifiedId(value, async (classified) => {
-      const ids = await lookupPrefixIds(tx, 'automation_rules', classified.hex);
-      if (ids.length === 0) return null;
-      const visible = await tx.automationRule.findMany({
-        where: { id: { in: ids }, workspaceId },
-        select: { id: true },
-      });
-      return pickUniquePrefixMatch(classified.display, visible);
-    });
+    return resolveClassifiedId(
+      value,
+      async (classified) => {
+        const ids = await lookupPrefixIds(tx, 'automation_rules', classified.hex);
+        if (ids.length === 0) return null;
+        const visible = await tx.automationRule.findMany({
+          where: { id: { in: ids }, workspaceId },
+          select: { id: true },
+        });
+        return pickUniquePrefixMatch(classified.display, visible);
+      },
+      // PO-CDX30-C2-R2-W2: exact ids are verified in the caller's workspace.
+      async (id) =>
+        !!(await tx.automationRule?.findFirst?.({
+          where: { id, workspaceId },
+          select: { id: true },
+        })),
+    );
   }
 
   /** Exclusive id vs projectNumber lookup, with prefix resolution on the id. */
@@ -749,6 +779,9 @@ export class ProjectOpsTools {
   /**
    * Resolve a prefix without a surrounding tool tx (delegated time/wave2 tools).
    * Non-prefix values pass through so existing mocks (`p1`, `t1`) stay exact-id.
+   * Full UUIDs go THROUGH the resolver too (PO-CDX30-C2-R2-W2): resolvers
+   * without an exact-id check return them unchanged, the organization / triage
+   * / automation resolvers verify them against the caller's workspace.
    */
   private async resolveDelegatedId(
     user: User,
@@ -764,7 +797,8 @@ export class ProjectOpsTools {
     if (value == null) return undefined;
     const trimmed = String(value).trim();
     if (!trimmed) return value;
-    if (classifyMcpId(trimmed).kind !== 'prefix') return trimmed;
+    const kind = classifyMcpId(trimmed).kind;
+    if (kind !== 'prefix' && kind !== 'uuid') return trimmed;
     const resolved = await this.runScoped(user, (tx, workspaceId) =>
       resolveInTx(tx, user, trimmed, workspaceId),
     );
@@ -2047,8 +2081,8 @@ export class ProjectOpsTools {
         });
         if (!contact) throw new ToolError('Organization not found or no access.');
       }
-      return tx.organization.findUnique({
-        where: { id: orgId },
+      return tx.organization.findFirst({
+        where: { id: orgId, workspaceId },
         include: {
           parentOrg: { select: { id: true, name: true, type: true } },
           childOrgs: { select: { id: true, name: true, type: true, isActive: true } },
@@ -2116,8 +2150,8 @@ export class ProjectOpsTools {
     const updated = await this.runScoped(user, async (tx, workspaceId) => {
       const orgId = await this.resolveOrganizationId(tx, user, args.id, workspaceId);
       if (!orgId) throw new ToolError(`Organization '${args.id}' not found.`);
-      const existing = await tx.organization.findUnique({
-        where: { id: orgId },
+      const existing = await tx.organization.findFirst({
+        where: { id: orgId, workspaceId },
         select: { id: true },
       });
       if (!existing) throw new ToolError(`Organization '${args.id}' not found.`);
@@ -2136,8 +2170,8 @@ export class ProjectOpsTools {
           if (parentOrgId === existing.id) {
             throw new ToolError('Organization cannot be its own parent.');
           }
-          const parent = await tx.organization.findUnique({
-            where: { id: parentOrgId },
+          const parent = await tx.organization.findFirst({
+            where: { id: parentOrgId, workspaceId },
             select: { id: true },
           });
           if (!parent) {
@@ -2201,8 +2235,8 @@ export class ProjectOpsTools {
         if (!parentOrgId) {
           throw new ToolError(`Parent organization '${args.parentOrgId}' not found.`);
         }
-        const parent = await tx.organization.findUnique({
-          where: { id: parentOrgId },
+        const parent = await tx.organization.findFirst({
+          where: { id: parentOrgId, workspaceId },
           select: { id: true },
         });
         if (!parent) {
@@ -2442,8 +2476,8 @@ export class ProjectOpsTools {
           throw new ToolError(`Organization '${args.organizationId}' not found.`);
         }
         data.organization = { connect: { id: orgId } };
-        const org = await tx.organization.findUnique({
-          where: { id: orgId },
+        const org = await tx.organization.findFirst({
+          where: { id: orgId, workspaceId },
           select: { id: true },
         });
         if (!org) {
