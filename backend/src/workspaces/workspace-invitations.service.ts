@@ -9,6 +9,7 @@ import { MembershipStatus, Prisma, User, WorkspaceRole } from '@prisma/client';
 import { createHash, randomBytes } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { MembershipService } from '../common/workspace/membership.service';
+import { workspaceUnavailableProblem } from '../common/http/problem-document';
 
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 @Injectable()
@@ -149,7 +150,13 @@ export class WorkspaceInvitationsService {
         throw new ForbiddenException('Invitation belongs to a different email.');
       await tx.$queryRaw`SELECT id FROM workspaces WHERE id=${seen.workspaceId} FOR SHARE`;
       const ws = await tx.workspace.findUnique({ where: { id: seen.workspaceId } });
-      if (!ws || ws.status !== 'active') throw new ForbiddenException('Workspace is not active.');
+      if (!ws) throw new ForbiddenException('Workspace is not active.');
+      if (ws.status !== 'active') {
+        if (['suspended', 'archived', 'deleting'].includes(ws.status)) {
+          throw workspaceUnavailableProblem(ws.id, ws.status);
+        }
+        throw new ForbiddenException('Workspace is not active.');
+      }
       const userKey = MembershipService.membershipKey(user);
       // A concurrent grant may win the insert; never overwrite its role or
       // status. A native ON CONFLICT DO NOTHING is the race-safe form: a

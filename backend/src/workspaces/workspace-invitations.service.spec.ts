@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException } from '@nes
 import { createHash } from 'crypto';
 import { User, WorkspaceRole } from '@prisma/client';
 import { MembershipService } from '../common/workspace/membership.service';
+import { ProblemDocumentException } from '../common/http/problem-document';
 import { WorkspaceInvitationsService } from './workspace-invitations.service';
 
 /**
@@ -36,7 +37,11 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
     revokedAt?: Date | null;
   }
 
-  function make(opts: { members?: MemberRow[]; invitation?: any | null }) {
+  function make(opts: {
+    members?: MemberRow[];
+    invitation?: any | null;
+    workspaceStatus?: string;
+  }) {
     const members = opts.members ?? [];
     const invitations: any[] = opts.invitation ? [opts.invitation] : [];
     const audit: any[] = [];
@@ -59,7 +64,14 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
       workspace: {
         // Any id answers active (the POREM-R3-3 flow test uses a second id).
         findUnique: async ({ where }: any) =>
-          where.id ? { id: where.id, slug: 'ws', displayName: 'WS', status: 'active' } : null,
+          where.id
+            ? {
+                id: where.id,
+                slug: 'ws',
+                displayName: 'WS',
+                status: opts.workspaceStatus ?? 'active',
+              }
+            : null,
       },
       membership: {
         findUnique: async ({ where }: any) =>
@@ -262,6 +274,18 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
 
       await expect(svc.accept(invitee, token)).rejects.toThrow(ForbiddenException);
       expect(members.find((m) => m.userKey === 'kc-dana')).toMatchObject({ status: 'SUSPENDED' });
+    });
+
+    it('uses the lifecycle problem for a locked workspace', async () => {
+      const token = 'fictional-invite-token-locked';
+      const { svc, members } = make({
+        members: [],
+        invitation: pendingInvite(token),
+        workspaceStatus: 'suspended',
+      });
+
+      await expect(svc.accept(invitee, token)).rejects.toBeInstanceOf(ProblemDocumentException);
+      expect(members).toHaveLength(0);
     });
 
     it('PO-REMOVE-2B: a revoked invitation (issued before a removal) cannot reactivate a tombstone', async () => {

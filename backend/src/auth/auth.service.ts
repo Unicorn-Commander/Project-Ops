@@ -624,6 +624,7 @@ export class AuthService {
             select: { workspaceId: true },
           })
         : [];
+      const inviteWorkspaceIds = inviteRows.map((invite) => invite.workspaceId);
       const invitedWorkspaceIds: string[] = [];
       for (const invite of inviteRows) {
         const ws = await tx.workspace.findUnique({
@@ -646,7 +647,7 @@ export class AuthService {
             ? [entitledWorkspaceId]
             : []
           : [this.membershipService.bootstrapWorkspaceId]
-        : invitedWorkspaceIds;
+        : inviteWorkspaceIds;
       if (!access.allowed && targetWorkspaceIds.length === 0) {
         throw new NoWorkspaceAccessException();
       }
