@@ -228,11 +228,30 @@ export class BillableRollupService {
     // claim is billed=true + invoiceRef=<claim token> (no pending column exists
     // and the schema is frozen in this batch); it is reverted on a definite
     // failure and replaced by the AO invoice id on success.
+    // PO-CDX30-B1: the flat-fee rows are claimed in the SAME step and the same
+    // conditional way, into the columns that already record their invoicing
+    // (Task.invoicedAt + Task.invoiceExternalRef, Project.flatFeeInvoicedAt),
+    // so two concurrent rollups can never bill the same flat fee twice.
     const claimToken = `${CLAIM_PREFIX}${randomUUID()}`;
+    const claimStamp = new Date();
     const claimIds = priced.map((e) => e.id);
+    const claimTaskIds = fees.lines
+      .filter((line) => line.kind === 'fixed_task' && line.taskId)
+      .map((line) => line.taskId as string);
+    const claimProjectIds = fees.lines
+      .filter((line) => line.kind === 'fixed_project')
+      .map((line) => line.projectId);
     let claimed = false;
-    if (this.ao.isLive() && claimIds.length > 0) {
-      await this.claimEntries(user, workspaceId, claimIds, claimToken);
+    if (this.ao.isLive() && claimIds.length + claimTaskIds.length + claimProjectIds.length > 0) {
+      await this.claimEntries(
+        user,
+        workspaceId,
+        claimIds,
+        claimToken,
+        claimTaskIds,
+        claimProjectIds,
+        claimStamp,
+      );
       claimed = true;
     }
     try {
@@ -284,7 +303,7 @@ export class BillableRollupService {
             if (issued.reason === 'INVALID_RESPONSE') {
               claimed = false; // the AO invoice may exist: stay claimed
               // F4: the create succeeded, so the AO id is known; keep it with the claim.
-              await this.recordAoIdOnClaim(user, workspaceId, claimToken, invoice.id);
+              await this.recordAoIdOnClaim(user, workspaceId, claimToken, invoice.id, claimTaskIds);
               this.throwAmbiguous(claimToken, externalRef, issued.message);
             }
             await this.auditDraft(
@@ -316,6 +335,7 @@ export class BillableRollupService {
           { ok: true, invoice },
           draft.total,
           claimToken,
+          claimStamp,
         );
         await this.audit.log({
           workspaceId,
@@ -375,7 +395,15 @@ export class BillableRollupService {
         ...preview,
       };
     } finally {
-      if (claimed) await this.releaseClaim(workspaceId, user, claimToken);
+      if (claimed)
+        await this.releaseClaim(
+          workspaceId,
+          user,
+          claimToken,
+          claimTaskIds,
+          claimProjectIds,
+          claimStamp,
+        );
     }
   }
 
@@ -665,15 +693,30 @@ export class BillableRollupService {
   }
 
   /** F4: keep the known AO invoice id with a claim that stays reserved (best effort). */
-  private async recordAoIdOnClaim(user: User, workspaceId: string, token: string, aoId: string) {
+  private async recordAoIdOnClaim(
+    user: User,
+    workspaceId: string,
+    token: string,
+    aoId: string,
+    fixedTaskIds: string[] = [],
+  ) {
     try {
       await this.workspaceContext.runForUser(
         user,
-        (tx) =>
-          tx.timeEntry.updateMany({
+        async (tx) => {
+          await tx.timeEntry.updateMany({
             where: { workspaceId, billed: true, invoiceRef: token },
             data: { invoiceRef: claimRefWithAoId(token, aoId) },
-          }),
+          });
+          if (fixedTaskIds.length) {
+            // PO-CDX30-B1: a claimed task fee carries the same claim token in
+            // invoiceExternalRef; keep the known AO id with it too.
+            await tx.task.updateMany({
+              where: { workspaceId, invoiceExternalRef: token },
+              data: { invoiceExternalRef: claimRefWithAoId(token, aoId) },
+            });
+          }
+        },
         workspaceId,
       );
     } catch (err) {
@@ -863,25 +906,60 @@ export class BillableRollupService {
    * the same entry; if fewer rows are claimed than requested the partial claim
    * is rolled back with the tx and the caller gets a 409.
    */
-  private async claimEntries(user: User, workspaceId: string, ids: string[], token: string) {
+  private async claimEntries(
+    user: User,
+    workspaceId: string,
+    ids: string[],
+    token: string,
+    fixedTaskIds: string[],
+    flatFeeProjectIds: string[],
+    claimStamp: Date,
+  ) {
     await this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const res = await tx.timeEntry.updateMany({
-          where: {
-            id: { in: ids },
-            workspaceId,
-            billed: false,
-            approvalStatus: 'APPROVED',
-            billable: true,
-            endedAt: { not: null },
-          },
-          data: { billed: true, invoiceRef: token },
-        });
-        if (res.count !== ids.length) {
-          throw new ConflictException(
-            'Some of these time entries are being invoiced by another request. Retry shortly.',
-          );
+        if (ids.length) {
+          const res = await tx.timeEntry.updateMany({
+            where: {
+              id: { in: ids },
+              workspaceId,
+              billed: false,
+              approvalStatus: 'APPROVED',
+              billable: true,
+              endedAt: { not: null },
+            },
+            data: { billed: true, invoiceRef: token },
+          });
+          if (res.count !== ids.length) {
+            throw new ConflictException(
+              'Some of these time entries are being invoiced by another request. Retry shortly.',
+            );
+          }
+        }
+        // PO-CDX30-B1: claim the flat-fee rows the same conditional way, in the
+        // same tx, into the columns that already record their invoicing. A
+        // concurrent rollup (any scope) loses the race here, not on the AO side.
+        if (fixedTaskIds.length) {
+          const res = await tx.task.updateMany({
+            where: { id: { in: fixedTaskIds }, workspaceId, invoicedAt: null },
+            data: { invoicedAt: claimStamp, invoiceExternalRef: token },
+          });
+          if (res.count !== fixedTaskIds.length) {
+            throw new ConflictException(
+              'Some of these flat fees are being invoiced by another request. Retry shortly.',
+            );
+          }
+        }
+        if (flatFeeProjectIds.length) {
+          const res = await tx.project.updateMany({
+            where: { id: { in: flatFeeProjectIds }, workspaceId, flatFeeInvoicedAt: null },
+            data: { flatFeeInvoicedAt: claimStamp },
+          });
+          if (res.count !== flatFeeProjectIds.length) {
+            throw new ConflictException(
+              'Some of these flat fees are being invoiced by another request. Retry shortly.',
+            );
+          }
         }
       },
       workspaceId,
@@ -889,15 +967,35 @@ export class BillableRollupService {
   }
 
   /** Release a claim after a definite failure (AO said no / never created one). */
-  private async releaseClaim(workspaceId: string, user: User, token: string) {
+  private async releaseClaim(
+    workspaceId: string,
+    user: User,
+    token: string,
+    fixedTaskIds: string[] = [],
+    flatFeeProjectIds: string[] = [],
+    claimStamp?: Date,
+  ) {
     try {
       await this.workspaceContext.runForUser(
         user,
-        (tx) =>
-          tx.timeEntry.updateMany({
+        async (tx) => {
+          await tx.timeEntry.updateMany({
             where: { workspaceId, billed: true, invoiceRef: token },
             data: { billed: false, invoiceRef: null },
-          }),
+          });
+          if (fixedTaskIds.length) {
+            await tx.task.updateMany({
+              where: { workspaceId, id: { in: fixedTaskIds }, invoiceExternalRef: token },
+              data: { invoicedAt: null, invoiceExternalRef: null },
+            });
+          }
+          if (flatFeeProjectIds.length && claimStamp) {
+            await tx.project.updateMany({
+              where: { workspaceId, id: { in: flatFeeProjectIds }, flatFeeInvoicedAt: claimStamp },
+              data: { flatFeeInvoicedAt: null },
+            });
+          }
+        },
         workspaceId,
       );
     } catch (err) {
@@ -927,6 +1025,7 @@ export class BillableRollupService {
     aoResult: Extract<AoCreateResult, { ok: true }>,
     total: string,
     claimToken: string,
+    claimStamp: Date | null = null,
   ) {
     const now = new Date();
     const businessDate = dateOnlyToUtcDate(businessDateForInstant(now));
@@ -958,6 +1057,7 @@ export class BillableRollupService {
         paymentStatus,
         businessDate,
         claimToken,
+        claimStamp,
       );
     } catch (err) {
       if (!(err instanceof ClaimLostError)) throw err;
@@ -970,7 +1070,7 @@ export class BillableRollupService {
       // P3-1: entries still held keep the AO id so reconcile works from the DB, and the
       // outcome is audited.
       if (err.count > 0 && !aoIdFromClaimRef(claimToken)) {
-        await this.recordAoIdOnClaim(user, workspaceId, claimToken, invoice.id);
+        await this.recordAoIdOnClaim(user, workspaceId, claimToken, invoice.id, fixedTaskIds);
       }
       try {
         await this.audit.log({
@@ -1012,6 +1112,7 @@ export class BillableRollupService {
     paymentStatus: PaymentStatus,
     businessDate: Date,
     claimToken: string,
+    claimStamp: Date | null,
   ) {
     await this.workspaceContext.runForUser(
       user,
@@ -1025,16 +1126,25 @@ export class BillableRollupService {
           if (res.count !== timeEntryIds.length) throw new ClaimLostError(res.count);
         }
         if (fixedTaskIds.length) {
-          await tx.task.updateMany({
-            where: { id: { in: fixedTaskIds }, workspaceId, invoicedAt: null },
+          // PO-CDX30-B1: only the fees THIS run claimed (token in the column
+          // that records their invoicing); a stamp that misses a claimed row
+          // is a lost claim, exactly like the hourly path above.
+          const res = await tx.task.updateMany({
+            where: { id: { in: fixedTaskIds }, workspaceId, invoiceExternalRef: claimToken },
             data: { invoicedAt: now, invoiceExternalRef: invoice.id },
           });
+          if (res.count !== fixedTaskIds.length) throw new ClaimLostError(res.count);
         }
         if (flatFeeProjectIds.length) {
-          await tx.project.updateMany({
-            where: { id: { in: flatFeeProjectIds }, workspaceId, flatFeeInvoicedAt: null },
+          const res = await tx.project.updateMany({
+            where: {
+              id: { in: flatFeeProjectIds },
+              workspaceId,
+              flatFeeInvoicedAt: claimStamp as Date,
+            },
             data: { flatFeeInvoicedAt: now },
           });
+          if (res.count !== flatFeeProjectIds.length) throw new ClaimLostError(res.count);
         }
 
         if (singleProjectId) {

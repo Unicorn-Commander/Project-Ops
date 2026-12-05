@@ -352,6 +352,133 @@ describe('PO-RACE-1 claim before invoicing', () => {
   });
 });
 
+describe('PO-CDX30-B1 flat-fee sources are claimed before the AO call', () => {
+  const flatProject = {
+    id: 'p1',
+    projectNumber: 'P-1',
+    title: 'Project One',
+    flatFeeAmount: '500.00',
+    flatFeeInvoicedAt: null as Date | null,
+    customerOpsCustomerId: null,
+    contactOpsContactId: null,
+    clientName: 'Client One',
+    clientEmail: 'client@example.com',
+    contactId: null,
+    contact: null,
+  };
+  const issued = { ok: true, invoice: { ...draftInvoice.invoice, status: 'issued' } };
+  const dto = { projectId: 'p1', issue: true } as any;
+
+  function projectStore(parts: ReturnType<typeof makeService>) {
+    const rows = new Map([['p1', { flatFeeInvoicedAt: null as Date | null }]]);
+    parts.tx.project.findMany = jest.fn(async () => [
+      { ...flatProject, flatFeeInvoicedAt: rows.get('p1')!.flatFeeInvoicedAt },
+    ]) as any;
+    parts.tx.project.updateMany = jest.fn(async (args: any) => {
+      let count = 0;
+      for (const [id, r] of rows) {
+        if (args.where.id && !args.where.id.in.includes(id)) continue;
+        if (
+          'flatFeeInvoicedAt' in args.where &&
+          args.where.flatFeeInvoicedAt !== r.flatFeeInvoicedAt
+        )
+          continue;
+        r.flatFeeInvoicedAt = args.data.flatFeeInvoicedAt ?? null;
+        count += 1;
+      }
+      return { count };
+    }) as any;
+    return rows;
+  }
+
+  it('two rollups over the same flat fee: the second sees it claimed, only one AO create', async () => {
+    const parts = makeService({
+      createResult: draftInvoice,
+      issueResult: issued,
+      entries: [],
+      projects: [flatProject],
+    });
+    projectStore(parts);
+    const results = await Promise.allSettled([
+      parts.svc.createBillableDraft('ws-1', user, dto, { bearerToken: 't' }),
+      parts.svc.createBillableDraft('ws-1', user, dto, { bearerToken: 't' }),
+    ]);
+    expect(parts.ao.createInvoiceFromDraft).toHaveBeenCalledTimes(1);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  });
+
+  it('a flat-fee stamp that updates fewer rows than claimed is a lost claim (502, no mirror)', async () => {
+    const parts = makeService({
+      createResult: draftInvoice,
+      issueResult: issued,
+      entries: [],
+      projects: [flatProject],
+    });
+    jest.spyOn((parts.svc as any).logger, 'error').mockImplementation(() => undefined);
+    parts.tx.project.updateMany
+      .mockResolvedValueOnce({ count: 1 }) // claim
+      .mockResolvedValueOnce({ count: 0 }); // mark-billed stamp finds nothing
+    await expect(
+      parts.svc.createBillableDraft('ws-1', user, dto, { bearerToken: 't' }),
+    ).rejects.toMatchObject({ status: 502 });
+    expect(parts.tx.project.update).not.toHaveBeenCalled();
+    expect(parts.events.emit).not.toHaveBeenCalled();
+  });
+
+  it('a task fee is claimed with the token in invoiceExternalRef, then stamped with the AO id', async () => {
+    const parts = makeService({
+      createResult: draftInvoice,
+      issueResult: issued,
+      entries: [],
+      projects: [{ ...flatProject, flatFeeAmount: null }],
+      tasks: [
+        {
+          id: 't1',
+          projectId: 'p1',
+          title: 'Fixed work',
+          description: null,
+          fixedAmount: '250.00',
+          invoicedAt: null,
+        },
+      ],
+    });
+    const rows = new Map([
+      ['t1', { invoicedAt: null as Date | null, invoiceExternalRef: null as any }],
+    ]);
+    parts.tx.task.findMany = jest.fn(async () => [
+      {
+        id: 't1',
+        projectId: 'p1',
+        title: 'Fixed work',
+        description: null,
+        fixedAmount: '250.00',
+        invoicedAt: rows.get('t1')!.invoicedAt,
+      },
+    ]) as any;
+    parts.tx.task.updateMany = jest.fn(async (args: any) => {
+      let count = 0;
+      for (const [id, r] of rows) {
+        if (args.where.id && !args.where.id.in.includes(id)) continue;
+        if ('invoicedAt' in args.where && args.where.invoicedAt !== r.invoicedAt) continue;
+        if (
+          'invoiceExternalRef' in args.where &&
+          args.where.invoiceExternalRef !== r.invoiceExternalRef
+        )
+          continue;
+        Object.assign(r, args.data);
+        count += 1;
+      }
+      return { count };
+    }) as any;
+    const out = await parts.svc.createBillableDraft('ws-1', user, dto, { bearerToken: 't' });
+    expect(out.status).toBe('INVOICED');
+    const claim = (parts.tx.task.updateMany.mock.calls as any[])[0][0];
+    expect(claim.data.invoiceExternalRef).toMatch(/^claim:/);
+    expect(rows.get('t1')!.invoiceExternalRef).toBe('ao-invoice-1');
+    expect(rows.get('t1')!.invoicedAt).toBeTruthy();
+  });
+});
+
 describe('PO-SILENT-3 status sync with a refused token', () => {
   it('stops on a 401/403 and reports it (the poller logs the single ERROR)', async () => {
     const { svc, ao, tx } = makeService({ createResult: draftInvoice });
