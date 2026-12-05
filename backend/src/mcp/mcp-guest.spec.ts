@@ -291,6 +291,8 @@ describe('ProjectOpsTools visibility for a workspace GUEST', () => {
       workspaceId: WS,
       status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
       project: MEMBERS_CLAUSE,
+      // R4-S2: the returned project must be in the workspace too.
+      AND: [{ project: { workspaceId: WS } }],
     });
   });
 
@@ -383,6 +385,7 @@ describe('ProjectOpsTools visibility for a workspace GUEST', () => {
           assignedToId: 'u-guest',
           workspaceId: WS,
           status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
+          AND: [{ project: { workspaceId: WS } }],
         });
       },
     );

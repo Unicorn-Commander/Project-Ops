@@ -855,6 +855,9 @@ export class ProjectOpsTools {
         // PO-CDX30-C2-R2-W4: edges are keyed by task id alone — carry the
         // workspace so a foreign edge can never be read as a blocker.
         workspaceId,
+        // PO-CDX30-C2 r4 R4-S2: the returned predecessor is a to-one over an
+        // id-only FK; it must sit in the workspace too.
+        predecessor: { workspaceId },
         type: TaskDependencyType.FINISH_TO_START,
       },
       orderBy: { createdAt: 'asc' },
@@ -883,6 +886,7 @@ export class ProjectOpsTools {
         successorId: { in: taskIds },
         // PO-CDX30-C2-R2-W4: workspace-keyed, not task-id-only.
         workspaceId,
+        predecessor: { workspaceId },
         type: TaskDependencyType.FINISH_TO_START,
       },
       select: {
@@ -1410,6 +1414,10 @@ export class ProjectOpsTools {
           ? { status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] } }
           : {}),
         ...(projectWhere ? { project: projectWhere } : {}),
+        // R4-S2: each row returns its project (a to-one over an id-only FK),
+        // so the project must sit in the workspace too. ANDed so the guest /
+        // client `project` filter above is never replaced.
+        AND: [{ project: { workspaceId } }],
       };
       const [taskRows, total] = await Promise.all([
         tx.task.findMany({
@@ -1555,7 +1563,8 @@ export class ProjectOpsTools {
             // PO-CDX30-C2-R2-W4: edges are keyed by task id alone — carry
             // the workspace, or a foreign edge joins this task's graph.
             workspaceId,
-            ...(guest ? { predecessor: { project: guest.fence } } : {}),
+            // R4-S2: the other end is returned too, so it must be local.
+            predecessor: { workspaceId, ...(guest ? { project: guest.fence } : {}) },
           },
           orderBy: { createdAt: 'asc' },
           select: {
@@ -1569,7 +1578,7 @@ export class ProjectOpsTools {
           where: {
             predecessorId: task.id,
             workspaceId,
-            ...(guest ? { successor: { project: guest.fence } } : {}),
+            successor: { workspaceId, ...(guest ? { project: guest.fence } : {}) },
           },
           orderBy: { createdAt: 'asc' },
           select: {

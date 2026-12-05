@@ -345,6 +345,8 @@ describe('ProjectOpsTools.listMyTasks — filters + pagination window', () => {
         assignedToId: 'staff-1',
         workspaceId: WS_ID,
         status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
+        // PO-CDX30-C2 r4 R4-S2: the returned project must be local too.
+        AND: [{ project: { workspaceId: WS_ID } }],
       },
     });
     expect(depFindMany).not.toHaveBeenCalled();
@@ -4720,6 +4722,156 @@ describe('ProjectOpsTools — PO-CDX30-C2 r4 R4-S1 child reads and counts under 
     const out: any = await tools.listTaskSubtasks(admin, { taskId: 'parent-1' });
     expect(out.subtasks[0].commentsCount).toBe(1);
     expect(out.subtasks[0].subtasksCount).toBe(1);
+  });
+});
+
+describe('ProjectOpsTools — PO-CDX30-C2 r4 R4-S2 returned to-one ends (task project, dependency endpoints) are in the workspace', () => {
+  // Task.projectId and the dependency endpoints are id-only FKs. A local row
+  // can point at a project or task in ANOTHER workspace; these doubles answer
+  // like Prisma with RLS OFF, so only a where on the related row keeps it out.
+  const WS = 'ws-r4s2';
+  const OTHER = 'ws-r4s2-foreign';
+  const end = (id: string, workspaceId: string) => ({
+    id,
+    title: id,
+    status: TaskStatus.PENDING,
+    priority: 'HIGH',
+    projectId: 'p1',
+    workspaceId,
+  });
+  // Local edges whose OTHER end is a foreign, open task.
+  const edges = [
+    {
+      id: 'edge-in',
+      workspaceId: WS,
+      type: 'FINISH_TO_START',
+      createdAt: new Date('2026-01-01'),
+      successorId: 't1',
+      predecessorId: 'pf',
+      successor: end('t1', WS),
+      predecessor: end('pf', OTHER),
+    },
+    {
+      id: 'edge-out',
+      workspaceId: WS,
+      type: 'FINISH_TO_START',
+      createdAt: new Date('2026-01-01'),
+      successorId: 'sf',
+      predecessorId: 't1',
+      successor: end('sf', OTHER),
+      predecessor: end('t1', WS),
+    },
+  ];
+  const idMatch = (want: any, have: string) =>
+    want === undefined || (typeof want === 'string' ? want === have : want.in.includes(have));
+  const relMatch = (want: any, row: any) =>
+    want?.workspaceId === undefined || row.workspaceId === want.workspaceId;
+  const strip = ({ workspaceId: _ws, ...row }: any) => row;
+  const depFindMany = jest.fn(async (args: any) =>
+    edges
+      .filter(
+        (e) =>
+          (args.where.workspaceId === undefined || e.workspaceId === args.where.workspaceId) &&
+          (args.where.type === undefined || e.type === args.where.type) &&
+          idMatch(args.where.successorId, e.successorId) &&
+          idMatch(args.where.predecessorId, e.predecessorId) &&
+          relMatch(args.where.predecessor, e.predecessor) &&
+          relMatch(args.where.successor, e.successor),
+      )
+      .map((e: any) =>
+        Object.fromEntries(
+          Object.keys(args.select).map((k) => [
+            k,
+            k === 'predecessor' || k === 'successor' ? strip(e[k]) : e[k],
+          ]),
+        ),
+      ),
+  );
+
+  function makeTools(tx: any) {
+    tx.taskDependency = { findMany: depFindMany };
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+      hasManagementRole: jest.fn(async () => false),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { log: jest.fn(async () => null) } as any,
+    );
+  }
+  const staff = baseUser({ id: 'staff-1', role: UserRole.STAFF });
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('update_task_status: a local edge to a FOREIGN open predecessor does not block completion', async () => {
+    const update = jest.fn(async (args: any) => ({ id: 't1', projectId: 'p1', ...args.data }));
+    const tools = makeTools({
+      task: {
+        findFirst: jest.fn(async () => ({
+          id: 't1',
+          workspaceId: WS,
+          projectId: 'p1',
+          status: TaskStatus.IN_PROGRESS,
+        })),
+        update,
+      },
+    });
+    await tools.updateTaskStatus(staff, { taskId: 't1', status: TaskStatus.COMPLETED });
+    expect(update).toHaveBeenCalled();
+  });
+
+  it('get_task: neither edge to a foreign task is returned, and the task is not blocked', async () => {
+    const tools = makeTools({
+      task: {
+        findFirst: jest.fn(async () => ({
+          ...end('t1', WS),
+          parentTask: null,
+          project: { id: 'p1' },
+          _count: { comments: 0, subtasks: 0 },
+        })),
+      },
+    });
+    const out: any = await tools.getTask(staff, { taskId: 't1' });
+    expect(out.dependencies).toEqual({ dependsOn: [], blocks: [] });
+    expect(out.isBlocked).toBe(false);
+    expect(JSON.stringify(out)).not.toMatch(/"(pf|sf)"/);
+  });
+
+  it('list_my_tasks: a local task on a FOREIGN project is neither listed nor counted; a foreign blocker does not block', async () => {
+    const rows = [
+      { ...end('t1', WS), project: { id: 'p1', workspaceId: WS } },
+      { ...end('t-on-foreign-project', WS), project: { id: 'pX', workspaceId: OTHER } },
+    ];
+    const visible = (where: any) =>
+      rows.filter(
+        (row) =>
+          row.workspaceId === where.workspaceId &&
+          (where.AND ?? []).every((clause: any) => relMatch(clause.project, row.project)),
+      );
+    const tools = makeTools({
+      task: {
+        findMany: jest.fn(async (args: any) =>
+          visible(args.where).map((row) => ({ ...strip(row), project: { id: row.project.id } })),
+        ),
+        count: jest.fn(async (args: any) => visible(args.where).length),
+      },
+    });
+    const out: any = await tools.listMyTasks(staff, {});
+    expect(out.tasks.map((t: any) => t.id)).toEqual(['t1']);
+    expect(out.total).toBe(1);
+    expect(out.tasks[0].isBlocked).toBe(false);
   });
 });
 
