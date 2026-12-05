@@ -180,6 +180,41 @@ describe('HttpAccountingOpsClient responses', () => {
     });
   });
 
+  it('PO-CDX30-B-R2-C1: only DNS failure / refused connection stay UNREACHABLE; everything else after connect is ambiguous', async () => {
+    const { client } = makeClient();
+    // A headers timeout proves the request was sent: AO may have created the
+    // invoice, so the claim must be kept (INVALID_RESPONSE), never released.
+    for (const [code, message] of [
+      ['UND_ERR_HEADERS_TIMEOUT', 'headers timeout error'],
+      ['UND_ERR_SOCKET', 'other side closed'],
+      ['', 'some unknown transport breakage'],
+    ]) {
+      (global as any).fetch = jest.fn(async () => {
+        const e: any = new Error(message);
+        e.code = code;
+        throw e;
+      });
+      expect(await client.createInvoiceFromDraft(input, { bearerToken: 't' })).toMatchObject({
+        ok: false,
+        reason: 'INVALID_RESPONSE',
+      });
+      expect(await client.issueInvoice('inv-1', { bearerToken: 't' })).toMatchObject({
+        ok: false,
+        reason: 'INVALID_RESPONSE',
+      });
+    }
+    // Proof the request never left (DNS failure) stays a definite UNREACHABLE.
+    (global as any).fetch = jest.fn(async () => {
+      const e: any = new Error('getaddrinfo ENOTFOUND ao.example.com');
+      e.code = 'ENOTFOUND';
+      throw e;
+    });
+    expect(await client.createInvoiceFromDraft(input, { bearerToken: 't' })).toMatchObject({
+      ok: false,
+      reason: 'UNREACHABLE',
+    });
+  });
+
   it('PO-CDX30-B3: an AO error body is never logged; status + short code only', async () => {
     const { client, errorSpy } = makeClient();
     const warnSpy = jest.spyOn((client as any).logger, 'warn').mockImplementation(() => undefined);

@@ -73,26 +73,17 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
   }
 
   /**
-   * PO-CDX30-B2: a network error AFTER the request was sent (reset, hang-up,
-   * post-connect abort) is not a definite failure: AO may have received it and
-   * created the invoice. A pre-send failure (DNS, refused connection) never
-   * reached AO and stays a definite UNREACHABLE.
+   * PO-CDX30-B-R2-C1: only a failure that PROVES the request never left this
+   * process may be a definite UNREACHABLE: a DNS failure or a refused
+   * connection (the socket never opened). Everything else after connect —
+   * UND_ERR_HEADERS_TIMEOUT, resets, hangs, any unknown transport breakage —
+   * is AMBIGUOUS: AO may have received the write, so the claim stays.
    */
-  private isPostSendError(err: unknown): boolean {
+  private isPreSendError(err: unknown): boolean {
     const e = err as { code?: string; cause?: { code?: string }; message?: string };
     const code = String(e?.code ?? e?.cause?.code ?? '');
-    if (
-      [
-        'ECONNRESET',
-        'ECONNABORTED',
-        'ETIMEDOUT',
-        'EPIPE',
-        'ERR_NETWORK',
-        'UND_ERR_SOCKET',
-      ].includes(code)
-    )
-      return true;
-    return /socket hang up|connection reset|other side closed/i.test(String(e?.message ?? ''));
+    if (['ENOTFOUND', 'EAI_NONAME', 'EAI_AGAIN', 'ECONNREFUSED'].includes(code)) return true;
+    return /getaddrinfo|enotfound|eai_again|connection refused/i.test(String(e?.message ?? ''));
   }
 
   /**
@@ -210,15 +201,17 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
       });
     } catch (err) {
       if (this.isTimeout(err)) return this.timedOut('create_invoice');
-      if (this.isPostSendError(err)) return this.ambiguous('create_invoice', 'connection reset');
-      this.logger.error(
-        `Accounting-Ops unreachable at ${redactText(url)}: ${(err as Error).message}`,
-      );
-      return {
-        ok: false,
-        reason: 'UNREACHABLE',
-        message: 'Accounting-Ops is unreachable right now.',
-      };
+      if (this.isPreSendError(err)) {
+        this.logger.error(
+          `Accounting-Ops unreachable at ${redactText(url)}: ${(err as Error).message}`,
+        );
+        return {
+          ok: false,
+          reason: 'UNREACHABLE',
+          message: 'Accounting-Ops is unreachable right now.',
+        };
+      }
+      return this.ambiguous('create_invoice', 'transport error after send');
     }
 
     if (res.status === 401 || res.status === 403) {
@@ -281,15 +274,17 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
       });
     } catch (err) {
       if (this.isTimeout(err)) return this.timedOut('issue_invoice');
-      if (this.isPostSendError(err)) return this.ambiguous('issue_invoice', 'connection reset');
-      this.logger.error(
-        `Accounting-Ops unreachable at ${redactText(url)}: ${(err as Error).message}`,
-      );
-      return {
-        ok: false,
-        reason: 'UNREACHABLE',
-        message: 'Accounting-Ops is unreachable right now.',
-      };
+      if (this.isPreSendError(err)) {
+        this.logger.error(
+          `Accounting-Ops unreachable at ${redactText(url)}: ${(err as Error).message}`,
+        );
+        return {
+          ok: false,
+          reason: 'UNREACHABLE',
+          message: 'Accounting-Ops is unreachable right now.',
+        };
+      }
+      return this.ambiguous('issue_invoice', 'transport error after send');
     }
     if (res.status === 401 || res.status === 403) {
       // PO-CDX30-B3: status + fixed message only, never the AO error body.
