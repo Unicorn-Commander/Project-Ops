@@ -1199,7 +1199,9 @@ describe('PO-CDX30-B-R2-K1 stuck claims cover task and project fees', () => {
       claimAudit('claim:a', { taskFeeIds: ['t1'] }),
       claimAudit('claim:b', { projectFeeIds: ['p9'] }),
     ] as any);
-    parts.tx.project.findMany.mockResolvedValue([{ id: 'p9' }] as any);
+    parts.tx.project.findMany.mockResolvedValue([
+      { id: 'p9', flatFeeInvoicedAt: new Date(0) },
+    ] as any);
     const out = await parts.svc.listStuckClaims('ws-1', user);
     const byRef = new Map(out.claims.map((c: any) => [c.claimRef, c]));
     expect(byRef.get('claim:a')?.taskFeeIds).toEqual(['t1']);
@@ -1234,5 +1236,58 @@ describe('PO-CDX30-B-R2-K1 stuck claims cover task and project fees', () => {
     expect(claimRow.details.taskFeeIds).toEqual(['t1']);
     expect(claimRow.details.projectFeeIds).toEqual([]);
     expect(new Date(claimRow.details.claimStamp).getTime()).toBeGreaterThan(0);
+  });
+});
+
+describe('PO-CDX30-B-R3-K1-R3 the stuck scan is driven by stuck project fees', () => {
+  const claimAudit = (ref: string, stamp: string, projectFeeIds: string[] = []) => ({
+    details: {
+      action: 'billing_claim',
+      claimRef: ref,
+      entryIds: [] as string[],
+      taskFeeIds: [] as string[],
+      projectFeeIds,
+      claimStamp: stamp,
+    },
+    timestamp: new Date(stamp),
+  });
+
+  it('a stuck fee-only project claim is listed even after 201 settled claims', async () => {
+    const parts = makeService({ createResult: draftInvoice });
+    parts.tx.timeEntry.findMany.mockResolvedValue([] as any);
+    parts.tx.task.findMany.mockResolvedValue([] as any);
+    const stuckStamp = new Date(Date.now() - 3600_000).toISOString();
+    const rows = [
+      ...Array.from({ length: 201 }, (_, i) =>
+        claimAudit(`claim:s${i}`, new Date(i).toISOString(), ['p-old']),
+      ),
+      claimAudit('claim:stuck', stuckStamp, ['p9']),
+    ];
+    parts.tx.auditLog.findMany.mockImplementation((async (args: any) => {
+      const or: any[] | undefined = args?.where?.OR;
+      if (or) {
+        return rows.filter((r) =>
+          or.some(
+            (o) =>
+              o?.details?.path?.join('.') === 'claimStamp' &&
+              o.details.equals === r.details.claimStamp,
+          ),
+        );
+      }
+      const sorted = [...rows].sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+      return typeof args?.take === 'number' ? sorted.slice(0, args.take) : sorted;
+    }) as any);
+    parts.tx.project.findMany.mockImplementation((async (args: any) => {
+      const w = args?.where?.flatFeeInvoicedAt;
+      if (w instanceof Date) {
+        return w.toISOString() === stuckStamp ? [{ id: 'p9', flatFeeInvoicedAt: w }] : [];
+      }
+      if (w && typeof w === 'object' && w.lt) {
+        return [{ id: 'p9', flatFeeInvoicedAt: new Date(stuckStamp) }];
+      }
+      return [];
+    }) as any);
+    const out = await parts.svc.listStuckClaims('ws-1', user);
+    expect(out.claims.map((c: any) => c.claimRef)).toContain('claim:stuck');
   });
 });

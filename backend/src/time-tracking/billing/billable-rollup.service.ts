@@ -574,51 +574,64 @@ export class BillableRollupService {
           group(r.invoiceExternalRef as string, r.invoicedAt as Date).taskFeeIds.push(r.id);
         // PO-CDX30-B-R2-K1: project fees carry only a timestamp, so the claim
         // audit row written at claim time is what makes them - and claims
-        // holding NO time entries at all - listable. A row is only stuck
-        // while its project still carries the claim stamp.
-        const claimRows = await tx.auditLog.findMany({
-          where: {
-            workspaceId,
-            action: 'EXPORT',
-            resource: 'TimeEntry',
-            timestamp: { lt: cutoff },
-            AND: [{ details: { path: ['action'], equals: 'billing_claim' } }],
-          },
-          select: { details: true, timestamp: true },
-          orderBy: { timestamp: 'asc' },
-          take: 200,
+        // holding NO time entries at all - listable.
+        // PO-CDX30-B-R3-K1-R3: drive the audit scan from what can STILL be
+        // stuck instead of the oldest 200 billing_claim rows (settled ones
+        // included, which after 200 claims hid every newer stuck claim):
+        // projects still stamped older than the cutoff, then the claim rows
+        // whose details.claimStamp is one of those stamps, then ONE project
+        // query for the whole lot. No cap can drop a newer stuck claim.
+        const stampedProjects = await tx.project.findMany({
+          where: { workspaceId, flatFeeInvoicedAt: { not: null, lt: cutoff } },
+          select: { id: true, flatFeeInvoicedAt: true },
         });
-        for (const c of claimRows) {
-          const d = (c.details ?? {}) as {
+        const stampHolders = new Map<string, string[]>();
+        for (const p of stampedProjects) {
+          if (!p.flatFeeInvoicedAt) continue;
+          const s = new Date(p.flatFeeInvoicedAt).toISOString();
+          const ids = stampHolders.get(s) ?? [];
+          ids.push(p.id);
+          stampHolders.set(s, ids);
+        }
+        const stamps = Array.from(stampHolders.keys());
+        if (stamps.length) {
+          const claimRows = await tx.auditLog.findMany({
+            where: {
+              workspaceId,
+              action: 'EXPORT',
+              resource: 'TimeEntry',
+              timestamp: { lt: cutoff },
+              OR: stamps.map((s) => ({ details: { path: ['claimStamp'], equals: s } })),
+            },
+            select: { details: true, timestamp: true },
+          });
+          type ClaimAudit = {
+            action?: string;
             claimRef?: string;
             taskFeeIds?: string[];
             projectFeeIds?: string[];
             claimStamp?: string;
+            aoInvoiceId?: string;
           };
-          if (typeof d.claimRef !== 'string' || !isClaimRef(d.claimRef)) continue;
-          const base = claimBaseRef(d.claimRef);
-          const existingKey = Array.from(byClaim.keys()).find((k) => claimBaseRef(k) === base);
-          const projectFeeIds = Array.isArray(d.projectFeeIds) ? d.projectFeeIds : [];
-          if (!existingKey && projectFeeIds.length) {
-            if (!d.claimStamp) continue;
-            const still = await tx.project.findMany({
-              where: {
-                workspaceId,
-                id: { in: projectFeeIds },
-                flatFeeInvoicedAt: new Date(d.claimStamp),
-              },
-              select: { id: true },
-            });
-            if (still.length === 0) continue; // settled or released meanwhile
-          } else if (!existingKey) {
-            continue; // no rows and no project fees: nothing stuck
-          }
-          const g = group(existingKey ?? d.claimRef, c.timestamp);
-          for (const id of projectFeeIds) {
-            if (!g.projectFeeIds.includes(id)) g.projectFeeIds.push(id);
-          }
-          for (const id of Array.isArray(d.taskFeeIds) ? d.taskFeeIds : []) {
-            if (!g.taskFeeIds.includes(id)) g.taskFeeIds.push(id);
+          const parsed = claimRows
+            .map((c) => ({ at: c.timestamp, d: (c.details ?? {}) as ClaimAudit }))
+            .filter((x) => typeof x.d.claimRef === 'string' && isClaimRef(x.d.claimRef));
+          for (const { at, d } of parsed) {
+            if (d.action !== 'billing_claim') continue;
+            const holders = stampHolders.get(typeof d.claimStamp === 'string' ? d.claimStamp : '');
+            const projectFeeIds = Array.isArray(d.projectFeeIds) ? d.projectFeeIds : [];
+            if (!holders || !projectFeeIds.some((id) => holders.includes(id))) {
+              continue; // settled or released meanwhile
+            }
+            const base = claimBaseRef(d.claimRef as string);
+            const existingKey = Array.from(byClaim.keys()).find((k) => claimBaseRef(k) === base);
+            const g = group(existingKey ?? (d.claimRef as string), at);
+            for (const id of projectFeeIds) {
+              if (!g.projectFeeIds.includes(id)) g.projectFeeIds.push(id);
+            }
+            for (const id of Array.isArray(d.taskFeeIds) ? d.taskFeeIds : []) {
+              if (!g.taskFeeIds.includes(id)) g.taskFeeIds.push(id);
+            }
           }
         }
         return { claims: Array.from(byClaim.values()) };
