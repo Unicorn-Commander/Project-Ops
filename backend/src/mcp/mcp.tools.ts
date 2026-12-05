@@ -2096,11 +2096,16 @@ export class ProjectOpsTools {
       ...(args.type ? { type: args.type.toUpperCase() as any } : {}),
       ...(args.isActive !== undefined ? { isActive: args.isActive } : {}),
     };
-    const result = await this.runScoped(user, async (tx) => {
+    const result = await this.runScoped(user, async (tx, workspaceId) => {
+      // PO-CDX30-C2 r3 R3-O2: the list and the CLIENT's contact row carry the
+      // caller's workspace (RLS is the second fence, not the only one). A
+      // CLIENT who is a contact in two workspaces must never be handed the
+      // OTHER workspace's org id here.
+      where.workspaceId = workspaceId;
       // CLIENTs only see orgs they're a contact in (matches REST org tree filter).
       if (user.role === UserRole.CLIENT) {
         const contact = await tx.contact.findFirst({
-          where: { userId: user.id },
+          where: { userId: user.id, workspaceId },
           select: { organizationId: true },
         });
         if (!contact?.organizationId) return [] as any[];
@@ -2143,8 +2148,9 @@ export class ProjectOpsTools {
         );
       }
       if (user.role === UserRole.CLIENT) {
+        // R3-O2: the vouching contact row must be in the caller's workspace.
         const contact = await tx.contact.findFirst({
-          where: { userId: user.id, organizationId: orgId },
+          where: { userId: user.id, organizationId: orgId, workspaceId },
           select: { id: true },
         });
         if (!contact) throw new ToolError('Organization not found or no access.');

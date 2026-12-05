@@ -4304,6 +4304,97 @@ describe('ProjectOpsTools — PO-CDX30-C2-R2-W2 exact ids are verified in the ca
   });
 });
 
+describe('ProjectOpsTools — PO-CDX30-C2 r3 R3-O2 organization list and CLIENT contact reads carry the workspace', () => {
+  // list_organizations read every org RLS showed, and both CLIENT contact
+  // reads (list_organizations, get_organization) matched the caller's
+  // contact row by userId alone. With RLS off a foreign org was listed and a
+  // CLIENT's contact row in ANOTHER workspace picked the org.
+  const WS = 'ws-r3o2';
+  const ORG = '80c5847a-aaaa-4aaa-8aaa-999999999999';
+  const FOREIGN = '81c5847a-aaaa-4aaa-8aaa-999999999999';
+
+  function makeTools(tx: any) {
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      undefined,
+    );
+  }
+
+  it('list_organizations ANDs the caller workspace; a foreign org is not listed', async () => {
+    const findMany = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? [{ id: ORG }] : [{ id: ORG }, { id: FOREIGN }],
+    );
+    const tools = makeTools({ organization: { findMany } });
+    const admin = baseUser({ role: UserRole.ADMIN });
+
+    const res: any = await tools.listOrganizations(admin, { type: 'client', isActive: true });
+    expect(res.organizations).toEqual([{ id: ORG }]);
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      type: 'CLIENT',
+      isActive: true,
+      workspaceId: WS,
+    });
+  });
+
+  it('list_organizations reads a CLIENT contact row only in the caller workspace; a foreign contact lists nothing', async () => {
+    const contactFindFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? null : { organizationId: FOREIGN },
+    );
+    const findMany = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? [] : [{ id: FOREIGN }],
+    );
+    const tools = makeTools({
+      contact: { findFirst: contactFindFirst },
+      organization: { findMany },
+    });
+    const client = baseUser({ role: UserRole.CLIENT });
+
+    const res: any = await tools.listOrganizations(client, {});
+    expect(res).toEqual({ organizations: [], count: 0 });
+    expect(contactFindFirst).toHaveBeenCalledWith({
+      where: { userId: client.id, workspaceId: WS },
+      select: { organizationId: true },
+    });
+    expect(findMany).not.toHaveBeenCalled();
+  });
+
+  it('get_organization reads the CLIENT contact row only in the caller workspace; a foreign contact is not-found', async () => {
+    const orgFindFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? { id: ORG } : null,
+    );
+    const contactFindFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? null : { id: 'contact-elsewhere' },
+    );
+    const tools = makeTools({
+      organization: { findFirst: orgFindFirst },
+      contact: { findFirst: contactFindFirst },
+    });
+    const client = baseUser({ role: UserRole.CLIENT });
+
+    await expect(tools.getOrganization(client, { id: ORG })).rejects.toThrow(
+      new ToolError('Organization not found or no access.'),
+    );
+    expect(contactFindFirst).toHaveBeenCalledWith({
+      where: { userId: client.id, organizationId: ORG, workspaceId: WS },
+      select: { id: true },
+    });
+    // Only the workspace verification read ran; the org body was never read.
+    expect(orgFindFirst).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('ProjectOpsTools — PO-CDX30-C2-R2-W3 CLIENT org lookup carries the workspace', () => {
   // The CLIENT branch of resolveOrganizationId matched the caller's contact
   // row by userId + organizationId with NO workspace predicate: with RLS off
