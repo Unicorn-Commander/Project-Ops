@@ -429,6 +429,62 @@ describe('PO-CDX30-B1 flat-fee sources are claimed before the AO call', () => {
     expect(parts.events.emit).not.toHaveBeenCalled();
   });
 
+  it('PO-CDX30-B-R2-C3: ANY settlement error after the AO id leaves the AO id on the claimed fee (fee-only claim)', async () => {
+    const parts = makeService({
+      createResult: draftInvoice,
+      issueResult: issued,
+      entries: [],
+      projects: [{ ...flatProject, flatFeeAmount: null }],
+      tasks: [
+        {
+          id: 't1',
+          projectId: 'p1',
+          title: 'Fixed work',
+          description: null,
+          fixedAmount: '250.00',
+          invoicedAt: null,
+        },
+      ],
+    });
+    jest.spyOn((parts.svc as any).logger, 'error').mockImplementation(() => undefined);
+    const rows = new Map([
+      ['t1', { invoicedAt: null as Date | null, invoiceExternalRef: null as any }],
+    ]);
+    parts.tx.task.findMany = jest.fn(async () => [
+      {
+        id: 't1',
+        projectId: 'p1',
+        title: 'Fixed work',
+        description: null,
+        fixedAmount: '250.00',
+        invoicedAt: rows.get('t1')!.invoicedAt,
+      },
+    ]) as any;
+    let taskWrites = 0;
+    parts.tx.task.updateMany = jest.fn(async (args: any) => {
+      taskWrites += 1;
+      if (taskWrites === 2) throw new Error('db down'); // mark-billed stamp dies
+      let count = 0;
+      for (const [id, r] of rows) {
+        if (args.where.id && !args.where.id.in.includes(id)) continue;
+        if ('invoicedAt' in args.where && args.where.invoicedAt !== r.invoicedAt) continue;
+        if (
+          'invoiceExternalRef' in args.where &&
+          args.where.invoiceExternalRef !== r.invoiceExternalRef
+        )
+          continue;
+        Object.assign(r, args.data);
+        count += 1;
+      }
+      return { count };
+    }) as any;
+    await expect(
+      parts.svc.createBillableDraft('ws-1', user, dto, { bearerToken: 't' }),
+    ).rejects.toThrow(/db down/);
+    // The AO invoice exists: the claimed fee must carry its id so reconcile can attach it.
+    expect(rows.get('t1')!.invoiceExternalRef).toMatch(/^claim:.*:ao:ao-invoice-1$/);
+  });
+
   it('a task fee is claimed with the token in invoiceExternalRef, then stamped with the AO id', async () => {
     const parts = makeService({
       createResult: draftInvoice,

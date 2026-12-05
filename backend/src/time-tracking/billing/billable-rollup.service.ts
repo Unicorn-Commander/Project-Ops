@@ -1066,6 +1066,14 @@ export class BillableRollupService {
         claimStamp,
       );
     } catch (err) {
+      // PO-CDX30-B-R2-C3: the AO invoice EXISTS. Whatever failed below (claim
+      // lost, DB error, mirror failure), leave the known AO id on every row
+      // still holding the claim token (time entries AND task fees, fee-only
+      // claims included) so reconcile can attach it from the DB, then
+      // propagate the original failure.
+      if (!aoIdFromClaimRef(claimToken)) {
+        await this.recordAoIdOnClaim(user, workspaceId, claimToken, invoice.id, fixedTaskIds);
+      }
       if (!(err instanceof ClaimLostError)) throw err;
       // P1-B: the claim was released or changed mid-flight (e.g. reconcile). The tx
       // rolled back: no fee stamp, no mirror. The AO invoice exists, so do not say INVOICED.
@@ -1073,11 +1081,7 @@ export class BillableRollupService {
         `billing claim ${claimToken} lost mid-flight (${err.count}/${timeEntryIds.length} entries still held); ` +
           `AO invoice ${invoice.id} exists. Reconcile: attach it or void it.`,
       );
-      // P3-1: entries still held keep the AO id so reconcile works from the DB, and the
-      // outcome is audited.
-      if (err.count > 0 && !aoIdFromClaimRef(claimToken)) {
-        await this.recordAoIdOnClaim(user, workspaceId, claimToken, invoice.id, fixedTaskIds);
-      }
+      // P3-1: the outcome is audited (the AO id is already recorded above).
       try {
         await this.audit.log({
           workspaceId,
