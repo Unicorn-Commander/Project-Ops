@@ -1458,3 +1458,88 @@ describe('PO-CDX30-B-R3-C5 the claim update carries the priced snapshot', () => 
     expect(parts.ao.createInvoiceFromDraft).not.toHaveBeenCalled();
   });
 });
+
+describe('PO-CDX30-B-R3-K1-R4 release uses one base-ref rule, all or nothing', () => {
+  const oldStamp = new Date(0);
+
+  function entryStore(initial: string | null) {
+    const row = { id: 'e1', billed: true, invoiceRef: initial as string | null };
+    const updateMany = jest.fn(async (args: any) => {
+      if (!row.invoiceRef) return { count: 0 };
+      if (args.where.id?.in && !args.where.id.in.includes('e1')) return { count: 0 };
+      if (args.where.billed !== undefined && args.where.billed !== row.billed) return { count: 0 };
+      const ref = args.where.invoiceRef;
+      const refOk =
+        ref === undefined ||
+        (typeof ref === 'string'
+          ? ref === row.invoiceRef
+          : row.invoiceRef.startsWith(ref.startsWith ?? ''));
+      if (!refOk) return { count: 0 };
+      Object.assign(row, args.data);
+      return { count: 1 };
+    });
+    const findMany = jest.fn(async (args: any) => {
+      if (!row.invoiceRef) return [];
+      const starts = args?.where?.invoiceRef?.startsWith;
+      if (starts && !row.invoiceRef.startsWith(starts)) return [];
+      return [row];
+    });
+    return { row, updateMany, findMany };
+  }
+
+  it('release with divergent refs (entries claim:x:ao:y, task fee claim:x) frees all of them', async () => {
+    const parts = makeService({ createResult: draftInvoice });
+    const store = entryStore('claim:x:ao:y');
+    parts.tx.timeEntry.findMany = store.findMany as any;
+    parts.tx.timeEntry.updateMany = store.updateMany as any;
+    const taskRow = {
+      id: 't1',
+      invoicedAt: oldStamp as Date | null,
+      invoiceExternalRef: 'claim:x',
+    };
+    parts.tx.task.findMany.mockResolvedValue([{ id: 't1', projectId: 'p1' }] as any);
+    parts.tx.task.updateMany.mockImplementation((async (args: any) => {
+      if (taskRow.invoiceExternalRef === null) return { count: 0 };
+      const starts = args.where.invoiceExternalRef?.startsWith;
+      if (starts && !taskRow.invoiceExternalRef.startsWith(starts)) return { count: 0 };
+      Object.assign(taskRow, args.data);
+      return { count: 1 };
+    }) as any);
+    parts.tx.auditLog.findMany.mockResolvedValue([
+      {
+        details: {
+          action: 'billing_claim',
+          claimRef: 'claim:x',
+          entryIds: [],
+          taskFeeIds: ['t1'],
+          projectFeeIds: [],
+          claimStamp: oldStamp.toISOString(),
+        },
+        timestamp: oldStamp,
+      },
+    ] as any);
+    const out = await parts.svc.resolveStuckClaim('ws-1', user, {
+      claimRef: 'claim:x',
+      action: 'release',
+    });
+    expect(store.row.invoiceRef).toBeNull();
+    expect(store.row.billed).toBe(false);
+    expect(taskRow.invoiceExternalRef).toBeNull();
+    expect(out.entryCount).toBe(2);
+  });
+
+  it('a release that cannot free the claim task fees is refused and frees nothing', async () => {
+    const parts = makeService({ createResult: draftInvoice });
+    const store = entryStore('claim:x');
+    parts.tx.timeEntry.findMany = store.findMany as any;
+    parts.tx.timeEntry.updateMany = store.updateMany as any;
+    parts.tx.task.findMany.mockResolvedValue([{ id: 't1', projectId: 'p1' }] as any);
+    parts.tx.task.updateMany.mockResolvedValue({ count: 0 } as any); // lost the race
+    parts.tx.auditLog.findMany.mockResolvedValue([] as any);
+    await expect(
+      parts.svc.resolveStuckClaim('ws-1', user, { claimRef: 'claim:x', action: 'release' }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(store.row.invoiceRef).toBe('claim:x'); // nothing was freed
+    expect(store.row.billed).toBe(true);
+  });
+});

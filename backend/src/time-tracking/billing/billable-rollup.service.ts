@@ -727,20 +727,22 @@ export class BillableRollupService {
 
     if (input.action === 'release') {
       const base = claimBaseRef(input.claimRef);
+      const partial = () =>
+        new ConflictException(
+          'This claim is being settled by another request; nothing was released.',
+        );
       count = await this.workspaceContext.runForUser(
         user,
         async (tx) => {
-          const entries = (
-            await tx.timeEntry.updateMany({
-              where: stuckWhere,
-              data: { billed: false, invoiceRef: null },
-            })
-          ).count;
           // PO-CDX30-B-R2-K1: the claim's task fees (token in
           // invoiceExternalRef, plain or carrying the recorded AO id) and its
           // project fees (ids + stamp from the claim audit row) are released
           // too, so a fees-only claim is resolvable and nothing stays
           // reserved behind a released invoice.
+          // PO-CDX30-B-R3-K1-R4: every part releases on the SAME rule (the
+          // base claim ref, with or without a recorded AO id), and a part
+          // that cannot be freed fails the whole release (tx rollback), so a
+          // divergent claim is freed all or nothing.
           const taskRows = await tx.task.findMany({
             where: {
               workspaceId,
@@ -761,6 +763,34 @@ export class BillableRollupService {
                 data: { invoicedAt: null, invoiceExternalRef: null },
               })
             ).count;
+            if (tasks !== taskRows.length) throw partial();
+          }
+          let entries = (
+            await tx.timeEntry.updateMany({
+              where: stuckWhere,
+              data: { billed: false, invoiceRef: null },
+            })
+          ).count;
+          // Entries that already carry the recorded AO id (claim:<uuid>:ao:...)
+          // hold the SAME claim: release them on the base ref too.
+          const rest = (
+            await tx.timeEntry.findMany({
+              where: {
+                workspaceId,
+                billed: true,
+                invoiceRef: { startsWith: `${base}:ao:` },
+                updatedAt: { lt: cutoff },
+              },
+              select: { id: true, invoiceRef: true },
+            })
+          ).filter((r) => typeof r.invoiceRef === 'string' && claimBaseRef(r.invoiceRef) === base);
+          if (rest.length) {
+            entries += (
+              await tx.timeEntry.updateMany({
+                where: { workspaceId, id: { in: rest.map((r) => r.id) }, billed: true },
+                data: { billed: false, invoiceRef: null },
+              })
+            ).count;
           }
           let projects = 0;
           const rec = await this.findClaimRecord(tx, workspaceId, base, cutoff);
@@ -775,6 +805,7 @@ export class BillableRollupService {
                 data: { flatFeeInvoicedAt: null },
               })
             ).count;
+            if (projects !== rec.projectFeeIds.length) throw partial();
           }
           return entries + tasks + projects;
         },
