@@ -875,7 +875,6 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
     });
 
-    const stuckRows = [{ id: 'e1', projectId: 'p1' }];
     function attachSetup(
       claimRef = 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       invoice: any = {
@@ -888,7 +887,18 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       },
     ) {
       const parts = makeService({ createResult: draftInvoice });
-      parts.tx.timeEntry.findMany.mockImplementation((async () => stuckRows) as any);
+      parts.tx.timeEntry.findMany.mockResolvedValue([
+        { id: 'e1', projectId: 'p1', invoiceRef: claimRef, updatedAt: new Date(0) },
+      ] as any);
+      parts.tx.auditLog.findMany.mockResolvedValue([
+        {
+          details: {
+            action: 'billing_claim',
+            claimRef: claimRef.split(':ao:')[0],
+            entryIds: ['e1'],
+          },
+        },
+      ] as any);
       (parts.tx.timeEntry as any).findFirst = jest.fn(async () => null);
       parts.ao.getInvoice.mockResolvedValue(invoice);
       return { ...parts, claimRef };
@@ -1237,12 +1247,27 @@ describe('PO-CDX30-B-R2-K1 stuck claims cover task and project fees', () => {
 
   it('attach on a claim holding hourly + task fee + project fee stamps all three', async () => {
     const parts = makeService({ createResult: draftInvoice });
-    parts.tx.timeEntry.findMany.mockResolvedValue([{ id: 'e1', projectId: 'p1' }] as any);
+    parts.tx.timeEntry.findMany.mockResolvedValue([
+      {
+        id: 'e1',
+        projectId: 'p1',
+        invoiceRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        updatedAt: new Date(0),
+      },
+    ] as any);
     (parts.tx.timeEntry as any).findFirst = jest.fn(async () => null);
-    parts.tx.task.findMany.mockResolvedValue([{ id: 't1', projectId: 'p1' }] as any);
+    parts.tx.task.findMany.mockResolvedValue([
+      {
+        id: 't1',
+        projectId: 'p1',
+        invoiceExternalRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        invoicedAt: new Date(0),
+      },
+    ] as any);
     parts.tx.task.updateMany.mockResolvedValue({ count: 1 } as any);
     parts.tx.auditLog.findMany.mockResolvedValue([
       claimAudit('claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', {
+        entryIds: ['e1'],
         taskFeeIds: ['t1'],
         projectFeeIds: ['p9'],
       }),
@@ -1287,11 +1312,54 @@ describe('PO-CDX30-B-R2-K1 stuck claims cover task and project fees', () => {
     expect(mirror[0].where.id.in).toEqual(['p1', 'p9']);
   });
 
+  it('attach settles base and AO-suffixed entries and fees in one transaction', async () => {
+    const parts = makeService({ createResult: draftInvoice });
+    const base = 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const suffix = `${base}:ao:ao-77`;
+    const old = new Date(0);
+    parts.tx.auditLog.findMany.mockResolvedValue([
+      claimAudit(base, { entryIds: ['e-base', 'e-ao'], taskFeeIds: ['t-base', 't-ao'] }),
+    ] as any);
+    parts.tx.timeEntry.findMany.mockResolvedValue([
+      { id: 'e-base', projectId: 'p1', invoiceRef: base, updatedAt: old },
+      { id: 'e-ao', projectId: 'p1', invoiceRef: suffix, updatedAt: old },
+    ] as any);
+    parts.tx.task.findMany.mockResolvedValue([
+      { id: 't-base', projectId: 'p1', invoiceExternalRef: base, invoicedAt: old },
+      { id: 't-ao', projectId: 'p1', invoiceExternalRef: suffix, invoicedAt: old },
+    ] as any);
+    (parts.tx.timeEntry as any).findFirst = jest.fn(async () => null);
+    parts.ao.getInvoice.mockResolvedValue(aoInvoice);
+    const out = await parts.svc.resolveStuckClaim('ws-1', user, {
+      claimRef: suffix,
+      action: 'attach',
+    });
+    expect(out.entryCount).toBe(4);
+    const entryUpdates = (parts.tx.timeEntry.updateMany.mock.calls as any[]).filter(
+      (c) => c[0].data.invoiceRef === 'ao-77',
+    );
+    const taskUpdates = (parts.tx.task.updateMany.mock.calls as any[]).filter(
+      (c) => c[0].data.invoiceExternalRef === 'ao-77',
+    );
+    expect(entryUpdates).toHaveLength(2);
+    expect(taskUpdates).toHaveLength(2);
+    expect(entryUpdates.map((c) => c[0].where.invoiceRef).sort()).toEqual([base, suffix]);
+    expect(taskUpdates.map((c) => c[0].where.invoiceExternalRef).sort()).toEqual([base, suffix]);
+    expect(parts.tx.project.update).toHaveBeenCalledTimes(1);
+  });
+
   it('attach on a fees-only claim (no time entries) succeeds instead of 409', async () => {
     const parts = makeService({ createResult: draftInvoice });
     parts.tx.timeEntry.findMany.mockResolvedValue([] as any);
     (parts.tx.timeEntry as any).findFirst = jest.fn(async () => null);
-    parts.tx.task.findMany.mockResolvedValue([{ id: 't1', projectId: 'p1' }] as any);
+    parts.tx.task.findMany.mockResolvedValue([
+      {
+        id: 't1',
+        projectId: 'p1',
+        invoiceExternalRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        invoicedAt: new Date(0),
+      },
+    ] as any);
     parts.tx.task.updateMany.mockResolvedValue({ count: 1 } as any);
     parts.tx.auditLog.findMany.mockResolvedValue([
       claimAudit('claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', {

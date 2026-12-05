@@ -723,11 +723,12 @@ export class BillableRollupService {
     if (input.action !== 'release' && input.action !== 'attach') {
       throw new BadRequestException('action must be release or attach');
     }
+    const base = claimBaseRef(input.claimRef);
     const cutoff = new Date(Date.now() - BillableRollupService.STUCK_CLAIM_MS);
     const stuckWhere: Prisma.TimeEntryWhereInput = {
       workspaceId,
       billed: true,
-      invoiceRef: input.claimRef,
+      OR: [{ invoiceRef: base }, { invoiceRef: { startsWith: `${base}:ao:` } }],
       updatedAt: { lt: cutoff },
     };
     const noMatch = () =>
@@ -736,7 +737,6 @@ export class BillableRollupService {
     let aoId: string | null = null;
 
     if (input.action === 'release') {
-      const base = claimBaseRef(input.claimRef);
       const partial = () =>
         new ConflictException(
           'This claim is being settled by another request; nothing was released.',
@@ -828,24 +828,41 @@ export class BillableRollupService {
       );
       if (count === 0) throw noMatch();
     } else {
-      const base = claimBaseRef(input.claimRef);
       const { rows, taskFeeRows, feeRecord } = await this.workspaceContext.runForUser(
         user,
-        async (tx) => ({
-          rows: await tx.timeEntry.findMany({
+        async (tx) => {
+          const feeRecord = await this.findClaimRecord(tx, workspaceId, base, cutoff);
+          if (!feeRecord) throw noMatch();
+          const rows = await tx.timeEntry.findMany({
             where: stuckWhere,
-            select: { id: true, projectId: true },
-          }),
-          taskFeeRows: await tx.task.findMany({
+            select: { id: true, projectId: true, invoiceRef: true, updatedAt: true },
+          });
+          const taskFeeRows = await tx.task.findMany({
             where: {
               workspaceId,
-              invoiceExternalRef: { startsWith: base },
+              id: { in: feeRecord.taskFeeIds },
+              OR: [
+                { invoiceExternalRef: base },
+                { invoiceExternalRef: { startsWith: `${base}:ao:` } },
+              ],
               invoicedAt: { lt: cutoff },
             },
-            select: { id: true, projectId: true },
-          }),
-          feeRecord: await this.findClaimRecord(tx, workspaceId, base, cutoff),
-        }),
+            select: { id: true, projectId: true, invoiceExternalRef: true, invoicedAt: true },
+          });
+          const valid = (ref: string | null) =>
+            isCompleteClaimRef(ref) && claimBaseRef(ref as string) === base;
+          if (
+            rows.length !== feeRecord.entryIds.length ||
+            taskFeeRows.length !== feeRecord.taskFeeIds.length ||
+            rows.some((r) => !feeRecord.entryIds.includes(r.id) || !valid(r.invoiceRef)) ||
+            taskFeeRows.some(
+              (r) => !feeRecord.taskFeeIds.includes(r.id) || !valid(r.invoiceExternalRef),
+            )
+          ) {
+            throw new ConflictException('This claim changed; nothing was attached.');
+          }
+          return { rows, taskFeeRows, feeRecord };
+        },
         workspaceId,
       );
       // PO-CDX30-B-R2-K1: a claim holding only fees (no time entries) is
@@ -946,6 +963,18 @@ export class BillableRollupService {
         invoice.total ?? '0',
         input.claimRef,
         feeRecord?.claimStamp ?? null,
+        {
+          entries: rows.map((r) => ({
+            id: r.id,
+            ref: r.invoiceRef as string,
+            updatedAt: r.updatedAt,
+          })),
+          tasks: taskFeeRows.map((r) => ({
+            id: r.id,
+            ref: r.invoiceExternalRef as string,
+            invoicedAt: r.invoicedAt as Date,
+          })),
+        },
       );
       count = rows.length + taskFeeRows.length + projectFeeIds.length;
     }
@@ -1443,6 +1472,10 @@ export class BillableRollupService {
     total: string,
     claimToken: string,
     claimStamp: Date | null = null,
+    observedRefs: {
+      entries: Array<{ id: string; ref: string; updatedAt: Date }>;
+      tasks: Array<{ id: string; ref: string; invoicedAt: Date }>;
+    } | null = null,
   ) {
     const now = new Date();
     const businessDate = dateOnlyToUtcDate(businessDateForInstant(now));
@@ -1475,6 +1508,7 @@ export class BillableRollupService {
         businessDate,
         claimToken,
         claimStamp,
+        observedRefs,
       );
     } catch (err) {
       // PO-CDX30-B-R2-C3: the AO invoice EXISTS. Whatever failed below (claim
@@ -1538,27 +1572,67 @@ export class BillableRollupService {
     businessDate: Date,
     claimToken: string,
     claimStamp: Date | null,
+    observedRefs: {
+      entries: Array<{ id: string; ref: string; updatedAt: Date }>;
+      tasks: Array<{ id: string; ref: string; invoicedAt: Date }>;
+    } | null,
   ) {
     await this.workspaceContext.runForUser(
       user,
       async (tx) => {
         if (timeEntryIds.length) {
           // Only entries THIS run claimed (invoiceRef holds the claim token).
-          const res = await tx.timeEntry.updateMany({
-            where: { id: { in: timeEntryIds }, workspaceId, billed: true, invoiceRef: claimToken },
-            data: { billed: true, invoiceRef: invoice.id, lockedAt: now },
-          });
-          if (res.count !== timeEntryIds.length) throw new ClaimLostError(res.count);
+          if (observedRefs) {
+            for (const row of observedRefs.entries) {
+              const res = await tx.timeEntry.updateMany({
+                where: {
+                  id: row.id,
+                  workspaceId,
+                  billed: true,
+                  invoiceRef: row.ref,
+                  updatedAt: row.updatedAt,
+                },
+                data: { billed: true, invoiceRef: invoice.id, lockedAt: now },
+              });
+              if (res.count !== 1) throw new ClaimLostError(res.count);
+            }
+          } else {
+            const res = await tx.timeEntry.updateMany({
+              where: {
+                id: { in: timeEntryIds },
+                workspaceId,
+                billed: true,
+                invoiceRef: claimToken,
+              },
+              data: { billed: true, invoiceRef: invoice.id, lockedAt: now },
+            });
+            if (res.count !== timeEntryIds.length) throw new ClaimLostError(res.count);
+          }
         }
         if (fixedTaskIds.length) {
           // PO-CDX30-B1: only the fees THIS run claimed (token in the column
           // that records their invoicing); a stamp that misses a claimed row
           // is a lost claim, exactly like the hourly path above.
-          const res = await tx.task.updateMany({
-            where: { id: { in: fixedTaskIds }, workspaceId, invoiceExternalRef: claimToken },
-            data: { invoicedAt: now, invoiceExternalRef: invoice.id },
-          });
-          if (res.count !== fixedTaskIds.length) throw new ClaimLostError(res.count);
+          if (observedRefs) {
+            for (const row of observedRefs.tasks) {
+              const res = await tx.task.updateMany({
+                where: {
+                  id: row.id,
+                  workspaceId,
+                  invoiceExternalRef: row.ref,
+                  invoicedAt: row.invoicedAt,
+                },
+                data: { invoicedAt: now, invoiceExternalRef: invoice.id },
+              });
+              if (res.count !== 1) throw new ClaimLostError(res.count);
+            }
+          } else {
+            const res = await tx.task.updateMany({
+              where: { id: { in: fixedTaskIds }, workspaceId, invoiceExternalRef: claimToken },
+              data: { invoicedAt: now, invoiceExternalRef: invoice.id },
+            });
+            if (res.count !== fixedTaskIds.length) throw new ClaimLostError(res.count);
+          }
         }
         if (flatFeeProjectIds.length) {
           const res = await tx.project.updateMany({
