@@ -549,6 +549,18 @@ export class MembershipService {
       ? await this.prisma.workspace.findUnique({ where: { id: org } })
       : await this.prisma.workspace.findUnique({ where: { slug } });
 
+    // PO-STATE-1 R2-3: an EXISTING workspace that is suspended / archived /
+    // deleting is closed to every credential route, and the public SSO
+    // callback is one. Without this check sign-in would still rename it
+    // (adopting the org name over the placeholder) and mint an ACTIVE
+    // membership into the locked row before the session is issued. Refuse
+    // with the same problem documents the guard emits; the caller's catch
+    // rethrows HttpException, so the login is refused, not degraded.
+    // Creating a NEW workspace is unchanged.
+    if (workspace && LOCKED_WORKSPACE_STATUSES.includes(workspace.status)) {
+      throw workspaceUnavailableProblem(workspace.id, workspace.status);
+    }
+
     if (!workspace) {
       const id = isUuid ? org : uuidv4();
       try {

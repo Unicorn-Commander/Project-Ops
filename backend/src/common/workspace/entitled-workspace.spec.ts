@@ -1,5 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { MembershipStatus, User, WorkspaceRole } from '@prisma/client';
+import { ProblemDocumentException } from '../http/problem-document';
 import { MembershipService } from './membership.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { __resetAccessListCacheForTests } from '../../auth/access-list';
@@ -159,6 +160,74 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     );
 
     expect(prisma._workspaces[0].displayName).toBe('Fictional Acme Studio');
+  });
+
+  // PO-STATE-1 R2-3: an EXISTING workspace that is locked (suspended /
+  // archived / deleting) refuses the SSO sign-in that would rename it and
+  // mint an ACTIVE membership into the locked row: the same problem
+  // documents the guard emits, no writes of any kind. A brand-new org still
+  // provisions.
+  describe('locked existing workspace refuses sign-in (PO-STATE-1 R2-3)', () => {
+    function lockedPrisma(status: string) {
+      const prisma = fakePrisma();
+      // The org's workspace already exists, created before the org name was
+      // known (placeholder name), and is now locked.
+      prisma._workspaces.push({
+        id: CUSTOMER_ORG,
+        slug: `org-${CUSTOMER_ORG.slice(0, 8)}`,
+        displayName: 'New workspace',
+        status,
+      });
+      return prisma;
+    }
+
+    it.each([
+      ['suspended', 'workspace_suspended'],
+      ['archived', 'workspace_archived'],
+      ['deleting', 'workspace_archived'],
+    ])(
+      'a %s existing workspace is refused with %s and nothing is written',
+      async (status, code) => {
+        const prisma = lockedPrisma(status);
+        const svc = make(ENV_ON, prisma);
+
+        let caught: unknown;
+        try {
+          await svc.ensureEntitledWorkspace(
+            customer,
+            CUSTOMER_ORG,
+            WorkspaceRole.OWNER,
+            'Fictional Acme Studio',
+          );
+        } catch (err) {
+          caught = err;
+        }
+
+        expect(caught).toBeInstanceOf(ProblemDocumentException);
+        const body = (caught as ProblemDocumentException).getResponse() as Record<string, unknown>;
+        expect(body.status).toBe(403);
+        expect(body.code).toBe(code);
+        expect(body.workspace_status).toBe(status);
+        // No rename, no membership, nothing written into the locked row.
+        expect(prisma._workspaces[0].displayName).toBe('New workspace');
+        expect(prisma._memberships).toHaveLength(0);
+      },
+    );
+
+    it('a brand-new org still provisions when no row exists yet', async () => {
+      const prisma = fakePrisma();
+      const svc = make(ENV_ON, prisma);
+
+      const id = await svc.ensureEntitledWorkspace(
+        customer,
+        CUSTOMER_ORG,
+        WorkspaceRole.OWNER,
+        'Fictional Acme Studio',
+      );
+
+      expect(id).toBe(CUSTOMER_ORG);
+      expect(prisma._memberships).toHaveLength(1);
+    });
   });
 
   it('is idempotent: a second login does not mint a second workspace', async () => {
