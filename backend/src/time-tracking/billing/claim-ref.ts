@@ -10,7 +10,10 @@ export const CLAIM_PREFIX = 'claim:';
 
 /** True when `ref` is a claim token (optionally carrying the known AO id). */
 export function isClaimRef(ref: string | null | undefined): boolean {
-  return typeof ref === 'string' && ref.startsWith(CLAIM_PREFIX);
+  return (
+    typeof ref === 'string' &&
+    /^claim:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?::ao:[^:\s]+)?$/i.test(ref)
+  );
 }
 
 /** Token for a claim that already knows its AO invoice id (reconcile from the DB). */

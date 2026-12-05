@@ -684,11 +684,12 @@ export class BillableRollupService {
       take: 1,
     });
     const d = (rows[0]?.details ?? null) as {
+      claimRef?: string;
       taskFeeIds?: string[];
       projectFeeIds?: string[];
       claimStamp?: string;
     } | null;
-    if (!d) return null;
+    if (!d || d.claimRef !== baseRef) return null;
     return {
       taskFeeIds: Array.isArray(d.taskFeeIds) ? d.taskFeeIds : [],
       projectFeeIds: Array.isArray(d.projectFeeIds) ? d.projectFeeIds : [],
@@ -734,6 +735,8 @@ export class BillableRollupService {
       count = await this.workspaceContext.runForUser(
         user,
         async (tx) => {
+          const rec = await this.findClaimRecord(tx, workspaceId, base, cutoff);
+          if (!rec) throw noMatch();
           // PO-CDX30-B-R2-K1: the claim's task fees (token in
           // invoiceExternalRef, plain or carrying the recorded AO id) and its
           // project fees (ids + stamp from the claim audit row) are released
@@ -743,27 +746,23 @@ export class BillableRollupService {
           // base claim ref, with or without a recorded AO id), and a part
           // that cannot be freed fails the whole release (tx rollback), so a
           // divergent claim is freed all or nothing.
-          const taskRows = await tx.task.findMany({
-            where: {
-              workspaceId,
-              invoiceExternalRef: { startsWith: base },
-              invoicedAt: { lt: cutoff },
-            },
-            select: { id: true },
-          });
           let tasks = 0;
-          if (taskRows.length) {
+          if (rec.taskFeeIds.length) {
             tasks = (
               await tx.task.updateMany({
                 where: {
                   workspaceId,
-                  id: { in: taskRows.map((r) => r.id) },
-                  invoiceExternalRef: { startsWith: base },
+                  id: { in: rec.taskFeeIds },
+                  OR: [
+                    { invoiceExternalRef: base },
+                    { invoiceExternalRef: { startsWith: `${base}:ao:` } },
+                  ],
+                  invoicedAt: { lt: cutoff },
                 },
                 data: { invoicedAt: null, invoiceExternalRef: null },
               })
             ).count;
-            if (tasks !== taskRows.length) throw partial();
+            if (tasks !== rec.taskFeeIds.length) throw partial();
           }
           let entries = (
             await tx.timeEntry.updateMany({
@@ -793,7 +792,6 @@ export class BillableRollupService {
             ).count;
           }
           let projects = 0;
-          const rec = await this.findClaimRecord(tx, workspaceId, base, cutoff);
           if (rec && rec.projectFeeIds.length && rec.claimStamp) {
             projects = (
               await tx.project.updateMany({

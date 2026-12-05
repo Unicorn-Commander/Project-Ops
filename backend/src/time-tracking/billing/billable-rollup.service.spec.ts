@@ -765,8 +765,8 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
   it('F3: status sync never asks AO about a claim ref', async () => {
     const { svc, ao, tx } = makeService({ createResult: draftInvoice });
     tx.timeEntry.findMany.mockImplementation((async () => [
-      { invoiceRef: 'claim:abc' },
-      { invoiceRef: 'claim:abc:ao:x' },
+      { invoiceRef: 'claim:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' },
+      { invoiceRef: 'claim:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb:ao:x' },
       { invoiceRef: 'inv-1' },
     ]) as any);
     ao.getInvoice.mockResolvedValue(null);
@@ -794,7 +794,7 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       const { svc, tx } = makeService({ createResult: draftInvoice });
       await expect(svc.listStuckClaims('ws-1', staffUser)).rejects.toThrow(/Only ADMIN/);
       await expect(
-        svc.resolveStuckClaim('ws-1', manager, { claimRef: 'claim:a', action: 'release' }),
+        svc.resolveStuckClaim('ws-1', manager, { claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', action: 'release' }),
       ).rejects.toThrow(/Only ADMIN/);
       expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
       expect(tx.timeEntry.findMany).not.toHaveBeenCalled();
@@ -802,15 +802,18 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
 
     it('release is scoped to the caller workspace and claims older than 15 minutes, audit-logged', async () => {
       const { svc, tx, audit } = makeService({ createResult: draftInvoice });
+      tx.auditLog.findMany.mockResolvedValue([
+        { details: { action: 'billing_claim', claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', entryIds: ['entry-1'] } },
+      ] as any);
       const out = await svc.resolveStuckClaim('ws-1', user, {
-        claimRef: 'claim:a',
+        claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
         action: 'release',
       });
       const args = (tx.timeEntry.updateMany.mock.calls[0] as any[])[0];
       expect(args.where).toMatchObject({
         workspaceId: 'ws-1',
         billed: true,
-        invoiceRef: 'claim:a',
+        invoiceRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       });
       expect(args.where.updatedAt.lt.getTime()).toBeLessThanOrEqual(Date.now() - 15 * 60 * 1000);
       expect(args.data).toEqual({ billed: false, invoiceRef: null });
@@ -826,9 +829,26 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       );
     });
 
+    it('F1 rejects incomplete tokens and requires the exact claim audit record', async () => {
+      const { svc, tx } = makeService({ createResult: draftInvoice });
+      await expect(
+        svc.resolveStuckClaim('ws-1', user, { claimRef: 'claim:', action: 'release' }),
+      ).rejects.toMatchObject({ status: 400 });
+      tx.auditLog.findMany.mockResolvedValue([
+        { details: { action: 'billing_claim', claimRef: 'claim:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' } },
+      ] as any);
+      await expect(
+        svc.resolveStuckClaim('ws-1', user, {
+          claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', action: 'release',
+        }),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(tx.task.updateMany).not.toHaveBeenCalled();
+      expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
+    });
+
     const stuckRows = [{ id: 'e1', projectId: 'p1' }];
     function attachSetup(
-      claimRef = 'claim:a',
+      claimRef = 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       invoice: any = {
         id: 'ao-77',
         invoiceNumber: 'INV-77',
@@ -850,7 +870,7 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       const out = await svc.resolveStuckClaim(
         'ws-1',
         user,
-        { claimRef: 'claim:a', action: 'attach', aoInvoiceId: 'ao-77' },
+        { claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', action: 'attach', aoInvoiceId: 'ao-77' },
         { bearerToken: 't' },
       );
       expect(ao.getInvoice).toHaveBeenCalledWith('ao-77', { bearerToken: 't' });
@@ -858,7 +878,7 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       const upd = (tx.timeEntry.updateMany.mock.calls as any[]).find(
         (c) => c[0].data.invoiceRef === 'ao-77',
       );
-      expect(upd[0].where).toMatchObject({ invoiceRef: 'claim:a', billed: true });
+      expect(upd[0].where).toMatchObject({ invoiceRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', billed: true });
       expect(tx.project.update).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: 'p1' },
@@ -875,7 +895,7 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       const { svc, ao } = attachSetup();
       await expect(
         svc.resolveStuckClaim('ws-1', user, {
-          claimRef: 'claim:a:ao:ao-5',
+          claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:ao:ao-5',
           action: 'attach',
           aoInvoiceId: 'ao-other',
         }),
@@ -886,7 +906,7 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
         externalRef: 'po:ws-1:p-p1:abcd',
         raw: { external_source: 'project-ops' },
       } as any);
-      await svc.resolveStuckClaim('ws-1', user, { claimRef: 'claim:a:ao:ao-5', action: 'attach' });
+      await svc.resolveStuckClaim('ws-1', user, { claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:ao:ao-5', action: 'attach' });
       expect(ao.getInvoice.mock.calls[0][0]).toBe('ao-5');
     });
 
@@ -894,7 +914,7 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       const { svc, tx, ao } = attachSetup();
       const run = (id: string) =>
         svc.resolveStuckClaim('ws-1', user, {
-          claimRef: 'claim:a',
+          claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
           action: 'attach',
           aoInvoiceId: id,
         });
@@ -904,7 +924,7 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       await expect(run('x')).rejects.toThrow(/refused the token/);
       ao.getInvoice.mockResolvedValue({ id: 'x', raw: { external_source: 'other' } } as any);
       await expect(run('x')).rejects.toThrow(/cannot be verified/);
-      await expect(run('claim:b')).rejects.toThrow(/invoice id/);
+      await expect(run('claim:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb')).rejects.toThrow(/invoice id/);
       await expect(run('')).rejects.toThrow(/invoice id/);
       expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
     });
@@ -913,7 +933,7 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       const { svc, ao } = attachSetup();
       const run = () =>
         svc.resolveStuckClaim('ws-1', user, {
-          claimRef: 'claim:a',
+          claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
           action: 'attach',
           aoInvoiceId: 'ao-77',
         });
@@ -930,14 +950,14 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
         svc.resolveStuckClaim(
           'ws-1',
           user,
-          { claimRef: 'claim:a', action: 'attach', aoInvoiceId: 'ao-77' },
+          { claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', action: 'attach', aoInvoiceId: 'ao-77' },
           { bearerToken: 't' },
         );
-      const a = attachSetup('claim:a', { ...base, externalRef: 'po:ws-2:p-p1:abcd' });
+      const a = attachSetup('claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', { ...base, externalRef: 'po:ws-2:p-p1:abcd' });
       await expect(run(a.svc)).rejects.toThrow(/cannot be verified/);
-      const b = attachSetup('claim:a', { ...base, externalRef: null });
+      const b = attachSetup('claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', { ...base, externalRef: null });
       await expect(run(b.svc)).rejects.toThrow(/cannot be verified/);
-      const c = attachSetup('claim:a', { ...base, externalRef: 'po:ws-1:p-p1:abcd' });
+      const c = attachSetup('claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', { ...base, externalRef: 'po:ws-1:p-p1:abcd' });
       await expect(run(c.svc)).resolves.toMatchObject({ entryCount: 1 });
     });
 
@@ -946,7 +966,7 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       (tx.timeEntry as any).findFirst.mockResolvedValue({ id: 'other' });
       await expect(
         svc.resolveStuckClaim('ws-1', user, {
-          claimRef: 'claim:a',
+          claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
           action: 'attach',
           aoInvoiceId: 'ao-77',
         }),
@@ -960,11 +980,11 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       tx.timeEntry.updateMany.mockResolvedValue({ count: 0 } as any);
       tx.timeEntry.findMany.mockResolvedValue([] as any);
       await expect(
-        svc.resolveStuckClaim('ws-1', user, { claimRef: 'claim:a', action: 'release' }),
+        svc.resolveStuckClaim('ws-1', user, { claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', action: 'release' }),
       ).rejects.toMatchObject({ status: 409 });
       await expect(
         svc.resolveStuckClaim('ws-1', user, {
-          claimRef: 'claim:a',
+          claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
           action: 'attach',
           aoInvoiceId: 'x',
         }),
@@ -1030,8 +1050,8 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
     it('list is workspace-scoped and groups by claim', async () => {
       const { svc, tx } = makeService({ createResult: draftInvoice });
       tx.timeEntry.findMany.mockImplementation((async () => [
-        { id: 'a', projectId: 'p', invoiceRef: 'claim:x:ao:ao-5', updatedAt: new Date(0) },
-        { id: 'b', projectId: 'p', invoiceRef: 'claim:x:ao:ao-5', updatedAt: new Date(0) },
+        { id: 'a', projectId: 'p', invoiceRef: 'claim:dddddddd-dddd-4ddd-8ddd-dddddddddddd:ao:ao-5', updatedAt: new Date(0) },
+        { id: 'b', projectId: 'p', invoiceRef: 'claim:dddddddd-dddd-4ddd-8ddd-dddddddddddd:ao:ao-5', updatedAt: new Date(0) },
       ]) as any);
       const out = await svc.listStuckClaims('ws-1', user);
       expect((tx.timeEntry.findMany.mock.calls[0] as any[])[0].where.workspaceId).toBe('ws-1');
@@ -1085,11 +1105,11 @@ describe('PO-CDX30-B-R2-K1 stuck claims cover task and project fees', () => {
     parts.tx.task.findMany.mockResolvedValue([{ id: 't1', projectId: 'p1' }] as any);
     parts.tx.task.updateMany.mockResolvedValue({ count: 1 } as any);
     parts.tx.auditLog.findMany.mockResolvedValue([
-      claimAudit('claim:a', { taskFeeIds: ['t1'], projectFeeIds: ['p9'] }),
+      claimAudit('claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', { taskFeeIds: ['t1'], projectFeeIds: ['p9'] }),
     ] as any);
     parts.tx.project.updateMany.mockResolvedValue({ count: 1 } as any);
     const out = await parts.svc.resolveStuckClaim('ws-1', user, {
-      claimRef: 'claim:a',
+      claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       action: 'release',
     });
     expect(out.entryCount).toBe(3);
@@ -1097,7 +1117,13 @@ describe('PO-CDX30-B-R2-K1 stuck claims cover task and project fees', () => {
       (c) => c[0].data.invoicedAt === null,
     );
     expect(taskCall).toBeDefined();
-    expect(taskCall[0].where.invoiceExternalRef).toEqual({ startsWith: 'claim:a' });
+    expect(taskCall[0].where).toMatchObject({
+      id: { in: ['t1'] },
+      OR: [
+        { invoiceExternalRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+        { invoiceExternalRef: { startsWith: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:ao:' } },
+      ],
+    });
     const projCall = (parts.tx.project.updateMany.mock.calls as any[]).find(
       (c) => c[0].data.flatFeeInvoicedAt === null,
     );
@@ -1112,11 +1138,11 @@ describe('PO-CDX30-B-R2-K1 stuck claims cover task and project fees', () => {
     parts.tx.task.findMany.mockResolvedValue([{ id: 't1', projectId: 'p1' }] as any);
     parts.tx.task.updateMany.mockResolvedValue({ count: 1 } as any);
     parts.tx.auditLog.findMany.mockResolvedValue([
-      claimAudit('claim:a', { taskFeeIds: ['t1'], projectFeeIds: ['p9'] }),
+      claimAudit('claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', { taskFeeIds: ['t1'], projectFeeIds: ['p9'] }),
     ] as any);
     parts.tx.project.updateMany.mockResolvedValue({ count: 1 } as any);
     const out = await parts.svc.resolveStuckClaim('ws-1', user, {
-      claimRef: 'claim:a',
+      claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       action: 'release',
     });
     expect(out.entryCount).toBe(2);
@@ -1129,14 +1155,14 @@ describe('PO-CDX30-B-R2-K1 stuck claims cover task and project fees', () => {
     parts.tx.task.findMany.mockResolvedValue([{ id: 't1', projectId: 'p1' }] as any);
     parts.tx.task.updateMany.mockResolvedValue({ count: 1 } as any);
     parts.tx.auditLog.findMany.mockResolvedValue([
-      claimAudit('claim:a', { taskFeeIds: ['t1'], projectFeeIds: ['p9'] }),
+      claimAudit('claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', { taskFeeIds: ['t1'], projectFeeIds: ['p9'] }),
     ] as any);
     parts.tx.project.updateMany.mockResolvedValue({ count: 1 } as any);
     parts.ao.getInvoice.mockResolvedValue(aoInvoice);
     const out = await parts.svc.resolveStuckClaim(
       'ws-1',
       user,
-      { claimRef: 'claim:a', action: 'attach', aoInvoiceId: 'ao-77' },
+      { claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', action: 'attach', aoInvoiceId: 'ao-77' },
       { bearerToken: 't' },
     );
     expect(out.entryCount).toBe(3);
@@ -1148,7 +1174,7 @@ describe('PO-CDX30-B-R2-K1 stuck claims cover task and project fees', () => {
       (c) => c[0].data.invoiceExternalRef === 'ao-77',
     );
     expect(taskStamp).toBeDefined();
-    expect(taskStamp[0].where.invoiceExternalRef).toBe('claim:a');
+    expect(taskStamp[0].where.invoiceExternalRef).toBe('claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
     const projStamp = (parts.tx.project.updateMany.mock.calls as any[]).find(
       (c) =>
         c[0].data.flatFeeInvoicedAt instanceof Date && c[0].data.flatFeeInvoicedAt > new Date(0),
@@ -1172,14 +1198,14 @@ describe('PO-CDX30-B-R2-K1 stuck claims cover task and project fees', () => {
     parts.tx.task.findMany.mockResolvedValue([{ id: 't1', projectId: 'p1' }] as any);
     parts.tx.task.updateMany.mockResolvedValue({ count: 1 } as any);
     parts.tx.auditLog.findMany.mockResolvedValue([
-      claimAudit('claim:a', { taskFeeIds: ['t1'], projectFeeIds: ['p9'] }),
+      claimAudit('claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', { taskFeeIds: ['t1'], projectFeeIds: ['p9'] }),
     ] as any);
     parts.tx.project.updateMany.mockResolvedValue({ count: 1 } as any);
     parts.ao.getInvoice.mockResolvedValue(aoInvoice);
     const out = await parts.svc.resolveStuckClaim(
       'ws-1',
       user,
-      { claimRef: 'claim:a', action: 'attach', aoInvoiceId: 'ao-77' },
+      { claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', action: 'attach', aoInvoiceId: 'ao-77' },
       { bearerToken: 't' },
     );
     expect(out.entryCount).toBe(2);
@@ -1193,19 +1219,19 @@ describe('PO-CDX30-B-R2-K1 stuck claims cover task and project fees', () => {
     const parts = makeService({ createResult: draftInvoice });
     parts.tx.timeEntry.findMany.mockResolvedValue([] as any);
     parts.tx.task.findMany.mockResolvedValue([
-      { id: 't1', projectId: 'p1', invoiceExternalRef: 'claim:a', invoicedAt: new Date(0) },
+      { id: 't1', projectId: 'p1', invoiceExternalRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', invoicedAt: new Date(0) },
     ] as any);
     parts.tx.auditLog.findMany.mockResolvedValue([
-      claimAudit('claim:a', { taskFeeIds: ['t1'] }),
-      claimAudit('claim:b', { projectFeeIds: ['p9'] }),
+      claimAudit('claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', { taskFeeIds: ['t1'] }),
+      claimAudit('claim:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', { projectFeeIds: ['p9'] }),
     ] as any);
     parts.tx.project.findMany.mockResolvedValue([
       { id: 'p9', flatFeeInvoicedAt: new Date(0) },
     ] as any);
     const out = await parts.svc.listStuckClaims('ws-1', user);
     const byRef = new Map(out.claims.map((c: any) => [c.claimRef, c]));
-    expect(byRef.get('claim:a')?.taskFeeIds).toEqual(['t1']);
-    expect(byRef.get('claim:b')?.projectFeeIds).toEqual(['p9']);
+    expect(byRef.get('claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')?.taskFeeIds).toEqual(['t1']);
+    expect(byRef.get('claim:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb')?.projectFeeIds).toEqual(['p9']);
   });
 
   it('the claim audit row records the fee ids and stamp at claim time', async () => {
@@ -1259,9 +1285,9 @@ describe('PO-CDX30-B-R3-K1-R3 the stuck scan is driven by stuck project fees', (
     const stuckStamp = new Date(Date.now() - 3600_000).toISOString();
     const rows = [
       ...Array.from({ length: 201 }, (_, i) =>
-        claimAudit(`claim:s${i}`, new Date(i).toISOString(), ['p-old']),
+        claimAudit(`claim:${i.toString(16).padStart(8, '0')}-1111-4111-8111-111111111111`, new Date(i).toISOString(), ['p-old']),
       ),
-      claimAudit('claim:stuck', stuckStamp, ['p9']),
+      claimAudit('claim:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', stuckStamp, ['p9']),
     ];
     parts.tx.auditLog.findMany.mockImplementation((async (args: any) => {
       const or: any[] | undefined = args?.where?.OR;
@@ -1288,7 +1314,7 @@ describe('PO-CDX30-B-R3-K1-R3 the stuck scan is driven by stuck project fees', (
       return [];
     }) as any);
     const out = await parts.svc.listStuckClaims('ws-1', user);
-    expect(out.claims.map((c: any) => c.claimRef)).toContain('claim:stuck');
+    expect(out.claims.map((c: any) => c.claimRef)).toContain('claim:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee');
   });
 });
 
@@ -1345,7 +1371,7 @@ describe('PO-CDX30-B-R3-C3 the AO id survives a failed settlement of a fee-only 
       {
         details: {
           action: 'billing_claim',
-          claimRef: 'claim:c',
+          claimRef: 'claim:cccccccc-cccc-4ccc-8ccc-cccccccccccc',
           entryIds: [],
           taskFeeIds: [],
           projectFeeIds: ['p9'],
@@ -1356,7 +1382,7 @@ describe('PO-CDX30-B-R3-C3 the AO id survives a failed settlement of a fee-only 
       {
         details: {
           action: 'billing_claim_ao_id',
-          claimRef: 'claim:c',
+          claimRef: 'claim:cccccccc-cccc-4ccc-8ccc-cccccccccccc',
           claimStamp: stamp.toISOString(),
           aoInvoiceId: 'ao-9',
         },
@@ -1364,7 +1390,7 @@ describe('PO-CDX30-B-R3-C3 the AO id survives a failed settlement of a fee-only 
       },
     ] as any);
     const out = await parts.svc.listStuckClaims('ws-1', user);
-    const claim = out.claims.find((c: any) => c.claimRef === 'claim:c');
+    const claim = out.claims.find((c: any) => c.claimRef === 'claim:cccccccc-cccc-4ccc-8ccc-cccccccccccc');
     expect(claim).toBeDefined();
     expect(claim.knownAoInvoiceId).toBe('ao-9');
   });
@@ -1487,15 +1513,15 @@ describe('PO-CDX30-B-R3-K1-R4 release uses one base-ref rule, all or nothing', (
     return { row, updateMany, findMany };
   }
 
-  it('release with divergent refs (entries claim:x:ao:y, task fee claim:x) frees all of them', async () => {
+  it('release with divergent refs (entries claim:dddddddd-dddd-4ddd-8ddd-dddddddddddd:ao:y, task fee claim:x) frees all of them', async () => {
     const parts = makeService({ createResult: draftInvoice });
-    const store = entryStore('claim:x:ao:y');
+    const store = entryStore('claim:dddddddd-dddd-4ddd-8ddd-dddddddddddd:ao:y');
     parts.tx.timeEntry.findMany = store.findMany as any;
     parts.tx.timeEntry.updateMany = store.updateMany as any;
     const taskRow = {
       id: 't1',
       invoicedAt: oldStamp as Date | null,
-      invoiceExternalRef: 'claim:x',
+      invoiceExternalRef: 'claim:dddddddd-dddd-4ddd-8ddd-dddddddddddd',
     };
     parts.tx.task.findMany.mockResolvedValue([{ id: 't1', projectId: 'p1' }] as any);
     parts.tx.task.updateMany.mockImplementation((async (args: any) => {
@@ -1509,7 +1535,7 @@ describe('PO-CDX30-B-R3-K1-R4 release uses one base-ref rule, all or nothing', (
       {
         details: {
           action: 'billing_claim',
-          claimRef: 'claim:x',
+          claimRef: 'claim:dddddddd-dddd-4ddd-8ddd-dddddddddddd',
           entryIds: [],
           taskFeeIds: ['t1'],
           projectFeeIds: [],
@@ -1519,7 +1545,7 @@ describe('PO-CDX30-B-R3-K1-R4 release uses one base-ref rule, all or nothing', (
       },
     ] as any);
     const out = await parts.svc.resolveStuckClaim('ws-1', user, {
-      claimRef: 'claim:x',
+      claimRef: 'claim:dddddddd-dddd-4ddd-8ddd-dddddddddddd',
       action: 'release',
     });
     expect(store.row.invoiceRef).toBeNull();
@@ -1530,16 +1556,16 @@ describe('PO-CDX30-B-R3-K1-R4 release uses one base-ref rule, all or nothing', (
 
   it('a release that cannot free the claim task fees is refused and frees nothing', async () => {
     const parts = makeService({ createResult: draftInvoice });
-    const store = entryStore('claim:x');
+    const store = entryStore('claim:dddddddd-dddd-4ddd-8ddd-dddddddddddd');
     parts.tx.timeEntry.findMany = store.findMany as any;
     parts.tx.timeEntry.updateMany = store.updateMany as any;
     parts.tx.task.findMany.mockResolvedValue([{ id: 't1', projectId: 'p1' }] as any);
     parts.tx.task.updateMany.mockResolvedValue({ count: 0 } as any); // lost the race
     parts.tx.auditLog.findMany.mockResolvedValue([] as any);
     await expect(
-      parts.svc.resolveStuckClaim('ws-1', user, { claimRef: 'claim:x', action: 'release' }),
+      parts.svc.resolveStuckClaim('ws-1', user, { claimRef: 'claim:dddddddd-dddd-4ddd-8ddd-dddddddddddd', action: 'release' }),
     ).rejects.toMatchObject({ status: 409 });
-    expect(store.row.invoiceRef).toBe('claim:x'); // nothing was freed
+    expect(store.row.invoiceRef).toBe('claim:dddddddd-dddd-4ddd-8ddd-dddddddddddd'); // nothing was freed
     expect(store.row.billed).toBe(true);
   });
 });
