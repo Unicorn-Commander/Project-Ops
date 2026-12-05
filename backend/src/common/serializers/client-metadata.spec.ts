@@ -2,6 +2,7 @@ import { UserRole } from '@prisma/client';
 import {
   CLIENT_MASKED_PROJECT_FIELDS,
   CLIENT_MASKED_TASK_FIELDS,
+  redactClaimInvoiceRef,
   maskTaskMetadataForClient,
   withProjectQuote,
   withTaskMetadataForRole,
@@ -171,5 +172,29 @@ describe('withTaskMetadataForRole — per-role', () => {
       { role: UserRole.STAFF },
     );
     expect(out.budgetSummary.budgetAmount).toBe('4300');
+  });
+});
+
+describe('PO-CDX30-B-R2-K2: a raw claim token is never returned as invoiceExternalRef', () => {
+  it('staff rows: claim token nulled, real AO ref and invoicedAt untouched', () => {
+    const claimed = {
+      id: 't1',
+      metadata: null,
+      invoicedAt: new Date('2026-12-01T00:00:00Z'),
+      invoiceExternalRef: 'claim:abc',
+    };
+    const out: any = withTaskMetadataForRole(claimed, { role: UserRole.STAFF });
+    expect(out.invoiceExternalRef).toBeNull();
+    // The row still reads as invoiced while the claim is in flight.
+    expect(out.invoicedAt).toEqual(new Date('2026-12-01T00:00:00Z'));
+    const real = { id: 't2', metadata: null, invoiceExternalRef: 'ao-invoice-9' };
+    expect(withTaskMetadataForRole(real, { role: UserRole.STAFF })).toBe(real);
+    const plain = { id: 't3', metadata: null, invoiceExternalRef: null };
+    expect(withTaskMetadataForRole(plain, { role: UserRole.MANAGER })).toBe(plain);
+  });
+
+  it('redactClaimInvoiceRef: claim-with-AO-id form is nulled too', () => {
+    const out: any = redactClaimInvoiceRef({ invoiceExternalRef: 'claim:abc:ao:ao-5' });
+    expect(out.invoiceExternalRef).toBeNull();
   });
 });

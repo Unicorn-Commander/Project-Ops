@@ -32,6 +32,7 @@ import {
   maskProjectQuoteRefForClient,
   readProjectQuoteRef,
 } from '../../customer-ops/quote-summary';
+import { isClaimRef } from '../../time-tracking/billing/claim-ref';
 
 /**
  * Studio commercial columns a CLIENT must never receive (QUOTES-CONTRACT-v1
@@ -147,8 +148,26 @@ export function maskTaskMetadataForClient(metadata: unknown): unknown {
   return maskMetadataValueForClient(metadata);
 }
 
+/**
+ * PO-CDX30-B-R2-K2: a raw claim token (`claim:<uuid>...`) is an internal
+ * in-flight reservation, never a value an API row returns as
+ * invoiceExternalRef - null it when present (as reports.service.ts does for
+ * TimeEntry.invoiceRef). A real AO invoice ref passes through. The row still
+ * reads as invoiced while the claim is in flight (invoicedAt is set by the
+ * claim), so every "already invoiced" filter and fee-edit lock is untouched.
+ */
+export function redactClaimInvoiceRef<T>(row: T): T {
+  const r = row as { invoiceExternalRef?: string | null } | null | undefined;
+  if (!r || typeof r !== 'object' || !isClaimRef(r.invoiceExternalRef)) return row;
+  return { ...(row as object), invoiceExternalRef: null } as T;
+}
+
 export function withTaskMetadataForRole<T>(task: T, user: Pick<User, 'role'>): T {
-  if (user.role !== UserRole.CLIENT) return task;
+  if (user.role !== UserRole.CLIENT) {
+    // PO-CDX30-B-R2-K2: staff task rows pass through, but never with a raw
+    // claim token in invoiceExternalRef.
+    return redactClaimInvoiceRef(task);
+  }
   if (task === null || typeof task !== 'object') return task;
   const row = { ...(task as Record<string, unknown>) };
   for (const field of CLIENT_MASKED_TASK_FIELDS) delete row[field];
