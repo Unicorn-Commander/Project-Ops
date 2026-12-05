@@ -237,7 +237,7 @@ describe('HttpAccountingOpsClient responses', () => {
     });
   });
 
-  it('PO-CDX30-B3: an AO error body is never logged; status + short code only', async () => {
+  it('PO-CDX30-B3 (R2-C4 contract): neither the AO error body nor its code is ever logged', async () => {
     const { client, errorSpy } = makeClient();
     const warnSpy = jest.spyOn((client as any).logger, 'warn').mockImplementation(() => undefined);
     respond(400, '{"error":"Authorization: Bearer abc123 rejected","code":"invalid_line"}');
@@ -260,7 +260,39 @@ describe('HttpAccountingOpsClient responses', () => {
       .filter((x) => typeof x === 'string');
     expect(logged.length).toBeGreaterThan(0);
     expect(logged.some((s) => s.includes('abc123'))).toBe(false);
-    expect(logged.some((s) => s.includes('400') && s.includes('invalid_line'))).toBe(true);
+    // PO-CDX30-B-R2-C4 overrides round 1: even the short body.code stays out
+    // of the logs; only the fixed operation name and the HTTP status remain.
+    expect(logged.some((s) => s.includes('invalid_line'))).toBe(false);
+    expect(logged.some((s) => s.includes('400'))).toBe(true);
+  });
+
+  it('PO-CDX30-B-R2-C4: a credential in a 2xx unusable body or a 4xx body.code never reaches a log', async () => {
+    const { client, errorSpy } = makeClient();
+    const warnSpy = jest.spyOn((client as any).logger, 'warn').mockImplementation(() => undefined);
+    respond(201, '{"id":{"leak":"Bearer zzz999"},"note":"Bearer zzz999"}');
+    expect(await client.createInvoiceFromDraft(input, { bearerToken: 't' })).toMatchObject({
+      ok: false,
+      reason: 'INVALID_RESPONSE',
+    });
+    respond(400, '{"code":"Bearer zzz999","error":"nope"}');
+    expect(await client.createInvoiceFromDraft(input, { bearerToken: 't' })).toMatchObject({
+      ok: false,
+      reason: 'ERROR',
+    });
+    respond(401, '{"error":"Authorization: Bearer zzz999 rejected"}');
+    expect(await client.issueInvoice('inv-1', { bearerToken: 't' })).toMatchObject({
+      ok: false,
+      reason: 'NOT_ENTITLED',
+    });
+    const logged = [...warnSpy.mock.calls, ...errorSpy.mock.calls]
+      .flat()
+      .filter((x) => typeof x === 'string');
+    expect(logged.length).toBeGreaterThan(0);
+    expect(logged.some((s) => s.includes('zzz999'))).toBe(false);
+    // The logs still name the operation and the status.
+    expect(logged.some((s) => s.includes('create_invoice') && s.includes('201'))).toBe(true);
+    expect(logged.some((s) => s.includes('create_invoice') && s.includes('400'))).toBe(true);
+    expect(logged.some((s) => s.includes('issue_invoice') && s.includes('401'))).toBe(true);
   });
 
   it('P3-3: ACCOUNTING_OPS_TIMEOUT_MS is clamped to 1s..120s and the clamp is logged once', () => {
