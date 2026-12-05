@@ -4,6 +4,7 @@ import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { TriageService } from './triage.service';
 import { IngestCandidatesDto } from './dto/ingest-candidates.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PatScope } from '../auth/guards/pat-scope.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -39,6 +40,12 @@ import {
 // flow through the human path exactly as before.
 @UseGuards(JwtAuthGuard, FederationActorGuard, RolesGuard, WorkspaceMembershipGuard)
 @Controller('triage')
+// PO-CDX30-A1 PAT scopes, per handler and in step with the MCP map
+// (submit_candidate_action_items / rule_triage_proposals: write:tasks,
+// list_triage_proposals: read:tasks): ruling a proposal writes Task rows, so a
+// triage route needs the tasks scope, never approvals. create-project writes a
+// project AND its tasks, which no single PAT scope covers, so it carries no
+// @PatScope and a PAT is refused there (deny unmapped).
 export class TriageController {
   constructor(
     private readonly triage: TriageService,
@@ -47,6 +54,7 @@ export class TriageController {
 
   /** Submit candidate action items for triage (propose-only). Source-agnostic. */
   @Post('ingest')
+  @PatScope('tasks')
   @UseGuards(WorkspaceMutationGuard)
   // Opt OUT of the GLOBAL WorkspaceMembershipGuard: this is the federation
   // ingress. A trusted sibling-app actor is NOT a workspace member, and the
@@ -85,6 +93,7 @@ export class TriageController {
 
   /** The "Unassigned / needs a project" inbox. */
   @Get('inbox')
+  @PatScope('tasks')
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @ApiOperation({ summary: 'Unassigned proposals that need a project' })
   inbox(@CurrentWorkspace() workspaceId: string, @CurrentUser() user: User) {
@@ -93,6 +102,7 @@ export class TriageController {
 
   /** All pending proposals (assigned + unassigned). */
   @Get('proposals')
+  @PatScope('tasks')
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @ApiOperation({ summary: 'List pending triage proposals' })
   proposals(
@@ -105,6 +115,7 @@ export class TriageController {
 
   /** Approve or reject up to 200 proposals, returning one result per id. */
   @Post('proposals/bulk')
+  @PatScope('tasks')
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @ApiOperation({ summary: 'Bulk approve or reject triage proposals' })
   bulk(
@@ -118,6 +129,7 @@ export class TriageController {
 
   /** Approve a proposal -> creates the task (optionally override the project). */
   @Post('proposals/:id/approve')
+  @PatScope('tasks')
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @ApiOperation({ summary: 'Approve a proposal and create the task' })
   approve(
@@ -131,6 +143,7 @@ export class TriageController {
 
   /** Reject a proposal (no task created). */
   @Post('proposals/:id/reject')
+  @PatScope('tasks')
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @ApiOperation({ summary: 'Reject a proposal' })
   reject(

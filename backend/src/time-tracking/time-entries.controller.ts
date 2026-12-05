@@ -12,6 +12,7 @@ import {
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { User, UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PatScope } from '../auth/guards/pat-scope.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -29,6 +30,7 @@ import { QueryTimeEntriesDto } from './dto/query-time-entries.dto';
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, RolesGuard, TimeTrackingEnabledGuard, WorkspaceMembershipGuard)
 @Controller('time-entries')
+@PatScope('time')
 export class TimeEntriesController {
   constructor(
     private readonly timer: TimerService,

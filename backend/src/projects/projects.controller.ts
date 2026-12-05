@@ -19,6 +19,7 @@ import { UpdateProjectStatusDto } from './dto/update-status.dto';
 import { ListProjectsDto } from './dto/list-projects.dto';
 import { CloneProjectDto } from './dto/clone-project.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PatScope } from '../auth/guards/pat-scope.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -39,6 +40,7 @@ import { Prisma, UserRole, ProjectStatus, ProjectPriority, User } from '@prisma/
 @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
 @UseGuards(JwtAuthGuard, RolesGuard, WorkspaceMembershipGuard)
 @ApiBearerAuth('JWT-auth')
+@PatScope('projects')
 export class ProjectsController {
   constructor(
     private readonly projectsService: ProjectsService,
