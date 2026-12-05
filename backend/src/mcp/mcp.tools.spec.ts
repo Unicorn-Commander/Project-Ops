@@ -1542,6 +1542,8 @@ describe('ProjectOpsTools.listProjectTasks — filters + pagination window', () 
     const taskArgs = (taskFindMany.mock.calls[0] as any[])[0];
     expect(taskArgs.where).toEqual({
       projectId: 'p1',
+      // PO-CDX30-C2 r4 R4-S1: every branch carries the workspace.
+      workspaceId: WS_ID,
       status: 'PENDING',
       priority: 'HIGH',
     });
@@ -1601,6 +1603,7 @@ describe('ProjectOpsTools.listProjectTasks — filters + pagination window', () 
     });
     expect((taskFindMany.mock.calls[0] as any[])[0].where).toEqual({
       projectId: 'p1',
+      workspaceId: WS_ID,
       status: 'BACKLOG',
     });
   });
@@ -3603,8 +3606,10 @@ describe('ProjectOpsTools.getProject — metadata.quote exposure (QUOTES-CONTRAC
     const tools = makeTools(findFirst);
     await tools.getProject(baseUser({ role: UserRole.CLIENT, id: 'client-1' }), { id: 'p1' });
     await tools.getProject(baseUser({ role: UserRole.ADMIN }), { id: 'p1' });
-    expect(seen[0]).toEqual({ isInternal: false });
-    expect(seen[1]).toBeUndefined();
+    // PO-CDX30-C2 r4 R4-S1: both carry the workspace; only the CLIENT's
+    // read also drops internal comments.
+    expect(seen[0]).toEqual({ workspaceId: WS_ID, isInternal: false });
+    expect(seen[1]).toEqual({ workspaceId: WS_ID });
   });
 
   it('quote is null when the project did not come from a quote', async () => {
@@ -4589,6 +4594,132 @@ describe('ProjectOpsTools — PO-CDX30-C2 r4 R4-2 organization hierarchy reads c
     expect(byId[LOCAL].parentOrgId).toBeNull();
     expect(byId[LOCAL_CHILD].parentOrgId).toBe(LOCAL);
     expect(JSON.stringify(res)).not.toContain(FOREIGN_PARENT);
+  });
+});
+
+describe('ProjectOpsTools — PO-CDX30-C2 r4 R4-S1 child reads and counts under a project or task carry the workspace', () => {
+  // Tasks, comments, documents and subtasks reach their project / task by an
+  // id-only FK, so a row in ANOTHER workspace can hang off a local project or
+  // task. These doubles answer like Prisma with RLS OFF: a nested list, count
+  // or child query WITHOUT where.workspaceId returns the foreign rows too.
+  const WS = 'ws-r4s1';
+  const OTHER = 'ws-r4s1-foreign';
+  const inWs = (where: any, row: any) =>
+    !where ||
+    ((where.workspaceId === undefined || row.workspaceId === where.workspaceId) &&
+      (where.isInternal === undefined || row.isInternal === where.isInternal));
+  const countOf = (spec: any, rows: any[]) =>
+    rows.filter((row) => inWs(spec === true ? undefined : spec.where, row)).length;
+  const children = [
+    { id: 'child-local', workspaceId: WS, isInternal: false },
+    { id: 'child-foreign', workspaceId: OTHER, isInternal: false },
+  ];
+  const taskRow = (id: string, workspaceId: string, sel: any) => ({
+    id,
+    title: id,
+    status: TaskStatus.PENDING,
+    priority: 'HIGH',
+    dueDate: null,
+    workspaceId,
+    projectId: 'p1',
+    parentTaskId: 'parent-1',
+    parentTask: null,
+    project: { id: 'p1', projectNumber: 'P-00001', title: 'Proj' },
+    _count: {
+      comments: countOf(sel._count.select.comments, children),
+      subtasks: countOf(sel._count.select.subtasks, children),
+    },
+  });
+
+  function makeTools(tx: any) {
+    tx.taskDependency = tx.taskDependency ?? { findMany: jest.fn(async () => []) };
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+  }
+  const admin = baseUser({ role: UserRole.ADMIN });
+
+  it('get_project lists and counts only same-workspace tasks, comments and documents', async () => {
+    const findFirst = jest.fn(async (args: any) => ({
+      id: 'p1',
+      projectNumber: 'P-00001',
+      title: 'Proj',
+      metadata: null,
+      tasks: children.filter((row) => inWs(args.include.tasks.where, row)),
+      comments: children.filter((row) => inWs(args.include.comments.where, row)),
+      _count: {
+        tasks: countOf(args.include._count.select.tasks, children),
+        comments: countOf(args.include._count.select.comments, children),
+        documents: countOf(args.include._count.select.documents, children),
+      },
+    }));
+    const out: any = await makeTools({ project: { findFirst } }).getProject(admin, {
+      id: 'P-00001',
+    });
+    expect(out.tasks.map((t: any) => t.id)).toEqual(['child-local']);
+    expect(out.comments.map((c: any) => c.id)).toEqual(['child-local']);
+    expect(out._count).toEqual({ tasks: 1, comments: 1, documents: 1 });
+  });
+
+  it('get_task counts only same-workspace comments and subtasks', async () => {
+    const findFirst = jest.fn(async (args: any) => taskRow('t1', WS, args.select));
+    const out: any = await makeTools({ task: { findFirst } }).getTask(admin, { taskId: 't1' });
+    expect(out.commentsCount).toBe(1);
+    expect(out.subtasksCount).toBe(1);
+  });
+
+  it('list_project_tasks lists, counts and sub-counts only same-workspace tasks on every branch', async () => {
+    const rows = [
+      { id: 'task-local', workspaceId: WS },
+      { id: 'task-foreign', workspaceId: OTHER },
+    ];
+    const findMany = jest.fn(async (args: any) =>
+      rows
+        .filter((row) => inWs(args.where, row))
+        .map((row) => ({
+          ...taskRow(row.id, row.workspaceId, args.select),
+        })),
+    );
+    const count = jest.fn(async (args: any) => rows.filter((row) => inWs(args.where, row)).length);
+    const tools = makeTools({
+      project: { findFirst: jest.fn(async () => ({ id: 'p1', projectNumber: 'P-00001' })) },
+      task: { findMany, count },
+    });
+    for (const status of [undefined, 'pending']) {
+      const out: any = await tools.listProjectTasks(admin, { projectNumber: 'P-00001', status });
+      expect(out.tasks.map((t: any) => t.id)).toEqual(['task-local']);
+      expect(out.total).toBe(1);
+      expect(out.tasks[0].commentsCount).toBe(1);
+      expect(out.tasks[0].subtasksCount).toBe(1);
+    }
+  });
+
+  it('list_task_subtasks sub-counts only same-workspace comments and subtasks', async () => {
+    const tools = makeTools({
+      task: {
+        findFirst: jest.fn(async () => ({
+          id: 'parent-1',
+          title: 'Parent',
+          status: 'IN_PROGRESS',
+          project: { id: 'p1', projectNumber: 'P-00001', title: 'Proj' },
+        })),
+        findMany: jest.fn(async (args: any) => [taskRow('sub-1', WS, args.select)]),
+      },
+    });
+    const out: any = await tools.listTaskSubtasks(admin, { taskId: 'parent-1' });
+    expect(out.subtasks[0].commentsCount).toBe(1);
+    expect(out.subtasks[0].subtasksCount).toBe(1);
   });
 });
 

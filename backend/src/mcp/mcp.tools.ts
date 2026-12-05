@@ -1308,7 +1308,11 @@ export class ProjectOpsTools {
           organization: { select: { id: true, name: true, type: true } },
           assignedTo: { select: { id: true, firstName: true, lastName: true, email: true } },
           createdBy: { select: { id: true, firstName: true, lastName: true, email: true } },
+          // PO-CDX30-C2 r4 R4-S1: tasks, comments and documents hang off the
+          // project by an id-only FK, so the nested reads and counts carry the
+          // workspace too (RLS is the second fence, not the only one).
           tasks: {
+            where: { workspaceId },
             orderBy: { createdAt: 'desc' },
             take: 25,
             select: {
@@ -1325,7 +1329,10 @@ export class ProjectOpsTools {
             // CLIENT never reads an internal comment. Pre-existing gap on this
             // surface, closed here because the quotes seam puts
             // client-commercial projects in front of this tool.
-            ...(user.role === UserRole.CLIENT ? { where: { isInternal: false } } : {}),
+            where: {
+              workspaceId,
+              ...(user.role === UserRole.CLIENT ? { isInternal: false } : {}),
+            },
             orderBy: { createdAt: 'desc' },
             take: 10,
             select: {
@@ -1335,7 +1342,13 @@ export class ProjectOpsTools {
               author: { select: { firstName: true, lastName: true } },
             },
           },
-          _count: { select: { tasks: true, comments: true, documents: true } },
+          _count: {
+            select: {
+              tasks: { where: { workspaceId } },
+              comments: { where: { workspaceId } },
+              documents: { where: { workspaceId } },
+            },
+          },
         },
       });
       if (!result || !result.tasks) return result;
@@ -1510,8 +1523,12 @@ export class ProjectOpsTools {
           parentTask: {
             select: { id: true, title: true, status: true },
           },
+          // R4-S1: comment and subtask counts carry the workspace.
           _count: {
-            select: { comments: true, subtasks: true },
+            select: {
+              comments: { where: { workspaceId } },
+              subtasks: { where: { workspaceId } },
+            },
           },
         },
       });
@@ -1661,11 +1678,10 @@ export class ProjectOpsTools {
 
       const where: Prisma.TaskWhereInput = {
         projectId: project.id,
-        ...(openOnly
-          ? { workspaceId, status: { notIn: EXCLUDED_FROM_OPEN_WORK } }
-          : status
-            ? { status }
-            : {}),
+        // R4-S1: tasks reach the project by an id-only FK; the list and the
+        // count carry the workspace on every branch, not only open-only.
+        workspaceId,
+        ...(openOnly ? { status: { notIn: EXCLUDED_FROM_OPEN_WORK } } : status ? { status } : {}),
         ...(priority ? { priority } : {}),
       };
 
@@ -1694,7 +1710,12 @@ export class ProjectOpsTools {
             createdBy: {
               select: { id: true, firstName: true, lastName: true, email: true },
             },
-            _count: { select: { comments: true, subtasks: true } },
+            _count: {
+              select: {
+                comments: { where: { workspaceId } },
+                subtasks: { where: { workspaceId } },
+              },
+            },
           },
         }),
         tx.task.count({ where }),
@@ -3058,8 +3079,12 @@ export class ProjectOpsTools {
               lastName: true,
             },
           },
+          // R4-S1: counts carry the workspace.
           _count: {
-            select: { comments: true, subtasks: true },
+            select: {
+              comments: { where: { workspaceId } },
+              subtasks: { where: { workspaceId } },
+            },
           },
         },
       });
