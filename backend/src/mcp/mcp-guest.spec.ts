@@ -287,6 +287,8 @@ describe('ProjectOpsTools visibility for a workspace GUEST', () => {
     // PO-MCP-LIST-1: no explicit status → closed states are excluded.
     expect(calls['task.findMany'][0].where).toEqual({
       assignedToId: 'u-guest',
+      // PO-CDX30-C2 r4 R4-1: the global assignee id is fenced to the workspace.
+      workspaceId: WS,
       status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
       project: MEMBERS_CLAUSE,
     });
@@ -379,6 +381,7 @@ describe('ProjectOpsTools visibility for a workspace GUEST', () => {
         // PO-MCP-LIST-1: no explicit status → closed states are excluded.
         expect(calls['task.findMany'][0].where).toEqual({
           assignedToId: 'u-guest',
+          workspaceId: WS,
           status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
         });
       },

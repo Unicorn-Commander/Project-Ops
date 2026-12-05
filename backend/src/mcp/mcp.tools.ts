@@ -1388,6 +1388,10 @@ export class ProjectOpsTools {
       }
       const where: Prisma.TaskWhereInput = {
         assignedToId: user.id,
+        // PO-CDX30-C2 r4 R4-1: the user id is global, so a user assigned work
+        // in two workspaces must only get (and count) this workspace's tasks.
+        // RLS is the second fence, not the only one.
+        workspaceId,
         ...(status ? { status } : {}),
         ...(!status && excludeClosed
           ? { status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] } }

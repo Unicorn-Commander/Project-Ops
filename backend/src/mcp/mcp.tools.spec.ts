@@ -343,10 +343,43 @@ describe('ProjectOpsTools.listMyTasks — filters + pagination window', () => {
     expect(taskCount).toHaveBeenCalledWith({
       where: {
         assignedToId: 'staff-1',
+        workspaceId: WS_ID,
         status: { notIn: [TaskStatus.COMPLETED, TaskStatus.CANCELLED] },
       },
     });
     expect(depFindMany).not.toHaveBeenCalled();
+  });
+
+  // PO-CDX30-C2 r4 R4-1: the assignee id is global. A table holding the same
+  // user's task in a FOREIGN workspace answers it whenever the query carries no
+  // workspace predicate; with the predicate it is neither listed nor counted.
+  it('PO-CDX30-C2 r4 R4-1: a task assigned to the same user in a foreign workspace is not listed and not counted', async () => {
+    const rows = [
+      { ...task('task-local'), workspaceId: WS_ID, assignedToId: 'staff-1' },
+      { ...task('task-foreign'), workspaceId: 'ws-foreign', assignedToId: 'staff-1' },
+    ];
+    const matches = (where: any) =>
+      rows.filter(
+        (row) =>
+          row.assignedToId === where.assignedToId &&
+          (where.workspaceId === undefined || row.workspaceId === where.workspaceId),
+      );
+    const taskFindMany = jest.fn(async ({ where, skip, take }: any) =>
+      matches(where)
+        .slice(skip, skip + take)
+        .map(({ workspaceId: _ws, assignedToId: _a, ...row }) => row),
+    );
+    const taskCount = jest.fn(async ({ where }: any) => matches(where).length);
+    const { tools } = makeTools({ taskFindMany, taskCount });
+
+    for (const args of [{}, { status: TaskStatus.PENDING }]) {
+      const result = await tools.listMyTasks(baseUser({ id: 'staff-1' }), args);
+      expect(result.tasks.map((t: any) => t.id)).toEqual(['task-local']);
+      expect(result.total).toBe(1);
+    }
+    for (const [args] of [...taskFindMany.mock.calls, ...taskCount.mock.calls] as any[]) {
+      expect(args.where.workspaceId).toBe(WS_ID);
+    }
   });
 
   // PO-CLIENT-PICK-1 B5: a client (organization) filter narrows list_my_tasks
