@@ -4076,14 +4076,46 @@ describe('ProjectOpsTools — PO-CDX30-C2-R2-W2 exact ids are verified in the ca
     const tools = makeTools({ organization: { findFirst, findUnique } });
     const staff = baseUser({ role: UserRole.STAFF });
 
+    // R3-O1: the answer a missing org gave staff before W2, exactly.
     await expect(tools.getOrganization(staff, { id: ORG })).rejects.toThrow(
-      /Organization not found or no access/,
+      new ToolError('Organization not found.'),
     );
     expect(findFirst).toHaveBeenCalledWith({
       where: { id: ORG, workspaceId: WS },
       select: { id: true },
     });
     expect(findUnique).not.toHaveBeenCalled();
+  });
+
+  it('PO-CDX30-C2 r3 R3-O1: get_organization answers a foreign full org id exactly like a missing one (staff and CLIENT), as before W2', async () => {
+    const MISSING = '41c5847a-cccc-4ccc-8ccc-555555555555';
+    const findFirst = foreignOnly({ id: ORG });
+    const contactFindFirst = jest.fn(async () => ({ id: 'contact-1' }));
+    const tools = makeTools({
+      organization: { findFirst },
+      contact: { findFirst: contactFindFirst },
+    });
+    const caught = (p: Promise<unknown>) =>
+      p.then(
+        () => null,
+        (e: any) => ({ cls: e?.constructor?.name, message: e?.message }),
+      );
+    const staff = baseUser({ role: UserRole.STAFF });
+    const client = baseUser({ role: UserRole.CLIENT });
+
+    for (const id of [ORG, MISSING]) {
+      expect(await caught(tools.getOrganization(staff, { id }))).toEqual({
+        cls: 'ToolError',
+        message: 'Organization not found.',
+      });
+      expect(await caught(tools.getOrganization(client, { id }))).toEqual({
+        cls: 'ToolError',
+        message: 'Organization not found or no access.',
+      });
+    }
+    // The foreign org is never read past the workspace check.
+    expect(findFirst.mock.calls.every(([a]: any) => a.where.workspaceId === WS)).toBe(true);
+    expect(contactFindFirst).not.toHaveBeenCalled();
   });
 
   it('update_organization verifies a full org id in the caller workspace; a foreign org is never updated', async () => {

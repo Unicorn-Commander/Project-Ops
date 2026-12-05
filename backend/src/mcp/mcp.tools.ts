@@ -2129,7 +2129,19 @@ export class ProjectOpsTools {
     if (!args.id) throw new ToolError("'id' is required.");
     const organization = await this.runScoped(user, async (tx, workspaceId) => {
       const orgId = await this.resolveOrganizationId(tx, user, args.id, workspaceId);
-      if (!orgId) throw new ToolError('Organization not found or no access.');
+      if (!orgId) {
+        // PO-CDX30-C2 r3 R3-O1: before W2 a full UUID skipped the resolver
+        // and a missing org answered below ('Organization not found.' for
+        // staff; a CLIENT's contact check answered first). A UUID that fails
+        // the workspace check gets exactly that answer, so a foreign org
+        // reads like a missing one and the message does not change.
+        const exact = classifyMcpId(args.id).kind === 'uuid';
+        throw new ToolError(
+          exact && user.role !== UserRole.CLIENT
+            ? 'Organization not found.'
+            : 'Organization not found or no access.',
+        );
+      }
       if (user.role === UserRole.CLIENT) {
         const contact = await tx.contact.findFirst({
           where: { userId: user.id, organizationId: orgId },
