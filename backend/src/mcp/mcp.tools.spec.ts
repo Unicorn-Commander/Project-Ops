@@ -4189,3 +4189,134 @@ describe('ProjectOpsTools — PO-CDX30-C2-R2-W3 CLIENT org lookup carries the wo
     expect(orgFindUnique).not.toHaveBeenCalled();
   });
 });
+
+describe('ProjectOpsTools — PO-CDX30-C2-R2-W4 dependency edges carry the workspace', () => {
+  // taskDependency lookups keyed only by task id (get_task dependsOn/blocks,
+  // the completion-blocker reads, the cycle check) trusted the id alone: with
+  // RLS off an edge of ANOTHER workspace was read (blockers, graph) or walked
+  // (cycle check). Every taskDependency where must carry the caller's
+  // workspaceId, and a foreign edge must be invisible.
+  const WS = 'ws-r2w4';
+  const TASK = '80c5847a-1111-4111-8111-999999999999';
+  const FOREIGN_PRE = '80c5847a-2222-4222-8222-999999999999';
+
+  const foreignEdge = {
+    id: 'dep-foreign',
+    type: 'FINISH_TO_START',
+    createdAt: new Date(),
+    predecessor: {
+      id: FOREIGN_PRE,
+      title: 'Foreign blocker',
+      status: TaskStatus.PENDING,
+      priority: 'MEDIUM',
+      projectId: 'p-foreign',
+    },
+    successor: { id: TASK, title: 't', status: TaskStatus.PENDING, priority: 'MEDIUM', projectId: 'p' },
+  };
+  const edgesUnlessScoped = () =>
+    jest.fn(async (args: any) => (args.where.workspaceId === WS ? [] : [foreignEdge]));
+
+  function makeTools(tx: any) {
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      undefined,
+    );
+  }
+
+  it('get_task dependency reads carry the workspace; a foreign edge is not returned', async () => {
+    const depFindMany = edgesUnlessScoped();
+    const task = {
+      id: TASK,
+      title: 't',
+      description: null,
+      type: 'TASK',
+      status: TaskStatus.PENDING,
+      priority: 'MEDIUM',
+      dueDate: null,
+      completedAt: null,
+      parentTaskId: null,
+      recurrenceRule: null,
+      estimatedHours: null,
+      metadata: null,
+      billable: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      project: { id: 'p1', projectNumber: 'P-1', title: 'Proj', status: 'NEW', priority: 'MEDIUM' },
+      createdBy: null,
+      assignedTo: null,
+      parentTask: null,
+      _count: { comments: 0, subtasks: 0 },
+    };
+    const tools = makeTools({
+      task: { findFirst: jest.fn(async () => task) },
+      taskDependency: { findMany: depFindMany },
+    });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    const result: any = await tools.getTask(staff, { taskId: TASK });
+    expect(result.dependencies.dependsOn).toEqual([]);
+    expect(result.dependencies.blocks).toEqual([]);
+    expect(depFindMany).toHaveBeenCalledTimes(2);
+    for (const call of depFindMany.mock.calls as any[][]) {
+      expect(call[0].where.workspaceId).toBe(WS);
+    }
+  });
+
+  it('update_task_status blocker read carries the workspace; a foreign blocker does not block the completion', async () => {
+    const depFindMany = edgesUnlessScoped();
+    const taskUpdate = jest.fn(async () => ({
+      id: TASK,
+      projectId: 'p1',
+      title: 't',
+      status: TaskStatus.COMPLETED,
+      completedAt: new Date(),
+    }));
+    const tools = makeTools({
+      task: {
+        findFirst: jest.fn(async () => ({ id: TASK, projectId: 'p1', status: TaskStatus.PENDING })),
+        update: taskUpdate,
+      },
+      taskDependency: { findMany: depFindMany },
+    });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    await expect(
+      tools.updateTaskStatus(staff, { taskId: TASK, status: 'COMPLETED' }),
+    ).resolves.toBeTruthy();
+    expect(depFindMany).toHaveBeenCalled();
+    expect((depFindMany.mock.calls[0] as any[])[0].where.workspaceId).toBe(WS);
+    expect(taskUpdate).toHaveBeenCalled();
+  });
+
+  it('add_task_dependency cycle check carries the workspace', async () => {
+    const depFindMany = jest.fn(async () => []);
+    const depCreate = jest.fn(async (args: any) => ({ id: 'dep-1', ...args.data }));
+    const tools = makeTools({
+      task: {
+        findFirst: jest.fn(async (args: any) => ({
+          id: args.where.id,
+          workspaceId: WS,
+        })),
+      },
+      taskDependency: { findMany: depFindMany, create: depCreate },
+    });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    await tools.addTaskDependency(staff, { taskId: TASK, dependsOnTaskId: FOREIGN_PRE });
+    expect(depCreate).toHaveBeenCalled();
+    expect(depFindMany).toHaveBeenCalled();
+    expect((depFindMany.mock.calls[0] as any[])[0].where.workspaceId).toBe(WS);
+  });
+});

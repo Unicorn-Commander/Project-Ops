@@ -811,12 +811,16 @@ export class ProjectOpsTools {
 
   private async loadOpenBlockers(
     tx: WorkspaceTxClient,
+    workspaceId: string,
     taskId: string,
   ): Promise<Array<{ id: string; title: string; status: TaskStatus }>> {
     if (!tx.taskDependency?.findMany) return [];
     const dependencies = await tx.taskDependency.findMany({
       where: {
         successorId: taskId,
+        // PO-CDX30-C2-R2-W4: edges are keyed by task id alone — carry the
+        // workspace so a foreign edge can never be read as a blocker.
+        workspaceId,
         type: TaskDependencyType.FINISH_TO_START,
       },
       orderBy: { createdAt: 'asc' },
@@ -834,11 +838,17 @@ export class ProjectOpsTools {
       .map((dependency: any) => dependency.predecessor);
   }
 
-  private async loadBlockedTaskIds(tx: WorkspaceTxClient, taskIds: string[]): Promise<Set<string>> {
+  private async loadBlockedTaskIds(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    taskIds: string[],
+  ): Promise<Set<string>> {
     if (taskIds.length === 0 || !tx.taskDependency?.findMany) return new Set();
     const dependencies = await tx.taskDependency.findMany({
       where: {
         successorId: { in: taskIds },
+        // PO-CDX30-C2-R2-W4: workspace-keyed, not task-id-only.
+        workspaceId,
         type: TaskDependencyType.FINISH_TO_START,
       },
       select: {
@@ -876,7 +886,7 @@ export class ProjectOpsTools {
     taskId: string,
     overrideDependencies: boolean,
   ): Promise<Array<{ id: string; title: string; status: TaskStatus }>> {
-    const blockers = await this.loadOpenBlockers(tx, taskId);
+    const blockers = await this.loadOpenBlockers(tx, workspaceId, taskId);
     if (blockers.length === 0) return blockers;
 
     // A guest never overrides the gate and is not shown the blockers: a
@@ -922,6 +932,7 @@ export class ProjectOpsTools {
 
   private async wouldCreateDependencyCycle(
     tx: WorkspaceTxClient,
+    workspaceId: string,
     predecessorId: string,
     successorId: string,
   ): Promise<boolean> {
@@ -930,7 +941,8 @@ export class ProjectOpsTools {
     let frontier = [predecessorId];
     while (frontier.length > 0) {
       const edges = await tx.taskDependency.findMany({
-        where: { successorId: { in: frontier } },
+        // PO-CDX30-C2-R2-W4: walk only this workspace's edges.
+        where: { successorId: { in: frontier }, workspaceId },
         select: { predecessorId: true },
       });
       const next: string[] = [];
@@ -1244,7 +1256,7 @@ export class ProjectOpsTools {
     // An 8–31 hex prefix on either field resolves to the unique visible UUID
     // first; project numbers (non-hex) keep the dual-key path.
     const key = (args.id ?? args.projectNumber)!;
-    const project = await this.runScoped(user, async (tx) => {
+    const project = await this.runScoped(user, async (tx, workspaceId) => {
       const classified = classifyMcpId(key);
       let idOrNumberWhere: Prisma.ProjectWhereInput;
       if (classified.kind === 'prefix') {
@@ -1296,6 +1308,7 @@ export class ProjectOpsTools {
 
       const blockedTaskIds = await this.loadBlockedTaskIds(
         tx,
+        workspaceId,
         result.tasks.map((task) => task.id),
       );
       return {
@@ -1324,7 +1337,7 @@ export class ProjectOpsTools {
     const limit = Math.min(Math.max(1, Math.floor(args.limit ?? 25)), 100);
     const offset = Math.max(0, Math.floor(args.offset ?? 0));
     await this.assertMcpClientScope(user, args.organizationId);
-    const result = await this.runScoped(user, async (tx) => {
+    const result = await this.runScoped(user, async (tx, workspaceId) => {
       // No project filter for members here today (their own assignments on
       // any project). A guest sees only assignments on their projects.
       const guest = this.guestOf(user);
@@ -1369,6 +1382,7 @@ export class ProjectOpsTools {
       ]);
       const blockedTaskIds = await this.loadBlockedTaskIds(
         tx,
+        workspaceId,
         taskRows.map((task) => task.id),
       );
       return {
@@ -1404,7 +1418,7 @@ export class ProjectOpsTools {
     }
     const taskId = String(args.taskId).trim();
 
-    const result = await this.runScoped(user, async (tx) => {
+    const result = await this.runScoped(user, async (tx, workspaceId) => {
       const resolvedId = await this.resolveTaskId(tx, user, taskId);
       if (!resolvedId) return null;
       const task = await tx.task.findFirst({
@@ -1483,6 +1497,9 @@ export class ProjectOpsTools {
         tx.taskDependency.findMany({
           where: {
             successorId: task.id,
+            // PO-CDX30-C2-R2-W4: edges are keyed by task id alone — carry
+            // the workspace, or a foreign edge joins this task's graph.
+            workspaceId,
             ...(guest ? { predecessor: { project: guest.fence } } : {}),
           },
           orderBy: { createdAt: 'asc' },
@@ -1496,6 +1513,7 @@ export class ProjectOpsTools {
         tx.taskDependency.findMany({
           where: {
             predecessorId: task.id,
+            workspaceId,
             ...(guest ? { successor: { project: guest.fence } } : {}),
           },
           orderBy: { createdAt: 'asc' },
@@ -1646,6 +1664,7 @@ export class ProjectOpsTools {
 
       const blockedTaskIds = await this.loadBlockedTaskIds(
         tx,
+        workspaceId,
         tasks.map((task) => task.id),
       );
 
@@ -2850,7 +2869,7 @@ export class ProjectOpsTools {
     }
     const taskId = String(args.taskId).trim();
 
-    const result = await this.runScoped(user, async (tx) => {
+    const result = await this.runScoped(user, async (tx, workspaceId) => {
       const resolvedId = await this.resolveTaskId(tx, user, taskId);
       if (!resolvedId) return null;
       const parent = await tx.task.findFirst({
@@ -2922,6 +2941,7 @@ export class ProjectOpsTools {
       });
       const blockedTaskIds = await this.loadBlockedTaskIds(
         tx,
+        workspaceId,
         subtasks.map((task) => task.id),
       );
 
@@ -3175,7 +3195,9 @@ export class ProjectOpsTools {
       if (successor.id === predecessor.id) {
         throw new BadRequestException('A task cannot depend on itself');
       }
-      if (await this.wouldCreateDependencyCycle(tx, predecessor.id, successor.id)) {
+      if (
+        await this.wouldCreateDependencyCycle(tx, workspaceId, predecessor.id, successor.id)
+      ) {
         throw new BadRequestException('This dependency would create a cycle in the task graph');
       }
 
