@@ -3551,7 +3551,7 @@ export class ProjectOpsTools {
     if (!args.projectId && !args.projectNumber) {
       throw new ToolError('Either projectId or projectNumber must be provided');
     }
-    const { project, documents } = await this.runScoped(user, async (tx) => {
+    const { project, documents } = await this.runScoped(user, async (tx, workspaceId) => {
       const projectWhere = await this.exclusiveProjectWhere(tx, user, args);
       if (!projectWhere) {
         throw new ToolError('Project not found or no access');
@@ -3564,7 +3564,7 @@ export class ProjectOpsTools {
         throw new ToolError('Project not found or no access');
       }
       const docs = await tx.document.findMany({
-        where: { projectId: proj.id },
+        where: { projectId: proj.id, workspaceId },
         orderBy: { uploadedAt: 'desc' },
         select: {
           id: true,

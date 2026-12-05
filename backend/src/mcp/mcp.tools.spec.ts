@@ -2917,6 +2917,40 @@ describe('ProjectOpsTools — document update/delete MCP parity', () => {
   });
 });
 
+describe('ProjectOpsTools.listProjectDocuments — child rows carry the workspace', () => {
+  const WS_ID = 'ws-1';
+
+  it('scopes documents by their own workspace', async () => {
+    const projectFindFirst = jest.fn(async () => ({ id: 'p1', projectNumber: 'P-00001' }));
+    const documentFindMany = jest.fn(async () => []);
+    const tx = {
+      project: { findFirst: projectFindFirst },
+      document: { findMany: documentFindMany },
+    };
+    const workspace = {
+      resolveAuthorized: async () => WS_ID,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS_ID),
+    } as any;
+    const tools = new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+
+    await tools.listProjectDocuments(baseUser({ role: UserRole.ADMIN }), { projectId: 'p1' });
+
+    expect((documentFindMany.mock.calls as any[][])[0][0].where).toEqual({
+      projectId: 'p1',
+      workspaceId: WS_ID,
+    });
+  });
+});
+
 describe('ProjectOpsTools.getDocumentContent — PENDING / oversize refusal', () => {
   // Storage is a different origin but the SAME SITE as the app: a PENDING row
   // (no confirmed object, or a partial one a failed PUT left behind) and an
