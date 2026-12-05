@@ -4108,15 +4108,81 @@ describe('ProjectOpsTools — PO-CDX30-C2-R2-W2 exact ids are verified in the ca
     const tools = makeTools({ triageProposal: { findFirst } }, { triage: { applyDecisions } });
     const staff = baseUser({ role: UserRole.STAFF });
 
+    // R3-T1: the per-decision answer TriageService gave a proposal it could
+    // not see before W2, not a batch-wide MCP error.
     await expect(
       tools.ruleTriageProposals(staff, {
         decisions: [{ proposalId: PROPOSAL, action: 'approve' }] as any,
       }),
-    ).rejects.toThrow(/Proposal not found or no access/);
+    ).resolves.toEqual([{ id: PROPOSAL, ok: false, error: 'proposal not found' }]);
     expect(findFirst).toHaveBeenCalledWith({
       where: { id: PROPOSAL, workspaceId: WS },
       select: { id: true },
     });
+    expect(applyDecisions).not.toHaveBeenCalled();
+  });
+
+  it('PO-CDX30-C2 r3 R3-T1: rule_triage_proposals answers a foreign full proposal id per decision like a missing one; the rest of the batch is applied, in order', async () => {
+    const MISSING = '51c5847a-dddd-4ddd-8ddd-666666666666';
+    const MINE = '52c5847a-dddd-4ddd-8ddd-666666666666';
+    const findFirst = jest.fn(async (args: any) =>
+      args.where.id === MINE && args.where.workspaceId === WS
+        ? { id: MINE }
+        : args.where.id === PROPOSAL && args.where.workspaceId !== WS
+          ? { id: PROPOSAL }
+          : null,
+    );
+    const applyDecisions = jest.fn(async (_ws: string, _u: User, ds: any[]) =>
+      ds.map((d) => ({ id: d.proposalId, ok: true, taskId: 'task-1' })),
+    );
+    const tools = makeTools({ triageProposal: { findFirst } }, { triage: { applyDecisions } });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    const results = await tools.ruleTriageProposals(staff, {
+      decisions: [
+        { proposalId: PROPOSAL, action: 'approve' },
+        { proposalId: MINE, action: 'approve' },
+        { proposalId: ` ${MISSING} `, action: 'reject' },
+        { proposalId: PROPOSAL, action: 'archive' },
+      ] as any,
+    });
+
+    expect(results).toEqual([
+      { id: PROPOSAL, ok: false, error: 'proposal not found' },
+      { id: MINE, ok: true, taskId: 'task-1' },
+      { id: MISSING, ok: false, error: 'proposal not found' },
+      // The service rejects a bad action before it looks the proposal up.
+      { id: PROPOSAL, ok: false, error: 'action must be approve or reject' },
+    ]);
+    // Only the caller-workspace proposal reaches the service.
+    expect(applyDecisions).toHaveBeenCalledTimes(1);
+    expect(applyDecisions).toHaveBeenCalledWith(WS, staff, [
+      { proposalId: MINE, action: 'approve' },
+    ]);
+  });
+
+  it('PO-CDX30-C2 r3 R3-T1: the 200-decision cap still counts a locally refused proposal', async () => {
+    const findFirst = jest.fn(async (args: any) =>
+      args.where.id === PROPOSAL ? null : { id: args.where.id },
+    );
+    const applyDecisions = jest.fn(async () => []);
+    const tools = makeTools({ triageProposal: { findFirst } }, { triage: { applyDecisions } });
+    const staff = baseUser({ role: UserRole.STAFF });
+    const mine = Array.from({ length: 200 }, (_v, i) => ({
+      proposalId: `53c5847a-dddd-4ddd-8ddd-${String(i).padStart(12, '0')}`,
+      action: 'reject',
+    }));
+
+    const err = await tools
+      .ruleTriageProposals(staff, {
+        decisions: [{ proposalId: PROPOSAL, action: 'approve' }, ...mine] as any,
+      })
+      .then(
+        () => null,
+        (e) => e,
+      );
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.message).toBe('a maximum of 200 triage decisions is allowed');
     expect(applyDecisions).not.toHaveBeenCalled();
   });
 

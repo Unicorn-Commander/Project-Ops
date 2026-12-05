@@ -47,7 +47,12 @@ import { Decimal } from '@prisma/client/runtime/library';
 // Type-only imports: erased at compile time, so they're safe even when the
 // imported services import helpers (e.g. buildVisibilityFilter) back from this
 // file — `import type` avoids the runtime cycle.
-import type { TriageDecision, TriageListOptions, TriageService } from '../triage/triage.service';
+import type {
+  TriageDecision,
+  TriageDecisionResult,
+  TriageListOptions,
+  TriageService,
+} from '../triage/triage.service';
 import type { TimerService } from '../time-tracking/timer.service';
 import type { TimeEntryService } from '../time-tracking/time-entry.service';
 import type { TimesheetService } from '../time-tracking/timesheet.service';
@@ -342,6 +347,16 @@ import {
  */
 const automationRuleNotFound = (id: string): Error =>
   new NotFoundException(`Automation rule ${id} not found`);
+
+/**
+ * PO-CDX30-C2 r3 R3-T1: a full id that failed the MCP workspace check, for a
+ * tool that answers such a miss itself instead of throwing (triage).
+ */
+class ExactIdMiss extends Error {
+  constructor(readonly id: string) {
+    super(`exact id ${id} not found`);
+  }
+}
 
 export class ProjectOpsTools {
   constructor(
@@ -3081,16 +3096,40 @@ export class ProjectOpsTools {
       this.requestWorkspaceId,
     );
     const decisions: TriageDecision[] = [];
-    for (const decision of args.decisions) {
+    // PO-CDX30-C2 r3 R3-T1: before W2 a full proposal UUID went straight to
+    // TriageService.applyDecisions, which answers a proposal it cannot see
+    // PER DECISION ({ ok: false, error: 'proposal not found' }) and still
+    // applies the rest of the batch. A UUID that fails the workspace check
+    // gets exactly that result here (never reaching the service), so a
+    // foreign proposal and a missing one stay indistinguishable and one stale
+    // id does not abort the whole batch. Index -> local result.
+    const missed = new Map<number, TriageDecisionResult>();
+    for (const [index, decision] of args.decisions.entries()) {
       const next = { ...decision };
       if (next.proposalId) {
-        next.proposalId =
-          (await this.resolveDelegatedId(
-            user,
-            next.proposalId,
-            (tx, u, v, workspaceId) => this.resolveTriageProposalId(tx, u, v, workspaceId),
-            'Proposal not found or no access',
-          )) ?? next.proposalId;
+        try {
+          next.proposalId =
+            (await this.resolveDelegatedId(
+              user,
+              next.proposalId,
+              (tx, u, v, workspaceId) => this.resolveTriageProposalId(tx, u, v, workspaceId),
+              'Proposal not found or no access',
+              (id) => new ExactIdMiss(id),
+            )) ?? next.proposalId;
+        } catch (error) {
+          if (!(error instanceof ExactIdMiss)) throw error;
+          // The service checks the action before it looks the proposal up.
+          const action = String(next.action);
+          missed.set(index, {
+            id: error.id,
+            ok: false,
+            error:
+              action === 'approve' || action === 'reject'
+                ? 'proposal not found'
+                : 'action must be approve or reject',
+          });
+          next.proposalId = error.id;
+        }
       }
       if (next.targetProjectId) {
         next.targetProjectId =
@@ -3110,9 +3149,17 @@ export class ProjectOpsTools {
             "Task not found or you don't have access",
           )) ?? next.duplicateOfTaskId;
       }
-      decisions.push(next);
+      if (!missed.has(index)) decisions.push(next);
     }
-    return this.triage.applyDecisions(workspaceId, user, decisions);
+    if (missed.size === 0) return this.triage.applyDecisions(workspaceId, user, decisions);
+    // The service's batch cap counts every decision, local misses included.
+    if (args.decisions.length > 200) {
+      throw new BadRequestException('a maximum of 200 triage decisions is allowed');
+    }
+    const applied =
+      decisions.length > 0 ? await this.triage.applyDecisions(workspaceId, user, decisions) : [];
+    let cursor = 0;
+    return args.decisions.map((_decision, index) => missed.get(index) ?? applied[cursor++]);
   }
 
   async updateTaskStatus(
