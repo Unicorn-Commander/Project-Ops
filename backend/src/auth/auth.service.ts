@@ -1589,15 +1589,6 @@ export class AuthService {
 
     this.logger.log(`Client ${user.email} signed up successfully with invitation token`);
 
-    // Generate JWT token
-    const payload: JwtPayload = {
-      sub: user.id,
-      email: user.email,
-      role: user.role,
-      username: user.username,
-      ver: sessionVersion(user),
-    };
-
     return {
       // Signed while the workspace FOR SHARE lock was held by withWorkspace;
       // a suspension cannot commit in the check/sign gap.
