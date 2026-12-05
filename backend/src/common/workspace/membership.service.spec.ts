@@ -1030,5 +1030,26 @@ describe('MembershipService', () => {
       await svc.ensureSeededMembership(owner);
       expect(prisma.membership.upsert).toHaveBeenCalledTimes(1);
     });
+
+    it.each(['suspended', 'archived', 'deleting'])(
+      'refuses a locked bootstrap before the allow-list seed (%s)',
+      async (status) => {
+        const prisma = {
+          membership: {
+            findFirst: jest.fn().mockResolvedValue(null),
+            upsert: jest.fn(),
+          },
+          workspace: {
+            findUnique: jest.fn().mockResolvedValue({ id: BOOTSTRAP, status }),
+          },
+        };
+        const svc = make(ON, prisma);
+
+        await expect(svc.ensureSeededMembership(owner)).rejects.toBeInstanceOf(
+          ProblemDocumentException,
+        );
+        expect(prisma.membership.upsert).not.toHaveBeenCalled();
+      },
+    );
   });
 });

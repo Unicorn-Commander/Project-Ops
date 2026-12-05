@@ -228,11 +228,22 @@ export class MembershipService {
    * Same statuses, same problem documents, same missing-row-is-open rule as
    * the unlocked check.
    */
-  async assertWorkspaceOpenInTx(tx: Prisma.TransactionClient, workspaceId: string): Promise<void> {
+  async assertWorkspaceOpenInTx(
+    tx: Prisma.TransactionClient,
+    workspaceId: string,
+    lock: 'share' | 'update' = 'share',
+  ): Promise<void> {
     // Production transaction clients always expose $queryRaw. The guard keeps
-    // the service's small model-only unit-test doubles usable as well.
+    // the service's small model-only unit-test doubles usable as well. A
+    // caller that may rename or otherwise update the row must take FOR UPDATE
+    // up front; SHARE-to-UPDATE upgrades are a deadlock cycle under concurrent
+    // first logins.
     if (typeof tx.$queryRaw === 'function') {
-      await tx.$queryRaw`SELECT id FROM workspaces WHERE id=${workspaceId} FOR SHARE`;
+      if (lock === 'update') {
+        await tx.$queryRaw`SELECT id FROM workspaces WHERE id=${workspaceId} FOR UPDATE`;
+      } else {
+        await tx.$queryRaw`SELECT id FROM workspaces WHERE id=${workspaceId} FOR SHARE`;
+      }
     }
     const workspace = await tx.workspace.findUnique({
       where: { id: workspaceId },
@@ -254,6 +265,51 @@ export class MembershipService {
     await this.runWorkspaceTransaction((tx) => this.assertWorkspaceOpenInTx(tx, workspaceId));
   }
 
+  /** Refuse a locally-issued session whose effective workspace is locked. */
+  async assertSessionWorkspaceOpen(user: Pick<User, 'id' | 'keycloakId'>): Promise<string> {
+    let workspaceId = this.bootstrapWorkspaceId;
+    if (this.enabled) {
+      const memberships = await this.listActiveMemberships(user);
+      const target = memberships.find((m) => m.isDefault) ?? memberships[0];
+      if (target) workspaceId = target.workspaceId;
+    }
+    await this.assertWorkspaceOpenForSignIn(workspaceId);
+    return workspaceId;
+  }
+
+  /** Run session issuance while the effective workspace row is locked. */
+  async withSessionFence<T>(
+    user: Pick<User, 'id' | 'keycloakId'>,
+    fn: (workspaceId: string) => Promise<T>,
+  ): Promise<T> {
+    return this.runWorkspaceTransaction(async (tx) => {
+      let workspaceId = this.bootstrapWorkspaceId;
+      if (this.enabled) {
+        const memberships = await tx.membership.findMany({
+          where: {
+            userKey: MembershipService.membershipKey(user),
+            status: MembershipStatus.ACTIVE,
+          },
+          orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+        });
+        workspaceId = memberships[0]?.workspaceId ?? workspaceId;
+      }
+      await this.assertWorkspaceOpenInTx(tx, workspaceId, 'share');
+      return fn(workspaceId);
+    });
+  }
+
+  /** Lock several lifecycle rows in one deterministic order before identity writes. */
+  async assertWorkspacesOpenInTx(
+    tx: Prisma.TransactionClient,
+    workspaceIds: readonly string[],
+    lock: 'share' | 'update' = 'share',
+  ): Promise<void> {
+    for (const workspaceId of [...new Set(workspaceIds)].sort()) {
+      await this.assertWorkspaceOpenInTx(tx, workspaceId, lock);
+    }
+  }
+
   /** Use the real interactive transaction in production; test doubles may expose model methods only. */
   private async runWorkspaceTransaction<T>(
     fn: (tx: Prisma.TransactionClient) => Promise<T>,
@@ -262,6 +318,29 @@ export class MembershipService {
       return this.prisma.$transaction(fn);
     }
     return fn(this.prisma as unknown as Prisma.TransactionClient);
+  }
+
+  /** Resolve an Ops-Center org to its local workspace without locking it. */
+  async entitledWorkspaceIdInTx(
+    tx: Prisma.TransactionClient,
+    orgId: string,
+  ): Promise<string | null> {
+    const org = orgId.trim();
+    if (!org) return null;
+    if (org === this.bootstrapWorkspaceId) return org;
+    if (UUID_RE.test(org)) {
+      const row = await tx.workspace.findUnique({ where: { id: org }, select: { id: true } });
+      return row?.id ?? null;
+    }
+    const slug = `org-${
+      org
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40) || 'tenant'
+    }`;
+    const row = await tx.workspace.findUnique({ where: { slug }, select: { id: true } });
+    return row?.id ?? null;
   }
 
   /** True iff the user has an ACTIVE membership in `workspaceId`. */
@@ -463,17 +542,35 @@ export class MembershipService {
     if (!access.allowed) return; // not allow-listed -> no seed; gate will 403.
 
     const workspaceId = this.bootstrapWorkspaceId;
-    // Only seed if the bootstrap workspace actually exists locally.
-    const ws = await this.prisma.workspace.findUnique({ where: { id: workspaceId } });
+    const role = MembershipService.suiteRoleForAccess(access.role);
+    await this.runWorkspaceTransaction((tx) =>
+      this.ensureSeededMembershipInTx(tx, user, userKey, workspaceId, role),
+    );
+    this.logger.log(
+      `Seeded ${role} membership for ${user.email} in workspace ${workspaceId} (allow-list)`,
+    );
+  }
+
+  /** Transaction-scoped bootstrap seed used by the fenced SSO path. */
+  async ensureSeededMembershipInTx(
+    tx: Prisma.TransactionClient,
+    user: User,
+    userKey = MembershipService.membershipKey(user),
+    workspaceId = this.bootstrapWorkspaceId,
+    role = MembershipService.suiteRoleForAccess(resolveUserAccess(user.email).role),
+  ): Promise<void> {
+    // The status read and the ACTIVE membership insert are one fenced
+    // operation. In particular, a locked bootstrap row must not be seeded
+    // and then rejected only by the later workspace guard.
+    const ws = await tx.workspace.findUnique({ where: { id: workspaceId } });
     if (!ws) {
       this.logger.warn(
         `Cannot seed membership for ${user.email}: bootstrap workspace ${workspaceId} not present`,
       );
       return;
     }
-
-    const role = MembershipService.suiteRoleForAccess(access.role);
-    await this.prisma.membership.upsert({
+    await this.assertWorkspaceOpenInTx(tx, workspaceId);
+    await tx.membership.upsert({
       where: { userKey_workspaceId: { userKey, workspaceId } },
       update: {},
       create: {
@@ -484,9 +581,6 @@ export class MembershipService {
         isDefault: true,
       },
     });
-    this.logger.log(
-      `Seeded ${role} membership for ${user.email} in workspace ${workspaceId} (allow-list)`,
-    );
   }
 
   /**
@@ -545,9 +639,26 @@ export class MembershipService {
     const org = orgId?.trim();
     if (!org) return null;
 
+    return this.runWorkspaceTransaction((tx) =>
+      this.ensureEntitledWorkspaceInTx(tx, user, org, role, displayNameHint, opts),
+    );
+  }
+
+  /** Same entitlement operation for an outer SSO identity transaction. */
+  async ensureEntitledWorkspaceInTx(
+    tx: Prisma.TransactionClient,
+    user: User,
+    orgId: string,
+    role: WorkspaceRole,
+    displayNameHint?: string | null,
+    opts?: EntitledSignInOptions,
+  ): Promise<string | null> {
+    const org = orgId.trim();
+    if (!org) return null;
+
     // NEVER route an entitled customer into the operator's bootstrap tenant.
     if (org === this.bootstrapWorkspaceId) {
-      await this.assertWorkspaceOpenForSignIn(org);
+      await this.assertWorkspaceOpenInTx(tx, org, 'update');
       return this.bootstrapWorkspaceId;
     }
 
@@ -562,113 +673,106 @@ export class MembershipService {
             .replace(/^-+|-+$/g, '')
             .slice(0, 40) || 'tenant'
         }`;
-    // The Ops-Center org name (entitlement answer or token claim). Without one
-    // the workspace gets a neutral placeholder and the owner is prompted to
-    // rename it; never an ID-like name.
     const orgName = displayNameHint?.trim().slice(0, 120) || null;
     const displayName = orgName ?? UNNAMED_WORKSPACE_DISPLAY_NAME;
 
-    return this.runWorkspaceTransaction(async (tx) => {
-      // Find an existing workspace for this org: by id when the org id IS the
-      // workspace id, else by the deterministic slug. The lookup, lifecycle
-      // lock, rename, and membership writes all use this same transaction.
-      let workspace = isUuid
-        ? await tx.workspace.findUnique({ where: { id: org } })
-        : await tx.workspace.findUnique({ where: { slug } });
-      let workspaceLocked = false;
+    // Find an existing workspace for this org: by id when the org id IS the
+    // workspace id, else by the deterministic slug. The lookup, lifecycle
+    // lock, rename, and membership writes all use this same transaction.
+    let workspace = isUuid
+      ? await tx.workspace.findUnique({ where: { id: org } })
+      : await tx.workspace.findUnique({ where: { slug } });
+    let workspaceLocked = false;
 
-      if (!workspace) {
-        const id = isUuid ? org : uuidv4();
-        let savepoint = false;
-        try {
-          // A savepoint keeps a concurrent unique-create conflict recoverable
-          // without leaving this transaction before the winner is locked.
-          if (typeof tx.$executeRaw === 'function') {
-            await tx.$executeRaw`SAVEPOINT entitled_workspace_create`;
-            savepoint = true;
-          }
-          workspace = await tx.workspace.create({
-            data: { id, slug, displayName },
-          });
-          this.logger.log(
-            `Provisioned workspace ${workspace.id} (${slug}) for entitled org ${org}`,
-          );
-        } catch (err) {
-          if (savepoint) {
-            await tx.$executeRaw`ROLLBACK TO SAVEPOINT entitled_workspace_create`;
-          }
-          // Concurrent first-login from two users of the same org: one create
-          // wins, the other re-reads rather than failing the login. This
-          // recovery remains in the transaction and is locked below.
-          workspace = isUuid
-            ? await tx.workspace.findUnique({ where: { id: org } })
-            : await tx.workspace.findUnique({ where: { slug } });
-          if (!workspace) {
-            this.logger.error(
-              `Failed to provision workspace for org ${org}: ${(err as Error).message}`,
-            );
-            return null;
-          }
-          // The winner is checked before leaving the recovery branch, so a
-          // locked row can never reach the rename or membership writes below.
-          await this.assertWorkspaceOpenInTx(tx, workspace.id);
-          workspaceLocked = true;
+    if (!workspace) {
+      const id = isUuid ? org : uuidv4();
+      let savepoint = false;
+      try {
+        // A savepoint keeps a concurrent unique-create conflict recoverable
+        // without leaving this transaction before the winner is locked.
+        if (typeof tx.$executeRaw === 'function') {
+          await tx.$executeRaw`SAVEPOINT entitled_workspace_create`;
+          savepoint = true;
         }
-      }
-
-      // PO-STATE-1 R3: every existing or recovered workspace is locked before
-      // any rename or membership write. A newly inserted row is locked by its
-      // insert; FOR SHARE makes that protection explicit for the read below.
-      if (!workspaceLocked) await this.assertWorkspaceOpenInTx(tx, workspace.id);
-
-      // A workspace created before the org name was known adopts it on the
-      // first sign-in that carries one. A name anyone has chosen is kept.
-      // Conditional on the placeholder still being there, so a rename that
-      // lands between the read and this write is never overwritten.
-      if (orgName && workspaceNeedsName(workspace)) {
-        await tx.workspace.updateMany({
-          where: { id: workspace.id, displayName: workspace.displayName },
-          data: { displayName: orgName },
+        workspace = await tx.workspace.create({
+          data: { id, slug, displayName },
         });
+        this.logger.log(`Provisioned workspace ${workspace.id} (${slug}) for entitled org ${org}`);
+      } catch (err) {
+        if (savepoint) {
+          await tx.$executeRaw`ROLLBACK TO SAVEPOINT entitled_workspace_create`;
+        }
+        // Concurrent first-login from two users of the same org: one create
+        // wins, the other re-reads rather than failing the login. This
+        // recovery remains in the transaction and is locked below.
+        workspace = isUuid
+          ? await tx.workspace.findUnique({ where: { id: org } })
+          : await tx.workspace.findUnique({ where: { slug } });
+        if (!workspace) {
+          this.logger.error(
+            `Failed to provision workspace for org ${org}: ${(err as Error).message}`,
+          );
+          return null;
+        }
+        // The winner is checked before leaving the recovery branch, so a
+        // locked row can never reach the rename or membership writes below.
+        await this.assertWorkspaceOpenInTx(tx, workspace.id, 'update');
+        workspaceLocked = true;
       }
+    }
 
-      // The user's FIRST workspace becomes their default; a user who already
-      // belongs somewhere keeps their existing default. PO-REMOVE-5: a REVOKED
-      // tombstone is not "somewhere they belong" — it must not suppress the
-      // default flag of a genuinely new membership elsewhere.
-      const hasAny = await tx.membership.findFirst({
-        where: { userKey, status: { not: MembershipStatus.REVOKED } },
+    // Every existing or recovered workspace is locked before any rename or
+    // membership write. FOR UPDATE is taken up front to avoid a concurrent
+    // SHARE-to-UPDATE upgrade deadlock.
+    if (!workspaceLocked) await this.assertWorkspaceOpenInTx(tx, workspace.id, 'update');
+
+    // A workspace created before the org name was known adopts it on the
+    // first sign-in that carries one. A name anyone has chosen is kept.
+    // Conditional on the placeholder still being there, so a rename that
+    // lands between the read and this write is never overwritten.
+    if (orgName && workspaceNeedsName(workspace)) {
+      await tx.workspace.updateMany({
+        where: { id: workspace.id, displayName: workspace.displayName },
+        data: { displayName: orgName },
       });
-      // PO-REMOVE-2: a REVOKED tombstone (a removal) is never created over or
-      // reactivated here. `update` writes nothing, so an existing REVOKED (or
-      // SUSPENDED) row keeps its status whatever the entitlement says; `create`
-      // only fires when NO row exists, which removal guarantees is not the case
-      // for a removed member. The entitled org therefore can never undo a
-      // removal at web or MCP sign-in; only an explicit add can (PO-REMOVE-4).
-      const current = await tx.membership.upsert({
-        where: { userKey_workspaceId: { userKey, workspaceId: workspace.id } },
-        // Authentication may create a missing membership, but only an explicit
-        // owner resume may reactivate a suspended one, and sign-in never
-        // promotes an existing membership (see the doc comment).
-        update: {},
-        create: {
-          userKey,
-          workspaceId: workspace.id,
-          role,
-          status: MembershipStatus.ACTIVE,
-          isDefault: !hasAny,
-        },
-      });
+    }
 
-      if (current.role === WorkspaceRole.OWNER && role !== WorkspaceRole.OWNER) {
-        await this.demoteOwnerAtSignIn(tx, user, workspace.id, userKey, role, opts?.freshRole);
-      }
-
-      this.logger.log(
-        `Entitled membership ensured: ${user.email} -> workspace ${workspace.id} as ${current.role}`,
-      );
-      return workspace.id;
+    // The user's FIRST workspace becomes their default; a user who already
+    // belongs somewhere keeps their existing default. PO-REMOVE-5: a REVOKED
+    // tombstone is not "somewhere they belong" — it must not suppress the
+    // default flag of a genuinely new membership elsewhere.
+    const hasAny = await tx.membership.findFirst({
+      where: { userKey, status: { not: MembershipStatus.REVOKED } },
     });
+    // PO-REMOVE-2: a REVOKED tombstone (a removal) is never created over or
+    // reactivated here. `update` writes nothing, so an existing REVOKED (or
+    // SUSPENDED) row keeps its status whatever the entitlement says; `create`
+    // only fires when NO row exists, which removal guarantees is not the case
+    // for a removed member. The entitled org therefore can never undo a
+    // removal at web or MCP sign-in; only an explicit add can (PO-REMOVE-4).
+    const current = await tx.membership.upsert({
+      where: { userKey_workspaceId: { userKey, workspaceId: workspace.id } },
+      // Authentication may create a missing membership, but only an explicit
+      // owner resume may reactivate a suspended one, and sign-in never
+      // promotes an existing membership (see the doc comment).
+      update: {},
+      create: {
+        userKey,
+        workspaceId: workspace.id,
+        role,
+        status: MembershipStatus.ACTIVE,
+        isDefault: !hasAny,
+      },
+    });
+
+    if (current.role === WorkspaceRole.OWNER && role !== WorkspaceRole.OWNER) {
+      await this.demoteOwnerAtSignIn(tx, user, workspace.id, userKey, role, opts?.freshRole);
+    }
+
+    this.logger.log(
+      `Entitled membership ensured: ${user.email} -> workspace ${workspace.id} as ${current.role}`,
+    );
+    return workspace.id;
   }
 
   /**

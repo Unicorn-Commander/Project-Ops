@@ -240,6 +240,7 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
 
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
       expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(String(prisma.$queryRaw.mock.calls[0][0])).toContain('FOR UPDATE');
       expect(prisma.workspace.updateMany).toHaveBeenCalledWith({
         where: { id: CUSTOMER_ORG, displayName: 'New workspace' },
         data: { displayName: 'Fictional Acme Studio' },
