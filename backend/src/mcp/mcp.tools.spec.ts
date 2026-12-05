@@ -2440,6 +2440,217 @@ describe('ProjectOpsTools.updateTask — PO-FENCE-1b cross-project move', () => 
   });
 });
 
+describe('ProjectOpsTools — PO-CDX30-C2 r5 own-row predicates fail-if-removed', () => {
+  const WS = 'ws-r5-tests';
+  const OTHER_WS = 'ws-r5-foreign';
+  const TASK = 'aaaaaaaa-1111-4111-8111-111111111111';
+  const COMMENT = 'bbbbbbbb-2222-4222-8222-222222222222';
+  const DEPENDENCY = 'cccccccc-3333-4333-8333-333333333333';
+  const DOCUMENT = 'dddddddd-4444-4444-8444-444444444444';
+  const TASK_PREFIX = 'aaaaaaaa';
+  const COMMENT_PREFIX = 'bbbbbbbb';
+  const DEPENDENCY_PREFIX = 'cccccccc';
+  const staff = baseUser({ id: 'staff-r5', role: UserRole.STAFF });
+
+  function makeTools(tx: any, minio: any = {}) {
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      minio,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+  }
+
+  const foreignComment = { id: COMMENT, authorId: staff.id, taskId: TASK };
+
+  it('refuses update_task_comment when the comment row is foreign', async () => {
+    const findFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? null : foreignComment,
+    );
+    const update = jest.fn(async () => foreignComment);
+    const tools = makeTools({ taskComment: { findFirst, update } });
+
+    await expect(
+      tools.updateTaskComment(staff, { commentId: COMMENT, content: 'foreign edit' }),
+    ).rejects.toThrow(/Comment not found or you don't have access/);
+    expect(findFirst.mock.calls[0][0].where).toEqual({
+      id: COMMENT,
+      workspaceId: WS,
+      task: { workspaceId: WS, project: { workspaceId: WS, OR: expect.any(Array) } },
+    });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('refuses delete_task_comment when the comment row is foreign', async () => {
+    const findFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? null : foreignComment,
+    );
+    const remove = jest.fn(async () => undefined);
+    const tools = makeTools({ taskComment: { findFirst, delete: remove } });
+
+    await expect(tools.deleteTaskComment(staff, { commentId: COMMENT })).rejects.toThrow(
+      /Comment not found or you don't have access/,
+    );
+    expect(findFirst.mock.calls[0][0].where).toEqual({
+      id: COMMENT,
+      workspaceId: WS,
+      task: { workspaceId: WS, project: { workspaceId: WS, OR: expect.any(Array) } },
+    });
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('refuses get_document_content by filename when the document row is foreign', async () => {
+    const findFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS
+        ? null
+        : {
+            id: DOCUMENT,
+            fileName: 'foreign.txt',
+            workspaceId: OTHER_WS,
+            projectId: 'local-project',
+            s3Key: `documents/${OTHER_WS}/foreign.txt`,
+            status: 'UPLOADED',
+            fileSize: 1,
+            mimeType: 'text/plain',
+          },
+    );
+    const minio = {
+      getPresignedDownloadUrl: jest.fn(),
+      getObjectStream: jest.fn(),
+    };
+    const tools = makeTools({ document: { findFirst }, project: { findFirst: jest.fn() } }, minio);
+
+    await expect(
+      tools.getDocumentContent(baseUser({ role: UserRole.ADMIN }), {
+        fileName: 'foreign.txt',
+        projectNumber: 'P-LOCAL',
+      }),
+    ).rejects.toThrow(/Document not found or you don't have access/);
+    expect(findFirst.mock.calls[0][0].where).toEqual({
+      fileName: 'foreign.txt',
+      workspaceId: WS,
+      project: { workspaceId: WS, projectNumber: 'P-LOCAL' },
+    });
+    expect(minio.getPresignedDownloadUrl).not.toHaveBeenCalled();
+    expect(minio.getObjectStream).not.toHaveBeenCalled();
+  });
+
+  it('does not resolve a foreign task through the id prefix resolver', async () => {
+    const taskFindMany = jest.fn(async (args: any) => {
+      if (args.where.id?.in) return args.where.workspaceId === WS ? [] : [{ id: TASK }];
+      return [];
+    });
+    const taskFindFirst = jest.fn(async () => ({
+      id: TASK,
+      title: 'foreign task',
+      status: TaskStatus.PENDING,
+      project: { id: 'local-project', projectNumber: 'P-LOCAL', title: 'Local' },
+    }));
+    const tools = makeTools({
+      $queryRaw: jest.fn(async () => [{ id: TASK }]),
+      task: { findMany: taskFindMany, findFirst: taskFindFirst },
+    });
+
+    await expect(tools.listTaskSubtasks(staff, { taskId: TASK_PREFIX })).rejects.toThrow(
+      /Task not found or you don't have access/,
+    );
+    expect(taskFindMany.mock.calls[0][0].where).toEqual({
+      id: { in: [TASK] },
+      workspaceId: WS,
+      project: { workspaceId: WS, OR: expect.any(Array) },
+    });
+    expect(taskFindFirst).not.toHaveBeenCalled();
+  });
+
+  it('does not resolve a foreign comment through the id prefix resolver', async () => {
+    const findMany = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? [] : [{ id: COMMENT }],
+    );
+    const findFirst = jest.fn(async () => foreignComment);
+    const update = jest.fn(async () => foreignComment);
+    const tools = makeTools({
+      $queryRaw: jest.fn(async () => [{ id: COMMENT }]),
+      taskComment: { findMany, findFirst, update },
+    });
+
+    await expect(
+      tools.updateTaskComment(staff, { commentId: COMMENT_PREFIX, content: 'foreign edit' }),
+    ).rejects.toThrow(/Comment not found or you don't have access/);
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      id: { in: [COMMENT] },
+      workspaceId: WS,
+      task: { workspaceId: WS, project: { workspaceId: WS, OR: expect.any(Array) } },
+    });
+    expect(findFirst).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('does not resolve a foreign dependency through the id prefix resolver', async () => {
+    const dependency = {
+      id: DEPENDENCY,
+      workspaceId: WS,
+      predecessorId: 'predecessor-r5',
+      successorId: 'successor-r5',
+    };
+    const findMany = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? [] : [{ id: DEPENDENCY }],
+    );
+    const findUnique = jest.fn(async () => dependency);
+    const remove = jest.fn(async () => undefined);
+    const tools = makeTools({
+      $queryRaw: jest.fn(async () => [{ id: DEPENDENCY }]),
+      taskDependency: { findMany, findUnique, delete: remove },
+      task: { findFirst: jest.fn(async (args: any) => ({ id: args.where.id })) },
+    });
+
+    await expect(
+      tools.removeTaskDependency(staff, { dependencyId: DEPENDENCY_PREFIX }),
+    ).rejects.toThrow(/Dependency not found or no access/);
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      id: { in: [DEPENDENCY] },
+      workspaceId: WS,
+      predecessor: { workspaceId: WS, project: { workspaceId: WS, OR: expect.any(Array) } },
+      successor: { workspaceId: WS, project: { workspaceId: WS, OR: expect.any(Array) } },
+    });
+    expect(findUnique).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('includes the workspace in the exact dependency lookup for a foreign row', async () => {
+    const foreignDependency = {
+      id: DEPENDENCY,
+      workspaceId: OTHER_WS,
+      predecessorId: 'predecessor-r5',
+      successorId: 'successor-r5',
+    };
+    const findUnique = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? null : foreignDependency,
+    );
+    const remove = jest.fn(async () => undefined);
+    const tools = makeTools({
+      taskDependency: { findUnique, delete: remove },
+      task: { findFirst: jest.fn() },
+    });
+
+    await expect(tools.removeTaskDependency(staff, { dependencyId: DEPENDENCY })).rejects.toThrow(
+      /Dependency not found or no access/,
+    );
+    expect(findUnique).toHaveBeenCalledWith({
+      where: { id: DEPENDENCY, workspaceId: WS },
+      select: { id: true, workspaceId: true, predecessorId: true, successorId: true },
+    });
+    expect(remove).not.toHaveBeenCalled();
+  });
+});
+
 describe('ProjectOpsTools — task comment list/update/delete parity (G-05)', () => {
   const WS_ID = 'ws-1';
 
