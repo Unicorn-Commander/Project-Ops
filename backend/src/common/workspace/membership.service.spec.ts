@@ -303,7 +303,7 @@ describe('MembershipService', () => {
       expect(prisma.workspace.findMany).not.toHaveBeenCalled();
     });
 
-    it('drops a suspended or archived workspace from the switcher, but keeps the operator workspace', async () => {
+    it('drops a suspended or archived workspace from the switcher, including operator', async () => {
       const memberships = [
         {
           userKey: 'kc-owner-sub',
@@ -339,7 +339,7 @@ describe('MembershipService', () => {
       };
       const svc = make({ DEFAULT_WORKSPACE_ID: 'ws-op' }, prisma);
       const result = await svc.listActiveWorkspaces(owner);
-      expect(result.map((w) => w.workspaceId)).toEqual(['ws-op', 'ws-live']);
+      expect(result.map((w) => w.workspaceId)).toEqual(['ws-live']);
     });
 
     it('drops a membership whose workspace row is not present locally (cannot render a switcher entry)', async () => {

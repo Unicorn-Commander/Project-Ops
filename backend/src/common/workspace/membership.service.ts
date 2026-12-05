@@ -175,9 +175,9 @@ export class MembershipService {
       }
       // A suspended, archived, or deleting workspace refuses every request, so
       // offering it as a switch target would only land the user on the notice
-      // again. The operator workspace stays listed: it is exempt from the lock.
+      // again. This includes the bootstrap/operator workspace.
       const isOperator = m.workspaceId === this.bootstrapWorkspaceId;
-      if (!isOperator && LOCKED_WORKSPACE_STATUSES.includes(ws.status)) continue;
+      if (LOCKED_WORKSPACE_STATUSES.includes(ws.status)) continue;
       result.push({
         workspaceId: m.workspaceId,
         slug: ws.slug,
@@ -590,7 +590,9 @@ export class MembershipService {
           workspace = await tx.workspace.create({
             data: { id, slug, displayName },
           });
-          this.logger.log(`Provisioned workspace ${workspace.id} (${slug}) for entitled org ${org}`);
+          this.logger.log(
+            `Provisioned workspace ${workspace.id} (${slug}) for entitled org ${org}`,
+          );
         } catch (err) {
           if (savepoint) {
             await tx.$executeRaw`ROLLBACK TO SAVEPOINT entitled_workspace_create`;
