@@ -4099,10 +4099,7 @@ describe('ProjectOpsTools — PO-CDX30-C2-R2-W2 exact ids are verified in the ca
   it('rule_triage_proposals verifies a full proposal id in the caller workspace; a foreign proposal is not-found and the service is never called', async () => {
     const findFirst = foreignOnly({ id: PROPOSAL });
     const applyDecisions = jest.fn(async () => []);
-    const tools = makeTools(
-      { triageProposal: { findFirst } },
-      { triage: { applyDecisions } },
-    );
+    const tools = makeTools({ triageProposal: { findFirst } }, { triage: { applyDecisions } });
     const staff = baseUser({ role: UserRole.STAFF });
 
     await expect(
@@ -4148,9 +4145,8 @@ describe('ProjectOpsTools — PO-CDX30-C2-R2-W3 CLIENT org lookup carries the wo
   const PREFIX = '70c5847a';
 
   it('get_organization fences the CLIENT contact lookup to the caller workspace; a foreign contact match is not-found', async () => {
-    const contactFindFirst = jest.fn(
-      async (args: any) =>
-        args.where.workspaceId === WS ? null : { organizationId: FOREIGN },
+    const contactFindFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? null : { organizationId: FOREIGN },
     );
     const orgFindUnique = jest.fn(async () => ({ id: FOREIGN }));
     const workspace = {
@@ -4211,7 +4207,13 @@ describe('ProjectOpsTools — PO-CDX30-C2-R2-W4 dependency edges carry the works
       priority: 'MEDIUM',
       projectId: 'p-foreign',
     },
-    successor: { id: TASK, title: 't', status: TaskStatus.PENDING, priority: 'MEDIUM', projectId: 'p' },
+    successor: {
+      id: TASK,
+      title: 't',
+      status: TaskStatus.PENDING,
+      priority: 'MEDIUM',
+      projectId: 'p',
+    },
   };
   const edgesUnlessScoped = () =>
     jest.fn(async (args: any) => (args.where.workspaceId === WS ? [] : [foreignEdge]));

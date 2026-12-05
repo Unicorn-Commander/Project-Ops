@@ -691,9 +691,7 @@ export class ProjectOpsTools {
             where: { userId: user.id, organizationId: { in: ids }, workspaceId },
             select: { organizationId: true },
           });
-          const visible = ids
-            .filter((id) => id === contact?.organizationId)
-            .map((id) => ({ id }));
+          const visible = ids.filter((id) => id === contact?.organizationId).map((id) => ({ id }));
           return pickUniquePrefixMatch(classified.display, visible);
         }
         const visible = await tx.organization.findMany({
@@ -3209,9 +3207,7 @@ export class ProjectOpsTools {
       if (successor.id === predecessor.id) {
         throw new BadRequestException('A task cannot depend on itself');
       }
-      if (
-        await this.wouldCreateDependencyCycle(tx, workspaceId, predecessor.id, successor.id)
-      ) {
+      if (await this.wouldCreateDependencyCycle(tx, workspaceId, predecessor.id, successor.id)) {
         throw new BadRequestException('This dependency would create a cycle in the task graph');
       }
 
