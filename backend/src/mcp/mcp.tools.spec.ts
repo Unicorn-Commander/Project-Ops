@@ -1645,6 +1645,50 @@ describe('ProjectOpsTools.listProjectTasks — filters + pagination window', () 
   });
 });
 
+describe('ProjectOpsTools.getRecentActivity — child rows carry the workspace', () => {
+  const WS_ID = 'ws-1';
+
+  it('scopes both comments and tasks by their own workspace', async () => {
+    const commentFindMany = jest.fn(async () => []);
+    const taskFindMany = jest.fn(async () => []);
+    const tx = {
+      comment: { findMany: commentFindMany },
+      task: { findMany: taskFindMany },
+    };
+    const workspace = {
+      resolveAuthorized: async () => WS_ID,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS_ID),
+    } as any;
+    const tools = new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+
+    await tools.getRecentActivity(baseUser({ id: 'staff-1', role: UserRole.STAFF }), {});
+
+    expect((commentFindMany.mock.calls as any[][])[0][0].where).toEqual({
+      workspaceId: WS_ID,
+      project: {
+        OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+        workspaceId: WS_ID,
+      },
+    });
+    expect((taskFindMany.mock.calls as any[][])[0][0].where).toEqual({
+      workspaceId: WS_ID,
+      project: {
+        OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+        workspaceId: WS_ID,
+      },
+    });
+  });
+});
+
 describe('ProjectOpsTools dependency enforcement', () => {
   const WS_ID = 'ws-1';
 

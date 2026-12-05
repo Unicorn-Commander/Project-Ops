@@ -1893,11 +1893,11 @@ export class ProjectOpsTools {
     const limit = Math.min(args.limit ?? 20, 50);
     // R4: both queries run in ONE workspace tx (one GUC scope) so the
     // activity view is a consistent snapshot of the active workspace.
-    const [comments, taskUpdates] = await this.runScoped(user, (tx) => {
+    const [comments, taskUpdates] = await this.runScoped(user, (tx, workspaceId) => {
       const visibility = this.projectWhere(user);
       return Promise.all([
         tx.comment.findMany({
-          where: { project: visibility },
+          where: { workspaceId, project: visibility },
           take: limit,
           orderBy: { createdAt: 'desc' },
           select: {
@@ -1909,7 +1909,7 @@ export class ProjectOpsTools {
           },
         }),
         tx.task.findMany({
-          where: { project: visibility },
+          where: { workspaceId, project: visibility },
           take: limit,
           orderBy: { updatedAt: 'desc' },
           select: {
