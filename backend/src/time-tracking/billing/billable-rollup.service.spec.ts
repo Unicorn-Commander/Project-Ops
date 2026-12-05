@@ -1291,3 +1291,81 @@ describe('PO-CDX30-B-R3-K1-R3 the stuck scan is driven by stuck project fees', (
     expect(out.claims.map((c: any) => c.claimRef)).toContain('claim:stuck');
   });
 });
+
+describe('PO-CDX30-B-R3-C3 the AO id survives a failed settlement of a fee-only claim', () => {
+  const flatProject = {
+    id: 'p1',
+    projectNumber: 'P-1',
+    title: 'Project One',
+    flatFeeAmount: '500.00',
+    flatFeeInvoicedAt: null as Date | null,
+    customerOpsCustomerId: null,
+    contactOpsContactId: null,
+    clientName: 'Client One',
+    clientEmail: 'client@example.com',
+    contactId: null,
+    contact: null,
+  };
+  const issued = { ok: true, invoice: { ...draftInvoice.invoice, status: 'issued' } };
+
+  it('a project-fee-only claim whose settlement throws records the AO id in its own audit row', async () => {
+    const parts = makeService({
+      createResult: draftInvoice,
+      issueResult: issued,
+      entries: [],
+      projects: [flatProject],
+    });
+    jest.spyOn((parts.svc as any).logger, 'error').mockImplementation(() => undefined);
+    parts.tx.project.updateMany
+      .mockResolvedValueOnce({ count: 1 }) // claim stamp
+      .mockRejectedValueOnce(new Error('db down')); // settlement stamp dies
+    await expect(
+      parts.svc.createBillableDraft('ws-1', user, { projectId: 'p1', issue: true } as any, {
+        bearerToken: 't',
+      }),
+    ).rejects.toThrow(/db down/);
+    // A project fee carries no token column: the AO id must live in its own
+    // audit row, or the invoice exists with no recoverable id.
+    const row = (parts.audit.log.mock.calls as any[])
+      .map((c) => c[0])
+      .find((d) => d?.details?.action === 'billing_claim_ao_id');
+    expect(row).toBeDefined();
+    expect(row.details.aoInvoiceId).toBe('ao-invoice-1');
+    expect(row.details.claimRef).toMatch(/^claim:/);
+    expect(new Date(row.details.claimStamp).getTime()).toBeGreaterThan(0);
+  });
+
+  it('listStuckClaims returns the recorded AO id for a stuck fee-only project claim', async () => {
+    const parts = makeService({ createResult: draftInvoice });
+    const stamp = new Date(Date.now() - 3600_000);
+    parts.tx.timeEntry.findMany.mockResolvedValue([] as any);
+    parts.tx.task.findMany.mockResolvedValue([] as any);
+    parts.tx.project.findMany.mockResolvedValue([{ id: 'p9', flatFeeInvoicedAt: stamp }] as any);
+    parts.tx.auditLog.findMany.mockResolvedValue([
+      {
+        details: {
+          action: 'billing_claim',
+          claimRef: 'claim:c',
+          entryIds: [],
+          taskFeeIds: [],
+          projectFeeIds: ['p9'],
+          claimStamp: stamp.toISOString(),
+        },
+        timestamp: stamp,
+      },
+      {
+        details: {
+          action: 'billing_claim_ao_id',
+          claimRef: 'claim:c',
+          claimStamp: stamp.toISOString(),
+          aoInvoiceId: 'ao-9',
+        },
+        timestamp: stamp,
+      },
+    ] as any);
+    const out = await parts.svc.listStuckClaims('ws-1', user);
+    const claim = out.claims.find((c: any) => c.claimRef === 'claim:c');
+    expect(claim).toBeDefined();
+    expect(claim.knownAoInvoiceId).toBe('ao-9');
+  });
+});

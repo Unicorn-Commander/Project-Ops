@@ -309,7 +309,14 @@ export class BillableRollupService {
             if (issued.reason === 'INVALID_RESPONSE') {
               claimed = false; // the AO invoice may exist: stay claimed
               // F4: the create succeeded, so the AO id is known; keep it with the claim.
-              await this.recordAoIdOnClaim(user, workspaceId, claimToken, invoice.id, claimTaskIds);
+              await this.recordAoIdOnClaim(
+                user,
+                workspaceId,
+                claimToken,
+                invoice.id,
+                claimTaskIds,
+                claimStamp,
+              );
               this.throwAmbiguous(claimToken, externalRef, issued.message);
             }
             await this.auditDraft(
@@ -633,6 +640,17 @@ export class BillableRollupService {
               if (!g.taskFeeIds.includes(id)) g.taskFeeIds.push(id);
             }
           }
+          // PO-CDX30-B-R3-C3: a settlement that failed after AO answered
+          // recorded the invoice id in its own audit row; surface it so the
+          // operator can attach it (fee-only claims carry it nowhere else).
+          for (const { d } of parsed) {
+            if (d.action !== 'billing_claim_ao_id') continue;
+            if (typeof d.aoInvoiceId !== 'string' || !d.aoInvoiceId) continue;
+            const base = claimBaseRef(d.claimRef as string);
+            const key = Array.from(byClaim.keys()).find((k) => claimBaseRef(k) === base);
+            if (!key) continue;
+            byClaim.get(key).knownAoInvoiceId = d.aoInvoiceId;
+          }
         }
         return { claims: Array.from(byClaim.values()) };
       },
@@ -914,6 +932,7 @@ export class BillableRollupService {
     token: string,
     aoId: string,
     fixedTaskIds: string[] = [],
+    claimStamp: Date | null = null,
   ) {
     try {
       await this.workspaceContext.runForUser(
@@ -937,6 +956,29 @@ export class BillableRollupService {
     } catch (err) {
       this.logger.error(
         `billing claim ${token} could not record AO invoice ${aoId}: ${(err as Error).message}`,
+      );
+    }
+    // PO-CDX30-B-R3-C3: a PROJECT-fee-only claim has no token column anywhere,
+    // so the row updates above would leave an existing AO invoice with no
+    // recoverable id. Record the id in its own audit row (its own write, so a
+    // failed row update cannot swallow it); listStuckClaims returns it and
+    // attach can use it.
+    try {
+      await this.audit.log({
+        workspaceId,
+        userId: user.id,
+        action: 'EXPORT',
+        resource: 'TimeEntry',
+        details: {
+          action: 'billing_claim_ao_id',
+          claimStamp: claimStamp ? claimStamp.toISOString() : null,
+          claimRef: token,
+          aoInvoiceId: aoId,
+        },
+      });
+    } catch (err) {
+      this.logger.error(
+        `billing claim ${token} AO invoice ${aoId} audit row failed: ${(err as Error).message}`,
       );
     }
   }
@@ -1346,7 +1388,14 @@ export class BillableRollupService {
       // claims included) so reconcile can attach it from the DB, then
       // propagate the original failure.
       if (!aoIdFromClaimRef(claimToken)) {
-        await this.recordAoIdOnClaim(user, workspaceId, claimToken, invoice.id, fixedTaskIds);
+        await this.recordAoIdOnClaim(
+          user,
+          workspaceId,
+          claimToken,
+          invoice.id,
+          fixedTaskIds,
+          claimStamp,
+        );
       }
       if (!(err instanceof ClaimLostError)) throw err;
       // P1-B: the claim was released or changed mid-flight (e.g. reconcile). The tx
