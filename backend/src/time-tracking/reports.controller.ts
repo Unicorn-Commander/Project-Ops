@@ -4,6 +4,7 @@ import { User, UserRole } from '@prisma/client';
 import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PatScope } from '../auth/guards/pat-scope.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { CurrentWorkspace } from '../common/workspace/current-workspace.decorator';
 import { TimeTrackingEnabledGuard } from '../common/workspace/time-tracking-enabled.guard';
@@ -14,6 +15,7 @@ import { ReportsService } from './reports.service';
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, RolesGuard, TimeTrackingEnabledGuard, WorkspaceMembershipGuard)
 @Controller('time-reports')
+@PatScope('time')
 export class ReportsController {
   constructor(private readonly reports: ReportsService) {}
 

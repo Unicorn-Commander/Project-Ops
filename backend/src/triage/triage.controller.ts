@@ -4,6 +4,7 @@ import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { TriageService } from './triage.service';
 import { IngestCandidatesDto } from './dto/ingest-candidates.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PatScope } from '../auth/guards/pat-scope.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -39,6 +40,7 @@ import {
 // flow through the human path exactly as before.
 @UseGuards(JwtAuthGuard, FederationActorGuard, RolesGuard, WorkspaceMembershipGuard)
 @Controller('triage')
+@PatScope('approvals')
 export class TriageController {
   constructor(
     private readonly triage: TriageService,

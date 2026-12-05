@@ -2,6 +2,7 @@ import { Controller, Get, Query, UseGuards, ParseUUIDPipe } from '@nestjs/common
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { User, UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PatScope } from '../auth/guards/pat-scope.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -20,6 +21,7 @@ import { ReportingService } from './reporting.service';
 @ApiBearerAuth('JWT-auth')
 @UseGuards(JwtAuthGuard, RolesGuard, WorkspaceMembershipGuard)
 @Controller('reporting')
+@PatScope('reports')
 export class ReportingController {
   constructor(private readonly reporting: ReportingService) {}
 

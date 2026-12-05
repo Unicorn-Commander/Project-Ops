@@ -22,6 +22,7 @@ import { CreateTaskDependencyDto } from './dto/create-task-dependency.dto';
 import { QueryTasksDto } from './dto/query-tasks.dto';
 import { clampLimit } from '../common/pagination/clamp';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PatScope } from '../auth/guards/pat-scope.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -41,6 +42,7 @@ import { effectiveRoleOf } from '../common/workspace/effective-role';
 @UseGuards(JwtAuthGuard, RolesGuard, WorkspaceMembershipGuard)
 @Controller('tasks')
 @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
+@PatScope('tasks')
 export class TasksController {
   constructor(private readonly tasksService: TasksService) {}
 
