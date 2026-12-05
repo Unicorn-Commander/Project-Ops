@@ -25,6 +25,12 @@ export function aoIdFromClaimRef(ref: string | null | undefined): string | null 
   return i === -1 ? null : (ref as string).slice(i + 4) || null;
 }
 
+/** The claim token without any recorded AO id suffix (PO-CDX30-B-R2-K1). */
+export function claimBaseRef(ref: string): string {
+  const i = ref.indexOf(':ao:');
+  return i === -1 ? ref : ref.slice(0, i);
+}
+
 /** Where-fragment: entry is claimed, not yet invoiced. Put it under `AND`. */
 export const CLAIMED_WHERE: Prisma.TimeEntryWhereInput = {
   billed: true,

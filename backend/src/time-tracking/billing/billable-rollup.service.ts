@@ -35,6 +35,7 @@ import {
   CLAIM_PREFIX,
   CLAIMED_WHERE,
   aoIdFromClaimRef,
+  claimBaseRef,
   claimRefWithAoId,
   isClaimRef,
 } from './claim-ref';
@@ -529,33 +530,139 @@ export class BillableRollupService {
   /** Claims older than this are treated as stuck (a live request finishes in seconds). */
   static readonly STUCK_CLAIM_MS = 15 * 60 * 1000;
 
-  /** ADMIN only: entries whose claim is older than 15 minutes, grouped by claim token. */
+  /** ADMIN only: claims older than 15 minutes, grouped by claim token. */
   async listStuckClaims(workspaceId: string, user: User) {
     this.assertAdmin(user);
     const cutoff = new Date(Date.now() - BillableRollupService.STUCK_CLAIM_MS);
-    const rows = await this.workspaceContext.runForUser(
+    return this.workspaceContext.runForUser(
       user,
-      (tx) =>
-        tx.timeEntry.findMany({
+      async (tx) => {
+        const entryRows = await tx.timeEntry.findMany({
           where: { workspaceId, AND: [CLAIMED_WHERE], updatedAt: { lt: cutoff } },
           select: { id: true, projectId: true, invoiceRef: true, updatedAt: true },
           orderBy: { updatedAt: 'asc' },
-        }),
+        });
+        // PO-CDX30-B-R2-K1: claimed task fees carry the token in
+        // invoiceExternalRef (plain or with the recorded AO id).
+        const taskRows = await tx.task.findMany({
+          where: {
+            workspaceId,
+            invoiceExternalRef: { startsWith: CLAIM_PREFIX },
+            invoicedAt: { lt: cutoff },
+          },
+          select: { id: true, projectId: true, invoiceExternalRef: true, invoicedAt: true },
+          orderBy: { invoicedAt: 'asc' },
+        });
+        const byClaim = new Map<string, any>();
+        const group = (ref: string, since: Date) => {
+          const g = byClaim.get(ref) ?? {
+            claimRef: ref,
+            knownAoInvoiceId: aoIdFromClaimRef(ref),
+            claimedSince: since,
+            entryIds: [] as string[],
+            taskFeeIds: [] as string[],
+            projectFeeIds: [] as string[],
+          };
+          if (since && since < g.claimedSince) g.claimedSince = since;
+          const ao = aoIdFromClaimRef(ref);
+          if (ao) g.knownAoInvoiceId = ao;
+          byClaim.set(ref, g);
+          return g;
+        };
+        for (const r of entryRows) group(r.invoiceRef as string, r.updatedAt).entryIds.push(r.id);
+        for (const r of taskRows)
+          group(r.invoiceExternalRef as string, r.invoicedAt as Date).taskFeeIds.push(r.id);
+        // PO-CDX30-B-R2-K1: project fees carry only a timestamp, so the claim
+        // audit row written at claim time is what makes them - and claims
+        // holding NO time entries at all - listable. A row is only stuck
+        // while its project still carries the claim stamp.
+        const claimRows = await tx.auditLog.findMany({
+          where: {
+            workspaceId,
+            action: 'EXPORT',
+            resource: 'TimeEntry',
+            timestamp: { lt: cutoff },
+            AND: [{ details: { path: ['action'], equals: 'billing_claim' } }],
+          },
+          select: { details: true, timestamp: true },
+          orderBy: { timestamp: 'asc' },
+          take: 200,
+        });
+        for (const c of claimRows) {
+          const d = (c.details ?? {}) as {
+            claimRef?: string;
+            taskFeeIds?: string[];
+            projectFeeIds?: string[];
+            claimStamp?: string;
+          };
+          if (typeof d.claimRef !== 'string' || !isClaimRef(d.claimRef)) continue;
+          const base = claimBaseRef(d.claimRef);
+          const existingKey = Array.from(byClaim.keys()).find((k) => claimBaseRef(k) === base);
+          const projectFeeIds = Array.isArray(d.projectFeeIds) ? d.projectFeeIds : [];
+          if (!existingKey && projectFeeIds.length) {
+            if (!d.claimStamp) continue;
+            const still = await tx.project.findMany({
+              where: {
+                workspaceId,
+                id: { in: projectFeeIds },
+                flatFeeInvoicedAt: new Date(d.claimStamp),
+              },
+              select: { id: true },
+            });
+            if (still.length === 0) continue; // settled or released meanwhile
+          } else if (!existingKey) {
+            continue; // no rows and no project fees: nothing stuck
+          }
+          const g = group(existingKey ?? d.claimRef, c.timestamp);
+          for (const id of projectFeeIds) {
+            if (!g.projectFeeIds.includes(id)) g.projectFeeIds.push(id);
+          }
+          for (const id of Array.isArray(d.taskFeeIds) ? d.taskFeeIds : []) {
+            if (!g.taskFeeIds.includes(id)) g.taskFeeIds.push(id);
+          }
+        }
+        return { claims: Array.from(byClaim.values()) };
+      },
       workspaceId,
     );
-    const byClaim = new Map<string, any>();
-    for (const r of rows) {
-      const ref = r.invoiceRef as string;
-      const g = byClaim.get(ref) ?? {
-        claimRef: ref,
-        knownAoInvoiceId: aoIdFromClaimRef(ref),
-        claimedSince: r.updatedAt,
-        entryIds: [] as string[],
-      };
-      g.entryIds.push(r.id);
-      byClaim.set(ref, g);
-    }
-    return { claims: Array.from(byClaim.values()) };
+  }
+
+  /**
+   * PO-CDX30-B-R2-K1: the claim audit row written at claim time, if any:
+   * the fee ids and the claim stamp reconcile needs to release/attach the
+   * project fees (which carry no token column of their own).
+   */
+  private async findClaimRecord(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    baseRef: string,
+    cutoff: Date,
+  ): Promise<{ taskFeeIds: string[]; projectFeeIds: string[]; claimStamp: Date | null } | null> {
+    const rows = await tx.auditLog.findMany({
+      where: {
+        workspaceId,
+        action: 'EXPORT',
+        resource: 'TimeEntry',
+        timestamp: { lt: cutoff },
+        AND: [
+          { details: { path: ['action'], equals: 'billing_claim' } },
+          { details: { path: ['claimRef'], equals: baseRef } },
+        ],
+      },
+      select: { details: true },
+      take: 1,
+    });
+    const d = (rows[0]?.details ?? null) as {
+      taskFeeIds?: string[];
+      projectFeeIds?: string[];
+      claimStamp?: string;
+    } | null;
+    if (!d) return null;
+    return {
+      taskFeeIds: Array.isArray(d.taskFeeIds) ? d.taskFeeIds : [],
+      projectFeeIds: Array.isArray(d.projectFeeIds) ? d.projectFeeIds : [],
+      claimStamp: typeof d.claimStamp === 'string' ? new Date(d.claimStamp) : null,
+    };
   }
 
   /**
@@ -588,25 +695,88 @@ export class BillableRollupService {
     let aoId: string | null = null;
 
     if (input.action === 'release') {
+      const base = claimBaseRef(input.claimRef);
       count = await this.workspaceContext.runForUser(
         user,
-        async (tx) =>
-          (
+        async (tx) => {
+          const entries = (
             await tx.timeEntry.updateMany({
               where: stuckWhere,
               data: { billed: false, invoiceRef: null },
             })
-          ).count,
+          ).count;
+          // PO-CDX30-B-R2-K1: the claim's task fees (token in
+          // invoiceExternalRef, plain or carrying the recorded AO id) and its
+          // project fees (ids + stamp from the claim audit row) are released
+          // too, so a fees-only claim is resolvable and nothing stays
+          // reserved behind a released invoice.
+          const taskRows = await tx.task.findMany({
+            where: {
+              workspaceId,
+              invoiceExternalRef: { startsWith: base },
+              invoicedAt: { lt: cutoff },
+            },
+            select: { id: true },
+          });
+          let tasks = 0;
+          if (taskRows.length) {
+            tasks = (
+              await tx.task.updateMany({
+                where: {
+                  workspaceId,
+                  id: { in: taskRows.map((r) => r.id) },
+                  invoiceExternalRef: { startsWith: base },
+                },
+                data: { invoicedAt: null, invoiceExternalRef: null },
+              })
+            ).count;
+          }
+          let projects = 0;
+          const rec = await this.findClaimRecord(tx, workspaceId, base, cutoff);
+          if (rec && rec.projectFeeIds.length && rec.claimStamp) {
+            projects = (
+              await tx.project.updateMany({
+                where: {
+                  workspaceId,
+                  id: { in: rec.projectFeeIds },
+                  flatFeeInvoicedAt: rec.claimStamp,
+                },
+                data: { flatFeeInvoicedAt: null },
+              })
+            ).count;
+          }
+          return entries + tasks + projects;
+        },
         workspaceId,
       );
       if (count === 0) throw noMatch();
     } else {
-      const rows = await this.workspaceContext.runForUser(
+      const base = claimBaseRef(input.claimRef);
+      const { rows, taskFeeRows, feeRecord } = await this.workspaceContext.runForUser(
         user,
-        (tx) => tx.timeEntry.findMany({ where: stuckWhere, select: { id: true, projectId: true } }),
+        async (tx) => ({
+          rows: await tx.timeEntry.findMany({
+            where: stuckWhere,
+            select: { id: true, projectId: true },
+          }),
+          taskFeeRows: await tx.task.findMany({
+            where: {
+              workspaceId,
+              invoiceExternalRef: { startsWith: base },
+              invoicedAt: { lt: cutoff },
+            },
+            select: { id: true, projectId: true },
+          }),
+          feeRecord: await this.findClaimRecord(tx, workspaceId, base, cutoff),
+        }),
         workspaceId,
       );
-      if (rows.length === 0) throw noMatch();
+      // PO-CDX30-B-R2-K1: a claim holding only fees (no time entries) is
+      // attachable too; project fees need the claim stamp to be attachable.
+      const projectFeeIds = feeRecord?.claimStamp ? feeRecord.projectFeeIds : [];
+      if (rows.length === 0 && taskFeeRows.length === 0 && projectFeeIds.length === 0) {
+        throw noMatch();
+      }
       const known = aoIdFromClaimRef(input.claimRef);
       const given = input.aoInvoiceId?.trim() || null;
       if (given && isClaimRef(given)) {
@@ -659,21 +829,48 @@ export class BillableRollupService {
           'That invoice cannot be verified as a Project-Ops invoice of this workspace',
         );
       }
+      // PO-CDX30-B-R2-K1: attach the claim's task fees and project fees with
+      // the same conditional stamps a normal settlement uses.
+      const feeLines: FixedFeeLine[] = [
+        ...taskFeeRows.map((r) => ({
+          kind: 'fixed_task' as const,
+          sourceId: `fixed-task:${r.id}`,
+          taskId: r.id,
+          projectId: r.projectId,
+          title: '',
+          amount: new Decimal(0),
+          deliverables: [],
+        })),
+        ...projectFeeIds.map((id) => ({
+          kind: 'fixed_project' as const,
+          sourceId: `fixed-project:${id}`,
+          taskId: null,
+          projectId: id,
+          title: '',
+          amount: new Decimal(0),
+          deliverables: [],
+        })),
+      ];
       const projectIds = Array.from(
-        new Set(rows.map((r) => r.projectId).filter(Boolean)),
+        new Set([
+          ...rows.map((r) => r.projectId).filter(Boolean),
+          ...taskFeeRows.map((r) => r.projectId).filter(Boolean),
+          ...projectFeeIds,
+        ]),
       ) as string[];
       await this.markBilledAndMirror(
         user,
         workspaceId,
         rows.map((r) => r.id),
-        [],
+        feeLines,
         projectIds,
         projectIds.length === 1 ? projectIds[0] : null,
         { ok: true, invoice },
         invoice.total ?? '0',
         input.claimRef,
+        feeRecord?.claimStamp ?? null,
       );
-      count = rows.length;
+      count = rows.length + taskFeeRows.length + projectFeeIds.length;
     }
     await this.audit.log({
       workspaceId,
@@ -1009,6 +1206,28 @@ export class BillableRollupService {
             );
           }
         }
+        // PO-CDX30-B-R2-K1: record what this claim holds, in the same tx.
+        // Projects carry only a timestamp, so the claimed project ids AND the
+        // claim stamp are written here (task ids too) to make every claim -
+        // fee-only claims included - findable, releasable and attachable by
+        // reconcile from the DB alone.
+        await this.audit.log(
+          {
+            workspaceId,
+            userId: user.id,
+            action: 'EXPORT',
+            resource: 'TimeEntry',
+            details: {
+              action: 'billing_claim',
+              claimRef: token,
+              entryIds: ids,
+              taskFeeIds: fixedTaskIds,
+              projectFeeIds: flatFeeProjectIds,
+              claimStamp: claimStamp.toISOString(),
+            },
+          },
+          tx,
+        );
       },
       workspaceId,
     );
