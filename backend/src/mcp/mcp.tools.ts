@@ -1753,6 +1753,7 @@ export class ProjectOpsTools {
             completedAt: true,
             estimatedHours: true,
             parentTaskId: true,
+            parentTask: { select: { workspaceId: true } },
             createdAt: true,
             updatedAt: true,
             assignedTo: {
@@ -1780,10 +1781,12 @@ export class ProjectOpsTools {
 
       return {
         project,
-        tasks: tasks.map(({ _count, ...t }) =>
+        tasks: tasks.map(({ _count, parentTask, ...t }) =>
           withTaskMetadataForRole(
             {
               ...t,
+              parentTaskId:
+                parentTask?.workspaceId === workspaceId ? t.parentTaskId : null,
               commentsCount: _count.comments,
               subtasksCount: _count.subtasks,
               isBlocked: blockedTaskIds.has(t.id),

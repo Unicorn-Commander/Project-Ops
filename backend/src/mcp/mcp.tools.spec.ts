@@ -1643,6 +1643,39 @@ describe('ProjectOpsTools.listProjectTasks — filters + pagination window', () 
       }),
     ).rejects.toThrow(/Project not found or you don't have access/);
   });
+
+  it('nulls a parentTaskId whose parent is outside the workspace', async () => {
+    const taskFindMany = jest.fn(async () => [
+      {
+        id: 'child-1',
+        title: 'Child',
+        description: null,
+        type: 'TASK',
+        status: 'PENDING',
+        priority: 'HIGH',
+        dueDate: null,
+        completedAt: null,
+        estimatedHours: null,
+        parentTaskId: 'foreign-parent',
+        parentTask: { workspaceId: 'ws-foreign' },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        assignedTo: null,
+        createdBy: null,
+        _count: { comments: 0, subtasks: 0 },
+      },
+    ]);
+    const { tools } = makeTools({ taskFindMany });
+
+    const result = await tools.listProjectTasks(baseUser({ role: UserRole.ADMIN }), {
+      projectId: 'p1',
+    });
+
+    expect(result.tasks[0].parentTaskId).toBeNull();
+    expect((taskFindMany.mock.calls as any[][])[0][0].select.parentTask).toEqual({
+      select: { workspaceId: true },
+    });
+  });
 });
 
 describe('ProjectOpsTools.getRecentActivity — child rows carry the workspace', () => {
