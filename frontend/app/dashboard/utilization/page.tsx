@@ -163,7 +163,9 @@ export default function UtilizationPage() {
     const { from, to } = periodRange(period);
     // r2 F13: the pick is folded into each request through clientRequestParams,
     // the helper the lib test asserts on the outgoing params. Realization
-    // stays all-clients: the backend endpoint has no organizationId param.
+    // stays all-clients: the backend endpoint has no organizationId param,
+    // so the card label says "Realization (All clients)" when a client is
+    // picked (PO-CDX30-C3) instead of pretending the figure is filtered.
     const orgParams = clientRequestParams("", activeClientId);
     const org = orgParams.get("organizationId");
     try {
@@ -383,7 +385,7 @@ export default function UtilizationPage() {
           icon={Gauge}
         />
         <StatCard
-          label="Realization"
+          label={activeClientId ? "Realization (All clients)" : "Realization"}
           value={realizationPct !== null ? `${realizationPct.toFixed(1)}%` : "—"}
           tone="amber"
           icon={Receipt}
