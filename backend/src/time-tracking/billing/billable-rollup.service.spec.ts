@@ -875,6 +875,31 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
     });
 
+    it('a legacy entry-only claim resolves by exact ref and an invisible one returns 409', async () => {
+      const { svc, tx } = makeService({ createResult: draftInvoice });
+      const old = new Date(0);
+      tx.timeEntry.findMany.mockImplementation((async (args: any) =>
+        args.where.invoiceRef === 'claim:iso2-a'
+          ? [{ id: 'e1', invoiceRef: 'claim:iso2-a', updatedAt: old }]
+          : []) as any);
+      await expect(
+        svc.resolveStuckClaim('ws-1', user, { claimRef: 'claim:iso2-b', action: 'release' }),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
+      const out = await svc.resolveStuckClaim('ws-1', user, {
+        claimRef: 'claim:iso2-a',
+        action: 'release',
+      });
+      expect(out.entryCount).toBe(1);
+      expect((tx.timeEntry.updateMany.mock.calls as any[])[0][0].where).toMatchObject({
+        id: 'e1',
+        invoiceRef: 'claim:iso2-a',
+        updatedAt: old,
+      });
+      expect(tx.task.updateMany).not.toHaveBeenCalled();
+      expect(tx.project.updateMany).not.toHaveBeenCalled();
+    });
+
     function attachSetup(
       claimRef = 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       invoice: any = {

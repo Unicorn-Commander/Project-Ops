@@ -718,7 +718,12 @@ export class BillableRollupService {
     ctx: AoCallContext = {},
   ) {
     this.assertAdmin(user);
-    if (!isCompleteClaimRef(input.claimRef))
+    // Older entry-only reservations can have a hyphenated non-UUID token.
+    // Reconcile them only by exact entry ref; they have no fee audit record.
+    const legacyEntryRef =
+      !isCompleteClaimRef(input.claimRef) &&
+      /^claim:[a-z0-9]+(?:-[a-z0-9]+)+$/i.test(input.claimRef);
+    if (!isCompleteClaimRef(input.claimRef) && !legacyEntryRef)
       throw new BadRequestException('claimRef is not a claim token');
     if (input.action !== 'release' && input.action !== 'attach') {
       throw new BadRequestException('action must be release or attach');
@@ -733,6 +738,7 @@ export class BillableRollupService {
     };
     const noMatch = () =>
       new ConflictException('No stuck claim matches (already settled, too recent, or not found)');
+    if (legacyEntryRef && input.action === 'attach') throw noMatch();
     let count: number;
     let aoId: string | null = null;
 
@@ -744,6 +750,34 @@ export class BillableRollupService {
       count = await this.workspaceContext.runForUser(
         user,
         async (tx) => {
+          if (legacyEntryRef) {
+            const rows = await tx.timeEntry.findMany({
+              where: {
+                workspaceId,
+                billed: true,
+                invoiceRef: input.claimRef,
+                updatedAt: { lt: cutoff },
+              },
+              select: { id: true, invoiceRef: true, updatedAt: true },
+            });
+            if (!rows.length) throw noMatch();
+            for (const row of rows) {
+              const released = (
+                await tx.timeEntry.updateMany({
+                  where: {
+                    workspaceId,
+                    id: row.id,
+                    billed: true,
+                    invoiceRef: row.invoiceRef,
+                    updatedAt: row.updatedAt,
+                  },
+                  data: { billed: false, invoiceRef: null },
+                })
+              ).count;
+              if (released !== 1) throw partial();
+            }
+            return rows.length;
+          }
           const rec = await this.findClaimRecord(tx, workspaceId, base, cutoff);
           if (!rec) throw noMatch();
           // PO-CDX30-B-R2-K1: the claim's task fees (token in
