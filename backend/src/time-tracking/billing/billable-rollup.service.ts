@@ -50,7 +50,11 @@ class ClaimLostError extends Error {
 }
 
 function mapPaymentStatus(aoStatus?: string | null): PaymentStatus {
-  switch ((aoStatus || '').toLowerCase()) {
+  // PO-CDX30-B-R2-C2: defence in depth - a non-string status must never throw
+  // inside settlement (the client already refuses a malformed 2xx as
+  // ambiguous, so this maps to UNPAID only for a port that ignores the port).
+  const status = (typeof aoStatus === 'string' ? aoStatus : '').toLowerCase();
+  switch (status) {
     case 'paid':
       return PaymentStatus.PAID;
     case 'partial':
@@ -824,7 +828,9 @@ export class BillableRollupService {
 
   private alreadyPosted(invoice: AoInvoice): boolean {
     if (invoice.journalEntryId) return true;
-    const status = (invoice.status || '').toLowerCase();
+    // PO-CDX30-B-R2-C2: a non-string status never throws here; the client
+    // already treats a malformed 2xx as ambiguous and keeps the claim.
+    const status = (typeof invoice.status === 'string' ? invoice.status : '').toLowerCase();
     return status !== '' && status !== 'draft';
   }
 

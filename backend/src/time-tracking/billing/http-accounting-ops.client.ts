@@ -335,15 +335,34 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
     // entries would be marked billed against "[object Object]". Anything that
     // is not a non-empty string is ambiguous per PO-CDX30-B2.
     const id = data && typeof data === 'object' ? (data as any).id : undefined;
-    if (typeof id !== 'string' || id.trim() === '') {
+    // PO-CDX30-B-R2-C2: EVERY field the rollup reads off a success must be
+    // usable BEFORE the success is returned. A valid id with a malformed
+    // status/total/number used to be accepted; the rollup then threw while
+    // reading it and the finally released the claim of an invoice that may
+    // exist. A malformed success is ambiguous and keeps the claim.
+    const strOrNull = (v: unknown) => v === undefined || v === null || typeof v === 'string';
+    const moneyOrNull = (v: unknown) => strOrNull(v) || typeof v === 'number';
+    const usable =
+      typeof id === 'string' &&
+      id.trim() !== '' &&
+      strOrNull(data.status) &&
+      strOrNull(data.invoice_number) &&
+      strOrNull(data.external_ref) &&
+      strOrNull(data.journal_entry_id) &&
+      strOrNull(data.pdf_url) &&
+      strOrNull(data.hosted_pay_url) &&
+      strOrNull(data.public_url) &&
+      moneyOrNull(data.total) &&
+      moneyOrNull(data.balance_due);
+    if (!usable) {
       this.logger.error(
-        `Accounting-Ops ${op} returned ${res.status} with an unusable body (no invoice id); ` +
-          `the invoice may exist, reconcile before retrying. body: ${redactText(text.slice(0, 200))}`,
+        `Accounting-Ops ${op} returned ${res.status} with an unusable body (no usable invoice); ` +
+          `the invoice may exist, reconcile before retrying.`,
       );
       return {
         ok: false,
         reason: 'INVALID_RESPONSE',
-        message: `Accounting-Ops answered ${res.status} without a usable invoice id.`,
+        message: `Accounting-Ops answered ${res.status} without a usable invoice.`,
       };
     }
     return { ok: true, invoice: this.mapInvoice(data) };

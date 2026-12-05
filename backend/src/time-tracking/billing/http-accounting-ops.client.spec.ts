@@ -61,6 +61,28 @@ describe('HttpAccountingOpsClient responses', () => {
     },
   );
 
+  it.each([
+    ['status number', '{"id":"inv_1","status":5}'],
+    ['status object', '{"id":"inv_1","status":{"v":"draft"}}'],
+    ['total object', '{"id":"inv_1","total":{}}'],
+    ['invoice_number object', '{"id":"inv_1","invoice_number":{"n":1}}'],
+    ['journal_entry_id array', '{"id":"inv_1","journal_entry_id":[]}'],
+    ['external_ref number', '{"id":"inv_1","external_ref":42}'],
+  ])(
+    'PO-CDX30-B-R2-C2: a 2xx with a valid id but a malformed %s field is ambiguous, never a success',
+    async (_n, body) => {
+      const { client } = makeClient();
+      respond(201, body);
+      const r = await client.createInvoiceFromDraft(input, { bearerToken: 't' });
+      expect(r).toMatchObject({ ok: false, reason: 'INVALID_RESPONSE' });
+      respond(200, body);
+      expect(await client.issueInvoice('inv_1', { bearerToken: 't' })).toMatchObject({
+        ok: false,
+        reason: 'INVALID_RESPONSE',
+      });
+    },
+  );
+
   it('PO-CDX30-B4: a 2xx with a normal string id is still ok', async () => {
     const { client } = makeClient();
     respond(201, '{"id":"inv_1","status":"draft"}');
