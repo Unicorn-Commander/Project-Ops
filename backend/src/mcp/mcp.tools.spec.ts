@@ -1388,6 +1388,7 @@ describe('ProjectOpsTools.getTask — full detail + visibility', () => {
 
     const where = (taskFindFirst.mock.calls[0] as any[])[0].where;
     expect(where.id).toBe('t1');
+    expect(where.workspaceId).toBe(WS_ID);
     expect(where.project).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
       workspaceId: WS_ID,
@@ -2119,6 +2120,7 @@ describe('ProjectOpsTools.listTaskSubtasks', () => {
 
     const parentWhere = (parentFindFirst.mock.calls[0] as any[])[0].where;
     expect(parentWhere.id).toBe('parent-1');
+    expect(parentWhere.workspaceId).toBe(WS_ID);
     expect(parentWhere.project).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
       workspaceId: WS_ID,
@@ -2129,6 +2131,7 @@ describe('ProjectOpsTools.listTaskSubtasks', () => {
     // another project (parentTaskId not cleared) is not returned.
     expect((taskFindMany.mock.calls[0] as any[])[0].where).toEqual({
       parentTaskId: 'parent-1',
+      workspaceId: WS_ID,
       AND: [
         {
           project: {
@@ -2233,6 +2236,7 @@ describe('ProjectOpsTools.listTaskSubtasks — PO-FENCE-1 child visibility', () 
     });
     expect((taskFindMany.mock.calls as any[][])[0][0].where).toEqual({
       parentTaskId: 'parent-1',
+      workspaceId: WS_ID,
       AND: [{ project: { ...STAFF_CLAUSE, workspaceId: WS_ID } }],
     });
   });
@@ -2255,6 +2259,7 @@ describe('ProjectOpsTools.listTaskSubtasks — PO-FENCE-1 child visibility', () 
     );
     expect((taskFindMany.mock.calls as any[][])[0][0].where).toEqual({
       parentTaskId: 'parent-1',
+      workspaceId: WS_ID,
       AND: [{ project: { ...GUEST_CLAUSE, workspaceId: WS_ID } }],
     });
   });

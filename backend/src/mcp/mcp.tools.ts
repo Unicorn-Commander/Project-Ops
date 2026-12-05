@@ -608,7 +608,10 @@ export class ProjectOpsTools {
     user: User,
     value: string,
   ): Promise<string | null> {
-    return resolveTaskIdByPrefix(tx, value, { project: this.projectWhere(user) });
+    return resolveTaskIdByPrefix(tx, value, {
+      workspaceId: this.workspaceOf(user),
+      project: this.projectWhere(user),
+    });
   }
 
   private async resolveProjectId(
@@ -1515,6 +1518,7 @@ export class ProjectOpsTools {
       const task = await tx.task.findFirst({
         where: {
           id: resolvedId,
+          workspaceId,
           project: this.projectWhere(user),
         },
         select: {
@@ -3079,6 +3083,7 @@ export class ProjectOpsTools {
       const parent = await tx.task.findFirst({
         where: {
           id: resolvedId,
+          workspaceId,
           project: this.projectWhere(user),
         },
         select: {
@@ -3106,6 +3111,7 @@ export class ProjectOpsTools {
       const subtasks = await tx.task.findMany({
         where: {
           parentTaskId: parent.id,
+          workspaceId,
           AND: [{ project: this.projectWhere(user) }],
         },
         orderBy: [{ priority: 'desc' }, { dueDate: 'asc' }, { createdAt: 'desc' }],
