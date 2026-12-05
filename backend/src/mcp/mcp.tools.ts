@@ -490,6 +490,11 @@ export class ProjectOpsTools {
   // that builds a filter outside `runScoped` fails loudly instead of leaking.
   private readonly callers = new Map<string, ProjectCaller | null>();
 
+  /** PO-CDX30-C2-R2-W1: the runScoped workspace of the CURRENT call, so the
+   * project filters below can AND it in even when the role filter is `{}`
+   * (ADMIN/MANAGER). Set by `resolveCaller`, same lifetime as `callers`. */
+  private readonly callerWorkspaces = new Map<string, string>();
+
   private async resolveCaller(user: User, workspaceId: string): Promise<ProjectCaller | null> {
     const ws = this.requireWorkspace() as WorkspaceContextService & {
       projectCaller?: (actingUser: User, activeWorkspaceId: string) => Promise<ProjectCaller>;
@@ -499,6 +504,7 @@ export class ProjectOpsTools {
     const caller =
       typeof ws.projectCaller === 'function' ? await ws.projectCaller(user, workspaceId) : null;
     this.callers.set(user.id, caller);
+    this.callerWorkspaces.set(user.id, workspaceId);
     return caller;
   }
 
@@ -507,6 +513,16 @@ export class ProjectOpsTools {
       throw new ToolError('Project visibility was requested before the caller was resolved');
     }
     return this.callers.get(user.id) ?? null;
+  }
+
+  /** The workspace `runScoped` resolved for this call; refuses to answer
+   * before the caller was resolved, exactly like `callerOf`. */
+  private workspaceOf(user: User): string {
+    const workspaceId = this.callerWorkspaces.get(user.id);
+    if (!workspaceId) {
+      throw new ToolError('Project visibility was requested before the caller was resolved');
+    }
+    return workspaceId;
   }
 
   /** The guest scope for this call, or null when the caller is not a GUEST. */
@@ -537,7 +553,12 @@ export class ProjectOpsTools {
   private projectWhere(user: User): Prisma.ProjectWhereInput {
     const legacy = buildVisibilityFilter(user);
     const caller = this.callerOf(user);
-    return caller ? fenceLegacyProjectWhere(caller, legacy) : legacy;
+    const fenced = caller ? fenceLegacyProjectWhere(caller, legacy) : legacy;
+    // PO-CDX30-C2-R2-W1: ALWAYS AND the caller's resolved workspace, the
+    // ADMIN/MANAGER `{}` case included. RLS is the second fence, not the
+    // only one: with RLS off or a bypass role this filter alone must keep
+    // the query inside the workspace runScoped pinned the GUC to.
+    return { ...fenced, workspaceId: this.workspaceOf(user) };
   }
 
   private async resolveTaskId(
@@ -565,12 +586,20 @@ export class ProjectOpsTools {
   }
 
   private documentVisibilityWhere(user: User): Prisma.DocumentWhereInput {
+    // PO-CDX30-C2-R2-W1: the whole filter is ANDed with the caller's
+    // workspace, and the orphan-document branch carries it too — a
+    // project-less document of ANOTHER workspace must never match
+    // `projectId: null` here.
+    const workspaceId = this.workspaceOf(user);
     return {
+      workspaceId,
       OR: [
         { project: { is: this.projectWhere(user) }, projectId: { not: null } },
         // Documents with no project: admin/manager only, and never a guest
         // (a guest may hold a high global role in another workspace).
-        ...(!this.guestOf(user) && this.isManagerOrAdmin(user) ? [{ projectId: null }] : []),
+        ...(!this.guestOf(user) && this.isManagerOrAdmin(user)
+          ? [{ projectId: null, workspaceId }]
+          : []),
       ],
     };
   }

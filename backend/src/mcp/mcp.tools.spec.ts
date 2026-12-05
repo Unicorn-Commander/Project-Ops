@@ -141,7 +141,7 @@ describe('ProjectOpsTools.getProject — project-number-in-id forgiveness', () =
     const where = (findFirst.mock.calls[0] as any[])[0].where;
     // visibility OR is preserved (not clobbered) and the key matches either column.
     expect(where.AND).toEqual([
-      { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] },
+      { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }], workspaceId: WS_ID },
       { OR: [{ id: 'P-00110' }, { projectNumber: 'P-00110' }] },
     ]);
   });
@@ -1349,6 +1349,7 @@ describe('ProjectOpsTools.getTask — full detail + visibility', () => {
     expect(where.id).toBe('t1');
     expect(where.project).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+      workspaceId: WS_ID,
     });
     // Flattened counters + dependency graph for agents.
     expect(result.commentsCount).toBe(3);
@@ -1495,7 +1496,7 @@ describe('ProjectOpsTools.listProjectTasks — filters + pagination window', () 
 
     const projWhere = (projectFindFirst.mock.calls[0] as any[])[0].where;
     expect(projWhere.AND).toEqual([
-      { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] },
+      { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }], workspaceId: WS_ID },
       { OR: [{ id: 'P-00110' }, { projectNumber: 'P-00110' }] },
     ]);
 
@@ -2076,6 +2077,7 @@ describe('ProjectOpsTools.listTaskSubtasks', () => {
     expect(parentWhere.id).toBe('parent-1');
     expect(parentWhere.project).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+      workspaceId: WS_ID,
     });
 
     // PO-FENCE-1: children are fenced to the caller's visible projects, the
@@ -2083,7 +2085,14 @@ describe('ProjectOpsTools.listTaskSubtasks', () => {
     // another project (parentTaskId not cleared) is not returned.
     expect((taskFindMany.mock.calls[0] as any[])[0].where).toEqual({
       parentTaskId: 'parent-1',
-      AND: [{ project: { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] } }],
+      AND: [
+        {
+          project: {
+            OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+            workspaceId: WS_ID,
+          },
+        },
+      ],
     });
     expect(taskFindMany.mock.calls[0][0].orderBy).toEqual([
       { priority: 'desc' },
@@ -2180,7 +2189,7 @@ describe('ProjectOpsTools.listTaskSubtasks — PO-FENCE-1 child visibility', () 
     });
     expect((taskFindMany.mock.calls as any[][])[0][0].where).toEqual({
       parentTaskId: 'parent-1',
-      AND: [{ project: STAFF_CLAUSE }],
+      AND: [{ project: { ...STAFF_CLAUSE, workspaceId: WS_ID } }],
     });
   });
 
@@ -2202,7 +2211,7 @@ describe('ProjectOpsTools.listTaskSubtasks — PO-FENCE-1 child visibility', () 
     );
     expect((taskFindMany.mock.calls as any[][])[0][0].where).toEqual({
       parentTaskId: 'parent-1',
-      AND: [{ project: GUEST_CLAUSE }],
+      AND: [{ project: { ...GUEST_CLAUSE, workspaceId: WS_ID } }],
     });
   });
 });
@@ -2393,6 +2402,7 @@ describe('ProjectOpsTools — task comment list/update/delete parity (G-05)', ()
     expect(where.id).toBe('task1');
     expect(where.project).toEqual({
       OR: [{ assignedToId: 'u1' }, { createdById: 'u1' }],
+      workspaceId: WS_ID,
     });
   });
 
@@ -2558,9 +2568,10 @@ describe('ProjectOpsTools.deleteTask', () => {
         select: { id: true },
       }),
     );
-    // ADMIN visibility filter is open ({}); project key is still present.
+    // ADMIN visibility filter is open apart from the workspace; the project
+    // key is still present.
     const where = (findFirst.mock.calls[0] as any[])[0].where;
-    expect(where.project).toEqual({});
+    expect(where.project).toEqual({ workspaceId: WS_ID });
     expect(deleteFn).toHaveBeenCalledWith({ where: { id: 'task-1' } });
   });
 });
@@ -2686,7 +2697,10 @@ describe('ProjectOpsTools — document update/delete MCP parity', () => {
       expect.arrayContaining([
         {
           project: {
-            is: { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] },
+            is: {
+              OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+              workspaceId: WS_ID,
+            },
           },
           projectId: { not: null },
         },
@@ -3181,7 +3195,10 @@ describe('ProjectOpsTools — time entry id prefixes are fenced to visible proje
     expect(findMany).toHaveBeenCalledWith({
       where: {
         id: { in: [HIDDEN] },
-        project: { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] },
+        project: {
+          OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+          workspaceId: WS,
+        },
       },
       select: { id: true },
     });
@@ -3198,7 +3215,10 @@ describe('ProjectOpsTools — time entry id prefixes are fenced to visible proje
     expect(findMany).toHaveBeenCalledWith({
       where: {
         id: { in: [VISIBLE] },
-        project: { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] },
+        project: {
+          OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+          workspaceId: WS,
+        },
       },
       select: { id: true },
     });
@@ -3244,6 +3264,7 @@ describe('ProjectOpsTools.searchProjects — visibility filter must survive the 
     // The access predicate is ANDed with the search terms — not clobbered.
     expect(where.AND[0]).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+      workspaceId: WS_ID,
     });
     expect(where.AND[1].OR).toEqual(
       expect.arrayContaining([
@@ -3265,7 +3286,7 @@ describe('ProjectOpsTools.searchProjects — visibility filter must survive the 
     });
 
     const where = (findMany.mock.calls[0] as any[])[0].where;
-    expect(where.AND[0]).toEqual({});
+    expect(where.AND[0]).toEqual({ workspaceId: WS_ID });
     expect(where.AND[1].OR.length).toBe(5);
   });
 
@@ -3284,6 +3305,7 @@ describe('ProjectOpsTools.searchProjects — visibility filter must survive the 
     const where = (findMany.mock.calls[0] as any[])[0].where;
     expect(where.AND[0]).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+      workspaceId: WS_ID,
     });
     expect(where.AND[1]).toEqual(
       expect.objectContaining({ customerOpsCustomerId, contactOpsContactId }),
@@ -3305,6 +3327,7 @@ describe('ProjectOpsTools.searchProjects — visibility filter must survive the 
     const where = (findMany.mock.calls[0] as any[])[0].where;
     expect(where.AND[0]).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+      workspaceId: WS_ID,
     });
     expect(where.AND[1]).toEqual({ customerOpsCustomerId });
     expect(where.OR).toBeUndefined();
@@ -3338,6 +3361,7 @@ describe('ProjectOpsTools.searchProjects — visibility filter must survive the 
     const where = (findMany.mock.calls[0] as any[])[0].where;
     expect(where).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+      workspaceId: WS_ID,
       status: 'IN_PROGRESS',
       customerOpsCustomerId,
       contactOpsContactId,
@@ -3694,6 +3718,7 @@ describe('ProjectOpsTools — unambiguous id prefixes', () => {
     expect(findFirst.mock.calls[0][0].where.id).toBe(VISIBLE);
     expect(findFirst.mock.calls[0][0].where.project).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+      workspaceId: WS_ID,
     });
   });
 
@@ -3707,7 +3732,10 @@ describe('ProjectOpsTools — unambiguous id prefixes', () => {
       expect.objectContaining({
         where: expect.objectContaining({
           id: { in: [VISIBLE] },
-          project: { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] },
+          project: {
+            OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+            workspaceId: WS_ID,
+          },
         }),
       }),
     );
@@ -3760,6 +3788,7 @@ describe('ProjectOpsTools — unambiguous id prefixes', () => {
     expect(findMany.mock.calls[0][0].where.id).toEqual({ in: [VISIBLE, HIDDEN] });
     expect(findMany.mock.calls[0][0].where.project).toEqual({
       OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }],
+      workspaceId: WS_ID,
     });
     expect(findFirst.mock.calls[0][0].where.id).toBe(VISIBLE);
     expect(findFirst.mock.calls[0][0].where.id).not.toBe(HIDDEN);
@@ -3773,7 +3802,7 @@ describe('ProjectOpsTools — unambiguous id prefixes', () => {
     expect(projectFindMany).toHaveBeenCalled();
     const where = projectFindFirst.mock.calls[0][0].where;
     expect(where.AND).toEqual([
-      { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }] },
+      { OR: [{ assignedToId: 'staff-1' }, { createdById: 'staff-1' }], workspaceId: WS_ID },
       { id: VISIBLE },
     ]);
   });
@@ -3927,6 +3956,73 @@ describe('ProjectOpsTools — PO-CDX30-C2 org / triage / automation prefix resol
       where: { id: { in: [FOREIGN] }, workspaceId: WS },
       select: { id: true },
     });
+    expect(update).not.toHaveBeenCalled();
+  });
+});
+
+describe('ProjectOpsTools — PO-CDX30-C2-R2-W1 project filters always carry the workspace', () => {
+  // projectWhere / documentVisibilityWhere returned `{}` for ADMIN/MANAGER
+  // (buildVisibilityFilter), so under RLS-off / bypass-role the MCP project,
+  // task, comment, document and prefix follow-up rows could reach another
+  // workspace. The caller's runScoped workspace must be ANDed into every
+  // project filter, and a row that only exists in a foreign workspace must
+  // resolve to not-found with the downstream write never called.
+  const WS = 'ws-r2w1';
+  const FOREIGN_PROJECT = { id: 'p-foreign', projectNumber: 'P-999' };
+  const DOC_ID = '30c5847a-bbbb-4bbb-8bbb-444444444444';
+
+  function makeTools(tx: any) {
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      undefined,
+    );
+  }
+
+  // Simulates a database whose only matching row lives in ANOTHER workspace:
+  // a query carrying the caller's workspaceId sees nothing; a query without
+  // it (the pre-fix ADMIN shape) returns the foreign row.
+  const foreignUnlessScoped = (row: any) =>
+    jest.fn(async (args: any) => (args.where.workspaceId === WS ? null : row));
+
+  it('update_project_status ANDs the caller workspace for ADMIN; a foreign project is not-found and never updated', async () => {
+    const findFirst = foreignUnlessScoped(FOREIGN_PROJECT);
+    const update = jest.fn();
+    const tools = makeTools({ project: { findFirst, update } });
+    const admin = baseUser({ role: UserRole.ADMIN });
+
+    await expect(
+      tools.updateProjectStatus(admin, { projectNumber: 'P-999', status: 'COMPLETED' }),
+    ).rejects.toThrow(/Project not found or no access/);
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: WS }) }),
+    );
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('update_document ANDs the caller workspace into the document visibility filter; a foreign document is not-found and never updated', async () => {
+    const findFirst = foreignUnlessScoped({ id: DOC_ID });
+    const update = jest.fn();
+    const tools = makeTools({ document: { findFirst, update } });
+    const admin = baseUser({ role: UserRole.ADMIN });
+
+    await expect(
+      tools.updateDocument(admin, { documentId: DOC_ID, description: 'x' }),
+    ).rejects.toThrow(/Document not found or you don't have access/);
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workspaceId: WS }) }),
+    );
     expect(update).not.toHaveBeenCalled();
   });
 });
