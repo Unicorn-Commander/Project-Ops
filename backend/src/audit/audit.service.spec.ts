@@ -146,6 +146,39 @@ describe('AuditService.log explicit picks (PO-MASS-4)', () => {
     expect(data.projectId).toBe('p-new');
     expect(data.action).toBe(AuditAction.CREATE);
   });
+
+  it('drops caller-supplied id and timestamp on the runInWorkspace path', async () => {
+    const innerCreate = jest.fn(async ({ data }: any) => ({ id: 'audit-other', ...data }));
+    const { svc, runInWorkspace } = makeService({
+      runInWorkspace: jest.fn(async (_ws: string, _uid: string, fn: (t: any) => any) =>
+        fn({ auditLog: { create: innerCreate } }),
+      ),
+    });
+    const smuggled = {
+      ...dto,
+      id: 'attacker-chosen-id',
+      timestamp: new Date('1999-01-01T00:00:00Z'),
+    };
+
+    await svc.log(smuggled as any);
+
+    expect(runInWorkspace).toHaveBeenCalledWith('ws1', 'u1', expect.any(Function));
+    expect(innerCreate).toHaveBeenCalledTimes(1);
+    const { data } = innerCreate.mock.calls[0][0];
+    expect(data).not.toHaveProperty('id');
+    expect(data).not.toHaveProperty('timestamp');
+    expect(data).toEqual({
+      workspaceId: 'ws1',
+      userId: 'u1',
+      projectId: 'p-new',
+      action: AuditAction.CREATE,
+      resource: 'Project',
+      resourceId: 'p-new',
+      details: { projectNumber: 'PROJ-2026-000001' },
+      ipAddress: undefined,
+      userAgent: undefined,
+    });
+  });
 });
 
 /**
