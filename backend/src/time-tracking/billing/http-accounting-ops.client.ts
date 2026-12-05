@@ -96,6 +96,29 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
   }
 
   /**
+   * PO-CDX30-B3: AO error bodies can carry a reflected bearer or another
+   * credential, so they are NEVER logged. At most a short, safe AO error code
+   * field is appended when the body parses as JSON with one.
+   */
+  private async aoErrorCode(res: Response): Promise<string> {
+    const text = await res.text().catch(() => '');
+    try {
+      const data = text ? JSON.parse(text) : null;
+      if (
+        data &&
+        typeof data === 'object' &&
+        typeof data.code === 'string' &&
+        data.code.length <= 64 &&
+        /^[\w.:-]+$/.test(data.code)
+      )
+        return ` code=${data.code}`;
+    } catch {
+      // not JSON: log nothing of the body
+    }
+    return '';
+  }
+
+  /**
    * PO-CDX30-B2: an ambiguous write. AO may have created the invoice, so this
    * is never a clean failure: the caller keeps the claim (claim-ref stays on
    * the entries) and one warning names the op for operator reconciliation.
@@ -199,8 +222,9 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
     }
 
     if (res.status === 401 || res.status === 403) {
-      const text = await res.text().catch(() => '');
-      this.logger.warn(`Accounting-Ops denied invoice (${res.status}): ${text.slice(0, 300)}`);
+      this.logger.warn(
+        `Accounting-Ops denied invoice (${res.status})${await this.aoErrorCode(res)}`,
+      );
       return {
         ok: false,
         reason: 'NOT_ENTITLED',
@@ -213,8 +237,7 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
       // PO-CDX30-B2: a 5xx after the create was sent is ambiguous (AO may have
       // created the invoice); only a 4xx is a definite rejection.
       if (res.status >= 500) return this.ambiguous('create_invoice', `HTTP ${res.status}`);
-      const text = await res.text().catch(() => '');
-      this.logger.warn(`Accounting-Ops invoice failed ${res.status}: ${text.slice(0, 300)}`);
+      this.logger.warn(`Accounting-Ops invoice failed ${res.status}${await this.aoErrorCode(res)}`);
       return { ok: false, reason: 'ERROR', message: `Accounting-Ops error ${res.status}.` };
     }
 
@@ -269,6 +292,8 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
       };
     }
     if (res.status === 401 || res.status === 403) {
+      // PO-CDX30-B3: status + fixed message only, never the AO error body.
+      this.logger.warn(`Accounting-Ops denied issue (${res.status})${await this.aoErrorCode(res)}`);
       return {
         ok: false,
         reason: 'NOT_ENTITLED',
@@ -279,6 +304,7 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
       // PO-CDX30-B2: a 5xx after the issue was sent is ambiguous; only a 4xx
       // is a definite rejection.
       if (res.status >= 500) return this.ambiguous('issue_invoice', `HTTP ${res.status}`);
+      this.logger.warn(`Accounting-Ops issue failed ${res.status}${await this.aoErrorCode(res)}`);
       return { ok: false, reason: 'ERROR', message: `Accounting-Ops error ${res.status}.` };
     }
     return this.readInvoice(res, 'issue_invoice');

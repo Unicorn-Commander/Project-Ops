@@ -156,6 +156,32 @@ describe('HttpAccountingOpsClient responses', () => {
     });
   });
 
+  it('PO-CDX30-B3: an AO error body is never logged; status + short code only', async () => {
+    const { client, errorSpy } = makeClient();
+    const warnSpy = jest.spyOn((client as any).logger, 'warn').mockImplementation(() => undefined);
+    respond(400, '{"error":"Authorization: Bearer abc123 rejected","code":"invalid_line"}');
+    expect(await client.createInvoiceFromDraft(input, { bearerToken: 't' })).toMatchObject({
+      ok: false,
+      reason: 'ERROR',
+    });
+    respond(400, '{"error":"Bearer abc123"}');
+    expect(await client.issueInvoice('inv-1', { bearerToken: 't' })).toMatchObject({
+      ok: false,
+      reason: 'ERROR',
+    });
+    respond(401, 'Authorization: Bearer abc123 denied');
+    expect(await client.createInvoiceFromDraft(input, { bearerToken: 't' })).toMatchObject({
+      ok: false,
+      reason: 'NOT_ENTITLED',
+    });
+    const logged = [...warnSpy.mock.calls, ...errorSpy.mock.calls]
+      .flat()
+      .filter((x) => typeof x === 'string');
+    expect(logged.length).toBeGreaterThan(0);
+    expect(logged.some((s) => s.includes('abc123'))).toBe(false);
+    expect(logged.some((s) => s.includes('400') && s.includes('invalid_line'))).toBe(true);
+  });
+
   it('P3-3: ACCOUNTING_OPS_TIMEOUT_MS is clamped to 1s..120s and the clamp is logged once', () => {
     const t = (v: string | undefined) => {
       const { client } = makeClient(v === undefined ? {} : { ACCOUNTING_OPS_TIMEOUT_MS: v });
