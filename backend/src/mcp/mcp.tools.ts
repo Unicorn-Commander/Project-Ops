@@ -684,8 +684,11 @@ export class ProjectOpsTools {
         const ids = await lookupPrefixIds(tx, 'organizations', classified.hex);
         if (ids.length === 0) return null;
         if (user.role === UserRole.CLIENT) {
+          // PO-CDX30-C2-R2-W3: the contact row vouching for this org must
+          // live in the caller's workspace too — a foreign-workspace contact
+          // may never unlock a foreign org.
           const contact = await tx.contact.findFirst({
-            where: { userId: user.id, organizationId: { in: ids } },
+            where: { userId: user.id, organizationId: { in: ids }, workspaceId },
             select: { organizationId: true },
           });
           const visible = ids

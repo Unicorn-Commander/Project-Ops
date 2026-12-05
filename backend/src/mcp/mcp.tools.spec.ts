@@ -4136,3 +4136,56 @@ describe('ProjectOpsTools — PO-CDX30-C2-R2-W2 exact ids are verified in the ca
     expect(update).not.toHaveBeenCalled();
   });
 });
+
+describe('ProjectOpsTools — PO-CDX30-C2-R2-W3 CLIENT org lookup carries the workspace', () => {
+  // The CLIENT branch of resolveOrganizationId matched the caller's contact
+  // row by userId + organizationId with NO workspace predicate: with RLS off
+  // a contact row of ANOTHER workspace vouched for that workspace's org and
+  // the prefix resolved to it. The contact lookup must carry the caller's
+  // workspaceId, and a foreign match must resolve to not-found.
+  const WS = 'ws-r2w3';
+  const FOREIGN = '70c5847a-ffff-4fff-8fff-888888888888';
+  const PREFIX = '70c5847a';
+
+  it('get_organization fences the CLIENT contact lookup to the caller workspace; a foreign contact match is not-found', async () => {
+    const contactFindFirst = jest.fn(
+      async (args: any) =>
+        args.where.workspaceId === WS ? null : { organizationId: FOREIGN },
+    );
+    const orgFindUnique = jest.fn(async () => ({ id: FOREIGN }));
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) =>
+        fn(
+          {
+            $queryRaw: jest.fn(async () => [{ id: FOREIGN }]),
+            contact: { findFirst: contactFindFirst },
+            organization: { findUnique: orgFindUnique },
+          },
+          WS,
+        ),
+    } as any;
+    const tools = new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      undefined,
+    );
+    const client = baseUser({ role: UserRole.CLIENT });
+
+    await expect(tools.getOrganization(client, { id: PREFIX })).rejects.toThrow(
+      /Organization not found or no access/,
+    );
+    expect(contactFindFirst).toHaveBeenCalledWith({
+      where: { userId: client.id, organizationId: { in: [FOREIGN] }, workspaceId: WS },
+      select: { organizationId: true },
+    });
+    expect(orgFindUnique).not.toHaveBeenCalled();
+  });
+});
