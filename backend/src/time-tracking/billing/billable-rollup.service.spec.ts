@@ -1596,4 +1596,22 @@ describe('PO-CDX30-B r4 release concurrency', () => {
     expect(release[0].where).toMatchObject({ invoiceRef: suffix, billed: true });
     expect(parts.audit.log).not.toHaveBeenCalled();
   });
+
+  it('F3 releases both base and AO-suffixed entries from a suffixed input', async () => {
+    const parts = makeService({ createResult: draftInvoice });
+    parts.tx.auditLog.findMany.mockResolvedValue([
+      { details: { action: 'billing_claim', claimRef: base, entryIds: ['base-entry', 'ao-entry'] } },
+    ] as any);
+    parts.tx.timeEntry.findMany.mockResolvedValue([
+      { id: 'ao-entry', invoiceRef: suffix, updatedAt: new Date(0) },
+    ] as any);
+    parts.tx.timeEntry.updateMany.mockImplementation((async (args: any) => ({
+      count: args.where.invoiceRef === base || args.where.invoiceRef === suffix ? 1 : 0,
+    })) as any);
+    const result = await parts.svc.resolveStuckClaim('ws-1', user, {
+      claimRef: suffix, action: 'release',
+    });
+    expect(result.entryCount).toBe(2);
+    expect((parts.tx.timeEntry.updateMany.mock.calls[0] as any[])[0].where.invoiceRef).toBe(base);
+  });
 });

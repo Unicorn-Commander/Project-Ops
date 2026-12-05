@@ -766,7 +766,7 @@ export class BillableRollupService {
           }
           let entries = (
             await tx.timeEntry.updateMany({
-              where: stuckWhere,
+              where: { ...stuckWhere, invoiceRef: base },
               data: { billed: false, invoiceRef: null },
             })
           ).count;
