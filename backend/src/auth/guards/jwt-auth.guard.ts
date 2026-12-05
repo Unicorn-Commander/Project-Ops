@@ -140,8 +140,10 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       (resolved.user as any).__workspaceClaim = patWorkspaceId;
       (request as any).workspaceId = patWorkspaceId;
 
-      // PO-TOK-1: a read-only PAT may not use a mutating method on REST.
-      assertPatMayCall(context, request, resolved.token);
+      // PO-TOK-1 + PO-CDX30-A1: a PAT may only call routes mapped to a
+      // resource it holds a scope on (read:resource for GET/HEAD/OPTIONS,
+      // write:resource for anything else; unmapped routes are refused).
+      assertPatMayCall(context, request, resolved.token, this.reflector);
 
       (resolved.user as any).__ucUid = resolved.user.keycloakId ?? resolved.user.id;
       (request as any).user = resolved.user;
