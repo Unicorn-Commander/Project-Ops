@@ -291,6 +291,23 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
       expect(id).toBe(CUSTOMER_ORG);
       expect(prisma._memberships).toHaveLength(1);
     });
+
+    it('resolves a locked non-UUID organization by its deterministic slug', async () => {
+      const prisma = fakePrisma();
+      prisma._workspaces.push({
+        id: 'local-acme-workspace',
+        slug: 'org-acme-corp',
+        displayName: 'New workspace',
+        status: 'archived',
+      });
+      const svc = make(ENV_ON, prisma);
+
+      await expect(
+        svc.ensureEntitledWorkspace(customer, 'Acme Corp!', WorkspaceRole.MEMBER),
+      ).rejects.toBeInstanceOf(ProblemDocumentException);
+      expect(prisma.workspace.updateMany).not.toHaveBeenCalled();
+      expect(prisma.membership.upsert).not.toHaveBeenCalled();
+    });
   });
 
   it('is idempotent: a second login does not mint a second workspace', async () => {
