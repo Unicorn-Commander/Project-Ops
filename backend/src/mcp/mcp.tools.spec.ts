@@ -4875,6 +4875,110 @@ describe('ProjectOpsTools — PO-CDX30-C2 r4 R4-S2 returned to-one ends (task pr
   });
 });
 
+describe('ProjectOpsTools — PO-CDX30-C2 r4 R4-S3 optional to-one links (project client org, task parent) stay in the workspace', () => {
+  // Project.organizationId and Task.parentTaskId are id-only FKs. These
+  // doubles return the related row whatever workspace it is in (Prisma with
+  // RLS OFF); a foreign one must read as no relation, its id included.
+  const WS = 'ws-r4s3';
+  const OTHER = 'ws-r4s3-foreign';
+  const FOREIGN_ORG = {
+    id: 'org-foreign',
+    name: 'Foreign client',
+    type: 'CLIENT',
+    workspaceId: OTHER,
+  };
+  const LOCAL_ORG = { id: 'org-local', name: 'Local client', type: 'CLIENT', workspaceId: WS };
+  const pick = (row: any, select: any) =>
+    row && Object.fromEntries(Object.keys(select).map((key) => [key, row[key]]));
+  const projectRow = (org: any, args: any) => {
+    const nested = args.include ?? args.select;
+    return {
+      id: 'p1',
+      projectNumber: 'P-00001',
+      title: 'Proj',
+      metadata: null,
+      organizationId: org.id,
+      organization: pick(org, nested.organization.select),
+    };
+  };
+
+  function makeTools(tx: any) {
+    tx.taskDependency = { findMany: jest.fn(async () => []) };
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+  }
+  const admin = baseUser({ role: UserRole.ADMIN });
+
+  it('get_project hides a foreign client org (name and organizationId); a local one stays', async () => {
+    for (const [org, expected] of [
+      [FOREIGN_ORG, null],
+      [LOCAL_ORG, { id: 'org-local', name: 'Local client', type: 'CLIENT' }],
+    ] as const) {
+      const findFirst = jest.fn(async (args: any) => projectRow(org, args));
+      const out: any = await makeTools({ project: { findFirst } }).getProject(admin, {
+        id: 'P-00001',
+      });
+      expect(out.organization).toEqual(expected);
+      expect(out.organizationId).toBe(expected ? 'org-local' : null);
+      expect(JSON.stringify(out)).not.toContain(OTHER);
+    }
+  });
+
+  it('list_my_projects, search_projects and update_project return no foreign client org', async () => {
+    const findMany = jest.fn(async (args: any) => [projectRow(FOREIGN_ORG, args)]);
+    const tools = makeTools({
+      project: {
+        findMany,
+        findFirst: jest.fn(async () => ({ id: 'p1', assignedToId: null, metadata: null })),
+        update: jest.fn(async (args: any) => projectRow(FOREIGN_ORG, args)),
+      },
+    });
+    const listed: any = await tools.listMyProjects(admin, {});
+    const found: any = await tools.searchProjects(admin, { query: 'client' });
+    const updated: any = await tools.updateProject(admin, { id: 'P-00001', title: 'New' });
+    for (const project of [listed.projects[0], found.projects[0], updated]) {
+      expect(project.organization).toBeNull();
+    }
+    expect(JSON.stringify([listed, found, updated])).not.toContain('Foreign client');
+    // The text search may only match a client org name inside the workspace.
+    const searchWhere = JSON.stringify(findMany.mock.calls[1][0].where);
+    expect(searchWhere).toContain(
+      JSON.stringify({ name: { contains: 'client', mode: 'insensitive' }, workspaceId: WS }),
+    );
+  });
+
+  it('get_task hides a foreign parent task (title and parentTaskId)', async () => {
+    const findFirst = jest.fn(async (args: any) => ({
+      id: 't1',
+      title: 'Child',
+      status: TaskStatus.PENDING,
+      parentTaskId: 'parent-foreign',
+      parentTask: pick(
+        { id: 'parent-foreign', title: 'Foreign parent', status: 'PENDING', workspaceId: OTHER },
+        args.select.parentTask.select,
+      ),
+      project: { id: 'p1' },
+      _count: { comments: 0, subtasks: 0 },
+    }));
+    const out: any = await makeTools({ task: { findFirst } }).getTask(admin, { taskId: 't1' });
+    expect(out.parentTask).toBeNull();
+    expect(out.parentTaskId).toBeNull();
+    expect(JSON.stringify(out)).not.toContain('parent-foreign');
+  });
+});
+
 describe('ProjectOpsTools — PO-CDX30-C2-R2-W3 CLIENT org lookup carries the workspace', () => {
   // The CLIENT branch of resolveOrganizationId matched the caller's contact
   // row by userId + organizationId with NO workspace predicate: with RLS off

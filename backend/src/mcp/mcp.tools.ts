@@ -358,6 +358,23 @@ class ExactIdMiss extends Error {
   }
 }
 
+/**
+ * PO-CDX30-C2 r4 R4-S3: Prisma cannot put a where on an optional to-one
+ * relation, and the FKs behind Project.organization and Task.parentTask are
+ * id-only, so the related row may sit in another workspace. The nested select
+ * carries the related row's workspaceId; a row outside the caller's workspace
+ * reads as no relation, and workspaceId never leaves in the answer.
+ */
+function sameWorkspaceOrNull<T extends { workspaceId: string }>(
+  related: T | null | undefined,
+  workspaceId: string,
+): Omit<T, 'workspaceId'> | null {
+  if (!related || related.workspaceId !== workspaceId) return null;
+  const { workspaceId: _relatedWorkspaceId, ...rest } = related;
+  void _relatedWorkspaceId;
+  return rest;
+}
+
 export class ProjectOpsTools {
   constructor(
     private readonly prisma: PrismaService,
@@ -1261,8 +1278,8 @@ export class ProjectOpsTools {
         ? { contactOpsContactId: args.contactOpsContactId }
         : {}),
     });
-    const projects = await this.runScoped(user, (tx) =>
-      tx.project.findMany({
+    const projects = await this.runScoped(user, async (tx, workspaceId) => {
+      const rows = await tx.project.findMany({
         where: buildWhere(),
         take: Math.min(args.limit ?? 25, 100),
         orderBy: { updatedAt: 'desc' },
@@ -1274,11 +1291,16 @@ export class ProjectOpsTools {
           priority: true,
           dueDate: true,
           clientName: true,
-          organization: { select: { id: true, name: true } },
+          // R4-S3: the client org is an optional to-one over an id-only FK.
+          organization: { select: { id: true, name: true, workspaceId: true } },
           assignedTo: { select: { id: true, firstName: true, lastName: true, email: true } },
         },
-      }),
-    );
+      });
+      return rows.map((row) => ({
+        ...row,
+        organization: sameWorkspaceOrNull(row.organization, workspaceId),
+      }));
+    });
     return { projects, count: projects.length };
   }
 
@@ -1309,7 +1331,8 @@ export class ProjectOpsTools {
           AND: [this.projectWhere(user), idOrNumberWhere],
         },
         include: {
-          organization: { select: { id: true, name: true, type: true } },
+          // R4-S3: optional to-one over an id-only FK; checked below.
+          organization: { select: { id: true, name: true, type: true, workspaceId: true } },
           assignedTo: { select: { id: true, firstName: true, lastName: true, email: true } },
           createdBy: { select: { id: true, firstName: true, lastName: true, email: true } },
           // PO-CDX30-C2 r4 R4-S1: tasks, comments and documents hang off the
@@ -1355,16 +1378,25 @@ export class ProjectOpsTools {
           },
         },
       });
-      if (!result || !result.tasks) return result;
+      if (!result) return result;
+      // R4-S3: a client org outside the workspace reads as none: neither its
+      // name nor its id (organizationId) leaves through this project.
+      const organization = sameWorkspaceOrNull(result.organization, workspaceId);
+      const scoped = {
+        ...result,
+        organization,
+        organizationId: organization ? result.organizationId : null,
+      };
+      if (!scoped.tasks) return scoped;
 
       const blockedTaskIds = await this.loadBlockedTaskIds(
         tx,
         workspaceId,
-        result.tasks.map((task) => task.id),
+        scoped.tasks.map((task) => task.id),
       );
       return {
-        ...result,
-        tasks: result.tasks.map((task) => ({
+        ...scoped,
+        tasks: scoped.tasks.map((task) => ({
           ...task,
           isBlocked: blockedTaskIds.has(task.id),
         })),
@@ -1528,8 +1560,9 @@ export class ProjectOpsTools {
               role: true,
             },
           },
+          // R4-S3: optional to-one over an id-only FK; checked below.
           parentTask: {
-            select: { id: true, title: true, status: true },
+            select: { id: true, title: true, status: true, workspaceId: true },
           },
           // R4-S1: comment and subtask counts carry the workspace.
           _count: {
@@ -1603,8 +1636,13 @@ export class ProjectOpsTools {
           status: predecessor.status,
         }));
 
+      // R4-S3: a parent outside the workspace reads as no parent (neither
+      // its id nor its title leaves through this task).
+      const parentTask = sameWorkspaceOrNull(task.parentTask, workspaceId);
       return {
         ...task,
+        parentTask,
+        parentTaskId: parentTask ? task.parentTaskId : null,
         commentsCount: task._count.comments,
         subtasksCount: task._count.subtasks,
         dependencies: { dependsOn, blocks },
@@ -1795,8 +1833,8 @@ export class ProjectOpsTools {
     // so `{ ...visibility, OR: [terms] }` CLOBBERS the access predicate with
     // the search terms and matches every project in the database. Same
     // AND-nesting pattern getProject uses for the id/projectNumber OR.
-    const projects = await this.runScoped(user, (tx) =>
-      tx.project.findMany({
+    const projects = await this.runScoped(user, async (tx, workspaceId) => {
+      const rows = await tx.project.findMany({
         where: {
           AND: [
             this.projectWhere(user),
@@ -1815,7 +1853,13 @@ export class ProjectOpsTools {
                       { description: { contains: q, mode: 'insensitive' } },
                       { projectNumber: { contains: q, mode: 'insensitive' } },
                       { clientName: { contains: q, mode: 'insensitive' } },
-                      { organization: { name: { contains: q, mode: 'insensitive' } } },
+                      // R4-S3: only a client org in this workspace may match.
+                      {
+                        organization: {
+                          name: { contains: q, mode: 'insensitive' },
+                          workspaceId,
+                        },
+                      },
                     ],
                   }
                 : {}),
@@ -1830,10 +1874,14 @@ export class ProjectOpsTools {
           title: true,
           status: true,
           clientName: true,
-          organization: { select: { name: true } },
+          organization: { select: { name: true, workspaceId: true } },
         },
-      }),
-    );
+      });
+      return rows.map((row) => ({
+        ...row,
+        organization: sameWorkspaceOrNull(row.organization, workspaceId),
+      }));
+    });
     return { projects, count: projects.length };
   }
 
@@ -2657,7 +2705,7 @@ export class ProjectOpsTools {
         if (merged !== undefined) data.metadata = merged;
       }
 
-      return tx.project.update({
+      const saved = await tx.project.update({
         where: { id: found.id },
         data,
         select: {
@@ -2669,10 +2717,12 @@ export class ProjectOpsTools {
           dueDate: true,
           recurrenceRule: true,
           metadata: true,
-          organization: { select: { id: true, name: true } },
+          // R4-S3: an untouched stored org link is not re-checked above.
+          organization: { select: { id: true, name: true, workspaceId: true } },
           assignedTo: { select: { id: true, firstName: true, lastName: true } },
         },
       });
+      return { ...saved, organization: sameWorkspaceOrNull(saved.organization, workspaceId) };
     });
     this.logger.log(`MCP update_project: user=${user.email} project=${updated.projectNumber}`);
     return updated;
