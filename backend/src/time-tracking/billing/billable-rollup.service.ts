@@ -37,6 +37,7 @@ import {
   aoIdFromClaimRef,
   claimBaseRef,
   claimRefWithAoId,
+  isCompleteClaimRef,
   isClaimRef,
 } from './claim-ref';
 import { ObjectStorageNotConfiguredException } from '../../documents/object-storage.exception';
@@ -290,7 +291,7 @@ export class BillableRollupService {
       if (aoResult && !aoResult.ok && aoResult.reason === 'INVALID_RESPONSE') {
         // PO-SILENT-2: the AO invoice may exist. Keep the entries claimed.
         claimed = false;
-        this.throwAmbiguous(claimToken, externalRef, aoResult.message);
+        this.throwAmbiguous();
       }
 
       const wantIssue = dto.issue === true || dto.autoSend === true;
@@ -317,7 +318,7 @@ export class BillableRollupService {
                 claimTaskIds,
                 claimStamp,
               );
-              this.throwAmbiguous(claimToken, externalRef, issued.message);
+              this.throwAmbiguous();
             }
             await this.auditDraft(
               user,
@@ -622,7 +623,7 @@ export class BillableRollupService {
           };
           const parsed = claimRows
             .map((c) => ({ at: c.timestamp, d: (c.details ?? {}) as ClaimAudit }))
-            .filter((x) => typeof x.d.claimRef === 'string' && isClaimRef(x.d.claimRef));
+            .filter((x) => typeof x.d.claimRef === 'string' && isCompleteClaimRef(x.d.claimRef));
           for (const { at, d } of parsed) {
             if (d.action !== 'billing_claim') continue;
             const holders = stampHolders.get(typeof d.claimStamp === 'string' ? d.claimStamp : '');
@@ -668,7 +669,12 @@ export class BillableRollupService {
     workspaceId: string,
     baseRef: string,
     cutoff: Date,
-  ): Promise<{ entryIds: string[]; taskFeeIds: string[]; projectFeeIds: string[]; claimStamp: Date | null } | null> {
+  ): Promise<{
+    entryIds: string[];
+    taskFeeIds: string[];
+    projectFeeIds: string[];
+    claimStamp: Date | null;
+  } | null> {
     const rows = await tx.auditLog.findMany({
       where: {
         workspaceId,
@@ -712,7 +718,8 @@ export class BillableRollupService {
     ctx: AoCallContext = {},
   ) {
     this.assertAdmin(user);
-    if (!isClaimRef(input.claimRef)) throw new BadRequestException('claimRef is not a claim token');
+    if (!isCompleteClaimRef(input.claimRef))
+      throw new BadRequestException('claimRef is not a claim token');
     if (input.action !== 'release' && input.action !== 'attach') {
       throw new BadRequestException('action must be release or attach');
     }
@@ -773,16 +780,14 @@ export class BillableRollupService {
                   id: { in: rec.entryIds },
                   billed: true,
                   updatedAt: { lt: cutoff },
-                  OR: [
-                    { invoiceRef: base },
-                    { invoiceRef: { startsWith: `${base}:ao:` } },
-                  ],
+                  OR: [{ invoiceRef: base }, { invoiceRef: { startsWith: `${base}:ao:` } }],
                 },
                 select: { id: true, invoiceRef: true, updatedAt: true },
               })
             : [];
           const rows = held.filter(
-            (r) => isClaimRef(r.invoiceRef) && claimBaseRef(r.invoiceRef as string) === base,
+            (r) =>
+              isCompleteClaimRef(r.invoiceRef) && claimBaseRef(r.invoiceRef as string) === base,
           );
           if (rows.length !== rec.entryIds.length) throw partial();
           let entries = 0;
@@ -994,33 +999,57 @@ export class BillableRollupService {
         },
         workspaceId,
       );
-    } catch (err) {
-      this.logger.error(
-        `billing claim ${token} could not record AO invoice ${aoId}: ${(err as Error).message}`,
-      );
+    } catch {
+      this.logger.error('Billing claim AO id row update failed; audit recovery is required');
     }
     // PO-CDX30-B-R3-C3: a PROJECT-fee-only claim has no token column anywhere,
     // so the row updates above would leave an existing AO invoice with no
     // recoverable id. Record the id in its own audit row (its own write, so a
     // failed row update cannot swallow it); listStuckClaims returns it and
     // attach can use it.
+    const details = {
+      action: 'billing_claim_ao_id',
+      claimStamp: claimStamp ? claimStamp.toISOString() : null,
+      claimRef: token,
+      aoInvoiceId: aoId,
+    };
+    let recorded = false;
     try {
-      await this.audit.log({
+      recorded = !!(await this.audit.log({
         workspaceId,
         userId: user.id,
         action: 'EXPORT',
         resource: 'TimeEntry',
-        details: {
-          action: 'billing_claim_ao_id',
-          claimStamp: claimStamp ? claimStamp.toISOString() : null,
-          claimRef: token,
-          aoInvoiceId: aoId,
-        },
-      });
-    } catch (err) {
-      this.logger.error(
-        `billing claim ${token} AO invoice ${aoId} audit row failed: ${(err as Error).message}`,
-      );
+        details,
+      }));
+    } catch {
+      // AuditService can also throw when called with a transaction.
+    }
+    if (!recorded) {
+      this.logger.error('Billing claim AO id audit write failed; attempting recovery record');
+      try {
+        await this.workspaceContext.runForUser(
+          user,
+          (tx) =>
+            tx.auditLog.create({
+              data: {
+                workspaceId,
+                userId: user.id,
+                action: 'EXPORT',
+                resource: 'TimeEntry',
+                details,
+              },
+            }),
+          workspaceId,
+        );
+      } catch {
+        this.logger.error(
+          'Billing claim AO id recovery record failed; manual reconciliation required',
+        );
+        throw new BadGatewayException(
+          'An Accounting-Ops invoice exists, but its recovery record could not be saved. Manual reconciliation is required.',
+        );
+      }
     }
   }
 
@@ -1388,16 +1417,14 @@ export class BillableRollupService {
         },
         workspaceId,
       );
-    } catch (err) {
-      this.logger.error(
-        `billing claim ${token} could not be released: ${(err as Error).message}; entries stay claimed`,
-      );
+    } catch {
+      this.logger.error('Billing claim release failed; entries stay claimed');
     }
   }
 
-  private throwAmbiguous(token: string, externalRef: string, message: string): never {
+  private throwAmbiguous(): never {
     this.logger.error(
-      `billing claim ${token} kept (externalRef=${externalRef}): ${message} Reconcile in Accounting-Ops before retrying.`,
+      'Billing claim kept after ambiguous Accounting-Ops response; reconcile before retrying',
     );
     throw new BadGatewayException(
       'Accounting-Ops returned an unreadable answer; the invoice may exist. The entries stay ' +
@@ -1469,8 +1496,7 @@ export class BillableRollupService {
       // P1-B: the claim was released or changed mid-flight (e.g. reconcile). The tx
       // rolled back: no fee stamp, no mirror. The AO invoice exists, so do not say INVOICED.
       this.logger.error(
-        `billing claim ${claimToken} lost mid-flight (${err.count}/${timeEntryIds.length} entries still held); ` +
-          `AO invoice ${invoice.id} exists. Reconcile: attach it or void it.`,
+        `Billing claim lost mid-flight (${err.count}/${timeEntryIds.length} entries still held); reconcile the Accounting-Ops invoice`,
       );
       // P3-1: the outcome is audited (the AO id is already recorded above).
       try {
@@ -1487,10 +1513,8 @@ export class BillableRollupService {
             claimedEntries: timeEntryIds.length,
           },
         });
-      } catch (auditErr) {
-        this.logger.error(
-          `billing claim ${claimToken} audit failed: ${(auditErr as Error).message}`,
-        );
+      } catch {
+        this.logger.error('Billing claim loss audit failed; manual reconciliation required');
       }
       throw new BadGatewayException(
         'The invoice was created in Accounting-Ops but the time entries could not be marked ' +

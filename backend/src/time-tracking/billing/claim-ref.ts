@@ -8,11 +8,18 @@ import { Prisma } from '@prisma/client';
  */
 export const CLAIM_PREFIX = 'claim:';
 
-/** True when `ref` is a claim token (optionally carrying the known AO id). */
+/** Broad masking check: even malformed legacy claim refs must never be exposed as invoice ids. */
 export function isClaimRef(ref: string | null | undefined): boolean {
+  return typeof ref === 'string' && ref.startsWith(CLAIM_PREFIX);
+}
+
+/** True only for a complete claim token (optionally carrying the known AO id). */
+export function isCompleteClaimRef(ref: string | null | undefined): boolean {
   return (
     typeof ref === 'string' &&
-    /^claim:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?::ao:[^:\s]+)?$/i.test(ref)
+    /^claim:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?::ao:[^:\s]+)?$/i.test(
+      ref,
+    )
   );
 }
 
@@ -23,7 +30,7 @@ export function claimRefWithAoId(token: string, aoInvoiceId: string): string {
 
 /** Pull the AO invoice id out of a `claim:<uuid>:ao:<id>` ref, if present. */
 export function aoIdFromClaimRef(ref: string | null | undefined): string | null {
-  if (!isClaimRef(ref)) return null;
+  if (!isCompleteClaimRef(ref)) return null;
   const i = (ref as string).indexOf(':ao:');
   return i === -1 ? null : (ref as string).slice(i + 4) || null;
 }
