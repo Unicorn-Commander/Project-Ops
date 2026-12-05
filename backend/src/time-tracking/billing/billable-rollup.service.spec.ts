@@ -1569,3 +1569,31 @@ describe('PO-CDX30-B-R3-K1-R4 release uses one base-ref rule, all or nothing', (
     expect(store.row.billed).toBe(true);
   });
 });
+
+describe('PO-CDX30-B r4 release concurrency', () => {
+  const base = 'claim:dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const suffix = `${base}:ao:ao-5`;
+
+  it('F2 rejects an AO-suffixed row whose invoice ref changes before the update', async () => {
+    const parts = makeService({ createResult: draftInvoice });
+    parts.tx.auditLog.findMany.mockResolvedValue([
+      { details: { action: 'billing_claim', claimRef: base, entryIds: ['e1'] } },
+    ] as any);
+    parts.tx.timeEntry.findMany.mockResolvedValue([
+      { id: 'e1', invoiceRef: suffix, updatedAt: new Date(0) },
+    ] as any);
+    parts.tx.timeEntry.updateMany.mockImplementation((async (args: any) => {
+      if (args.where.invoiceRef === base) return { count: 0 };
+      // A concurrent attach replaced the observed claim with an AO invoice.
+      return { count: args.where.invoiceRef === suffix ? 0 : 1 };
+    }) as any);
+    await expect(
+      parts.svc.resolveStuckClaim('ws-1', user, { claimRef: base, action: 'release' }),
+    ).rejects.toMatchObject({ status: 409 });
+    const release = (parts.tx.timeEntry.updateMany.mock.calls as any[]).find(
+      (call) => call[0].where.id === 'e1',
+    );
+    expect(release[0].where).toMatchObject({ invoiceRef: suffix, billed: true });
+    expect(parts.audit.log).not.toHaveBeenCalled();
+  });
+});

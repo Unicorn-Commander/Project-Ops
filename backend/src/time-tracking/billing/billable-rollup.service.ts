@@ -783,13 +783,21 @@ export class BillableRollupService {
               select: { id: true, invoiceRef: true },
             })
           ).filter((r) => typeof r.invoiceRef === 'string' && claimBaseRef(r.invoiceRef) === base);
-          if (rest.length) {
-            entries += (
+          for (const row of rest) {
+            const released = (
               await tx.timeEntry.updateMany({
-                where: { workspaceId, id: { in: rest.map((r) => r.id) }, billed: true },
+                where: {
+                  workspaceId,
+                  id: row.id,
+                  billed: true,
+                  invoiceRef: row.invoiceRef,
+                  updatedAt: { lt: cutoff },
+                },
                 data: { billed: false, invoiceRef: null },
               })
             ).count;
+            if (released !== 1) throw partial();
+            entries += released;
           }
           let projects = 0;
           if (rec && rec.projectFeeIds.length && rec.claimStamp) {
