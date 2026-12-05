@@ -2667,8 +2667,15 @@ export class ProjectOpsTools {
           if (target.id !== found.projectId) {
             let keepParent = false;
             if (found.parentTaskId) {
+              // PO-CDX30-C2-R2-W5: the stored parent is re-read by raw id —
+              // require it in the caller's workspace and visible to them, or
+              // the move drops it (fail closed, never trust the raw id).
               const parent = await tx.task.findFirst({
-                where: { id: found.parentTaskId },
+                where: {
+                  id: found.parentTaskId,
+                  workspaceId,
+                  project: this.projectWhere(user),
+                },
                 select: { projectId: true },
               });
               keepParent = parent?.projectId === target.id;
@@ -2796,8 +2803,15 @@ export class ProjectOpsTools {
         if (!resolvedParentTaskId) {
           throw new ToolError(`Parent task with ID ${parentTaskId} not found`);
         }
-        const parent = await tx.task.findUnique({
-          where: { id: resolvedParentTaskId },
+        // PO-CDX30-C2-R2-W5: a full-UUID parent skips the prefix resolver's
+        // visibility follow-up, so the parent read itself must require the
+        // caller's workspace and project visibility.
+        const parent = await tx.task.findFirst({
+          where: {
+            id: resolvedParentTaskId,
+            workspaceId,
+            project: this.projectWhere(user),
+          },
           select: { id: true, projectId: true },
         });
         if (!parent) {

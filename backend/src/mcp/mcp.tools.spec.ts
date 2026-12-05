@@ -1868,7 +1868,7 @@ describe('ProjectOpsTools.createTask — parentTaskId subtask validation', () =>
       ...arg.data,
       project: { projectNumber: 'P-00001', title: 'Proj' },
     }));
-    const taskFindUnique = jest.fn(async () =>
+    const taskFindFirst = jest.fn(async () =>
       overrides && 'parent' in overrides ? overrides.parent : { id: 'parent-1', projectId: 'p1' },
     );
     const tx = {
@@ -1878,7 +1878,7 @@ describe('ProjectOpsTools.createTask — parentTaskId subtask validation', () =>
           projectNumber: 'P-00001',
         }),
       },
-      task: { create: taskCreate, findUnique: taskFindUnique },
+      task: { create: taskCreate, findFirst: taskFindFirst },
     };
     const workspace = {
       resolveAuthorized: async () => WS_ID,
@@ -1894,11 +1894,11 @@ describe('ProjectOpsTools.createTask — parentTaskId subtask validation', () =>
       null,
       workspace,
     );
-    return { tools, taskCreate, taskFindUnique };
+    return { tools, taskCreate, taskFindFirst };
   }
 
   it('rejects a missing parent task', async () => {
-    const { tools, taskCreate, taskFindUnique } = makeTools({ parent: null });
+    const { tools, taskCreate, taskFindFirst } = makeTools({ parent: null });
     await expect(
       tools.createTask(baseUser({ role: UserRole.STAFF }), {
         projectId: 'p1',
@@ -1906,8 +1906,8 @@ describe('ProjectOpsTools.createTask — parentTaskId subtask validation', () =>
         parentTaskId: 'missing',
       }),
     ).rejects.toThrow(/Parent task with ID missing not found/);
-    expect(taskFindUnique).toHaveBeenCalledWith({
-      where: { id: 'missing' },
+    expect(taskFindFirst).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: 'missing', workspaceId: WS_ID }),
       select: { id: true, projectId: true },
     });
     expect(taskCreate).not.toHaveBeenCalled();
@@ -1990,12 +1990,12 @@ describe('ProjectOpsTools.createTask — parentTaskId subtask validation', () =>
   });
 
   it('omits parentTaskId when not provided', async () => {
-    const { tools, taskCreate, taskFindUnique } = makeTools();
+    const { tools, taskCreate, taskFindFirst } = makeTools();
     await tools.createTask(baseUser({ role: UserRole.STAFF }), {
       projectId: 'p1',
       title: 'Root',
     });
-    expect(taskFindUnique).not.toHaveBeenCalled();
+    expect(taskFindFirst).not.toHaveBeenCalled();
     expect(taskCreate.mock.calls[0][0].data.parentTaskId).toBeUndefined();
   });
 });
@@ -4318,5 +4318,111 @@ describe('ProjectOpsTools — PO-CDX30-C2-R2-W4 dependency edges carry the works
     expect(depCreate).toHaveBeenCalled();
     expect(depFindMany).toHaveBeenCalled();
     expect((depFindMany.mock.calls[0] as any[])[0].where.workspaceId).toBe(WS);
+  });
+});
+
+describe('ProjectOpsTools — PO-CDX30-C2-R2-W5 task parent by raw id is workspace-checked', () => {
+  // create_task validated the parent with findUnique({ id }) and the
+  // update_task cross-project move read the stored parent by raw id — no
+  // workspace, no visibility. With RLS off a parent task of ANOTHER
+  // workspace was accepted (create) or kept across a move (update). The
+  // parent must live in the caller's workspace and be visible to them.
+  const WS = 'ws-r2w5';
+  const PARENT = '90c5847a-1111-4111-8111-aaaaaaaaaaaa';
+  const TASK = '90c5847a-2222-4222-8222-bbbbbbbbbbbb';
+
+  function makeTools(tx: any) {
+    const workspace = {
+      resolveAuthorized: async () => WS,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS),
+    } as any;
+    return new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+      undefined,
+      undefined,
+    );
+  }
+
+  it('create_task requires the parent in the caller workspace and visible; a foreign parent is not-found and nothing is created', async () => {
+    const parentFindFirst = jest.fn(async (args: any) =>
+      args.where.workspaceId === WS ? null : { id: PARENT, projectId: 'p1' },
+    );
+    const taskCreate = jest.fn();
+    const tools = makeTools({
+      project: { findFirst: jest.fn(async () => ({ id: 'p1', projectNumber: 'P-00001' })) },
+      task: {
+        findFirst: parentFindFirst,
+        findUnique: jest.fn(async () => ({ id: PARENT, projectId: 'p1' })),
+      },
+      taskComment: {},
+    });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    await expect(
+      tools.createTask(staff, { projectId: 'p1', title: 'child', parentTaskId: PARENT }),
+    ).rejects.toThrow(/Parent task with ID .* not found/);
+    const parentCall: any = (parentFindFirst.mock.calls as any[][]).find(
+      (c: any[]) => c[0].where.id === PARENT,
+    );
+    expect(parentCall).toBeDefined();
+    expect(parentCall[0].where.workspaceId).toBe(WS);
+    expect(parentCall[0].where.project).toBeDefined();
+    expect(taskCreate).not.toHaveBeenCalled();
+  });
+
+  it('update_task cross-project move re-checks the stored parent in the caller workspace; a foreign parent is dropped, never trusted', async () => {
+    const taskFindFirst = jest.fn(async (args: any) => {
+      if (args.where.id === TASK) {
+        return {
+          id: TASK,
+          projectId: 'p1',
+          status: TaskStatus.PENDING,
+          metadata: null,
+          fixedAmount: null,
+          invoicedAt: null,
+          assignedToId: null,
+          parentTaskId: PARENT,
+        };
+      }
+      // stored parent lookup: only visible when the query is workspace-scoped
+      return args.where.workspaceId === WS ? null : { projectId: 'p2' };
+    });
+    const taskUpdate = jest.fn(async () => ({
+      id: TASK,
+      projectId: 'p2',
+      title: 't',
+      status: TaskStatus.PENDING,
+      priority: 'MEDIUM',
+      dueDate: null,
+      recurrenceRule: null,
+      estimatedHours: null,
+      fixedAmount: null,
+      invoicedAt: null,
+      metadata: null,
+      project: { id: 'p2', projectNumber: 'P-00002', title: 'Target' },
+      assignedTo: null,
+    }));
+    const tools = makeTools({
+      project: { findFirst: jest.fn(async () => ({ id: 'p2' })) },
+      task: { findFirst: taskFindFirst, update: taskUpdate },
+    });
+    const staff = baseUser({ role: UserRole.STAFF });
+
+    await tools.updateTask(staff, { taskId: TASK, projectId: 'p2' });
+    const parentCall: any = (taskFindFirst.mock.calls as any[][]).find(
+      (c: any[]) => c[0].where.id === PARENT,
+    );
+    expect(parentCall).toBeDefined();
+    expect(parentCall[0].where.workspaceId).toBe(WS);
+    expect(parentCall[0].where.project).toBeDefined();
+    // The foreign parent must be dropped from the moved child.
+    expect((taskUpdate.mock.calls[0] as any[])[0].data.parentTaskId).toBeNull();
   });
 });
