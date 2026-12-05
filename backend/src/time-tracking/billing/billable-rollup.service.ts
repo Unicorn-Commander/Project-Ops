@@ -668,7 +668,7 @@ export class BillableRollupService {
     workspaceId: string,
     baseRef: string,
     cutoff: Date,
-  ): Promise<{ taskFeeIds: string[]; projectFeeIds: string[]; claimStamp: Date | null } | null> {
+  ): Promise<{ entryIds: string[]; taskFeeIds: string[]; projectFeeIds: string[]; claimStamp: Date | null } | null> {
     const rows = await tx.auditLog.findMany({
       where: {
         workspaceId,
@@ -685,12 +685,14 @@ export class BillableRollupService {
     });
     const d = (rows[0]?.details ?? null) as {
       claimRef?: string;
+      entryIds?: string[];
       taskFeeIds?: string[];
       projectFeeIds?: string[];
       claimStamp?: string;
     } | null;
     if (!d || d.claimRef !== baseRef) return null;
     return {
+      entryIds: Array.isArray(d.entryIds) ? d.entryIds : [],
       taskFeeIds: Array.isArray(d.taskFeeIds) ? d.taskFeeIds : [],
       projectFeeIds: Array.isArray(d.projectFeeIds) ? d.projectFeeIds : [],
       claimStamp: typeof d.claimStamp === 'string' ? new Date(d.claimStamp) : null,
@@ -764,26 +766,27 @@ export class BillableRollupService {
             ).count;
             if (tasks !== rec.taskFeeIds.length) throw partial();
           }
-          let entries = (
-            await tx.timeEntry.updateMany({
-              where: { ...stuckWhere, invoiceRef: base },
-              data: { billed: false, invoiceRef: null },
-            })
-          ).count;
-          // Entries that already carry the recorded AO id (claim:<uuid>:ao:...)
-          // hold the SAME claim: release them on the base ref too.
-          const rest = (
-            await tx.timeEntry.findMany({
-              where: {
-                workspaceId,
-                billed: true,
-                invoiceRef: { startsWith: `${base}:ao:` },
-                updatedAt: { lt: cutoff },
-              },
-              select: { id: true, invoiceRef: true },
-            })
-          ).filter((r) => typeof r.invoiceRef === 'string' && claimBaseRef(r.invoiceRef) === base);
-          for (const row of rest) {
+          const held = rec.entryIds.length
+            ? await tx.timeEntry.findMany({
+                where: {
+                  workspaceId,
+                  id: { in: rec.entryIds },
+                  billed: true,
+                  updatedAt: { lt: cutoff },
+                  OR: [
+                    { invoiceRef: base },
+                    { invoiceRef: { startsWith: `${base}:ao:` } },
+                  ],
+                },
+                select: { id: true, invoiceRef: true, updatedAt: true },
+              })
+            : [];
+          const rows = held.filter(
+            (r) => isClaimRef(r.invoiceRef) && claimBaseRef(r.invoiceRef as string) === base,
+          );
+          if (rows.length !== rec.entryIds.length) throw partial();
+          let entries = 0;
+          for (const row of rows) {
             const released = (
               await tx.timeEntry.updateMany({
                 where: {
@@ -791,7 +794,7 @@ export class BillableRollupService {
                   id: row.id,
                   billed: true,
                   invoiceRef: row.invoiceRef,
-                  updatedAt: { lt: cutoff },
+                  updatedAt: row.updatedAt,
                 },
                 data: { billed: false, invoiceRef: null },
               })
@@ -800,7 +803,8 @@ export class BillableRollupService {
             entries += released;
           }
           let projects = 0;
-          if (rec && rec.projectFeeIds.length && rec.claimStamp) {
+          if (rec.projectFeeIds.length && !rec.claimStamp) throw partial();
+          if (rec.projectFeeIds.length && rec.claimStamp) {
             projects = (
               await tx.project.updateMany({
                 where: {

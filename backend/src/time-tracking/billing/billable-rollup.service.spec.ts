@@ -805,6 +805,9 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       tx.auditLog.findMany.mockResolvedValue([
         { details: { action: 'billing_claim', claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', entryIds: ['entry-1'] } },
       ] as any);
+      tx.timeEntry.findMany.mockResolvedValue([
+        { id: 'entry-1', invoiceRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', updatedAt: new Date(0) },
+      ] as any);
       const out = await svc.resolveStuckClaim('ws-1', user, {
         claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
         action: 'release',
@@ -813,9 +816,10 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       expect(args.where).toMatchObject({
         workspaceId: 'ws-1',
         billed: true,
+        id: 'entry-1',
         invoiceRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       });
-      expect(args.where.updatedAt.lt.getTime()).toBeLessThanOrEqual(Date.now() - 15 * 60 * 1000);
+      expect(args.where.updatedAt.getTime()).toBeLessThanOrEqual(Date.now() - 15 * 60 * 1000);
       expect(args.data).toEqual({ billed: false, invoiceRef: null });
       expect(out.action).toBe('release');
       expect(audit.log).toHaveBeenCalledWith(
@@ -1064,12 +1068,12 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
 describe('PO-CDX30-B-R2-K1 stuck claims cover task and project fees', () => {
   const claimAudit = (
     ref: string,
-    opts: { taskFeeIds?: string[]; projectFeeIds?: string[]; stamp?: string } = {},
+    opts: { entryIds?: string[]; taskFeeIds?: string[]; projectFeeIds?: string[]; stamp?: string } = {},
   ) => ({
     details: {
       action: 'billing_claim',
       claimRef: ref,
-      entryIds: [] as string[],
+      entryIds: opts.entryIds ?? [],
       taskFeeIds: opts.taskFeeIds ?? [],
       projectFeeIds: opts.projectFeeIds ?? [],
       claimStamp: opts.stamp ?? new Date(0).toISOString(),
@@ -1101,11 +1105,14 @@ describe('PO-CDX30-B-R2-K1 stuck claims cover task and project fees', () => {
 
   it('release on a claim holding hourly + task fee + project fee releases all three', async () => {
     const parts = makeService({ createResult: draftInvoice });
+    parts.tx.timeEntry.findMany.mockResolvedValue([
+      { id: 'e1', invoiceRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', updatedAt: new Date(0) },
+    ] as any);
     parts.tx.timeEntry.updateMany.mockResolvedValue({ count: 1 } as any);
     parts.tx.task.findMany.mockResolvedValue([{ id: 't1', projectId: 'p1' }] as any);
     parts.tx.task.updateMany.mockResolvedValue({ count: 1 } as any);
     parts.tx.auditLog.findMany.mockResolvedValue([
-      claimAudit('claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', { taskFeeIds: ['t1'], projectFeeIds: ['p9'] }),
+      claimAudit('claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', { entryIds: ['e1'], taskFeeIds: ['t1'], projectFeeIds: ['p9'] }),
     ] as any);
     parts.tx.project.updateMany.mockResolvedValue({ count: 1 } as any);
     const out = await parts.svc.resolveStuckClaim('ws-1', user, {
@@ -1489,7 +1496,7 @@ describe('PO-CDX30-B-R3-K1-R4 release uses one base-ref rule, all or nothing', (
   const oldStamp = new Date(0);
 
   function entryStore(initial: string | null) {
-    const row = { id: 'e1', billed: true, invoiceRef: initial as string | null };
+    const row = { id: 'e1', billed: true, invoiceRef: initial as string | null, updatedAt: oldStamp };
     const updateMany = jest.fn(async (args: any) => {
       if (!row.invoiceRef) return { count: 0 };
       if (args.where.id?.in && !args.where.id.in.includes('e1')) return { count: 0 };
@@ -1536,7 +1543,7 @@ describe('PO-CDX30-B-R3-K1-R4 release uses one base-ref rule, all or nothing', (
         details: {
           action: 'billing_claim',
           claimRef: 'claim:dddddddd-dddd-4ddd-8ddd-dddddddddddd',
-          entryIds: [],
+          entryIds: ['e1'],
           taskFeeIds: ['t1'],
           projectFeeIds: [],
           claimStamp: oldStamp.toISOString(),
@@ -1603,6 +1610,7 @@ describe('PO-CDX30-B r4 release concurrency', () => {
       { details: { action: 'billing_claim', claimRef: base, entryIds: ['base-entry', 'ao-entry'] } },
     ] as any);
     parts.tx.timeEntry.findMany.mockResolvedValue([
+      { id: 'base-entry', invoiceRef: base, updatedAt: new Date(0) },
       { id: 'ao-entry', invoiceRef: suffix, updatedAt: new Date(0) },
     ] as any);
     parts.tx.timeEntry.updateMany.mockImplementation((async (args: any) => ({
@@ -1613,5 +1621,20 @@ describe('PO-CDX30-B r4 release concurrency', () => {
     });
     expect(result.entryCount).toBe(2);
     expect((parts.tx.timeEntry.updateMany.mock.calls[0] as any[])[0].where.invoiceRef).toBe(base);
+  });
+
+  it('F4 refuses a partial audit entry set before releasing fees or hours', async () => {
+    const parts = makeService({ createResult: draftInvoice });
+    parts.tx.auditLog.findMany.mockResolvedValue([
+      { details: { action: 'billing_claim', claimRef: base, entryIds: ['e1', 'e2'] } },
+    ] as any);
+    parts.tx.timeEntry.findMany.mockResolvedValue([
+      { id: 'e1', invoiceRef: base, updatedAt: new Date(0) },
+    ] as any);
+    await expect(
+      parts.svc.resolveStuckClaim('ws-1', user, { claimRef: base, action: 'release' }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(parts.tx.timeEntry.updateMany).not.toHaveBeenCalled();
+    expect(parts.audit.log).not.toHaveBeenCalled();
   });
 });
