@@ -5,6 +5,7 @@ import { JwtAuthGuard } from './jwt-auth.guard';
 import { PAT_READ_ONLY_MESSAGE, PAT_ROUTE_UNMAPPED_MESSAGE } from './pat-scope.guard';
 import { PatScope } from './pat-scope.decorator';
 import { WorkspacesController } from '../../workspaces/workspaces.controller';
+import { TriageController } from '../../triage/triage.controller';
 
 const WS = '0190a000-7e57-7000-8000-00000000b007';
 const PAT = 'po_pat_example';
@@ -341,5 +342,49 @@ describe('PO-CDX30-A1 PAT route scopes (resource-mapped, deny unmapped)', () => 
         guard.canActivate(workspacesCtx(method, path, handler, 'session.jwt.value')),
       ).resolves.toBe(true);
     }
+  });
+
+  // Triage writes Task rows, so its routes need the tasks scope (as on MCP),
+  // never approvals; create-project writes a project and its tasks and is
+  // unmapped (refused to every PAT).
+  it('a write:approvals PAT cannot rule a triage proposal (needs tasks)', async () => {
+    const guard = makeGuard(['read:approvals', 'write:approvals']);
+    for (const [method, handler] of [
+      ['POST', 'approve'],
+      ['POST', 'bulk'],
+      ['POST', 'reject'],
+      ['GET', 'proposals'],
+    ]) {
+      const p = guard.canActivate(ctxFor(method, '/api/v1/triage', TriageController, handler));
+      await expect(p).rejects.toThrow(ForbiddenException);
+      await expect(p).rejects.toThrow(PAT_READ_ONLY_MESSAGE);
+    }
+  });
+
+  it('a tasks PAT reads and rules triage proposals; read:tasks cannot rule', async () => {
+    const write = makeGuard(['read:tasks', 'write:tasks']);
+    for (const [method, handler] of [
+      ['GET', 'inbox'],
+      ['GET', 'proposals'],
+      ['POST', 'approve'],
+      ['POST', 'reject'],
+      ['POST', 'bulk'],
+    ]) {
+      await expect(
+        write.canActivate(ctxFor(method, '/api/v1/triage', TriageController, handler)),
+      ).resolves.toBe(true);
+    }
+    const read = makeGuard(['read:tasks']);
+    const p = read.canActivate(ctxFor('POST', '/api/v1/triage', TriageController, 'approve'));
+    await expect(p).rejects.toThrow(PAT_READ_ONLY_MESSAGE);
+  });
+
+  it('triage create-project is refused to every PAT (unmapped)', async () => {
+    const guard = makeGuard(EVERY_SCOPE.concat(['read:approvals', 'write:approvals']));
+    const p = guard.canActivate(
+      ctxFor('POST', '/api/v1/triage/create-project', TriageController, 'createProject'),
+    );
+    await expect(p).rejects.toThrow(ForbiddenException);
+    await expect(p).rejects.toThrow(PAT_ROUTE_UNMAPPED_MESSAGE);
   });
 });
