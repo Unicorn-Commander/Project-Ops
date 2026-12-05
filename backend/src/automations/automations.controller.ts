@@ -15,6 +15,7 @@ import { AutomationsService } from './automations.service';
 import { CreateAutomationRuleDto } from './dto/create-automation-rule.dto';
 import { UpdateAutomationRuleDto } from './dto/update-automation-rule.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PatScope } from '../auth/guards/pat-scope.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -35,6 +36,7 @@ import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membersh
 @UseGuards(JwtAuthGuard, RolesGuard, WorkspaceMembershipGuard)
 @Roles(UserRole.ADMIN, UserRole.MANAGER)
 @Controller('automations')
+@PatScope('automations')
 export class AutomationsController {
   constructor(private readonly automations: AutomationsService) {}
 

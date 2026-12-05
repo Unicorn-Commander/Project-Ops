@@ -39,6 +39,12 @@ import { UpdateMemberRoleDto } from './dto/update-member-role.dto';
  * JwtAuthGuard + WorkspaceMembershipGuard are also registered GLOBALLY in
  * AppModule; listing them here is idempotent and keeps the controller's intent
  * explicit (matching ContactsController).
+ *
+ * PO-CDX30-A1: the controller has no @PatScope (there is no "workspaces"
+ * resource in PAT_AVAILABLE_SCOPES), so a PAT is refused on EVERY route here
+ * with 403 PAT_ROUTE_UNMAPPED, reads and writes alike. A PAT is bound to one
+ * workspace; creating or renaming a workspace is account administration and
+ * stays a session (or service-token) action.
  */
 @ApiTags('workspaces')
 @ApiBearerAuth()
