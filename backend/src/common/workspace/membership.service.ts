@@ -281,10 +281,11 @@ export class MembershipService {
   async withSessionFence<T>(
     user: Pick<User, 'id' | 'keycloakId'>,
     fn: (workspaceId: string) => Promise<T>,
+    requestedWorkspaceId?: string,
   ): Promise<T> {
     return this.runWorkspaceTransaction(async (tx) => {
-      let workspaceId = this.bootstrapWorkspaceId;
-      if (this.enabled) {
+      let workspaceId = requestedWorkspaceId?.trim() || this.bootstrapWorkspaceId;
+      if (!requestedWorkspaceId && this.enabled) {
         const memberships = await tx.membership.findMany({
           where: {
             userKey: MembershipService.membershipKey(user),

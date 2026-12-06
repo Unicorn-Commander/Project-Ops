@@ -446,7 +446,7 @@ export class AuthService {
       if (
         tenancyEnabled(getEnv) &&
         !entitlementsEnabled(getEnv) &&
-        !access.allowed &&
+        !access?.allowed &&
         profile.email_verified === true &&
         typeof email === 'string'
       ) {
@@ -571,11 +571,10 @@ export class AuthService {
   }
 
   /**
-   * SSO's lifecycle fence. The workspace rows are locked before any identity
-   * link/user create/re-key, and entitlement membership writes use the same
-   * transaction client. The JWT is signed while that lock is still held and
-   * carried to generateTokenForUser, so a suspension cannot commit in the
-   * check/sign gap.
+   * Run the original SSO decision flow behind the workspace lifecycle fence.
+   * Entitlement refresh happens before this transaction; the effective
+   * workspace is then locked before any identity mutation. Session signing is
+   * deliberately left to generateTokenForUser after this transaction commits.
    */
   private async validateKeycloakUserFenced(
     keycloakId: string,
@@ -586,21 +585,7 @@ export class AuthService {
     resolvedAccess: SsoAccessResolution | null,
     additionalOidcIssuer: boolean,
   ): Promise<User> {
-    const access = resolvedAccess ?? (await this.resolveSsoAccess(email, accessToken));
     return this.runIdentityTransaction(async (tx) => {
-      const inviteRows =
-        !access.allowed && typeof tx.workspaceInvitation?.findMany === 'function'
-          ? await tx.workspaceInvitation.findMany({
-              where: {
-                email: email?.trim().toLowerCase(),
-                status: 'pending',
-                expiresAt: { gt: new Date() },
-              },
-              select: { workspaceId: true, createdAt: true },
-              orderBy: { createdAt: 'desc' },
-            })
-          : [];
-
       let user = await tx.user.findUnique({ where: { keycloakId } });
       if (!user && email) {
         const matches = await tx.user.findMany({
@@ -617,71 +602,104 @@ export class AuthService {
         }
       }
 
-      const oldKey = user && !user.keycloakId ? user.id : null;
-      const oldMemberships = oldKey
-        ? await tx.membership.findMany({
-            where: { userKey: oldKey },
-            select: { workspaceId: true },
-          })
-        : [];
-      const inviteWorkspaceIds = inviteRows.map((invite) => invite.workspaceId);
-      const invitedWorkspaceIds: string[] = [];
-      for (const invite of inviteRows) {
-        const ws = await tx.workspace.findUnique({
-          where: { id: invite.workspaceId },
-          select: { id: true, status: true },
+      // Keep the pre-fence decision order: invitation lookup is only for a
+      // first-user creation in the legacy tenancy path. Existing members are
+      // evaluated from their memberships and never vetoed by an invitation.
+      const access = user
+        ? resolvedAccess
+        : (resolvedAccess ?? (await this.resolveSsoAccess(email, accessToken)));
+      let invited = false;
+      let invitedWorkspaceId: string | null = null;
+      if (
+        !user &&
+        tenancyEnabled((k) => this.configService.get<string>(k)) &&
+        !entitlementsEnabled((k) => this.configService.get<string>(k)) &&
+        !access?.allowed &&
+        profile.email_verified === true &&
+        typeof email === 'string' &&
+        email.trim() !== ''
+      ) {
+        const pendingInvites = await tx.workspaceInvitation.findMany({
+          where: {
+            email: email.trim().toLowerCase(),
+            status: 'pending',
+            expiresAt: { gt: new Date() },
+            workspace: { status: 'active' },
+          },
+          select: { id: true, workspaceId: true, createdAt: true },
+          orderBy: { createdAt: 'desc' },
         });
-        if (ws?.status === 'active') invitedWorkspaceIds.push(ws.id);
+        for (const pendingInvite of pendingInvites) {
+          // An invitation to a locked workspace is skipped. An eligible
+          // invitation is locked before its tombstone is consulted, so the
+          // authoritative status and invitation decision share this tx.
+          try {
+            await this.membershipService.assertWorkspaceOpenInTx(
+              tx,
+              pendingInvite.workspaceId,
+              'update',
+            );
+          } catch (err) {
+            if (err instanceof HttpException) continue;
+            throw err;
+          }
+          const blocking = await tx.membership.findFirst({
+            where: {
+              userKey: keycloakId,
+              workspaceId: pendingInvite.workspaceId,
+              status: MembershipStatus.REVOKED,
+              OR: [{ revokedAt: null }, { revokedAt: { gte: pendingInvite.createdAt } }],
+            },
+            select: { userKey: true },
+          });
+          if (!blocking) {
+            invited = true;
+            invitedWorkspaceId = pendingInvite.workspaceId;
+            break;
+          }
+        }
       }
+      if (!user && !access?.allowed && !invited) throw new NoWorkspaceAccessException();
 
+      const membershipKey = user ? MembershipService.membershipKey(user) : null;
+      const existingMemberships = membershipKey
+        ? await tx.membership.findMany({ where: { userKey: membershipKey } })
+        : [];
       let entitledWorkspaceId: string | null = null;
-      if (access.allowed && access.orgId) {
+      if (access?.allowed && access.orgId) {
         entitledWorkspaceId = await this.membershipService.entitledWorkspaceIdInTx(
           tx,
           access.orgId,
         );
       }
-      const targetWorkspaceIds = access.allowed
+      const activeExisting = existingMemberships
+        .filter((membership) => membership.status === MembershipStatus.ACTIVE)
+        .sort((a, b) => Number(b.isDefault) - Number(a.isDefault))[0];
+      const sessionWorkspaceIdBeforeWrites = access?.allowed
         ? access.orgId
           ? entitledWorkspaceId
-            ? [entitledWorkspaceId]
-            : []
-          : [this.membershipService.bootstrapWorkspaceId]
-        : inviteWorkspaceIds;
-      if (!access.allowed && targetWorkspaceIds.length === 0) {
-        throw new NoWorkspaceAccessException();
-      }
+          : this.membershipService.bootstrapWorkspaceId
+        : (invitedWorkspaceId ??
+          activeExisting?.workspaceId ??
+          this.membershipService.bootstrapWorkspaceId);
+      const workspacesToLock = [
+        sessionWorkspaceIdBeforeWrites,
+        ...(user && !user.keycloakId
+          ? existingMemberships.map((membership) => membership.workspaceId)
+          : []),
+      ].filter((id): id is string => !!id);
 
-      // This is the sole lifecycle lock acquisition for the SSO operation.
-      // Workspace ids are sorted by MembershipService; rekeyIdentity then
-      // takes membership locks, preserving workspace -> membership order.
-      await this.membershipService.assertWorkspacesOpenInTx(
-        tx,
-        [...targetWorkspaceIds, ...oldMemberships.map((m) => m.workspaceId)],
-        'update',
-      );
-
-      let invited = false;
-      for (const workspaceId of invitedWorkspaceIds) {
-        const blocking = await tx.membership.findFirst({
-          where: {
-            userKey: keycloakId,
-            workspaceId,
-            status: MembershipStatus.REVOKED,
-            OR: [{ revokedAt: null }, { revokedAt: { gte: new Date(0) } }],
-          },
-          select: { userKey: true },
-        });
-        if (!blocking) {
-          invited = true;
-          break;
-        }
-      }
-      if (!access.allowed && !invited) throw new NoWorkspaceAccessException();
+      // Lock in sorted order before linking/re-keying or creating the user.
+      // FOR UPDATE is intentional: entitlement provisioning may rename the
+      // same row and must never upgrade a SHARE lock concurrently.
+      await this.membershipService.assertWorkspacesOpenInTx(tx, workspacesToLock, 'update');
 
       if (user && !user.keycloakId) {
         await this.linkIdentityInTx(tx, user.id, keycloakId);
         user = await tx.user.findUniqueOrThrow({ where: { id: user.id } });
+        if (user.keycloakId !== keycloakId) {
+          throw new UnauthorizedException('This email is linked to a different identity.');
+        }
       }
 
       if (!user) {
@@ -694,79 +712,37 @@ export class AuthService {
             firstName: profile.given_name || profile.firstName || '',
             lastName: profile.family_name || profile.lastName || '',
             keycloakId,
-            role: invited ? UserRole.STAFF : access.role,
+            role: invited ? UserRole.STAFF : access!.role,
           },
         });
       }
       if (!user.isActive) throw new UnauthorizedException('User account is inactive');
 
-      let sessionWorkspaceId = targetWorkspaceIds[0] ?? this.membershipService.bootstrapWorkspaceId;
-      if (access.allowed && access.orgId) {
-        sessionWorkspaceId =
-          (await this.membershipService.ensureEntitledWorkspaceInTx(
-            tx,
-            user,
-            access.orgId,
-            access.workspaceRole ?? MembershipService.suiteRoleForAccess(access.role),
-            access.displayNameHint ??
-              profile.organization ??
-              profile.org_name ??
-              profile.display_name ??
-              profile.displayName ??
-              null,
-            { freshRole: () => this.freshWorkspaceRole(email, accessToken!, access.orgId!) },
-          )) ?? sessionWorkspaceId;
-      } else if (invited) {
-        const invitedWorkspaceId = invitedWorkspaceIds[0];
-        sessionWorkspaceId = invitedWorkspaceId;
-        await tx.membership.upsert({
-          where: {
-            userKey_workspaceId: {
-              userKey: MembershipService.membershipKey(user),
-              workspaceId: invitedWorkspaceId,
-            },
-          },
-          update: {},
-          create: {
-            userKey: MembershipService.membershipKey(user),
-            workspaceId: invitedWorkspaceId,
-            role: WorkspaceRole.MEMBER,
-            status: MembershipStatus.ACTIVE,
-            isDefault: true,
-          },
-        });
-      } else if (tenancyEnabled((k) => this.configService.get<string>(k))) {
-        const existing = await tx.membership.findFirst({
-          where: {
-            userKey: MembershipService.membershipKey(user),
-            status: { not: MembershipStatus.REVOKED },
-          },
-        });
-        if (!existing) {
-          const accessList = resolveUserAccess(user.email);
-          if (accessList.allowed) {
-            await this.membershipService.ensureSeededMembershipInTx(tx, user);
-          }
-        } else {
-          sessionWorkspaceId = existing.workspaceId;
-        }
+      let sessionWorkspaceId =
+        sessionWorkspaceIdBeforeWrites ?? this.membershipService.bootstrapWorkspaceId;
+      if (access?.allowed && access.orgId) {
+        const provisionedWorkspaceId = await this.membershipService.ensureEntitledWorkspaceInTx(
+          tx,
+          user,
+          access.orgId,
+          access.workspaceRole ?? MembershipService.suiteRoleForAccess(access.role),
+          access.displayNameHint ??
+            profile.organization ??
+            profile.org_name ??
+            profile.display_name ??
+            profile.displayName ??
+            null,
+          { freshRole: () => this.freshWorkspaceRole(email, accessToken!, access.orgId!) },
+        );
+        if (!provisionedWorkspaceId) throw new NoWorkspaceAccessException();
+        sessionWorkspaceId = provisionedWorkspaceId;
       }
 
-      const payload: JwtPayload = {
-        sub: user.id,
-        email: user.email,
-        role: user.role,
-        username: user.username,
-        email_verified:
+      return Object.assign(user, {
+        __verifiedEmail:
           profile.email_verified === true &&
           typeof email === 'string' &&
           email.trim().toLowerCase() === user.email.trim().toLowerCase(),
-        ver: sessionVersion(user),
-      };
-      const fencedToken = this.jwtService.sign(payload);
-      return Object.assign(user, {
-        __verifiedEmail: payload.email_verified === true,
-        __fencedToken: fencedToken,
         __fencedWorkspaceId: sessionWorkspaceId,
       });
     });
@@ -1046,18 +1022,23 @@ export class AuthService {
       ver: sessionVersion(user),
     };
 
-    const fencedToken = (user as User & { __fencedToken?: string }).__fencedToken;
-    if (
-      !fencedToken &&
-      typeof (this.membershipService as any).assertSessionWorkspaceOpen === 'function'
-    ) {
-      await this.membershipService.assertSessionWorkspaceOpen(user);
-    }
+    const fencedWorkspaceId = (user as User & { __fencedWorkspaceId?: string }).__fencedWorkspaceId;
+    const fencedToken =
+      typeof (this.membershipService as any).withSessionFence === 'function'
+        ? await this.membershipService.withSessionFence(
+            user,
+            async () => this.jwtService.sign(payload),
+            fencedWorkspaceId,
+          )
+        : typeof (this.membershipService as any).assertSessionWorkspaceOpen === 'function'
+          ? (await this.membershipService.assertSessionWorkspaceOpen(user),
+            this.jwtService.sign(payload))
+          : this.jwtService.sign(payload);
 
     return {
-      // SSO signs while its lifecycle row is still locked inside the identity
-      // transaction. Reusing that token closes the post-commit check/sign gap.
-      access_token: fencedToken ?? this.jwtService.sign(payload),
+      // The identity transaction has committed. This second transaction takes
+      // a fresh lifecycle lock for the effective workspace while signing.
+      access_token: fencedToken,
       user: {
         id: user.id,
         email: user.email,
@@ -1576,23 +1557,35 @@ export class AuthService {
         where: { userKey: matchedInviteKey },
       });
 
-      const payload: JwtPayload = {
-        sub: created.id,
-        email: created.email,
-        role: created.role,
-        username: created.username,
-        ver: sessionVersion(created),
-      };
-      return { user: created, fencedToken: this.jwtService.sign(payload) };
+      return created;
     });
-    const user = fencedSignup.user;
+    const user = fencedSignup;
+
+    const payload: JwtPayload = {
+      sub: user.id,
+      email: user.email,
+      role: user.role,
+      username: user.username,
+      ver: sessionVersion(user),
+    };
+    const fencedToken =
+      typeof (this.membershipService as any).withSessionFence === 'function'
+        ? await this.membershipService.withSessionFence(
+            user,
+            async () => this.jwtService.sign(payload),
+            workspaceId,
+          )
+        : typeof (this.membershipService as any).assertWorkspaceOpenForSignIn === 'function'
+          ? (await this.membershipService.assertWorkspaceOpenForSignIn(workspaceId),
+            this.jwtService.sign(payload))
+          : this.jwtService.sign(payload);
 
     this.logger.log(`Client ${user.email} signed up successfully with invitation token`);
 
     return {
-      // Signed while the workspace FOR SHARE lock was held by withWorkspace;
-      // a suspension cannot commit in the check/sign gap.
-      access_token: fencedSignup.fencedToken,
+      // The signup transaction has committed; this fresh fence locks the
+      // workspace while the session is signed.
+      access_token: fencedToken,
       user: {
         id: user.id,
         email: user.email,
