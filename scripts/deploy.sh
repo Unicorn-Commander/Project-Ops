@@ -12,14 +12,12 @@ if [ ! -f "$PROJECT_DIR/infrastructure/docker/.env" ]; then
   exit 1
 fi
 
-# Load DOMAIN/API_DOMAIN for the final summary
+# Load compose configuration from the local deployment file.
 set -a
 . "$PROJECT_DIR/infrastructure/docker/.env"
 set +a
 
 echo "=== Project Ops Deployment ==="
-echo "DOMAIN=${DOMAIN:-?}"
-echo "API_DOMAIN=${API_DOMAIN:-?}"
 echo ""
 
 echo "1. Building + starting all containers..."
@@ -28,11 +26,30 @@ docker compose up -d --build
 
 echo ""
 echo "2. Waiting for backend to become healthy..."
+healthy=false
 for i in {1..30}; do
   status=$(docker inspect -f '{{.State.Health.Status}}' project-ops-backend 2>/dev/null || echo missing)
-  if [ "$status" = "healthy" ]; then break; fi
+  if [ "$status" = "healthy" ]; then healthy=true; break; fi
   sleep 2
 done
+if [ "$healthy" != true ]; then
+  echo "ERROR: backend did not become live." >&2
+  exit 1
+fi
+
+echo "Waiting for database readiness..."
+ready=false
+for i in {1..30}; do
+  if curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:3201/api/v1/health/ready; then
+    ready=true
+    break
+  fi
+  sleep 2
+done
+if [ "$ready" != true ]; then
+  echo "ERROR: backend did not become ready." >&2
+  exit 1
+fi
 docker compose ps
 
 echo ""
@@ -49,5 +66,3 @@ docker exec project-ops-backend npx prisma migrate deploy
 
 echo ""
 echo "=== Deployment Complete ==="
-echo "Frontend: https://${DOMAIN:-?}"
-echo "API:      https://${API_DOMAIN:-?}"
