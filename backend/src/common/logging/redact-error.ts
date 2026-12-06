@@ -43,15 +43,18 @@ const URL_USERINFO_MARKER = '$1[REDACTED]@';
 const SECRET_NAME_CORE = 'password|passwd|pwd|secret|token|key|credential|signature';
 // Match every query name so percent escapes can be decoded before deciding
 // whether it carries a secret. Leave a trailing & for the next match.
-const QUERY_PARAM = /([?&])([^&#=\s"'<>,;)}]+)(=[^&#\s"'<>,;)}]*)?/g;
+const QUERY_PARAM = /([?&])([^&#="'<>,;)}]+)(=[^&#\s"'<>,;)}]*)?/g;
 const SECRET_QUERY_CORE = new RegExp(`${SECRET_NAME_CORE}|auth|session|jwt|bearer`, 'i');
 const SECRET_QUERY_EXACT = new Set(['code', 'invite', 'ticket', 'sig']);
 
 function hasSecretQueryName(name: string): boolean {
-  // Core credential terms occur inside names such as accessToken and
-  // clientSecret. Short ambiguous terms only match the entire name; matching
-  // fragments would strip ordinary fields such as assignedToId and country_code.
-  return SECRET_QUERY_CORE.test(name) || SECRET_QUERY_EXACT.has(name.toLowerCase());
+  // Core terms are substrings. Short ambiguous terms must be complete words;
+  // '+' represents a form-encoded space, and raw whitespace is also possible
+  // in an originalUrl. Neither may leave a credential value readable.
+  const words = name.split(/[+\s]+/);
+  return (
+    SECRET_QUERY_CORE.test(name) || words.some((word) => SECRET_QUERY_EXACT.has(word.toLowerCase()))
+  );
 }
 
 function isSecretQueryName(rawName: string, includeXAmz: boolean): boolean {
@@ -67,7 +70,9 @@ function isSecretQueryName(rawName: string, includeXAmz: boolean): boolean {
     return true;
   }
   // More than five encoding layers (or a literal %) cannot be classified safely.
-  return name.includes('%') || hasSecretQueryName(name) || (includeXAmz && /^X-Amz-/i.test(name));
+  return (
+    name.includes('%') || hasSecretQueryName(name) || (includeXAmz && /^X-Amz[-+\s]/i.test(name))
+  );
 }
 
 function stripSecretQueryParams(input: string, includeXAmz = false): string {

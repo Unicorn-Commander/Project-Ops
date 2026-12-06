@@ -71,6 +71,24 @@ describe('redactText: URL userinfo', () => {
 });
 
 describe('redactText: secret query params', () => {
+  it.each(['token+suffix', 'token suffix', 'sig+suffix', 'sig suffix'])(
+    'redacts a query name with a form-space separator: %s',
+    (name) => {
+      const input = `/api/v1/things?${name}=example-value&a=1`;
+      expect(redactText(input)).toBe('/api/v1/things?a=1');
+      expect(redactRequestUrl(input)).toBe('/api/v1/things?a=1');
+    },
+  );
+
+  it.each(['X-Amz+Date', 'X-Amz Date'])(
+    'redacts an X-Amz request parameter with a form-space separator: %s',
+    (name) => {
+      expect(redactRequestUrl(`/api/v1/things?${name}=example-value&a=1`)).toBe(
+        '/api/v1/things?a=1',
+      );
+    },
+  );
+
   it.each([
     'accesstoken',
     'refreshtoken',
