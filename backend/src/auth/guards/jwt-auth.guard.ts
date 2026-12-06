@@ -21,6 +21,8 @@ import {
 import { assertPatMayCall } from './pat-scope.guard';
 import { PAT_RESOURCE_KEY } from './pat-scope.decorator';
 import { NoWorkspaceAccessException } from '../no-workspace-access.exception';
+import jwt from 'jsonwebtoken';
+import { classifyAuthenticatedRequest } from '../web-app-session';
 
 export const PAT_NO_WORKSPACE_MESSAGE =
   'This token is not bound to a workspace. Create a new token.';
@@ -156,11 +158,19 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       (resolved.user as any).__ucUid = resolved.user.keycloakId ?? resolved.user.id;
       (request as any).user = resolved.user;
       (request as any).pat = resolved.token;
+      classifyAuthenticatedRequest(request, this.configService!);
       return true;
     }
 
     const result = await super.canActivate(context);
-    return result instanceof Promise ? await result : (result as boolean);
+    if (result) {
+      const decoded = token ? jwt.decode(token, { complete: true }) : null;
+      if (decoded && typeof decoded.payload === 'object') {
+        (request as any).verifiedJwt = { alg: decoded.header.alg, payload: decoded.payload };
+      }
+      classifyAuthenticatedRequest(request, this.configService!);
+    }
+    return result as boolean;
   }
 
   /**

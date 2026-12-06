@@ -5,6 +5,7 @@ import { ProblemDocumentException, unauthorizedProblem } from '../common/http/pr
 import { provisioningEnabled } from '../common/workspace/feature-flags';
 import { JtiReplayStore } from './jti-replay-store';
 import { verifyProvisioningServiceJwt } from './service-jwt';
+import { classifyAuthenticatedRequest } from '../auth/web-app-session';
 
 const DEFAULT_AUDIENCE = 'project-ops';
 
@@ -50,6 +51,7 @@ export class ProvisioningAccessGuard implements CanActivate {
     }
     (request as Request & { provisioningServiceJwt?: unknown }).provisioningServiceJwt =
       result.payload;
+    classifyAuthenticatedRequest(request, this.config);
     return true;
   }
 }

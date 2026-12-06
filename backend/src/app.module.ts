@@ -53,6 +53,7 @@ import { QuotesModule } from './quotes/quotes.module';
 import { ProvisioningModule } from './provisioning/provisioning.module';
 import { HomeSummaryModule } from './home-summary/home-summary.module';
 import { SelfSignupDisabledMiddleware } from './auth/self-signup.middleware';
+import { webAppSessionContext } from './auth/web-app-session';
 
 @Module({
   imports: [
@@ -176,6 +177,6 @@ import { SelfSignupDisabledMiddleware } from './auth/self-signup.middleware';
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
     // No-op while SELF_SIGNUP_DISABLED is off (the default).
-    consumer.apply(SelfSignupDisabledMiddleware).forRoutes('*');
+    consumer.apply(webAppSessionContext, SelfSignupDisabledMiddleware).forRoutes('*');
   }
 }
