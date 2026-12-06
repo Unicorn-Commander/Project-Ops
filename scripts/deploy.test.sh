@@ -26,7 +26,7 @@ while [ "$#" -gt 0 ]; do
   fi
 done
 if [ "$PROBE_RESULT" = 503 ]; then
-  printf '{"status":"error","details":{"database":{"status":"down","reason":"query_failed"}}}\n' > "$output_path"
+  printf '{"status":"error","details":{"database":{"status":"down","message":"query_failed"}}}\n' > "$output_path"
   printf '503'
   exit 22
 fi

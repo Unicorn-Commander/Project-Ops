@@ -54,7 +54,7 @@ for i in {1..30}; do
 done
 if [ "$ready" != true ]; then
   [[ "$last_status" =~ ^[0-9]{3}$ ]] || last_status=000
-  last_reason=$(sed -nE 's/.*"reason"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' "$ready_body" | head -n 1)
+  last_reason=$(tr '\n' ' ' < "$ready_body" | sed -nE 's/.*"database"[[:space:]]*:[[:space:]]*\{[^}]*"message"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p')
   case "$last_reason" in
     probe_timeout|probe_busy|query_failed) ;;
     *) last_reason=unavailable ;;
