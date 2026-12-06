@@ -14,6 +14,23 @@ const config = {
 } as any;
 
 describe('FENCE0-PO-1 authenticated caller classification', () => {
+  it('inherits the caller class in async work spawned by the request', async () => {
+    const req = {
+      verifiedJwt: {
+        alg: 'RS256',
+        payload: { iss: 'https://sso.example.com/realms/example', azp: 'project-ops', sid: 's' },
+      },
+    } as any;
+    await requestContext.run({ request: req }, async () => {
+      classifyAuthenticatedRequest(req, config);
+      await new Promise<void>((resolve) =>
+        setImmediate(() => {
+          expect(() => assertWebAppChange()).not.toThrow();
+          resolve();
+        }),
+      );
+    });
+  });
   const cases = [
     ['local login', { po_session: true }, 'H1'],
     ['forged shared-secret marker', { po_session: true, sharedSecret: true }, 'M'],

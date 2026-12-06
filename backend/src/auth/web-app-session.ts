@@ -24,6 +24,8 @@ export function webAppSessionContext(req: Request, _res: Response, next: NextFun
  * Fenced: membership, credentials, webhooks, users and portal access.
  * Deliberately open: member weeklyCapacityHours and the caller's own
  * notificationPreferences.
+ * Async work spawned inside an H1 request inherits H1 through AsyncLocalStorage;
+ * no fenced work is currently spawned that way.
  * Call only after a guard has verified the bearer.
  */
 export function classifyAuthenticatedRequest(

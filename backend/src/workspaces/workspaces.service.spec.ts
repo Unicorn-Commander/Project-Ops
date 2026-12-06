@@ -1137,16 +1137,21 @@ describe('WorkspacesService', () => {
       'kc-member': membershipRow(WorkspaceRole.MEMBER, 'kc-member'),
     };
 
-    it.each([true, false])('refuses non-H1 pause=%s before a membership read or write', async (paused) => {
-      jest.spyOn(requestContext, 'getStore').mockReturnValue({ request: { callerClass: 'H-OTHER' } as any });
-      const { svc, prisma } = make({ membershipByKey: rows });
-      await expect(svc.setMemberPaused(owner, WS, 'kc-member', paused)).rejects.toThrow(
-        'only allowed from the Project-Ops web app',
-      );
-      expect((prisma.membership as any).findUnique).not.toHaveBeenCalled();
-      expect((prisma.membership as any).update).not.toHaveBeenCalled();
-      expect((prisma.membership as any).updateMany).not.toHaveBeenCalled();
-    });
+    it.each([true, false])(
+      'refuses non-H1 pause=%s before a membership read or write',
+      async (paused) => {
+        jest
+          .spyOn(requestContext, 'getStore')
+          .mockReturnValue({ request: { callerClass: 'H-OTHER' } as any });
+        const { svc, prisma } = make({ membershipByKey: rows });
+        await expect(svc.setMemberPaused(owner, WS, 'kc-member', paused)).rejects.toThrow(
+          'only allowed from the Project-Ops web app',
+        );
+        expect((prisma.membership as any).findUnique).not.toHaveBeenCalled();
+        expect((prisma.membership as any).update).not.toHaveBeenCalled();
+        expect((prisma.membership as any).updateMany).not.toHaveBeenCalled();
+      },
+    );
 
     it('refuses a non-owner and the last active owner', async () => {
       const { svc } = make({
