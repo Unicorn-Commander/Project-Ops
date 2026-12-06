@@ -263,7 +263,12 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
       // fails on the unique key (P2002) and aborts the whole transaction.
       prisma.workspace.create.mockImplementationOnce(async () => {
         prisma._workspaces.push(winner);
-        throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
+        // The shape Prisma 5 reports for this race on PostgreSQL (pinned in
+        // the lock-set integration suite).
+        throw Object.assign(new Error('Unique constraint failed'), {
+          code: 'P2002',
+          meta: { modelName: 'Workspace', target: ['id'] },
+        });
       });
       const svc = make(ENV_ON, prisma);
 
@@ -281,6 +286,24 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
       expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
       expect(prisma.workspace.create).toHaveBeenCalledTimes(1);
       expect(prisma.workspace.updateMany).not.toHaveBeenCalled();
+      expect(prisma.membership.upsert).not.toHaveBeenCalled();
+    });
+
+    it('r2 MINOR-3: a unique violation that is not the create race surfaces on the first attempt', async () => {
+      const prisma = fakePrisma();
+      const unrelated = Object.assign(new Error('Unique constraint failed'), {
+        code: 'P2002',
+        meta: { modelName: 'Workspace', target: ['orgId'] },
+      });
+      prisma.workspace.create.mockImplementationOnce(async () => {
+        throw unrelated;
+      });
+      const svc = make(ENV_ON, prisma);
+
+      await expect(
+        svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER, 'Acme'),
+      ).rejects.toBe(unrelated);
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
       expect(prisma.membership.upsert).not.toHaveBeenCalled();
     });
 

@@ -645,6 +645,17 @@ export class AuthService {
         });
       },
       (fn) => this.runIdentityTransaction(fn),
+      // r2 MINOR-3: a first login's User INSERT races another first login of
+      // the same subject (when nothing else is locked, e.g. a new slug org).
+      // PostgreSQL reports whichever unique index it checks first, email or
+      // keycloakId; the restart then finds the user by subject or email.
+      // A username collision is not this race and surfaces as itself.
+      {
+        createRaces: [
+          { model: Prisma.ModelName.User, fields: ['keycloakId'] },
+          { model: Prisma.ModelName.User, fields: ['email'] },
+        ],
+      },
     );
   }
 

@@ -1,5 +1,13 @@
-import { MembershipStatus } from '@prisma/client';
-import { WorkspaceLockSetChanged, WorkspaceLocks, membershipCanVeto } from './workspace-lock-set';
+import { ConflictException } from '@nestjs/common';
+import { MembershipStatus, Prisma } from '@prisma/client';
+import {
+  WORKSPACE_CREATE_RACES,
+  WorkspaceLockSetChanged,
+  WorkspaceLocks,
+  isCreateRace,
+  membershipCanVeto,
+  withWorkspaceLocks,
+} from './workspace-lock-set';
 
 /**
  * Unit pins for the PO-231 lock set. Real locking, ordering and the create
@@ -77,5 +85,95 @@ describe('r2: which memberships can veto (membershipCanVeto / requireMemberships
         ]),
       ),
     ).toBe('restart late');
+  });
+});
+
+describe('r2 MINOR-3: only the create race restarts', () => {
+  const p2002 = (modelName: string, target: string[]) =>
+    new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+      code: 'P2002',
+      clientVersion: 'test',
+      meta: { modelName, target },
+    });
+
+  /** A transaction runner double: a fresh `tx` per attempt, counted. */
+  const runner = () => {
+    const calls = { n: 0 };
+    const transaction = async <R>(fn: (tx: Prisma.TransactionClient) => Promise<R>) => {
+      calls.n += 1;
+      return fn({} as Prisma.TransactionClient);
+    };
+    return { calls, transaction };
+  };
+
+  it('recognizes exactly the workspace and membership create-race keys', () => {
+    expect(isCreateRace(p2002('Workspace', ['id']), WORKSPACE_CREATE_RACES)).toBe(true);
+    expect(isCreateRace(p2002('Workspace', ['slug']), WORKSPACE_CREATE_RACES)).toBe(true);
+    expect(
+      isCreateRace(p2002('Membership', ['workspaceId', 'userKey']), WORKSPACE_CREATE_RACES),
+    ).toBe(true);
+    expect(isCreateRace(p2002('Workspace', ['orgId']), WORKSPACE_CREATE_RACES)).toBe(false);
+    expect(isCreateRace(p2002('User', ['email']), WORKSPACE_CREATE_RACES)).toBe(false);
+    expect(isCreateRace(p2002('Contact', ['id']), WORKSPACE_CREATE_RACES)).toBe(false);
+    // A bare code without the model and columns is not a recognized race.
+    expect(isCreateRace({ code: 'P2002' }, WORKSPACE_CREATE_RACES)).toBe(false);
+  });
+
+  it('an unrelated P2002 thrown inside act propagates on the first attempt', async () => {
+    const { calls, transaction } = runner();
+    const unrelated = p2002('User', ['username']);
+    await expect(
+      withWorkspaceLocks({
+        transaction,
+        plan: async () => [],
+        act: async () => {
+          throw unrelated;
+        },
+      }),
+    ).rejects.toBe(unrelated);
+    expect(calls.n).toBe(1);
+  });
+
+  it('the create-race P2002 restarts in a new transaction', async () => {
+    const { calls, transaction } = runner();
+    const result = await withWorkspaceLocks({
+      transaction,
+      plan: async () => [],
+      act: async () => {
+        if (calls.n === 1) throw p2002('Workspace', ['slug']);
+        return 'second attempt';
+      },
+    });
+    expect(result).toBe('second attempt');
+    expect(calls.n).toBe(2);
+  });
+
+  it('an operation may declare its own create race, which then restarts', async () => {
+    const { calls, transaction } = runner();
+    const result = await withWorkspaceLocks({
+      transaction,
+      plan: async () => [],
+      act: async () => {
+        if (calls.n === 1) throw p2002('User', ['email']);
+        return 'found on restart';
+      },
+      createRaces: [{ model: Prisma.ModelName.User, fields: ['email'] }],
+    });
+    expect(result).toBe('found on restart');
+    expect(calls.n).toBe(2);
+  });
+
+  it('a create race that never settles is refused with 409 after the bounded attempts', async () => {
+    const { calls, transaction } = runner();
+    await expect(
+      withWorkspaceLocks({
+        transaction,
+        plan: async () => [],
+        act: async () => {
+          throw p2002('Membership', ['userKey', 'workspaceId']);
+        },
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(calls.n).toBe(4);
   });
 });

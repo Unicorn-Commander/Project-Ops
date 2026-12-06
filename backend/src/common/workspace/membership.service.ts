@@ -276,11 +276,13 @@ export class MembershipService {
     plan: WorkspaceLockOperation<T>['plan'],
     act: WorkspaceLockOperation<T>['act'],
     transaction?: WorkspaceLockOperation<T>['transaction'],
+    options: Pick<WorkspaceLockOperation<T>, 'createRaces'> = {},
   ): Promise<T> {
     return withWorkspaceLocks({
       plan,
       act,
       transaction: transaction ?? ((fn) => this.runWorkspaceTransaction(fn)),
+      ...options,
     });
   }
 

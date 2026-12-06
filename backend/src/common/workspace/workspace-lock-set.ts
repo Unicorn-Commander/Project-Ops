@@ -33,7 +33,11 @@ import { workspaceUnavailableProblem } from '../http/problem-document';
  *
  * Refusal is the default: any error inside an attempt aborts the transaction
  * (nothing is caught and continued inside it). Only the two restart signals
- * above are retried, a bounded number of times, from a NEW transaction.
+ * above are retried, a bounded number of times, from a NEW transaction. The
+ * second is narrow (r2 MINOR-3): a P2002 restarts only when it names one of
+ * the create-race keys (`WORKSPACE_CREATE_RACES`, plus the keys an operation
+ * declares for the rows it inserts); any other unique violation is a real
+ * conflict and surfaces as itself on the first attempt.
  */
 
 export type LockedWorkspaceRow = {
@@ -163,6 +167,32 @@ export class WorkspaceLocks {
   }
 }
 
+/**
+ * A unique key whose violation (Prisma P2002, `meta.modelName` and
+ * `meta.target`) means a concurrent creator of the SAME row committed first,
+ * so the next attempt will find and lock it instead of inserting.
+ */
+export type CreateRaceKey = { model: Prisma.ModelName; fields: readonly string[] };
+
+/**
+ * The create races of the rows the lock-set operations insert:
+ *
+ *  - Workspace (id), (slug): the entitled workspace INSERT on the org id or
+ *    its deterministic slug (`ensureEntitledWorkspaceLocked`).
+ *  - Membership (userKey, workspaceId): the entitlement and bootstrap
+ *    upserts, client signup's upsert, and the re-key moving a row onto the
+ *    new key while a row is inserted there.
+ *
+ * Not here: Workspace (orgId), never written by these operations; User keys,
+ * declared only by the SSO first login, whose restart re-reads the user by
+ * subject and email (client signup's email collision is a real conflict).
+ */
+export const WORKSPACE_CREATE_RACES: readonly CreateRaceKey[] = [
+  { model: Prisma.ModelName.Workspace, fields: ['id'] },
+  { model: Prisma.ModelName.Workspace, fields: ['slug'] },
+  { model: Prisma.ModelName.Membership, fields: ['userKey', 'workspaceId'] },
+];
+
 /** Upper bound on plan/lock/act attempts before the operation is refused. */
 export const WORKSPACE_LOCK_MAX_ATTEMPTS = 4;
 
@@ -176,11 +206,25 @@ export interface WorkspaceLockOperation<T> {
   /** Opens ONE transaction per attempt (default: the caller's `$transaction`). */
   transaction: TransactionRunner;
   maxAttempts?: number;
+  /** Create-race keys of rows THIS operation inserts, beyond `WORKSPACE_CREATE_RACES`. */
+  createRaces?: readonly CreateRaceKey[];
 }
 
-/** Prisma's unique-constraint violation (a concurrent creator committed first). */
-function isUniqueViolation(err: unknown): boolean {
-  return !!err && typeof err === 'object' && (err as { code?: unknown }).code === 'P2002';
+/**
+ * A Prisma unique violation on one of `keys`: a concurrent creator of the
+ * same row committed first. Matched on the model and the exact column set;
+ * a P2002 without both (an unknown shape) is not a create race and surfaces.
+ */
+export function isCreateRace(err: unknown, keys: readonly CreateRaceKey[]): boolean {
+  if (!err || typeof err !== 'object' || (err as { code?: unknown }).code !== 'P2002') {
+    return false;
+  }
+  const meta = (err as { meta?: { modelName?: unknown; target?: unknown } }).meta;
+  if (typeof meta?.modelName !== 'string' || !Array.isArray(meta.target)) return false;
+  const target = meta.target.map(String).sort().join(',');
+  return keys.some(
+    (key) => key.model === meta.modelName && [...key.fields].sort().join(',') === target,
+  );
 }
 
 /** Lock every planned workspace row in ONE statement, in primary-key order. */
@@ -205,6 +249,7 @@ async function lockWorkspaceRows(
  */
 export async function withWorkspaceLocks<T>(op: WorkspaceLockOperation<T>): Promise<T> {
   const maxAttempts = op.maxAttempts ?? WORKSPACE_LOCK_MAX_ATTEMPTS;
+  const createRaces = [...WORKSPACE_CREATE_RACES, ...(op.createRaces ?? [])];
   const learned = new Set<string>();
   for (let attempt = 1; ; attempt += 1) {
     try {
@@ -217,7 +262,7 @@ export async function withWorkspaceLocks<T>(op: WorkspaceLockOperation<T>): Prom
         return op.act(tx, locks);
       });
     } catch (err) {
-      const restart = err instanceof WorkspaceLockSetChanged || isUniqueViolation(err);
+      const restart = err instanceof WorkspaceLockSetChanged || isCreateRace(err, createRaces);
       if (!restart) throw err;
       if (attempt >= maxAttempts) {
         throw new ConflictException('Workspace state changed during sign-in; please try again.');
