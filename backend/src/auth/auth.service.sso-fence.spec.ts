@@ -325,6 +325,10 @@ describe('AuthService SSO lifecycle fence', () => {
 
     expect(t.prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(t.transactionClient.$queryRaw).toHaveBeenCalled();
+    expect(t.transactionClient.user.create).toHaveBeenCalledTimes(1);
+    expect(t.transactionClient.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      t.transactionClient.user.create.mock.invocationCallOrder[0],
+    );
     expect(t.prisma.user.create).not.toHaveBeenCalled();
   });
 });
