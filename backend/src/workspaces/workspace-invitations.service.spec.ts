@@ -4,6 +4,7 @@ import { User, WorkspaceRole } from '@prisma/client';
 import { MembershipService } from '../common/workspace/membership.service';
 import { ProblemDocumentException } from '../common/http/problem-document';
 import { WorkspaceInvitationsService } from './workspace-invitations.service';
+import { withWorkspaceLockDouble } from '../test-compat/workspace-lock-double';
 
 /**
  * Manual workspace invitations. PO-REMOVE-4 pins the invitation path as an
@@ -48,6 +49,7 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
 
     const tx: any = {
       // Row locks are no-ops in the fake; the guards below do the deciding.
+      // The PO-231 lock statement answers from `workspace.findUnique` below.
       $queryRaw: async () => [],
       // Emulate the race-safe membership INSERT ... ON CONFLICT DO NOTHING the
       // accept path issues (PO-REMOVE LOW-1): insert only when no row exists.
@@ -174,6 +176,8 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
       workspace: tx.workspace,
       membership: tx.membership,
     } as any;
+    withWorkspaceLockDouble(tx);
+    prisma.$queryRaw = tx.$queryRaw;
     return { svc: new WorkspaceInvitationsService(prisma), prisma, members, invitations, audit };
   }
 
@@ -388,8 +392,11 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
       } as unknown as User;
 
       // First SSO sign-in after the removal, org still entitled: the REVOKED
-      // row stays REVOKED (the upsert's update writes nothing).
-      await membership.ensureEntitledWorkspace(dana, W, WorkspaceRole.MEMBER, null);
+      // row stays REVOKED (the upsert's update writes nothing). The removed
+      // row is an OWNER, so the sign-in fetched a fresh answer first (PO-231).
+      await membership.ensureEntitledWorkspace(dana, W, WorkspaceRole.MEMBER, null, {
+        freshRole: WorkspaceRole.MEMBER,
+      });
       const row = members.find((m) => m.userKey === 'idp-sub-dana');
       expect(row).toMatchObject({ status: 'REVOKED' });
 

@@ -11,6 +11,7 @@ import {
 import { AuthService } from './auth.service';
 import { UsersService } from '../users/users.service';
 import { MembershipService } from '../common/workspace/membership.service';
+import { withWorkspaceLockDouble } from '../test-compat/workspace-lock-double';
 
 /**
  * SSO link re-keys the user's memberships.
@@ -284,7 +285,8 @@ function build(seed: Partial<Store> = {}) {
     pats: [],
     ...seed,
   };
-  const prisma = fakePrisma(store);
+  // PO-231: the fake has no workspace table; every planned workspace is an open row.
+  const prisma = withWorkspaceLockDouble(fakePrisma(store));
   const usersService = new UsersService(prisma);
   const config = new ConfigService({
     DEFAULT_WORKSPACE_ID: OP,
@@ -710,14 +712,27 @@ describe('SSO link re-keys the memberships of a local user', () => {
   it('PO-4 / POREM-R5-2: locks the membership rows under BOTH keys FOR UPDATE before reading them and before any invitation row', async () => {
     const t = build({ memberships: [m('local-pat', A)] });
     await t.signIn();
-    const lock = t.prisma.rawLog[0] as string;
+    const lock = t.prisma.rawLog.find((entry: string) => /FROM memberships/.test(entry)) as string;
     expect(lock).toBeDefined();
     expect(lock).toMatch(/FROM memberships/);
     expect(lock).toMatch(/FOR UPDATE/);
     // Both keys are bound: the old one AND the one the rows end up under.
     expect(lock.endsWith(`|local-pat,${SUB}`)).toBe(true);
-    const lockedAt = t.prisma.$queryRaw.mock.invocationCallOrder[0];
-    expect(lockedAt).toBeLessThan(t.prisma.membership.findMany.mock.invocationCallOrder[0]);
+    const lockCall = t.prisma.$queryRaw.mock.calls.findIndex((call: any[]) =>
+      /FROM\s+memberships/.test(call[0].join('?')),
+    );
+    const lockedAt = t.prisma.$queryRaw.mock.invocationCallOrder[lockCall];
+    // PO-231: the sign-in's PLAN reads memberships (`userKey: { in }`, no
+    // lock) to learn which workspace rows to lock; the re-key's own reads of
+    // the rows it moves (one key each) all come after the membership lock.
+    const rekeyReads = t.prisma.membership.findMany.mock.calls
+      .map((call: any[], i: number) => ({
+        call,
+        at: t.prisma.membership.findMany.mock.invocationCallOrder[i],
+      }))
+      .filter(({ call }: any) => typeof call[0].where.userKey === 'string');
+    expect(rekeyReads.length).toBeGreaterThan(0);
+    for (const { at } of rekeyReads) expect(lockedAt).toBeLessThan(at);
     // Module lock order: membership rows first, invitation rows after.
     expect(lockedAt).toBeLessThan(
       t.prisma.workspaceInvitation.updateMany.mock.invocationCallOrder[0],

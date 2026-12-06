@@ -163,10 +163,21 @@ const zero = (): RekeyCounts => ({
   agentEvents: 0,
 });
 
+export interface RekeyOptions {
+  /**
+   * PO-231: called with every workspace that holds a row under either key,
+   * read AFTER those membership rows are locked and before any membership
+   * write. The SSO caller refuses (or restarts) here when one of them is not
+   * in its locked workspace set or is not open; a throw rolls back the link.
+   */
+  beforeMembershipWrites?: (workspaceIds: string[]) => void | Promise<void>;
+}
+
 export async function rekeyIdentity(
   tx: Prisma.TransactionClient,
   identity: RekeyIdentity,
   logger: Pick<Logger, 'log' | 'warn'>,
+  options: RekeyOptions = {},
 ): Promise<RekeyCounts> {
   const { userId, oldKey, newKey } = identity;
   const total = zero();
@@ -217,6 +228,9 @@ export async function rekeyIdentity(
     if (total.attributions > 0) logRekey(logger, userId, total);
     return total;
   }
+  await options.beforeMembershipWrites?.([
+    ...new Set([...oldRows, ...newRows].map((row) => row.workspaceId)),
+  ]);
 
   const perWorkspace = new Map<string, RekeyCounts>();
   const countsFor = (workspaceId: string): RekeyCounts => {

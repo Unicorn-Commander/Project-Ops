@@ -9,6 +9,8 @@ import { JwtService } from '@nestjs/jwt';
 import { MembershipStatus, User, UserRole, WorkspaceRole } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { AuthService } from './auth.service';
+import { MembershipService } from '../common/workspace/membership.service';
+import { withWorkspaceLockDouble } from '../test-compat/workspace-lock-double';
 import { UsersService } from '../users/users.service';
 import { UsersController } from '../users/users.controller';
 import { OperatorUsersController } from '../users/operator-users.controller';
@@ -103,7 +105,10 @@ function fakePrisma(users: Row[], memberships: MRow[], pats: PatRow[]) {
           cond !== null && typeof cond === 'object' && 'not' in cond ? v !== cond.not : v === cond;
         return memberships.filter(
           (m) =>
-            (where.userKey === undefined || m.userKey === where.userKey) &&
+            (where.userKey === undefined ||
+              (typeof where.userKey === 'object'
+                ? where.userKey.in.includes(m.userKey)
+                : m.userKey === where.userKey)) &&
             is(m.workspaceId, where.workspaceId) &&
             is(m.status, where.status),
         );
@@ -139,7 +144,8 @@ function build() {
   const users: Row[] = [];
   const memberships: MRow[] = [];
   const pats: PatRow[] = [];
-  const prisma = fakePrisma(users, memberships, pats);
+  // PO-231: the fake has no workspace table; every planned workspace is an open row.
+  const prisma = withWorkspaceLockDouble(fakePrisma(users, memberships, pats));
   const usersService = new UsersService(prisma);
   const config = new ConfigService({
     DEFAULT_WORKSPACE_ID: OP,
@@ -148,7 +154,8 @@ function build() {
     KEYCLOAK_REALM: 'example',
   });
   const jwt = new JwtService({ secret: SECRET });
-  const membership = { listActiveWorkspaces: jest.fn(async () => []) };
+  const membership = new MembershipService(prisma, config);
+  jest.spyOn(membership, 'listActiveWorkspaces').mockResolvedValue([]);
   const email = { sendPasswordResetEmail: jest.fn(async () => undefined) };
   const auth = new AuthService(usersService, jwt, config, prisma, email as any, membership as any);
   jest.spyOn(auth as any, 'resolveSsoAccess').mockResolvedValue({
@@ -215,6 +222,7 @@ describe('account pre-squatting: every step fails', () => {
     ).resolves.toBe(row);
 
     // The real owner of the email signs in through SSO with a verified email.
+    const transactionsBefore = t.prisma.$transaction.mock.calls.length;
     const linked = await t.auth.validateKeycloakUser(
       'idp-subject-of-real-owner',
       { email: squat.email, email_verified: true },
@@ -229,7 +237,8 @@ describe('account pre-squatting: every step fails', () => {
       tokenVersion: 1,
     });
     expect(t.pats[0].revokedAt).toBeInstanceOf(Date);
-    expect(t.prisma.$transaction).toHaveBeenCalledTimes(1);
+    // The whole link is ONE transaction (the earlier session was its own).
+    expect(t.prisma.$transaction.mock.calls.length - transactionsBefore).toBe(1);
 
     // The planted password opens nothing.
     await expect(

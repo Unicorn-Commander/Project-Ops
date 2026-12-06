@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { AuthService } from '../auth/auth.service';
 import { MembershipService } from '../common/workspace/membership.service';
+import { withWorkspaceLockDouble } from '../test-compat/workspace-lock-double';
 import { ProblemDocumentException } from '../common/http/problem-document';
 import { ContactsService } from './contacts.service';
 import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
@@ -30,6 +31,28 @@ const DAY = 24 * 60 * 60 * 1000;
 function goneMessage(err: unknown): string {
   const body = (err as GoneException).getResponse();
   return typeof body === 'string' ? body : (body as { message: string }).message;
+}
+
+/**
+ * PO-231: clientSignup locks the invite's workspace through the ONE lock set
+ * (inside the GUC transaction) and signs the session under the session fence.
+ * The REAL MembershipService runs both; this gives the doubles a lock
+ * statement answer (every planned workspace an open row) and a root
+ * `$transaction`. The lifecycle refusals are pinned in the PO-STATE-1 block
+ * below and on PostgreSQL.
+ */
+function fencedMembership(prisma: any): MembershipService {
+  const withWorkspace = prisma.withWorkspace;
+  prisma.withWorkspace = jest.fn(async (ws: string, user: unknown, fn: (client: any) => unknown) =>
+    withWorkspace(ws, user, (client: any) => fn(withWorkspaceLockDouble(client))),
+  );
+  prisma.membership.findMany ??= jest.fn(async () => []);
+  withWorkspaceLockDouble(prisma);
+  const membership = new MembershipService(prisma, {
+    get: (_key: string, fallback?: unknown) => fallback,
+  } as never);
+  jest.spyOn(membership, 'listActiveWorkspaces').mockResolvedValue([]);
+  return membership;
 }
 
 describe('client invite url and lifetime', () => {
@@ -452,10 +475,7 @@ describe('AuthService.clientSignup invite lifetime', () => {
       ),
     };
     const jwt = { sign: jest.fn(() => 'signed-session') };
-    const membershipService = {
-      listActiveWorkspaces: jest.fn(async () => []),
-      assertWorkspaceOpenInTx: jest.fn(async () => undefined),
-    };
+    const membershipService = fencedMembership(prisma);
     const auth = new AuthService(
       {} as never,
       jwt as never,
@@ -565,10 +585,7 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
       ),
     };
     const jwt = { sign: jest.fn(() => 'signed-session') };
-    const membershipService = {
-      listActiveWorkspaces: jest.fn(async () => []),
-      assertWorkspaceOpenInTx: jest.fn(async () => undefined),
-    };
+    const membershipService = fencedMembership(prisma);
     const auth = new AuthService(
       {} as never,
       jwt as never,
@@ -773,10 +790,7 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
       ),
     };
     const jwt = { sign: jest.fn(() => 'signed-session') };
-    const membershipService = {
-      listActiveWorkspaces: jest.fn(async () => []),
-      assertWorkspaceOpenInTx: jest.fn(async () => undefined),
-    };
+    const membershipService = fencedMembership(prisma);
     const auth = new AuthService(
       {} as never,
       jwt as never,
@@ -834,10 +848,7 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
       ),
     };
     const jwt = { sign: jest.fn(() => 'signed-session') };
-    const membershipService = {
-      listActiveWorkspaces: jest.fn(async () => []),
-      assertWorkspaceOpenInTx: jest.fn(async () => undefined),
-    };
+    const membershipService = fencedMembership(prisma);
     const auth = new AuthService(
       {} as never,
       jwt as never,
@@ -920,14 +931,12 @@ describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () 
     const membershipUpsert = jest.fn();
     const membershipDeleteMany = jest.fn();
     const tx = {
-      // A FOR SHARE row lock is a no-op in this fake; the real-lock proof is
-      // the SQL itself, asserted below and in the ordering test.
-      $queryRaw: jest.fn(async () => {
-        calls.push('workspace.for-share-lock');
-        return [];
-      }),
+      // The PO-231 lock statement (one ordered FOR UPDATE) answers from the
+      // faked row; the real-lock proof is the SQL itself, asserted below, and
+      // the PostgreSQL suite.
+      $queryRaw: jest.fn(async () => []),
       workspace: {
-        findUnique: jest.fn(async () => ({ status: workspaceStatus })),
+        findUnique: jest.fn(async (_args?: unknown) => ({ status: workspaceStatus })),
       },
       contact: {
         findUnique: jest.fn(async () => ({
@@ -943,16 +952,34 @@ describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () 
       user: { create: userCreate },
       membership: { upsert: membershipUpsert, deleteMany: membershipDeleteMany },
     };
+    withWorkspaceLockDouble(tx, async (ids) => {
+      calls.push('workspace.lock');
+      return Promise.all(
+        ids.map(async (id) => ({ id, ...(await tx.workspace.findUnique({ where: { id } })) })),
+      );
+    });
     const prisma = {
       membership: {
         findFirst: jest.fn(async () => ({ workspaceId })),
         findMany: jest.fn(async () => []),
       },
-      workspace: { findUnique: jest.fn(async () => ({ status: workspaceStatus })) },
+      workspace: { findUnique: jest.fn(async (_args?: unknown) => ({ status: workspaceStatus })) },
       withWorkspace: jest.fn(
         async (_ws: string, _user: unknown, fn: (client: typeof tx) => unknown) => fn(tx),
       ),
+      $queryRaw: jest.fn(async () => []),
+      $transaction: jest.fn(async (fn: (client: unknown) => unknown): Promise<unknown> =>
+        fn(prisma),
+      ),
     };
+    // The post-commit session fence locks the session workspace on the root
+    // client; its row comes from `prisma.workspace.findUnique` (so a
+    // `...Once` value there models a suspend that committed after signup).
+    withWorkspaceLockDouble(prisma, async (ids) =>
+      Promise.all(
+        ids.map(async (id) => ({ id, ...(await prisma.workspace.findUnique({ where: { id } })) })),
+      ),
+    );
     const membershipService = new MembershipService(
       prisma as never,
       {
@@ -1013,10 +1040,13 @@ describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () 
       expect(body.code).toBe(code);
       expect(body.workspace_status).toBe(status);
       // The check ran INSIDE the signup transaction, on the tx client, under
-      // a FOR SHARE row lock taken before any write.
+      // the ONE ordered FOR UPDATE lock statement, taken before any write.
       expect(prisma.withWorkspace).toHaveBeenCalled();
-      expect(tx.$queryRaw).toHaveBeenCalled();
-      expect(String((tx.$queryRaw as jest.Mock).mock.calls[0][0])).toContain('FOR SHARE');
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+      const lockSql = String((tx.$queryRaw as jest.Mock).mock.calls[0][0]);
+      expect(lockSql).toContain('ORDER BY id');
+      expect(lockSql).toContain('FOR UPDATE');
+      expect((tx.$queryRaw as jest.Mock).mock.calls[0][1]).toEqual(['ws-locked-1']);
       // Nothing was written: no user, no contact flip, no membership rows,
       // and no session was issued.
       expect(userCreate).not.toHaveBeenCalled();
@@ -1030,7 +1060,7 @@ describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () 
   // PO-STATE-1 R2-2: the status check uses the transaction client and runs
   // BEFORE the first write (user.create), so a lock that commits first is
   // seen under the lock and nothing can slip in between check and write.
-  it('takes the FOR SHARE lock on the tx client before user.create', async () => {
+  it('takes the workspace row lock on the tx client before user.create', async () => {
     const created = {
       id: 'user-1',
       email: 'pat.example@example.com',
@@ -1052,9 +1082,9 @@ describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () 
     await auth.clientSignup('tok-open', dto as never);
 
     expect(tx.$queryRaw).toHaveBeenCalled();
-    expect(calls).toContain('workspace.for-share-lock');
+    expect(calls).toContain('workspace.lock');
     expect(calls).toContain('user.create');
-    expect(calls.indexOf('workspace.for-share-lock')).toBeLessThan(calls.indexOf('user.create'));
+    expect(calls.indexOf('workspace.lock')).toBeLessThan(calls.indexOf('user.create'));
   });
 
   // PO-STATE-1 R2-1: the bootstrap (DEFAULT_WORKSPACE_ID) workspace is not

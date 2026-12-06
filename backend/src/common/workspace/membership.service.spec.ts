@@ -10,6 +10,7 @@ import {
 } from './membership.service';
 import { OwnershipReconcileException } from './ownership-reconcile.exception';
 import { PrismaService } from '../../prisma/prisma.service';
+import { withWorkspaceLockDouble } from '../../test-compat/workspace-lock-double';
 import { __resetAccessListCacheForTests } from '../../auth/access-list';
 
 const ORIGINAL_ACCESS_LIST = process.env.PROJECT_OPS_ACCESS_LIST;
@@ -42,7 +43,7 @@ describe('MembershipService', () => {
     const config = {
       get: (k: string, def?: unknown) => (k in env ? env[k] : def),
     } as unknown as ConfigService;
-    return new MembershipService(prismaMock as PrismaService, config);
+    return new MembershipService(withWorkspaceLockDouble(prismaMock) as PrismaService, config);
   }
 
   beforeEach(() => {

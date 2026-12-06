@@ -9,6 +9,7 @@ import { tenancyEnabled } from './feature-flags';
 import { DEFAULT_WORKSPACE_FALLBACK } from './workspace.util';
 import { ProjectCaller, projectCallerFrom } from './project-visibility';
 import { OwnershipReconcileException } from './ownership-reconcile.exception';
+import { WorkspaceLockOperation, WorkspaceLocks, withWorkspaceLocks } from './workspace-lock-set';
 
 /** Workspace lifecycle states that refuse every workspace-scoped request. */
 const LOCKED_WORKSPACE_STATUSES: readonly string[] = ['suspended', 'archived', 'deleting'];
@@ -106,10 +107,6 @@ export interface EntitledSignInOptions {
    * service callers that predate the SSO transaction wrapper.
    */
   freshRole?: WorkspaceRole | (() => Promise<WorkspaceRole>);
-  /** Workspace lifecycle rows already locked by the outer identity fence. */
-  lockedWorkspaceIds?: readonly string[];
-  /** Candidate id reserved by the outer fence for a new slug workspace. */
-  workspaceIdHint?: string;
 }
 
 export interface ActiveWorkspaceMembership {
@@ -270,136 +267,106 @@ export class MembershipService {
   }
 
   /**
-   * The FOR SHARE-locked form of `assertWorkspaceOpen` (PO-STATE-1 R2-2), for
-   * a transaction that is about to WRITE to `workspaceId`: the workspace row
-   * is locked FOR SHARE on the caller's own transaction client first (same
-   * pattern as the invitation accept in workspace-invitations.service), so a
-   * suspend / archive / delete that commits BEFORE the lock is taken is seen
-   * by the read below, and one that wants the row WAITS for this transaction.
-   * Same statuses, same problem documents, same missing-row-is-open rule as
-   * the unlocked check.
+   * PO-231: run `act` with every workspace row named by `plan` locked FOR
+   * UPDATE in ONE ordered statement on this service's transaction. The only
+   * entry point for lifecycle-fenced sign-in, bootstrap, entitlement and
+   * session work; see `workspace-lock-set.ts` for the protocol.
    */
-  async assertWorkspaceOpenInTx(
-    tx: Prisma.TransactionClient,
-    workspaceId: string,
-    lock: 'share' | 'update' = 'share',
-  ): Promise<void> {
-    // Production transaction clients always expose $queryRaw. The guard keeps
-    // the service's small model-only unit-test doubles usable as well. A
-    // caller that may rename or otherwise update the row must take FOR UPDATE
-    // up front; SHARE-to-UPDATE upgrades are a deadlock cycle under concurrent
-    // first logins.
-    if (typeof tx.$queryRaw === 'function') {
-      if (lock === 'update') {
-        await tx.$queryRaw`SELECT id FROM workspaces WHERE id=${workspaceId} FOR UPDATE`;
-      } else {
-        await tx.$queryRaw`SELECT id FROM workspaces WHERE id=${workspaceId} FOR SHARE`;
-      }
-    }
-    const workspace = await tx.workspace.findUnique({
-      where: { id: workspaceId },
-      select: { status: true },
+  async withWorkspaceLocks<T>(
+    plan: WorkspaceLockOperation<T>['plan'],
+    act: WorkspaceLockOperation<T>['act'],
+    transaction?: WorkspaceLockOperation<T>['transaction'],
+  ): Promise<T> {
+    return withWorkspaceLocks({
+      plan,
+      act,
+      transaction: transaction ?? ((fn) => this.runWorkspaceTransaction(fn)),
     });
-    const status = workspace?.status ?? null;
-    if (status !== null && LOCKED_WORKSPACE_STATUSES.includes(status)) {
-      throw workspaceUnavailableProblem(workspaceId, status);
-    }
   }
 
   /**
-   * Check a workspace before an SSO identity can be linked or created. The
-   * transaction is deliberately short: it takes the same row lock as the
-   * later entitlement-provisioning transaction, and returns the stable
-   * lifecycle problem before any identity mutation is attempted.
+   * The workspace a session for `user` runs in when it names none, read on
+   * the caller's transaction: the same rule requests use (default first, then
+   * the oldest ACTIVE membership; bootstrap when tenancy is off or there is
+   * none).
    */
-  async assertWorkspaceOpenForSignIn(workspaceId: string): Promise<void> {
-    await this.runWorkspaceTransaction((tx) => this.assertWorkspaceOpenInTx(tx, workspaceId));
+  async sessionWorkspaceIdInTx(
+    tx: Prisma.TransactionClient,
+    user: Pick<User, 'id' | 'keycloakId'>,
+  ): Promise<string> {
+    const memberships = this.enabled
+      ? await tx.membership.findMany({
+          where: {
+            userKey: MembershipService.membershipKey(user),
+            status: MembershipStatus.ACTIVE,
+          },
+        })
+      : [];
+    return selectEffectiveWorkspace(memberships, this.enabled, this.bootstrapWorkspaceId);
   }
 
-  /** Refuse a locally-issued session whose effective workspace is locked. */
-  async assertSessionWorkspaceOpen(user: Pick<User, 'id' | 'keycloakId'>): Promise<string> {
-    const memberships = this.enabled ? await this.listActiveMemberships(user) : [];
-    const workspaceId = selectEffectiveWorkspace(
-      memberships,
-      this.enabled,
-      this.bootstrapWorkspaceId,
-    );
-    await this.assertWorkspaceOpenForSignIn(workspaceId);
-    return workspaceId;
-  }
-
-  /** Run session issuance while the effective workspace row is locked. */
+  /**
+   * Run session issuance while the effective workspace row is locked; the
+   * session is refused when that workspace is locked or absent.
+   */
   async withSessionFence<T>(
     user: Pick<User, 'id' | 'keycloakId'>,
     fn: (workspaceId: string) => Promise<T>,
     requestedWorkspaceId?: string,
   ): Promise<T> {
-    return this.runWorkspaceTransaction(async (tx) => {
-      const memberships = this.enabled
-        ? await tx.membership.findMany({
-            where: {
-              userKey: MembershipService.membershipKey(user),
-              status: MembershipStatus.ACTIVE,
-            },
-          })
-        : [];
-      const workspaceId =
-        requestedWorkspaceId?.trim() ||
-        selectEffectiveWorkspace(memberships, this.enabled, this.bootstrapWorkspaceId);
-      await this.assertWorkspaceOpenInTx(tx, workspaceId, 'share');
-      return fn(workspaceId);
-    });
+    const target = async (tx: Prisma.TransactionClient) =>
+      requestedWorkspaceId?.trim() || (await this.sessionWorkspaceIdInTx(tx, user));
+    return this.withWorkspaceLocks(
+      async (tx) => [await target(tx)],
+      async (tx, locks) => {
+        const workspaceId = await target(tx);
+        locks.requireOpen(workspaceId);
+        return fn(workspaceId);
+      },
+    );
   }
 
-  /** Lock several lifecycle rows in one deterministic order before identity writes. */
-  async assertWorkspacesOpenInTx(
-    tx: Prisma.TransactionClient,
-    workspaceIds: readonly string[],
-    lock: 'share' | 'update' = 'share',
-    options: { skipLocked?: boolean } = {},
-  ): Promise<readonly string[]> {
-    const open: string[] = [];
-    for (const workspaceId of [...new Set(workspaceIds)].sort()) {
-      try {
-        await this.assertWorkspaceOpenInTx(tx, workspaceId, lock);
-        open.push(workspaceId);
-      } catch (err) {
-        if (!options.skipLocked || !(err instanceof HttpException)) throw err;
-      }
-    }
-    return open;
-  }
-
-  /** Use the real interactive transaction in production; test doubles may expose model methods only. */
+  /** Interactive transaction for every fenced operation; no transaction, no fence. */
   private async runWorkspaceTransaction<T>(
     fn: (tx: Prisma.TransactionClient) => Promise<T>,
   ): Promise<T> {
-    if (typeof this.prisma.$transaction === 'function') {
-      return this.prisma.$transaction(fn);
+    if (typeof this.prisma.$transaction !== 'function') {
+      throw new Error('A workspace lifecycle fence requires an interactive transaction.');
     }
-    return fn(this.prisma as unknown as Prisma.TransactionClient);
+    return this.prisma.$transaction(fn);
   }
 
-  /** Resolve an Ops-Center org to its local workspace without locking it. */
-  async entitledWorkspaceIdInTx(
+  /** The deterministic slug a non-UUID Ops-Center org id maps to. */
+  static entitledSlug(org: string): string {
+    return UUID_RE.test(org)
+      ? `org-${org.slice(0, 8)}`
+      : `org-${
+          org
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 40) || 'tenant'
+        }`;
+  }
+
+  /**
+   * The workspace id an entitled org resolves to right now, for a lock plan
+   * (no lock taken): the bootstrap id, the org id itself when it is a UUID
+   * (present or not), or the id currently holding the org's slug. Null only
+   * for a slug nobody holds yet: that row does not exist, so it cannot be
+   * locked; creating it goes through the slug's unique index instead.
+   */
+  async entitledWorkspaceIdForPlan(
     tx: Prisma.TransactionClient,
     orgId: string,
   ): Promise<string | null> {
     const org = orgId.trim();
     if (!org) return null;
-    if (org === this.bootstrapWorkspaceId) return org;
-    if (UUID_RE.test(org)) {
-      const row = await tx.workspace.findUnique({ where: { id: org }, select: { id: true } });
-      return row?.id ?? null;
-    }
-    const slug = `org-${
-      org
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 40) || 'tenant'
-    }`;
-    const row = await tx.workspace.findUnique({ where: { slug }, select: { id: true } });
+    if (org === this.bootstrapWorkspaceId || UUID_RE.test(org)) return org;
+    const row = await tx.workspace.findUnique({
+      where: { slug: MembershipService.entitledSlug(org) },
+      select: { id: true },
+    });
     return row?.id ?? null;
   }
 
@@ -577,68 +544,56 @@ export class MembershipService {
   async ensureSeededMembership(user: User): Promise<void> {
     if (!this.enabled) return;
     const userKey = MembershipService.membershipKey(user);
-
-    // A removal tombstone in the bootstrap workspace outranks the allow-list:
-    // no re-seed, whatever else the user's rows look like.
-    const revokedHere = await this.prisma.membership.findFirst({
-      where: { userKey, workspaceId: this.bootstrapWorkspaceId, status: MembershipStatus.REVOKED },
-    });
-    if (revokedHere) return;
-
-    // POREM-FU-G: a REVOKED row in ANOTHER workspace no longer blocks the
-    // allow-list seed here. The PO-REMOVE-3 guard above (revoked in the
-    // bootstrap workspace) still stops re-seeding into the bootstrap
-    // workspace where the user was removed, and an ACTIVE row anywhere still
-    // suppresses the seed (the user already belongs somewhere; the
-    // entitlements path manages that workspace).
-    const existing = await this.prisma.membership.findFirst({
-      where: { userKey, status: { not: MembershipStatus.REVOKED } },
-    });
-    if (existing) return;
-
+    const workspaceId = this.bootstrapWorkspaceId;
     const access = resolveUserAccess(user.email);
     if (!access.allowed) return; // not allow-listed -> no seed; gate will 403.
-
-    const workspaceId = this.bootstrapWorkspaceId;
     const role = MembershipService.suiteRoleForAccess(access.role);
-    await this.runWorkspaceTransaction((tx) =>
-      this.ensureSeededMembershipInTx(tx, user, userKey, workspaceId, role),
-    );
-    this.logger.log(
-      `Seeded ${role} membership for ${user.email} in workspace ${workspaceId} (allow-list)`,
-    );
-  }
 
-  /** Transaction-scoped bootstrap seed used by the fenced SSO path. */
-  async ensureSeededMembershipInTx(
-    tx: Prisma.TransactionClient,
-    user: User,
-    userKey = MembershipService.membershipKey(user),
-    workspaceId = this.bootstrapWorkspaceId,
-    role = MembershipService.suiteRoleForAccess(resolveUserAccess(user.email).role),
-  ): Promise<void> {
-    // The status read and the ACTIVE membership insert are one fenced
-    // operation. In particular, a locked bootstrap row must not be seeded
-    // and then rejected only by the later workspace guard.
-    const ws = await tx.workspace.findUnique({ where: { id: workspaceId } });
-    if (!ws) {
-      this.logger.warn(
-        `Cannot seed membership for ${user.email}: bootstrap workspace ${workspaceId} not present`,
-      );
-      return;
-    }
-    await this.assertWorkspaceOpenInTx(tx, workspaceId);
-    await tx.membership.upsert({
-      where: { userKey_workspaceId: { userKey, workspaceId } },
-      update: {},
-      create: {
-        userKey,
-        workspaceId,
-        role,
-        status: MembershipStatus.ACTIVE,
-        isDefault: true,
+    // PO-231: the bootstrap row is locked (one-row lock set) before the seed
+    // decision is read, so a suspend either commits first and is seen, or
+    // waits for this insert to commit.
+    const seeded = await this.withWorkspaceLocks(
+      async () => [workspaceId],
+      async (tx, locks) => {
+        // A removal tombstone in the bootstrap workspace outranks the
+        // allow-list: no re-seed, whatever else the user's rows look like.
+        // POREM-FU-G: a REVOKED row in ANOTHER workspace no longer blocks the
+        // seed; an ACTIVE (or SUSPENDED) row anywhere still suppresses it.
+        const revokedHere = await tx.membership.findFirst({
+          where: { userKey, workspaceId, status: MembershipStatus.REVOKED },
+        });
+        if (revokedHere) return false;
+        const existing = await tx.membership.findFirst({
+          where: { userKey, status: { not: MembershipStatus.REVOKED } },
+        });
+        if (existing) return false;
+        if (locks.state(workspaceId) === 'absent') {
+          // Absent is never a membership target.
+          this.logger.warn(
+            `Cannot seed membership for ${user.email}: bootstrap workspace ${workspaceId} not present`,
+          );
+          return false;
+        }
+        locks.requireOpen(workspaceId);
+        await tx.membership.upsert({
+          where: { userKey_workspaceId: { userKey, workspaceId } },
+          update: {},
+          create: {
+            userKey,
+            workspaceId,
+            role,
+            status: MembershipStatus.ACTIVE,
+            isDefault: true,
+          },
+        });
+        return true;
       },
-    });
+    );
+    if (seeded) {
+      this.logger.log(
+        `Seeded ${role} membership for ${user.email} in workspace ${workspaceId} (allow-list)`,
+      );
+    }
   }
 
   /**
@@ -697,101 +652,63 @@ export class MembershipService {
     const org = orgId?.trim();
     if (!org) return null;
 
-    return this.runWorkspaceTransaction((tx) =>
-      this.ensureEntitledWorkspaceInTx(tx, user, org, role, displayNameHint, opts),
+    return this.withWorkspaceLocks(
+      async (tx) => [await this.entitledWorkspaceIdForPlan(tx, org)],
+      (tx, locks) =>
+        this.ensureEntitledWorkspaceLocked(tx, locks, user, org, role, displayNameHint, opts),
     );
   }
 
-  /** Same entitlement operation for an outer SSO identity transaction. */
-  async ensureEntitledWorkspaceInTx(
+  /**
+   * The entitlement write for a caller that already holds the PO-231 lock
+   * set (`withWorkspaceLocks`) on `tx`. Every lifecycle decision is read from
+   * `locks`; a target the plan did not lock restarts the operation, a locked
+   * target refuses, and an absent target is created by THIS transaction
+   * (INSERT on the id / slug unique keys; a concurrent creator that commits
+   * first makes it fail with P2002 and the operation restarts and locks it).
+   */
+  async ensureEntitledWorkspaceLocked(
     tx: Prisma.TransactionClient,
+    locks: WorkspaceLocks,
     user: User,
     orgId: string,
     role: WorkspaceRole,
     displayNameHint?: string | null,
     opts?: EntitledSignInOptions,
-  ): Promise<string | null> {
+  ): Promise<string> {
     const org = orgId.trim();
-    if (!org) return null;
 
-    // NEVER route an entitled customer into the operator's bootstrap tenant.
+    // NEVER route an entitled customer into the operator's bootstrap tenant;
+    // an entitlement naming it signs in there only while it is open.
     if (org === this.bootstrapWorkspaceId) {
-      if (!opts?.lockedWorkspaceIds?.includes(org)) {
-        await this.assertWorkspaceOpenInTx(tx, org, 'update');
-      }
+      locks.requireOpen(org);
       return this.bootstrapWorkspaceId;
     }
 
     const userKey = MembershipService.membershipKey(user);
-    const isUuid = UUID_RE.test(org);
-    const slug = isUuid
-      ? `org-${org.slice(0, 8)}`
-      : `org-${
-          org
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/^-+|-+$/g, '')
-            .slice(0, 40) || 'tenant'
-        }`;
+    const slug = MembershipService.entitledSlug(org);
     const orgName = displayNameHint?.trim().slice(0, 120) || null;
     const displayName = orgName ?? UNNAMED_WORKSPACE_DISPLAY_NAME;
 
-    // Find an existing workspace for this org: by id when the org id IS the
-    // workspace id, else by the deterministic slug. The lookup, lifecycle
-    // lock, rename, and membership writes all use this same transaction.
-    let workspace = isUuid
-      ? await tx.workspace.findUnique({ where: { id: org } })
-      : await tx.workspace.findUnique({ where: { slug } });
-    let workspaceLocked = false;
-
-    if (!workspace) {
-      const id = isUuid ? org : (opts?.workspaceIdHint ?? uuidv4());
-      let savepoint = false;
-      try {
-        // A savepoint keeps a concurrent unique-create conflict recoverable
-        // without leaving this transaction before the winner is locked.
-        if (typeof tx.$executeRaw === 'function') {
-          await tx.$executeRaw`SAVEPOINT entitled_workspace_create`;
-          savepoint = true;
-        }
-        workspace = await tx.workspace.create({
-          data: { id, slug, displayName },
-        });
-        this.logger.log(`Provisioned workspace ${workspace.id} (${slug}) for entitled org ${org}`);
-      } catch (err) {
-        if (savepoint) {
-          await tx.$executeRaw`ROLLBACK TO SAVEPOINT entitled_workspace_create`;
-        }
-        // Concurrent first-login from two users of the same org: one create
-        // wins, the other re-reads rather than failing the login. This
-        // recovery remains in the transaction and is locked below.
-        workspace = isUuid
-          ? await tx.workspace.findUnique({ where: { id: org } })
-          : await tx.workspace.findUnique({ where: { slug } });
-        if (!workspace) {
-          this.logger.error(
-            `Failed to provision workspace for org ${org}: ${(err as Error).message}`,
-          );
-          return null;
-        }
-        // The winner is checked before leaving the recovery branch, so a
-        // locked row can never reach the rename or membership writes below.
-        await this.assertWorkspaceOpenInTx(tx, workspace.id, 'update');
-        workspaceLocked = true;
-      }
-    }
-
-    // Every existing or recovered workspace is locked before any rename or
-    // membership write. FOR UPDATE is taken up front to avoid a concurrent
-    // SHARE-to-UPDATE upgrade deadlock.
-    if (!workspaceLocked && !opts?.lockedWorkspaceIds?.includes(workspace.id)) {
-      await this.assertWorkspaceOpenInTx(tx, workspace.id, 'update');
+    // Resolve the org's workspace AFTER the batch is locked: by id when the
+    // org id IS the workspace id, else by the deterministic slug. `locks.row`
+    // restarts the operation if this resolves to a row the plan did not lock.
+    const targetId = await this.entitledWorkspaceIdForPlan(tx, org);
+    let workspace = targetId ? locks.row(targetId) : null;
+    if (workspace) {
+      locks.requireOpen(workspace.id);
+    } else {
+      const created = await tx.workspace.create({
+        data: { id: targetId ?? uuidv4(), slug, displayName, status: 'active' },
+        select: { id: true, status: true, slug: true, displayName: true, orgId: true },
+      });
+      locks.adoptCreated(created);
+      workspace = locks.requireOpen(created.id);
+      this.logger.log(`Provisioned workspace ${workspace.id} (${slug}) for entitled org ${org}`);
     }
 
     // A workspace created before the org name was known adopts it on the
     // first sign-in that carries one. A name anyone has chosen is kept.
-    // Conditional on the placeholder still being there, so a rename that
-    // lands between the read and this write is never overwritten.
     if (orgName && workspaceNeedsName(workspace)) {
       await tx.workspace.updateMany({
         where: { id: workspace.id, displayName: workspace.displayName },
@@ -854,7 +771,14 @@ export class MembershipService {
   ): Promise<void> {
     let fresh: WorkspaceRole;
     try {
-      fresh = typeof freshRole === 'function' ? await freshRole() : (freshRole ?? cachedRole);
+      if (freshRole === undefined) {
+        // PO-231: the fresh answer is fetched BEFORE the lifecycle locks are
+        // taken. A demotion that only became pending after that (an OWNER
+        // grant committed in between) has no fresh answer: refuse, never
+        // demote on the possibly 900 s old cached decision.
+        throw new Error('no fresh entitlement answer was fetched for a pending demotion');
+      }
+      fresh = typeof freshRole === 'function' ? await freshRole() : freshRole;
     } catch (err) {
       if (err instanceof HttpException) throw err;
       this.logger.error(

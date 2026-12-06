@@ -25,6 +25,7 @@ import { PatService } from '../pat/pat.service';
 import { McpController } from '../../mcp/mcp.controller';
 import { WorkspaceMembershipGuard } from '../../common/workspace/workspace-membership.guard';
 import { MembershipService } from '../../common/workspace/membership.service';
+import { withWorkspaceLockDouble } from '../../test-compat/workspace-lock-double';
 import { createMcpCorsMiddleware } from './mcp-cors';
 import { OAuthDiscoveryController } from './oauth-discovery.controller';
 import { OAuthDiscoveryService } from './oauth-discovery.service';
@@ -322,27 +323,54 @@ describe('Project Ops MCP OAuth discovery and resource-server boundary', () => {
     expectNoProjectOpsAccess(response);
   });
 
+  /**
+   * PO-231: SSO runs in one transaction behind the workspace lock set with a
+   * real MembershipService. The double routes the transaction client's user
+   * reads/creates to the `users` double and answers the lock statement (every
+   * planned workspace is an open row); the entitlement write records its
+   * arguments (it is covered by entitled-workspace.spec and PostgreSQL).
+   */
+  function ssoAuthService(users: { findByKeycloakId: jest.Mock; create: jest.Mock }) {
+    const rows: any[] = [];
+    const prisma: any = withWorkspaceLockDouble({
+      user: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findUnique: jest.fn(async ({ where }: any) =>
+          where.keycloakId !== undefined ? users.findByKeycloakId(where.keycloakId) : null,
+        ),
+        create: jest.fn(async ({ data }: any) => users.create(data)),
+        updateMany: jest.fn(async () => ({ count: 0 })),
+      },
+      membership: {
+        findMany: jest.fn(async () => rows),
+        findFirst: jest.fn(async () => null),
+      },
+      workspaceInvitation: { findMany: jest.fn().mockResolvedValue([]) },
+    });
+    const membership = new MembershipService(prisma, config);
+    jest
+      .spyOn(membership, 'ensureEntitledWorkspaceLocked')
+      .mockImplementation(async (_tx, _locks, user, org, role) => {
+        rows.push({
+          userKey: MembershipService.membershipKey(user),
+          workspaceId: org,
+          role,
+          status: 'ACTIVE',
+          isDefault: true,
+          createdAt: new Date(),
+        });
+        return org;
+      });
+    const auth = new AuthService(users as any, {} as any, config, prisma, {} as any, membership);
+    return { auth, membership };
+  }
+
   function deniedAuthService() {
     const users = {
       findByKeycloakId: jest.fn().mockResolvedValue(null),
       create: jest.fn(),
     };
-    const prisma = {
-      user: { findMany: jest.fn().mockResolvedValue([]) },
-      workspaceInvitation: { findMany: jest.fn().mockResolvedValue([]) },
-    };
-    const membership = {
-      ensureEntitledWorkspace: jest.fn(),
-      assertWorkspaceOpenForSignIn: jest.fn().mockResolvedValue(undefined),
-    };
-    const auth = new AuthService(
-      users as any,
-      {} as any,
-      config,
-      prisma as any,
-      {} as any,
-      membership as any,
-    );
+    const { auth, membership } = ssoAuthService(users);
     return { auth, users, membership };
   }
 
@@ -422,7 +450,7 @@ describe('Project Ops MCP OAuth discovery and resource-server boundary', () => {
       expectNoProjectOpsAccess(rest);
       expect(users.create).not.toHaveBeenCalled();
       expect(users.findByKeycloakId).toHaveBeenCalledWith('fictional-unprovisioned-sub');
-      expect(membership.ensureEntitledWorkspace).not.toHaveBeenCalled();
+      expect(membership.ensureEntitledWorkspaceLocked).not.toHaveBeenCalled();
       expect(
         warnings.some((line) => line.includes('Rejected SSO JIT for stranger@fictional.example')),
       ).toBe(true);
@@ -485,7 +513,7 @@ describe('Project Ops MCP OAuth discovery and resource-server boundary', () => {
       expectNoProjectOpsAccess(rest);
       expect(users.create).not.toHaveBeenCalled();
       expect(users.findByKeycloakId).not.toHaveBeenCalled();
-      expect(membership.ensureEntitledWorkspace).not.toHaveBeenCalled();
+      expect(membership.ensureEntitledWorkspaceLocked).not.toHaveBeenCalled();
       expect(fetchMock).toHaveBeenCalled();
       expect(
         warnings.some((line) => line.includes('Rejected SSO for member@fictional.example')),
@@ -546,18 +574,7 @@ describe('Project Ops MCP OAuth discovery and resource-server boundary', () => {
       findByKeycloakId: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue(firstLoginUser),
     };
-    const membership = {
-      ensureEntitledWorkspace: jest.fn().mockResolvedValue('01924a3c-0000-7000-8000-000000000123'),
-      assertWorkspaceOpenForSignIn: jest.fn().mockResolvedValue(undefined),
-    };
-    const actualAuth = new AuthService(
-      users as any,
-      {} as any,
-      config,
-      { user: { findMany: jest.fn().mockResolvedValue([]) } } as any,
-      {} as any,
-      membership as any,
-    );
+    const { auth: actualAuth, membership } = ssoAuthService(users);
     const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({
       ok: true,
       status: 200,
@@ -599,13 +616,18 @@ describe('Project Ops MCP OAuth discovery and resource-server boundary', () => {
         .expect(200);
 
       expect(response.body).toEqual({ ok: true });
-      expect(membership.ensureEntitledWorkspace).toHaveBeenCalledWith(
-        firstLoginUser,
-        '01924a3c-0000-7000-8000-000000000123',
-        WorkspaceRole.MEMBER,
-        'Fictional Acme Studio',
-        { freshRole: expect.any(Function) },
-      );
+      expect(
+        (membership.ensureEntitledWorkspaceLocked as jest.Mock).mock.calls.map((c: any[]) =>
+          c.slice(2, 6),
+        ),
+      ).toEqual([
+        [
+          firstLoginUser,
+          '01924a3c-0000-7000-8000-000000000123',
+          WorkspaceRole.MEMBER,
+          'Fictional Acme Studio',
+        ],
+      ]);
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(fetchMock.mock.calls[0][1]).toEqual(
         expect.objectContaining({

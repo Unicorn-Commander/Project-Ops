@@ -4,6 +4,17 @@ import { MembershipStatus, UserRole, WorkspaceRole } from '@prisma/client';
 import { ProblemDocumentException } from '../common/http/problem-document';
 import { MembershipService } from '../common/workspace/membership.service';
 import { AuthService } from './auth.service';
+import {
+  isWorkspaceLockStatement,
+  rowsFromList,
+  withWorkspaceLockDouble,
+} from '../test-compat/workspace-lock-double';
+
+/** The id batches passed to the ONE lock statement, in call order. */
+const lockBatches = (client: any): string[][] =>
+  client.$queryRaw.mock.calls
+    .filter((call: any[]) => isWorkspaceLockStatement(call[0]))
+    .map((call: any[]) => call[1]);
 
 const ORG = 'Acme Corp!';
 const SLUG = 'org-acme-corp';
@@ -64,13 +75,23 @@ function make(
     },
     membership: {
       findMany: jest.fn(async ({ where }: any) =>
-        memberships.filter((m) => !where || !where.userKey || m.userKey === where.userKey),
+        memberships.filter(
+          (m) =>
+            (!where?.userKey ||
+              (typeof where.userKey === 'string'
+                ? m.userKey === where.userKey
+                : where.userKey.in.includes(m.userKey))) &&
+            (!where?.status || m.status === where.status),
+        ),
       ),
       findFirst: jest.fn(
         async ({ where }: any) =>
           memberships.find(
             (m) =>
-              m.userKey === where.userKey &&
+              (typeof where.userKey === 'string'
+                ? m.userKey === where.userKey
+                : where.userKey.in.includes(m.userKey)) &&
+              (!where.role || m.role === where.role) &&
               (!where.workspaceId || m.workspaceId === where.workspaceId) &&
               (!where.status || m.status === where.status || m.status !== MembershipStatus.REVOKED),
           ) ?? null,
@@ -155,6 +176,10 @@ function make(
     }
   }
   transactionClient.$queryRaw = jest.fn(async () => []);
+  withWorkspaceLockDouble(
+    transactionClient,
+    rowsFromList(() => workspaces),
+  );
   transactionClient.$executeRaw = jest.fn(async () => 1);
   prisma.$transaction = jest.fn(async (fn: any) => {
     const result = await fn(transactionClient);
@@ -287,10 +312,8 @@ describe('AuthService SSO lifecycle fence', () => {
     );
 
     expect((user as any).__fencedWorkspaceId).toBe('ws-default');
-    expect(t.transactionClient.$queryRaw.mock.calls.map((call: any[]) => call[1])).toEqual([
-      'ws-acme',
-      'ws-default',
-    ]);
+    // ONE statement locks the entitlement target AND the effective default.
+    expect(lockBatches(t.transactionClient)).toEqual([['ws-acme', 'ws-default']]);
   });
 
   it('refuses an invitation-only first login when bootstrap is locked', async () => {
@@ -380,11 +403,7 @@ describe('AuthService SSO lifecycle fence', () => {
       email_verified: true,
     });
 
-    expect(t.transactionClient.$queryRaw.mock.calls.map((call: any[]) => call[1])).toEqual([
-      'ws-a',
-      'ws-bootstrap',
-      'ws-z',
-    ]);
+    expect(lockBatches(t.transactionClient)).toEqual([['ws-a', 'ws-bootstrap', 'ws-z']]);
   });
 
   it('locks an existing identity workspace before re-keying it', async () => {
@@ -401,13 +420,12 @@ describe('AuthService SSO lifecycle fence', () => {
       workspaceId: 'ws-locked-other',
       status: MembershipStatus.ACTIVE,
     });
-    t.prisma.workspace.findUnique.mockImplementation(async ({ where }: any) =>
-      where.id === 'ws-locked-other'
-        ? { id: 'ws-locked-other', status: 'archived' }
-        : where.slug === SLUG
-          ? { id: 'ws-acme', slug: SLUG, displayName: 'New workspace', status: 'active' }
-          : null,
-    );
+    t.workspaces.push({
+      id: 'ws-locked-other',
+      slug: 'locked-other',
+      displayName: 'Other',
+      status: 'archived',
+    });
 
     await expect(
       t.auth.validateKeycloakUser('sub-2', {
@@ -416,6 +434,8 @@ describe('AuthService SSO lifecycle fence', () => {
       }),
     ).rejects.toBeInstanceOf(ProblemDocumentException);
     expect(t.prisma.user.updateMany).not.toHaveBeenCalled();
+    expect(t.transactionClient.user.updateMany).not.toHaveBeenCalled();
+    expect(t.transactionClient.membership.update).not.toHaveBeenCalled();
   });
 
   it('keeps re-key mutations on the transaction client after the lifecycle lock', async () => {
@@ -544,9 +564,10 @@ describe('AuthService SSO lifecycle fence', () => {
       order.push('fresh-role');
       return WorkspaceRole.MEMBER;
     });
-    t.transactionClient.$queryRaw.mockImplementation(async () => {
+    const lockAnswer = t.transactionClient.$queryRaw.getMockImplementation();
+    t.transactionClient.$queryRaw.mockImplementation(async (...args: any[]) => {
       order.push('lifecycle-lock');
-      return [];
+      return lockAnswer(...args);
     });
 
     await t.auth.validateKeycloakUser(
@@ -565,11 +586,8 @@ describe('AuthService SSO lifecycle fence', () => {
       email: 'member4@fictional.example',
       email_verified: true,
     });
-    t.prisma.workspace.findUnique.mockImplementation(async ({ where }: any) =>
-      where.id === 'ws-acme'
-        ? { id: 'ws-acme', slug: SLUG, displayName: 'New workspace', status: 'suspended' }
-        : null,
-    );
+    // Committed between the identity transaction and the session fence.
+    t.workspaces.find((w) => w.id === 'ws-acme')!.status = 'suspended';
 
     await expect(t.auth.generateTokenForUser(user)).rejects.toBeInstanceOf(
       ProblemDocumentException,

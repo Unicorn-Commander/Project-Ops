@@ -48,7 +48,14 @@ describe('AuthService.login refusals (PO-BF)', () => {
       claimAttempt: jest.fn(async () => void calls.push('claim')),
       reset: jest.fn(async () => void calls.push('reset')),
     };
-    const membership = { listActiveWorkspaces: jest.fn(async () => []) };
+    const membership = {
+      listActiveWorkspaces: jest.fn(async () => []),
+      // PO-231: the session fence (locks the effective workspace row; proven
+      // on PostgreSQL) passes through here.
+      withSessionFence: jest.fn(async (_user: unknown, sign: (ws: string) => unknown) =>
+        sign('bootstrap'),
+      ),
+    };
     const auth = new AuthService(
       users as any,
       new JwtService({ secret: 'login-spec-only' }),
@@ -207,7 +214,14 @@ describe('LoginAttemptLimiter.claimAttempt and /64 keying (PO-157-P3s)', () => {
       findByEmail: jest.fn(async (email: string) => (rows[email] as User) ?? null),
       updateLastLogin: jest.fn(async () => undefined),
     };
-    const membership = { listActiveWorkspaces: jest.fn(async () => []) };
+    const membership = {
+      listActiveWorkspaces: jest.fn(async () => []),
+      // PO-231: the session fence (locks the effective workspace row; proven
+      // on PostgreSQL) passes through here.
+      withSessionFence: jest.fn(async (_user: unknown, sign: (ws: string) => unknown) =>
+        sign('bootstrap'),
+      ),
+    };
     const auth = new AuthService(
       users as any,
       new JwtService({ secret: 'login-spec-only' }),
