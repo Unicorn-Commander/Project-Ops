@@ -15,6 +15,52 @@ const LOCKED_WORKSPACE_STATUSES: readonly string[] = ['suspended', 'archived', '
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export type EffectiveWorkspaceMembership = Pick<
+  Membership,
+  'workspaceId' | 'status' | 'isDefault' | 'createdAt'
+>;
+
+/**
+ * Select the workspace used when a request or session has no explicit target.
+ * Keep this pure so provisioning can predict the result after its own writes.
+ */
+export function selectEffectiveWorkspace(
+  memberships: readonly EffectiveWorkspaceMembership[],
+  tenancyIsEnabled: boolean,
+  bootstrapWorkspaceId: string,
+  entitlementWorkspaceId?: string | null,
+): string {
+  if (!tenancyIsEnabled) return bootstrapWorkspaceId;
+
+  const rows = memberships.filter((membership) => membership.status === MembershipStatus.ACTIVE);
+  if (
+    entitlementWorkspaceId &&
+    !memberships.some((membership) => membership.workspaceId === entitlementWorkspaceId)
+  ) {
+    const hasNonRevokedMembership = memberships.some(
+      (membership) => membership.status !== MembershipStatus.REVOKED,
+    );
+    rows.push({
+      workspaceId: entitlementWorkspaceId,
+      status: MembershipStatus.ACTIVE,
+      isDefault: !hasNonRevokedMembership,
+      // The upsert's createdAt is assigned at commit time. Existing rows are
+      // older than a new membership, so use the current instant for the
+      // pre-write prediction rather than elevating the synthetic row.
+      createdAt: new Date(),
+    });
+  }
+
+  const selected = [...rows].sort((a, b) => {
+    const defaultOrder = Number(b.isDefault) - Number(a.isDefault);
+    if (defaultOrder !== 0) return defaultOrder;
+    const aCreatedAt = a.createdAt instanceof Date ? a.createdAt.getTime() : 0;
+    const bCreatedAt = b.createdAt instanceof Date ? b.createdAt.getTime() : 0;
+    return aCreatedAt - bCreatedAt;
+  })[0];
+  return selected?.workspaceId ?? bootstrapWorkspaceId;
+}
+
 /**
  * Name given to an entitled workspace when neither Ops-Center nor the sign-in
  * token carries an org name. The owner is prompted to rename it (needsName).
@@ -60,6 +106,10 @@ export interface EntitledSignInOptions {
    * service callers that predate the SSO transaction wrapper.
    */
   freshRole?: WorkspaceRole | (() => Promise<WorkspaceRole>);
+  /** Workspace lifecycle rows already locked by the outer identity fence. */
+  lockedWorkspaceIds?: readonly string[];
+  /** Candidate id reserved by the outer fence for a new slug workspace. */
+  workspaceIdHint?: string;
 }
 
 export interface ActiveWorkspaceMembership {
@@ -268,12 +318,12 @@ export class MembershipService {
 
   /** Refuse a locally-issued session whose effective workspace is locked. */
   async assertSessionWorkspaceOpen(user: Pick<User, 'id' | 'keycloakId'>): Promise<string> {
-    let workspaceId = this.bootstrapWorkspaceId;
-    if (this.enabled) {
-      const memberships = await this.listActiveMemberships(user);
-      const target = memberships.find((m) => m.isDefault) ?? memberships[0];
-      if (target) workspaceId = target.workspaceId;
-    }
+    const memberships = this.enabled ? await this.listActiveMemberships(user) : [];
+    const workspaceId = selectEffectiveWorkspace(
+      memberships,
+      this.enabled,
+      this.bootstrapWorkspaceId,
+    );
     await this.assertWorkspaceOpenForSignIn(workspaceId);
     return workspaceId;
   }
@@ -285,17 +335,17 @@ export class MembershipService {
     requestedWorkspaceId?: string,
   ): Promise<T> {
     return this.runWorkspaceTransaction(async (tx) => {
-      let workspaceId = requestedWorkspaceId?.trim() || this.bootstrapWorkspaceId;
-      if (!requestedWorkspaceId && this.enabled) {
-        const memberships = await tx.membership.findMany({
-          where: {
-            userKey: MembershipService.membershipKey(user),
-            status: MembershipStatus.ACTIVE,
-          },
-          orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
-        });
-        workspaceId = memberships[0]?.workspaceId ?? workspaceId;
-      }
+      const memberships = this.enabled
+        ? await tx.membership.findMany({
+            where: {
+              userKey: MembershipService.membershipKey(user),
+              status: MembershipStatus.ACTIVE,
+            },
+          })
+        : [];
+      const workspaceId =
+        requestedWorkspaceId?.trim() ||
+        selectEffectiveWorkspace(memberships, this.enabled, this.bootstrapWorkspaceId);
       await this.assertWorkspaceOpenInTx(tx, workspaceId, 'share');
       return fn(workspaceId);
     });
@@ -419,9 +469,7 @@ export class MembershipService {
       return target;
     }
 
-    // No explicit target: the default membership, else the first.
-    const def = memberships.find((m) => m.isDefault) ?? memberships[0];
-    return def.workspaceId;
+    return selectEffectiveWorkspace(memberships, this.enabled, fallback);
   }
 
   /** Fresh workspace management authority; never promotes the app-wide user role. */
@@ -668,7 +716,9 @@ export class MembershipService {
 
     // NEVER route an entitled customer into the operator's bootstrap tenant.
     if (org === this.bootstrapWorkspaceId) {
-      await this.assertWorkspaceOpenInTx(tx, org, 'update');
+      if (!opts?.lockedWorkspaceIds?.includes(org)) {
+        await this.assertWorkspaceOpenInTx(tx, org, 'update');
+      }
       return this.bootstrapWorkspaceId;
     }
 
@@ -695,7 +745,7 @@ export class MembershipService {
     let workspaceLocked = false;
 
     if (!workspace) {
-      const id = isUuid ? org : uuidv4();
+      const id = isUuid ? org : (opts?.workspaceIdHint ?? uuidv4());
       let savepoint = false;
       try {
         // A savepoint keeps a concurrent unique-create conflict recoverable
@@ -734,7 +784,9 @@ export class MembershipService {
     // Every existing or recovered workspace is locked before any rename or
     // membership write. FOR UPDATE is taken up front to avoid a concurrent
     // SHARE-to-UPDATE upgrade deadlock.
-    if (!workspaceLocked) await this.assertWorkspaceOpenInTx(tx, workspace.id, 'update');
+    if (!workspaceLocked && !opts?.lockedWorkspaceIds?.includes(workspace.id)) {
+      await this.assertWorkspaceOpenInTx(tx, workspace.id, 'update');
+    }
 
     // A workspace created before the org name was known adopts it on the
     // first sign-in that carries one. A name anyone has chosen is kept.

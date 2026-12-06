@@ -5,6 +5,7 @@ import { Membership, MembershipStatus, User, WorkspaceRole } from '@prisma/clien
 import {
   MembershipService,
   UNNAMED_WORKSPACE_DISPLAY_NAME,
+  selectEffectiveWorkspace,
   workspaceNeedsName,
 } from './membership.service';
 import { OwnershipReconcileException } from './ownership-reconcile.exception';
@@ -53,6 +54,75 @@ describe('MembershipService', () => {
     if (ORIGINAL_ACCESS_LIST === undefined) delete process.env.PROJECT_OPS_ACCESS_LIST;
     else process.env.PROJECT_OPS_ACCESS_LIST = ORIGINAL_ACCESS_LIST;
     __resetAccessListCacheForTests();
+  });
+
+  describe('selectEffectiveWorkspace', () => {
+    it('uses the bootstrap workspace when tenancy is disabled', () => {
+      expect(
+        selectEffectiveWorkspace(
+          [
+            {
+              workspaceId: 'entitled',
+              status: MembershipStatus.ACTIVE,
+              isDefault: true,
+              createdAt: new Date('2026-01-01'),
+            },
+          ],
+          false,
+          BOOTSTRAP,
+          'entitled',
+        ),
+      ).toBe(BOOTSTRAP);
+    });
+
+    it('uses createdAt order when active memberships have no default', () => {
+      expect(
+        selectEffectiveWorkspace(
+          [
+            {
+              workspaceId: 'newer',
+              status: MembershipStatus.ACTIVE,
+              isDefault: false,
+              createdAt: new Date('2026-01-02'),
+            },
+            {
+              workspaceId: 'older',
+              status: MembershipStatus.ACTIVE,
+              isDefault: false,
+              createdAt: new Date('2026-01-01'),
+            },
+          ],
+          true,
+          BOOTSTRAP,
+        ),
+      ).toBe('older');
+    });
+
+    it('counts a membership created by this transaction as the effective default', () => {
+      expect(selectEffectiveWorkspace([], true, BOOTSTRAP, 'entitled')).toBe('entitled');
+    });
+
+    it('keeps the oldest no-default membership ahead of a new entitlement membership', () => {
+      expect(
+        selectEffectiveWorkspace(
+          [
+            {
+              workspaceId: 'older',
+              status: MembershipStatus.ACTIVE,
+              isDefault: false,
+              createdAt: new Date('2026-01-01'),
+            },
+          ],
+          true,
+          BOOTSTRAP,
+          'entitled',
+        ),
+      ).toBe('older');
+    });
+
+    it('does not treat an invitation-only target as a membership', () => {
+      expect(selectEffectiveWorkspace([], true, BOOTSTRAP)).toBe(BOOTSTRAP);
+    });
   });
 
   describe('flag OFF (default)', () => {
