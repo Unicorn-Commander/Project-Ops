@@ -71,6 +71,16 @@ describe('redactText: URL userinfo', () => {
 });
 
 describe('redactText: secret query params', () => {
+  it.each(['%74%6F%6B%65%6E', '%54o%4BeN', '%ZZ'])(
+    'redacts encoded or malformed query name %s and keeps safe names',
+    (name) => {
+      expect(redactText(`/api/v1/things?${name}=example-value&a=1`)).toBe('/api/v1/things?a=1');
+    },
+  );
+
+  it('keeps an encoded safe query name and its value', () => {
+    expect(redactText('/api/v1/things?a%62=1&token=example-value')).toBe('/api/v1/things?a%62=1');
+  });
   it('drops accessKey / secretKey / signature params', () => {
     const out = redactText('https://h/b/k?accessKey=AKIA123&secretKey=zzz&signature=abc&keep=1');
     expect(out).not.toContain('AKIA123');
@@ -345,6 +355,14 @@ describe('redactError: thrown values', () => {
 });
 
 describe('redactRequestUrl: client-signup invite token (PO-SSO-2)', () => {
+  it.each(['%74%6F%6B%65%6E', '%54o%4BeN', '%ZZ', 'X-%41mz-Date'])(
+    'redacts encoded or malformed request parameter name %s',
+    (name) => {
+      expect(redactRequestUrl(`/api/v1/things?${name}=example-value&a=1`)).toBe(
+        '/api/v1/things?a=1',
+      );
+    },
+  );
   it.each(['token', 'key', 'secret', 'code', 'invite', 'ticket', 'sig', 'signature', 'X-Amz-Date'])(
     'removes secret query parameter %s while keeping safe parameters',
     (name) => {

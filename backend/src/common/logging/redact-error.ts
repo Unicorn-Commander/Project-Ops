@@ -41,15 +41,36 @@ const URL_USERINFO_MARKER = '$1[REDACTED]@';
 // X-Amz-Credential / X-Amz-Security-Token / password / passwd / pwd are all
 // caught.
 const SECRET_NAME_CORE = 'password|passwd|pwd|secret|token|key|credential|signature';
-// A whole URL query param: its leading `?`/`&`, its (secret) name, its
-// `=value`, and an optional trailing `&` so consecutive secrets collapse.
-// The value class excludes quote/bracket/brace characters (`"'<>`, comma,
-// `;`, `)`, `}`) so a value inside JSON text stops at the closing quote and
-// the rest of the object survives.
-const SECRET_PARAM = new RegExp(
-  `([?&])([^&#=\\s]*(?:${SECRET_NAME_CORE}|code|invite|ticket|sig)[^&#=\\s]*)(=[^&#\\s"'<>,;)}]*)?(&)?`,
-  'gi',
-);
+// Match every query name so percent escapes can be decoded before deciding
+// whether it carries a secret. Leave a trailing & for the next match.
+const QUERY_PARAM = /([?&])([^&#=\s"'<>,;)}]+)(=[^&#\s"'<>,;)}]*)?/g;
+const SECRET_QUERY_NAME = new RegExp(`${SECRET_NAME_CORE}|code|invite|ticket|sig`, 'i');
+
+function stripSecretQueryParams(input: string, includeXAmz = false): string {
+  let out = input;
+  QUERY_PARAM.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = QUERY_PARAM.exec(out)) !== null) {
+    let secret: boolean;
+    try {
+      const name = decodeURIComponent(match[2]);
+      secret = SECRET_QUERY_NAME.test(name) || (includeXAmz && /^X-Amz-/i.test(name));
+    } catch {
+      // A malformed escape prevents reliable classification: fail closed.
+      secret = true;
+    }
+    if (!secret) continue;
+
+    const trailing = out[match.index + match[0].length] === '&';
+    const replacement = trailing ? match[1] : '';
+    out =
+      out.slice(0, match.index) +
+      replacement +
+      out.slice(match.index + match[0].length + (trailing ? 1 : 0));
+    QUERY_PARAM.lastIndex = 0;
+  }
+  return out;
+}
 // Quoted-value keyword forms: password="a b", password: "a b", "password":"a b",
 // the single-quoted forms password='a b', and the backslash-escaped forms that
 // appear inside a JSON string value (JSON-in-JSON: password=\"a b\"). A run of
@@ -128,20 +149,7 @@ export function redactText(input: string): string {
     },
   );
 
-  // Loop: removing one secret param can leave the next one without its leading
-  // delimiter (the previous match consumed it), so re-scan until stable.
-  let prev: string;
-  do {
-    prev = out;
-    out = out.replace(
-      SECRET_PARAM,
-      (_m, delim: string, _name: string, _val: string, trailing: string) => {
-        // When a trailing `&` was consumed, keep the leading delimiter so the
-        // remaining params stay attached; otherwise drop the param and its `?`/`&`.
-        return trailing ? delim : '';
-      },
-    );
-  } while (out !== prev);
+  out = stripSecretQueryParams(out);
 
   // libpq keyword form (space-separated `password=...` pairs).
   out = out.replace(SECRET_KEYWORD, '');
@@ -213,16 +221,8 @@ export function redactRequestUrl(input: string): string {
   const pathRedacted = input.replace(CLIENT_SIGNUP_TOKEN, '/client-signup/[REDACTED]');
   const queryStart = pathRedacted.indexOf('?');
   if (queryStart === -1) return pathRedacted;
-  let query = redactText(pathRedacted.slice(queryStart));
   // Request URLs also suppress every X-Amz-* query field, including fields
   // that redactText preserves in general diagnostic text.
-  const xAmzParam = /([?&])X-Amz-[^&#=\s]*(?:=[^&#\s"'<>,;)}]*)?(&)?/gi;
-  let previous: string;
-  do {
-    previous = query;
-    query = query.replace(xAmzParam, (_match, delimiter: string, trailing: string) =>
-      trailing ? delimiter : '',
-    );
-  } while (query !== previous);
+  const query = stripSecretQueryParams(redactText(pathRedacted.slice(queryStart)), true);
   return pathRedacted.slice(0, queryStart) + query;
 }
