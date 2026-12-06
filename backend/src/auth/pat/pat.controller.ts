@@ -54,7 +54,12 @@ export class PatController {
       name: dto.name,
       scopes: dto.scopes,
       workspaceId: dto.workspaceId ?? null,
-      expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null,
+      expiresAt:
+        dto.expiresAt === undefined
+          ? undefined
+          : dto.expiresAt === null
+            ? null
+            : new Date(dto.expiresAt),
     });
   }
 

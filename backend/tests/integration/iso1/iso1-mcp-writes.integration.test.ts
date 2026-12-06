@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import { requestContext } from '../../../src/auth/web-app-session';
 import { MembershipService } from '../../../src/common/workspace/membership.service';
 import { PrismaService } from '../../../src/prisma/prisma.service';
 import {
@@ -312,11 +313,13 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
     // service then looks for the target in A and finds nothing — B's member
     // is invisible to A's roster.
     await expect(
-      iso.toolsFor(f.wsA).updateMemberRole(f.managerA, {
-        userKey: memberB!.userKey,
-        role: 'VIEWER',
-      }),
-    ).rejects.toThrow('Member not found in this workspace');
+      requestContext.run({ request: { callerClass: 'H-OTHER' } as any }, () =>
+        iso.toolsFor(f.wsA).updateMemberRole(f.managerA, {
+          userKey: memberB!.userKey,
+          role: 'VIEWER',
+        }),
+      ),
+    ).rejects.toThrow('only allowed from the Project-Ops web app');
     expect(
       (await admin.membership.findUnique({
         where: { userKey_workspaceId: { userKey: memberB!.userKey, workspaceId: f.wsB } },
@@ -324,19 +327,41 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
     ).toBe('MANAGER');
 
     await expect(
-      iso.toolsFor(f.wsA).removeMember(f.managerA, { userKey: memberB!.userKey }),
-    ).rejects.toThrow('Member not found in this workspace');
+      requestContext.run({ request: { callerClass: 'H-OTHER' } as any }, () =>
+        iso.toolsFor(f.wsA).removeMember(f.managerA, { userKey: memberB!.userKey }),
+      ),
+    ).rejects.toThrow('only allowed from the Project-Ops web app');
     expect(
       await admin.membership.findUnique({
         where: { userKey_workspaceId: { userKey: memberB!.userKey, workspaceId: f.wsB } },
       }),
     ).not.toBeNull();
 
-    const invite = await iso.toolsFor(f.wsA).inviteMember(f.managerA, {
-      email: `iso1-${Date.now()}@iso1.example.com`,
-      role: 'MEMBER',
+    const inviteEmail = `iso1-${Date.now()}@iso1.example.com`;
+    const workspaceIds = [f.wsA, f.wsB];
+    const beforeInvitations = await admin.workspaceInvitation.count({
+      where: { workspaceId: { in: workspaceIds }, email: inviteEmail },
     });
-    expectNoOther(invite);
+    const beforeMemberships = await admin.membership.count({
+      where: { workspaceId: { in: workspaceIds } },
+    });
+    await expect(
+      requestContext.run({ request: { callerClass: 'H-OTHER' } as any }, () =>
+        iso.toolsFor(f.wsA).inviteMember(f.managerA, {
+          email: inviteEmail,
+          role: 'MEMBER',
+        }),
+      ),
+    ).rejects.toThrow('only allowed from the Project-Ops web app');
+    expect(await admin.workspaceInvitation.count({
+      where: { workspaceId: { in: workspaceIds }, email: inviteEmail },
+    })).toBe(beforeInvitations);
+    expect(await admin.membership.count({
+      where: { workspaceId: { in: workspaceIds } },
+    })).toBe(beforeMemberships);
+    expect(await admin.membership.findUnique({
+      where: { userKey_workspaceId: { userKey: memberB!.userKey, workspaceId: f.wsB } },
+    })).toEqual(memberB);
   });
 
   it('workspace B rows are byte-identical after every refusal', async () => {

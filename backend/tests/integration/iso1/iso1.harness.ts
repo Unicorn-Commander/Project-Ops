@@ -47,6 +47,7 @@ import { PrismaService } from '../../../src/prisma/prisma.service';
 import { UsersService } from '../../../src/users/users.service';
 import { WorkspacesService } from '../../../src/workspaces/workspaces.service';
 import { WorkspacesController } from '../../../src/workspaces/workspaces.controller';
+import { webAppSessionContext } from '../../../src/auth/web-app-session';
 
 const ADMIN_URL = process.env.INVITATION_ADMIN_DATABASE_URL;
 const APP_URL = process.env.INVITATION_APP_DATABASE_URL;
@@ -55,6 +56,7 @@ export const RUNS = Boolean(ADMIN_URL && APP_URL);
 const DOMAIN = '@iso1.example.com';
 export const OTHER = 'ZZ-OTHER';
 export const JWT_SECRET = 'iso1-test-secret';
+const PO_SESSION_SECRET = 'iso1-web-session-test-secret';
 
 export interface Iso1Fixture {
   wsA: string;
@@ -110,6 +112,7 @@ export interface Iso1App {
 export async function buildIso1App(prisma: PrismaService): Promise<Iso1App> {
   const config = new ConfigService({
     JWT_SECRET,
+    PO_SESSION_JWT_SECRET: PO_SESSION_SECRET,
     PROJECT_OPS_TENANCY_ENABLED: 'true',
     PROJECT_OPS_ENTITLEMENTS_ENABLED: 'false',
     TIME_TRACKING_ENABLED: 'true',
@@ -226,6 +229,7 @@ export async function buildIso1App(prisma: PrismaService): Promise<Iso1App> {
   }).compile();
 
   const app = module.createNestApplication();
+  app.use(webAppSessionContext);
   await app.init();
 
   const toolsFor = (workspaceId: string, bearerToken: string | null = null) =>
@@ -404,7 +408,10 @@ export async function cleanupIso1Fixture(admin: PrismaClient, f: Iso1Fixture) {
 }
 
 export const iso1Token = (jwt: JwtService, user: User) =>
-  jwt.sign({ sub: user.id, email: user.email }, { expiresIn: '1h' });
+  jwt.sign(
+    { sub: user.id, email: user.email, po_session: true },
+    { secret: PO_SESSION_SECRET, expiresIn: '1h' },
+  );
 
 export const iso1Call = (
   app: INestApplication,

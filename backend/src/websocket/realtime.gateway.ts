@@ -20,6 +20,7 @@ import { effectiveUserRole } from '../common/workspace/effective-role';
 import { redactForGuest } from '../common/workspace/guest-view';
 import { OnEvent } from '@nestjs/event-emitter';
 import { JwtService } from '@nestjs/jwt';
+import { ConfigService } from '@nestjs/config';
 import { ProblemDocumentException, WorkspaceLockCode } from '../common/http/problem-document';
 
 /** The stable lock code (`workspace_suspended` / `workspace_archived`), or null. */
@@ -49,7 +50,26 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
     private readonly workspace: WorkspaceContextService,
     private readonly projects: ProjectsService,
     private readonly portal: ClientPortalService,
+    private readonly configService: ConfigService,
   ) {}
+
+  private verifySocketToken(token: string) {
+    const webSecret = this.configService.get<string>('PO_SESSION_JWT_SECRET');
+    // A web session is signed with a separate key. Shared-key tokens remain
+    // valid for socket authentication, but neither path grants H1 here.
+    if (webSecret && webSecret !== this.configService.get<string>('JWT_SECRET')) {
+      try {
+        const payload = this.jwtService.verify(token, {
+          secret: webSecret,
+          algorithms: ['HS256'],
+        });
+        if (payload.po_session === true) return payload;
+      } catch {
+        // The shared-key path retains the existing socket behavior.
+      }
+    }
+    return this.jwtService.verify(token);
+  }
 
   async handleConnection(client: Socket) {
     try {
@@ -64,7 +84,7 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
       }
 
       // Verify JWT token
-      const payload = this.jwtService.verify(token);
+      const payload = this.verifySocketToken(token);
       client.data.authClaims = payload;
       client.data.workspaceId = client.handshake.auth.workspaceId ?? payload.workspace_id ?? null;
       const user = await this.freshUser(client);

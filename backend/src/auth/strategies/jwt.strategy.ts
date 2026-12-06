@@ -70,6 +70,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     @Optional() private readonly agentActors?: AgentActorService,
   ) {
     const localSecret = configService.get<string>('JWT_SECRET') || '';
+    const webSessionSecret = configService.get<string>('PO_SESSION_JWT_SECRET') || '';
     const realmJwksUri = JwtStrategy.buildJwksUri(configService);
     const realmIssuer = JwtStrategy.buildRealmIssuer(configService);
     const configuredIssuers =
@@ -140,7 +141,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       // + payload and resolve the right key on the fly. Provider must
       // call done(err, key).
       secretOrKeyProvider: (
-        _request: any,
+        request: any,
         rawJwtToken: any,
         done: (err: any, secretOrKey?: string | Buffer) => void,
       ) => {
@@ -214,6 +215,23 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
           // before Passport sees a key.
           if (alg !== 'HS256') {
             done(new Error('Unsupported JWT algorithm'));
+            return;
+          }
+          // Only the separate session key can make a local JWT H1. A marker
+          // forged with the shared machine key remains a valid machine JWT.
+          if (
+            webSessionSecret &&
+            webSessionSecret !== localSecret &&
+            decoded?.payload?.po_session === true
+          ) {
+            JwtStrategy.verifyPinned(token, webSessionSecret, ['HS256'], undefined, (err) => {
+              if (!err) {
+                request.localWebSessionVerified = true;
+                done(null, webSessionSecret);
+              } else {
+                JwtStrategy.verifyPinned(token, localSecret, ['HS256'], undefined, done);
+              }
+            });
             return;
           }
           JwtStrategy.verifyPinned(token, localSecret, ['HS256'], undefined, done);

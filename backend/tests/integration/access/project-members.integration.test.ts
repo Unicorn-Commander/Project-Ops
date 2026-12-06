@@ -300,7 +300,11 @@ suite('project members: one project for a guest, real HTTP/PostgreSQL', () => {
 
   // ── HTTP helpers ────────────────────────────────────────────────────────
 
-  const token = (user: User) => jwt.sign({ sub: user.id, email: user.email }, { expiresIn: '1h' });
+  const token = (user: User) =>
+    jwt.sign(
+      { sub: user.id, email: user.email, po_session: true },
+      { secret: 'project-members-web-test-secret', expiresIn: '1h' },
+    );
   const call = (
     user: User,
     workspaceId: string,

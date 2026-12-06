@@ -1,3 +1,4 @@
+import { requestContext } from '../auth/web-app-session';
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
@@ -448,3 +449,9 @@ describe('OrganizationsService - PO-SCOPE-4 single-id lookups and writes carry t
     expect(captured[0].values).toContain(WS);
   });
 });
+
+// Existing service cases exercise an authenticated Project-Ops web session.
+beforeEach(() =>
+  jest.spyOn(requestContext, 'getStore').mockReturnValue({ request: { callerClass: 'H1' } as any }),
+);
+afterEach(() => jest.restoreAllMocks());

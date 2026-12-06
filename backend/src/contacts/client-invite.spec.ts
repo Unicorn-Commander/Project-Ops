@@ -1,3 +1,4 @@
+import { requestContext } from '../auth/web-app-session';
 import { GoneException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
@@ -479,7 +480,7 @@ describe('AuthService.clientSignup invite lifetime', () => {
     const auth = new AuthService(
       {} as never,
       jwt as never,
-      {} as never,
+      { get: () => undefined } as never,
       prisma as never,
       {} as never,
       membershipService as never,
@@ -589,7 +590,7 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
     const auth = new AuthService(
       {} as never,
       jwt as never,
-      {} as never,
+      { get: () => undefined } as never,
       prisma as never,
       {} as never,
       membershipService as never,
@@ -794,7 +795,7 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
     const auth = new AuthService(
       {} as never,
       jwt as never,
-      {} as never,
+      { get: () => undefined } as never,
       prisma as never,
       {} as never,
       membershipService as never,
@@ -852,7 +853,7 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
     const auth = new AuthService(
       {} as never,
       jwt as never,
-      {} as never,
+      { get: () => undefined } as never,
       prisma as never,
       {} as never,
       membershipService as never,
@@ -991,7 +992,7 @@ describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () 
     const auth = new AuthService(
       {} as never,
       jwt as never,
-      {} as never,
+      { get: () => undefined } as never,
       prisma as never,
       {} as never,
       membershipService as never,
@@ -1168,3 +1169,9 @@ describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () 
     expect(jwt.sign).not.toHaveBeenCalled();
   });
 });
+
+// Service fixtures here run as an authenticated web session.
+beforeEach(() =>
+  jest.spyOn(requestContext, 'getStore').mockReturnValue({ request: { callerClass: 'H1' } as any }),
+);
+afterEach(() => jest.restoreAllMocks());

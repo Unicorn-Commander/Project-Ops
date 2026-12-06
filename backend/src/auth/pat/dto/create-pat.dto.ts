@@ -46,8 +46,7 @@ export class CreatePatDto {
   @ApiProperty({
     example: '2026-09-01T00:00:00.000Z',
     required: false,
-    description:
-      'ISO timestamp at which the token expires. Omit for a non-expiring token (NOT recommended).',
+    description: 'ISO timestamp at which the token expires. Omit for 90 days; maximum 365 days.',
   })
   @IsOptional()
   @IsDateString()

@@ -1,3 +1,4 @@
+import { requestContext } from '../auth/web-app-session';
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { MembershipStatus, ProjectRole, UserRole, WorkspaceRole } from '@prisma/client';
 import { ProjectCaller } from '../common/workspace/project-visibility';
@@ -479,3 +480,9 @@ describe('ProjectMembersService', () => {
 function isGuestCaller(caller: ProjectCaller): boolean {
   return caller.workspaceRole === WorkspaceRole.GUEST;
 }
+
+// Existing service cases exercise an authenticated Project-Ops web session.
+beforeEach(() =>
+  jest.spyOn(requestContext, 'getStore').mockReturnValue({ request: { callerClass: 'H1' } as any }),
+);
+afterEach(() => jest.restoreAllMocks());

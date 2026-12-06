@@ -1,3 +1,4 @@
+import { requestContext } from '../auth/web-app-session';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { WebhookDeliveryStatus } from '@prisma/client';
 import { WEBHOOK_URL_REFUSED, WebhooksService } from './webhooks.service';
@@ -397,3 +398,9 @@ describe('WebhooksService - PO-SCOPE-3 single-id lookups and writes carry the wo
     expect(del).not.toHaveBeenCalled();
   });
 });
+
+// Existing service cases exercise an authenticated Project-Ops web session.
+beforeEach(() =>
+  jest.spyOn(requestContext, 'getStore').mockReturnValue({ request: { callerClass: 'H1' } as any }),
+);
+afterEach(() => jest.restoreAllMocks());

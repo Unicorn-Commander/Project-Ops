@@ -1,3 +1,4 @@
+import { requestContext } from '../auth/web-app-session';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ContactsService } from './contacts.service';
 import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
@@ -428,3 +429,9 @@ describe('ContactsService - PO-SCOPE-3 single-id lookups and writes carry the wo
     expect(update).not.toHaveBeenCalled();
   });
 });
+
+// Existing service cases exercise an authenticated Project-Ops web session.
+beforeEach(() =>
+  jest.spyOn(requestContext, 'getStore').mockReturnValue({ request: { callerClass: 'H1' } as any }),
+);
+afterEach(() => jest.restoreAllMocks());

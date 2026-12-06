@@ -4,6 +4,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { MembershipService } from '../../common/workspace/membership.service';
 import { PatService } from './pat.service';
 import { PAT_PREFIX } from './pat.constants';
+import { requestContext } from '../web-app-session';
 
 const BOOTSTRAP_WS = '0190a000-7e57-7000-8000-00000000b007';
 
@@ -111,11 +112,15 @@ describe('PatService', () => {
   let user: User;
 
   beforeEach(() => {
+    jest
+      .spyOn(requestContext, 'getStore')
+      .mockReturnValue({ request: { callerClass: 'H1' } as any });
     prisma = new FakePrisma();
     user = makeUser();
     prisma.users.set(user.id, user);
     service = new PatService(prisma as unknown as PrismaService, makeMembership());
   });
+  afterEach(() => jest.restoreAllMocks());
 
   describe('create', () => {
     it('returns a plaintext token with the canonical prefix and stores the hash', async () => {
@@ -156,9 +161,33 @@ describe('PatService', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('accepts a null expiry as never-expiring', async () => {
-      const result = await service.create(user, { name: 'X', expiresAt: null });
-      expect(result.expiresAt).toBeNull();
+    it('defaults omitted expiry to 90 days', async () => {
+      const before = Date.now();
+      const result = await service.create(user, { name: 'X' });
+      expect(result.expiresAt!.getTime()).toBeGreaterThanOrEqual(before + 90 * 86_400_000);
+      expect(result.expiresAt!.getTime()).toBeLessThanOrEqual(Date.now() + 90 * 86_400_000);
+    });
+
+    it.each([null, '', 'never'])('rejects non-expiring expiry %s', async (expiry) => {
+      await expect(service.create(user, { name: 'X', expiresAt: expiry })).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('clamps small browser clock skew and rejects expiry beyond the grace window', async () => {
+      const base = Date.now();
+      await expect(
+        service.create(user, { name: 'X', expiresAt: new Date(base + 365 * 86_400_000 - 1000) }),
+      ).resolves.toBeDefined();
+      const clamped = await service.create(user, {
+        name: 'X',
+        expiresAt: new Date(base + 365 * 86_400_000 + 3_600_000),
+      });
+      expect(clamped.expiresAt!.getTime()).toBeGreaterThanOrEqual(base + 365 * 86_400_000);
+      expect(clamped.expiresAt!.getTime()).toBeLessThanOrEqual(Date.now() + 365 * 86_400_000);
+      await expect(
+        service.create(user, { name: 'X', expiresAt: new Date(base + 367 * 86_400_000) }),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 
