@@ -1114,4 +1114,27 @@ describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () 
     expect(membershipUpsert).toHaveBeenCalled();
     expect(membershipDeleteMany).toHaveBeenCalled();
   });
+
+  it('rechecks lifecycle after signup commits and before signing the session', async () => {
+    const created = {
+      id: 'user-1',
+      email: 'pat.example@example.com',
+      username: 'pat.example@example.com',
+      firstName: 'Pat',
+      lastName: 'Example',
+      role: 'CLIENT',
+    };
+    const { auth, prisma, jwt, userCreate, contactUpdate, membershipUpsert, membershipDeleteMany } =
+      makeAuth('active');
+    userCreate.mockResolvedValue(created);
+    contactUpdate.mockResolvedValue({});
+    membershipUpsert.mockResolvedValue({});
+    membershipDeleteMany.mockResolvedValue({ count: 1 });
+    prisma.workspace.findUnique.mockResolvedValueOnce({ status: 'suspended' });
+
+    await expect(auth.clientSignup('tok-raced', dto as never)).rejects.toBeInstanceOf(
+      ProblemDocumentException,
+    );
+    expect(jwt.sign).not.toHaveBeenCalled();
+  });
 });
