@@ -1,4 +1,5 @@
 import { ProblemDocumentException } from '../common/http/problem-document';
+import { JwtService } from '@nestjs/jwt';
 import { RealtimeGateway } from './realtime.gateway';
 
 /**
@@ -37,6 +38,7 @@ describe('RealtimeGateway workspace lock', () => {
       workspace as any,
       projects as any,
       {} as any,
+      { get: jest.fn() } as any,
     );
     return { gateway, workspace, projects };
   };
@@ -79,6 +81,29 @@ describe('RealtimeGateway workspace lock', () => {
     expect(workspace.assertWorkspaceOpen).toHaveBeenCalledWith(WS);
     expect(client.disconnect).not.toHaveBeenCalled();
     expect(client.emit).toHaveBeenCalledWith('connected', expect.anything());
+  });
+
+  it('accepts a separately signed web session and a shared-key token', async () => {
+    const { gateway } = build(() => Promise.resolve());
+    const shared = new JwtService({ secret: 'fictional-shared-key' });
+    const web = new JwtService({ secret: 'fictional-web-key' });
+    (gateway as any).jwtService = shared;
+    (gateway as any).configService = {
+      get: (key: string) => (key === 'PO_SESSION_JWT_SECRET' ? 'fictional-web-key' : undefined),
+    };
+    for (const token of [
+      web.sign({ sub: USER.id, email: USER.email, po_session: true }, { expiresIn: '1h' }),
+      shared.sign({ sub: USER.id, email: USER.email }, { expiresIn: '1h' }),
+    ]) {
+      const client = socket();
+      client.handshake.auth.token = token;
+      await gateway.handleConnection(client);
+      expect(client.disconnect).not.toHaveBeenCalled();
+      expect(client.emit).toHaveBeenCalledWith(
+        'connected',
+        expect.objectContaining({ userId: USER.id }),
+      );
+    }
   });
 
   it('refuses join-project for a suspended workspace and returns the lock code', async () => {

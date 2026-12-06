@@ -219,7 +219,10 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
   const mail = jest.fn(() => {
     throw new Error('No outbound email permitted');
   });
-  const jwt = new JwtService({ secret: 'isolated-workspace-invite-test-only' });
+  const jwt = new JwtService({
+    secret: 'isolated-workspace-invite-test-only',
+    signOptions: { expiresIn: '1h' },
+  });
   let jwksServer: Server, realmIssuer: string, brigadeIssuer: string, privateKey: string;
   const previousBrigadeIssuers = process.env.BRIGADE_TRUSTED_ISSUERS;
   const signMachine = (claims: Record<string, unknown>) =>
@@ -1225,9 +1228,12 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     await app.listen(0, '127.0.0.1');
     const port = (app.getHttpServer().address() as any).port;
     const sockets: ClientSocket[] = [];
-    async function connect(user: User, workspaceId: string) {
+    async function connect(user: User, workspaceId: string, issuedSession = false) {
+      const credential = issuedSession
+        ? (await auth.generateTokenForUser(user)).access_token
+        : token(user);
       const sock = io(`http://127.0.0.1:${port}/realtime`, {
-        auth: { token: token(user), workspaceId },
+        auth: { token: credential, workspaceId },
         transports: ['websocket'],
         reconnection: false,
       });
@@ -1262,7 +1268,7 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     }
     const gateway = app.get(RealtimeGateway);
     try {
-      const writer = await connect(f.owner, f.ws.id),
+      const writer = await connect(f.owner, f.ws.id, true),
         viewer = await connect(peer, f.ws.id),
         outsider = await connect(foreign.owner, foreign.ws.id);
       const events: any[] = [];
