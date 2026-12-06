@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import jwt from 'jsonwebtoken';
 import { AuthService } from '../auth.service';
 import { JwtStrategy } from './jwt.strategy';
+import { classifyAuthenticatedRequest } from '../web-app-session';
 import { setJwksPublicKey } from '../../test-compat/jwks-rsa';
 
 let jwksPublicKey = '';
@@ -14,9 +15,10 @@ setJwksPublicKey(jwksPublicKey);
 const REALM_ISSUER = 'https://auth.example.com/realms/uchub';
 const LOCAL_SECRET = 'synthetic-local-secret-for-signature-tests';
 
-function makeConfig(): ConfigService {
+function makeConfig(sessionSecret = 'separate-fictional-session-secret'): ConfigService {
   const values: Record<string, string> = {
     JWT_SECRET: LOCAL_SECRET,
+    PO_SESSION_JWT_SECRET: sessionSecret,
     KEYCLOAK_URL: 'https://auth.example.com',
     KEYCLOAK_REALM: 'uchub',
     KEYCLOAK_CLIENT_ID: 'project-ops',
@@ -27,9 +29,12 @@ function makeConfig(): ConfigService {
   } as unknown as ConfigService;
 }
 
-function makeStrategy(validate = jest.fn(async () => ({ id: 'synthetic-user' }) as any)) {
+function makeStrategy(
+  validate = jest.fn(async () => ({ id: 'synthetic-user' }) as any),
+  config = makeConfig(),
+) {
   return {
-    strategy: new JwtStrategy(makeConfig(), {
+    strategy: new JwtStrategy(config, {
       validateJwtPayload: validate,
     } as unknown as AuthService),
     validate,
@@ -59,17 +64,57 @@ function authenticate(
 ): Promise<{
   kind: 'success' | 'fail' | 'error';
   value: unknown;
+  request: any;
 }> {
   return new Promise((resolve) => {
+    const request = { headers: { authorization: `Bearer ${token}` } };
     const instance = strategy as any;
-    instance.success = (user: unknown) => resolve({ kind: 'success', value: user });
-    instance.fail = (info: unknown) => resolve({ kind: 'fail', value: info });
-    instance.error = (error: unknown) => resolve({ kind: 'error', value: error });
-    instance.authenticate({ headers: { authorization: `Bearer ${token}` } });
+    instance.success = (user: unknown) => resolve({ kind: 'success', value: user, request });
+    instance.fail = (info: unknown) => resolve({ kind: 'fail', value: info, request });
+    instance.error = (error: unknown) => resolve({ kind: 'error', value: error, request });
+    instance.authenticate(request);
   });
 }
 
 describe('JwtStrategy signed Keycloak verification', () => {
+  it('only marks a token verified by the separate local web key as H1', async () => {
+    const config = makeConfig();
+    const { strategy } = makeStrategy(undefined, config);
+    const web = await authenticate(
+      strategy,
+      jwt.sign({ sub: 'synthetic-user', po_session: true }, 'separate-fictional-session-secret'),
+    );
+    expect(web.kind).toBe('success');
+    expect(
+      classifyAuthenticatedRequest(
+        { ...web.request, verifiedJwt: { alg: 'HS256', payload: { po_session: true } } },
+        config,
+      ),
+    ).toBe('H1');
+    const forged = await authenticate(
+      strategy,
+      jwt.sign({ sub: 'synthetic-user', po_session: true }, LOCAL_SECRET),
+    );
+    expect(forged.kind).toBe('success');
+    expect(
+      classifyAuthenticatedRequest(
+        { ...forged.request, verifiedJwt: { alg: 'HS256', payload: { po_session: true } } },
+        config,
+      ),
+    ).toBe('M');
+    const unset = makeConfig('');
+    const withoutKey = await authenticate(
+      makeStrategy(undefined, unset).strategy,
+      jwt.sign({ sub: 'synthetic-user', po_session: true }, LOCAL_SECRET),
+    );
+    expect(withoutKey.kind).toBe('success');
+    expect(
+      classifyAuthenticatedRequest(
+        { ...withoutKey.request, verifiedJwt: { alg: 'HS256', payload: { po_session: true } } },
+        unset,
+      ),
+    ).toBe('M');
+  });
   it('accepts a signed RS256 realm token whose azp targets Project Ops', async () => {
     const { strategy, validate } = makeStrategy();
     const result = await authenticate(strategy, signedRealmToken());

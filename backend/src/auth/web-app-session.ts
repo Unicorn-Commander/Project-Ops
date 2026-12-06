@@ -11,6 +11,7 @@ type CallerRequest = Request & {
   pat?: unknown;
   provisioningServiceJwt?: unknown;
   verifiedJwt?: { alg: string; payload: Record<string, unknown> };
+  localWebSessionVerified?: boolean;
 };
 
 export const requestContext = new AsyncLocalStorage<{ request: CallerRequest }>();
@@ -31,7 +32,12 @@ export function classifyAuthenticatedRequest(
     const verified = req.verifiedJwt;
     const payload = verified?.payload;
     const alg = verified?.alg;
-    if (payload && alg === 'HS256' && payload[LOCAL_WEB_SESSION_CLAIM] === true) {
+    if (
+      payload &&
+      alg === 'HS256' &&
+      payload[LOCAL_WEB_SESSION_CLAIM] === true &&
+      req.localWebSessionVerified
+    ) {
       callerClass = 'H1';
     } else if (payload && alg === 'RS256') {
       const issuer = `${(config.get<string>('KEYCLOAK_URL') || '').replace(/\/$/, '')}/realms/${config.get<string>('KEYCLOAK_REALM') || ''}`;

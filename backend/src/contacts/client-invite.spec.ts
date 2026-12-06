@@ -480,7 +480,7 @@ describe('AuthService.clientSignup invite lifetime', () => {
     const auth = new AuthService(
       {} as never,
       jwt as never,
-      {} as never,
+      { get: () => undefined } as never,
       prisma as never,
       {} as never,
       membershipService as never,
@@ -590,7 +590,7 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
     const auth = new AuthService(
       {} as never,
       jwt as never,
-      {} as never,
+      { get: () => undefined } as never,
       prisma as never,
       {} as never,
       membershipService as never,
@@ -795,7 +795,7 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
     const auth = new AuthService(
       {} as never,
       jwt as never,
-      {} as never,
+      { get: () => undefined } as never,
       prisma as never,
       {} as never,
       membershipService as never,
@@ -853,7 +853,7 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
     const auth = new AuthService(
       {} as never,
       jwt as never,
-      {} as never,
+      { get: () => undefined } as never,
       prisma as never,
       {} as never,
       membershipService as never,
@@ -992,7 +992,7 @@ describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () 
     const auth = new AuthService(
       {} as never,
       jwt as never,
-      {} as never,
+      { get: () => undefined } as never,
       prisma as never,
       {} as never,
       membershipService as never,

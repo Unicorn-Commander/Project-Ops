@@ -16,6 +16,7 @@ const config = {
 describe('FENCE0-PO-1 authenticated caller classification', () => {
   const cases = [
     ['local login', { po_session: true }, 'H1'],
+    ['forged shared-secret marker', { po_session: true, sharedSecret: true }, 'M'],
     ['legacy local login', {}, 'M'],
     ['Brigade-style HS256', { sub: 'user-1' }, 'M'],
   ] as const;
@@ -23,6 +24,7 @@ describe('FENCE0-PO-1 authenticated caller classification', () => {
     const req = {
       headers: {},
       verifiedJwt: { alg: 'HS256', payload: { sub: 'user-1', ...claims } },
+      localWebSessionVerified: expected === 'H1',
     } as any;
     requestContext.run({ request: req }, () => {
       expect(classifyAuthenticatedRequest(req, config)).toBe(expected);

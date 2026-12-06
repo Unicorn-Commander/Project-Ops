@@ -187,6 +187,11 @@ export class AuthService {
     );
   }
 
+  private signWebSession(payload: JwtPayload): string {
+    const secret = this.configService.get<string>('PO_SESSION_JWT_SECRET');
+    return secret ? this.jwtService.sign(payload, { secret }) : this.jwtService.sign(payload);
+  }
+
   async validateUser(email: string): Promise<User | null> {
     const user = await this.usersService.findByEmail(email);
     if (!user || !user.isActive) {
@@ -264,7 +269,7 @@ export class AuthService {
     };
     // PO-231: signed only while the effective workspace row is locked open.
     const fencedToken = await this.membershipService.withSessionFence(user, async () =>
-      this.jwtService.sign(payload),
+      this.signWebSession(payload),
     );
     await this.usersService.updateLastLogin(user.id);
 
@@ -940,7 +945,7 @@ export class AuthService {
     // the effective workspace (re-selected now) while the session is signed,
     // so a suspension committed in between refuses it.
     const fencedToken = await this.membershipService.withSessionFence(user, async () =>
-      this.jwtService.sign(payload),
+      this.signWebSession(payload),
     );
 
     return {
@@ -1481,7 +1486,7 @@ export class AuthService {
       po_session: true,
     };
     const fencedToken = await this.membershipService.withSessionFence(user, async () =>
-      this.jwtService.sign(payload),
+      this.signWebSession(payload),
     );
 
     this.logger.log(`Client ${user.email} signed up successfully with invitation token`);
