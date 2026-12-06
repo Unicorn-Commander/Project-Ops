@@ -1,4 +1,4 @@
-import { Controller, Get, Header, Res } from '@nestjs/common';
+import { Controller, Get, Header, Res, SetMetadata } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { SkipThrottle } from '@nestjs/throttler';
@@ -44,8 +44,8 @@ export function resolveMemoryLimitBytes(
 }
 
 @ApiTags('health')
-// Unauthenticated probe surface: opt out of the global auth + membership guards
-// so container / load-balancer probes don't 401/403.
+// Most health routes are anonymous probes. The integrations dashboard overrides
+// this metadata to require sign-in. Membership is skipped for all health routes.
 @Public()
 @SkipWorkspaceMembership()
 // Probes run far more often than the human tiers allow; skip them so a busy
@@ -112,12 +112,15 @@ export class HealthController {
   }
 
   @Get('integrations')
+  @SetMetadata('isPublic', false)
   @ApiOperation({
     summary: 'External integration status (DB, Keycloak, Brigade, registry, storage)',
   })
   @ApiResponse({ status: 200, description: 'Per-integration status report (always 200)' })
+  @ApiResponse({ status: 401, description: 'Sign-in required' })
   integrations() {
-    // Operator diagnostics: always 200, with per-integration ok/down/not_configured.
+    // Signed-in dashboard, never a deploy or load-balancer gate. Keep HTTP 200
+    // with honest per-integration ok/down/not_configured status fields.
     return this.integrationsHealth.check();
   }
 

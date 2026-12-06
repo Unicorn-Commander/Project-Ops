@@ -71,6 +71,78 @@ describe('redactText: URL userinfo', () => {
 });
 
 describe('redactText: secret query params', () => {
+  it.each(['token+suffix', 'token suffix', 'sig+suffix', 'sig suffix'])(
+    'redacts a query name with a form-space separator: %s',
+    (name) => {
+      const input = `/api/v1/things?${name}=example-value&a=1`;
+      expect(redactText(input)).toBe('/api/v1/things?a=1');
+      expect(redactRequestUrl(input)).toBe('/api/v1/things?a=1');
+    },
+  );
+
+  it.each(['X-Amz+Date', 'X-Amz Date'])(
+    'redacts an X-Amz request parameter with a form-space separator: %s',
+    (name) => {
+      expect(redactRequestUrl(`/api/v1/things?${name}=example-value&a=1`)).toBe(
+        '/api/v1/things?a=1',
+      );
+    },
+  );
+
+  it.each([
+    'accesstoken',
+    'refreshtoken',
+    'authtoken',
+    'idtoken',
+    'sessiontoken',
+    'clientsecret',
+    'apitoken',
+    'privatekey',
+    'newpassword',
+    'authorization',
+    'usercredential',
+    'serviceSession',
+    'jwtBearer',
+    'AcCeSsToKeN',
+    'clientSecret',
+    '%61ccess%74oken',
+    '%2561ccess%2574oken',
+    '%63lient%73ecret',
+    '%2563lient%2573ecret',
+  ])('redacts core secret substring in query name %s', (name) => {
+    const input = `/api/v1/things?${name}=example-value&a=1`;
+    expect(redactText(input)).toBe('/api/v1/things?a=1');
+    expect(redactRequestUrl(input)).toBe('/api/v1/things?a=1');
+  });
+
+  it.each([2, 3, 6])('redacts a secret name encoded %i times', (depth) => {
+    const name = Array.from({ length: depth - 1 }).reduce<string>(
+      (encoded) => encodeURIComponent(encoded),
+      '%74%6F%6B%65%6E',
+    );
+    expect(redactText(`/api/v1/things?${name}=example-value&a=1`)).toBe('/api/v1/things?a=1');
+  });
+
+  it.each([1, 2])('keeps a safe name encoded %i times', (depth) => {
+    const name = Array.from({ length: depth - 1 }).reduce<string>(
+      (encoded) => encodeURIComponent(encoded),
+      'a%62',
+    );
+    expect(redactText(`/api/v1/things?${name}=1&token=example-value`)).toBe(
+      `/api/v1/things?${name}=1`,
+    );
+  });
+
+  it.each(['%74%6F%6B%65%6E', '%54o%4BeN', '%ZZ'])(
+    'redacts encoded or malformed query name %s and keeps safe names',
+    (name) => {
+      expect(redactText(`/api/v1/things?${name}=example-value&a=1`)).toBe('/api/v1/things?a=1');
+    },
+  );
+
+  it('keeps an encoded safe query name and its value', () => {
+    expect(redactText('/api/v1/things?a%62=1&token=example-value')).toBe('/api/v1/things?a%62=1');
+  });
   it('drops accessKey / secretKey / signature params', () => {
     const out = redactText('https://h/b/k?accessKey=AKIA123&secretKey=zzz&signature=abc&keep=1');
     expect(out).not.toContain('AKIA123');
@@ -103,6 +175,36 @@ describe('redactText: secret query params', () => {
 
   it('collapses consecutive secret params', () => {
     expect(redactText('https://h/b?a=1&signature=x&secretKey=y&b=2')).toBe('https://h/b?a=1&b=2');
+  });
+
+  it('scans a long query with repeated secret and safe names', () => {
+    const pairs = Array.from({ length: 1000 }, (_, i) => `keep${i}=v${i}&token=hidden${i}`);
+    const input = `/api/v1/things?${pairs.join('&')}`;
+    const expected = `/api/v1/things?${pairs.map((_, i) => `keep${i}=v${i}`).join('&')}`;
+    expect(redactRequestUrl(input)).toBe(expected);
+  });
+
+  it('resumes the query scan at each removed span', () => {
+    const pairs = Array.from({ length: 120 }, (_, i) => `keep${i}=v${i}&token=hidden${i}`);
+    const input = `/api/v1/things?${pairs.join('&')}`;
+    const expected = `/api/v1/things?${pairs.map((_, i) => `keep${i}=v${i}`).join('&')}`;
+    const originalExec = RegExp.prototype.exec;
+    let queryScans = 0;
+    const execSpy = jest.spyOn(RegExp.prototype, 'exec').mockImplementation(function (
+      value: string,
+    ) {
+      if (this.source.startsWith('([?&])(')) queryScans++;
+      return originalExec.call(this, value);
+    });
+
+    try {
+      expect(redactRequestUrl(input)).toBe(expected);
+    } finally {
+      execSpy.mockRestore();
+    }
+    // Two passes are expected here; restarting at zero after each removal
+    // would rescan the growing safe prefix and exceed this linear bound.
+    expect(queryScans).toBeLessThan(pairs.length * 5);
   });
 
   // PO146-R2-1 (grok P1): password= in URL query form was not stripped.
@@ -345,6 +447,48 @@ describe('redactError: thrown values', () => {
 });
 
 describe('redactRequestUrl: client-signup invite token (PO-SSO-2)', () => {
+  it.each(['assignedToId', 'assigneeId', 'country_code'])(
+    'keeps ordinary query name %s and its value',
+    (name) => {
+      const input = `/api/v1/things?${name}=visible&token=example-value`;
+      expect(redactRequestUrl(input)).toBe(`/api/v1/things?${name}=visible`);
+      expect(redactText(input)).toBe(`/api/v1/things?${name}=visible`);
+    },
+  );
+  it.each([2, 3, 6])('redacts a secret request name encoded %i times', (depth) => {
+    const name = Array.from({ length: depth - 1 }).reduce<string>(
+      (encoded) => encodeURIComponent(encoded),
+      '%74%6F%6B%65%6E',
+    );
+    expect(redactRequestUrl(`/api/v1/things?${name}=example-value&a=1`)).toBe('/api/v1/things?a=1');
+  });
+
+  it.each([1, 2])('keeps a safe request name encoded %i times', (depth) => {
+    const name = Array.from({ length: depth - 1 }).reduce<string>(
+      (encoded) => encodeURIComponent(encoded),
+      'a%62',
+    );
+    expect(redactRequestUrl(`/api/v1/things?${name}=1&token=example-value`)).toBe(
+      `/api/v1/things?${name}=1`,
+    );
+  });
+
+  it.each(['%74%6F%6B%65%6E', '%54o%4BeN', '%ZZ', 'X-%41mz-Date'])(
+    'redacts encoded or malformed request parameter name %s',
+    (name) => {
+      expect(redactRequestUrl(`/api/v1/things?${name}=example-value&a=1`)).toBe(
+        '/api/v1/things?a=1',
+      );
+    },
+  );
+  it.each(['token', 'key', 'secret', 'code', 'invite', 'ticket', 'sig', 'signature', 'X-Amz-Date'])(
+    'removes secret query parameter %s while keeping safe parameters',
+    (name) => {
+      const redacted = redactRequestUrl(`/api/v1/things?${name}=example-value&a=1`);
+      expect(redacted).not.toContain('example-value');
+      expect(redacted).toContain('a=1');
+    },
+  );
   it('replaces the invite token in the path with the marker, keeping the route', () => {
     expect(redactRequestUrl('/auth/client-signup/inv_abc123')).toBe(
       '/auth/client-signup/[REDACTED]',

@@ -3,7 +3,7 @@ import * as Minio from 'minio';
 import { IntegrationsHealthService } from './integrations.health';
 
 /**
- * Task 865419ec H1: GET /health/integrations is @Public(). A Prisma $queryRaw
+ * GET /health/integrations is a signed-in dashboard. A Prisma $queryRaw
  * or MinIO bucketExists failure must NOT echo its raw message (which can embed
  * the DATABASE_URL password or a presigned URL signature) to the caller — only
  * a fixed reason word goes out; the full message goes to the log redacted.

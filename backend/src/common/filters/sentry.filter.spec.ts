@@ -71,6 +71,63 @@ describe('SentryFilter', () => {
     expect(logged).not.toContain(inviteToken);
   });
 
+  it.each([
+    'token',
+    '%74%6F%6B%65%6E',
+    '%54o%4BeN',
+    '%ZZ',
+    'X-%41mz-Date',
+    'accesstoken',
+    'clientsecret',
+    'token+suffix',
+    'token suffix',
+    'X-Amz+Date',
+    'X-Amz Date',
+    '%61ccess%74oken',
+    '%2561ccess%2574oken',
+    '%63lient%73ecret',
+    '%2563lient%2573ecret',
+    ...[2, 3, 6].map((depth) =>
+      Array.from({ length: depth - 1 }).reduce<string>(
+        (encoded) => encodeURIComponent(encoded),
+        '%74%6F%6B%65%6E',
+      ),
+    ),
+  ])('redacts query name %s from the log and Sentry http.url', (name) => {
+    const adapter = { isHeadersSent: () => false, reply: jest.fn() };
+    const filter = new SentryFilter({ httpAdapter: adapter } as any);
+    const logger = jest.spyOn((filter as any).logger, 'error').mockImplementation();
+    const tags: Record<string, unknown> = {};
+    const setTag = jest.spyOn(Sentry.Scope.prototype, 'setTag').mockImplementation(function (
+      this: Sentry.Scope,
+      key: string,
+      value: unknown,
+    ) {
+      tags[key] = value;
+      return this;
+    });
+    const response = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    const request = {
+      method: 'GET',
+      originalUrl: `/api/v1/things?${name}=abc&a=1`,
+      headers: {},
+    };
+    const host = {
+      switchToHttp: () => ({ getRequest: () => request, getResponse: () => response }),
+      getArgByIndex: (index: number) => (index === 1 ? response : request),
+    } as unknown as ArgumentsHost;
+
+    filter.catch(new Error('failed'), host);
+
+    const logged = logger.mock.calls.map((c) => c[0]).join('\n');
+    expect(logged).not.toContain('abc');
+    expect(logged).toContain('a=1');
+    expect(tags['http.url']).toEqual('/api/v1/things?a=1');
+    expect(JSON.stringify(tags)).not.toContain('abc');
+    setTag.mockRestore();
+    logger.mockRestore();
+  });
+
   // SN-1: @sentry/node's ESM namespace is sealed under jest (read-only,
   // non-extensible, and `jest.mock` does not reach the filter's import), so
   // the user-scope building is extracted to `sentryUserScope` and tested

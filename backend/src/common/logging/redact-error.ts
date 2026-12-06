@@ -41,15 +41,59 @@ const URL_USERINFO_MARKER = '$1[REDACTED]@';
 // X-Amz-Credential / X-Amz-Security-Token / password / passwd / pwd are all
 // caught.
 const SECRET_NAME_CORE = 'password|passwd|pwd|secret|token|key|credential|signature';
-// A whole URL query param: its leading `?`/`&`, its (secret) name, its
-// `=value`, and an optional trailing `&` so consecutive secrets collapse.
-// The value class excludes quote/bracket/brace characters (`"'<>`, comma,
-// `;`, `)`, `}`) so a value inside JSON text stops at the closing quote and
-// the rest of the object survives.
-const SECRET_PARAM = new RegExp(
-  `([?&])([^&#=\\s]*(?:${SECRET_NAME_CORE})[^&#=\\s]*)(=[^&#\\s"'<>,;)}]*)?(&)?`,
-  'gi',
-);
+// Match every query name so percent escapes can be decoded before deciding
+// whether it carries a secret. Leave a trailing & for the next match.
+const QUERY_PARAM = /([?&])([^&#="'<>,;)}]+)(=[^&#\s"'<>,;)}]*)?/g;
+const SECRET_QUERY_CORE = new RegExp(`${SECRET_NAME_CORE}|auth|session|jwt|bearer`, 'i');
+const SECRET_QUERY_EXACT = new Set(['code', 'invite', 'ticket', 'sig']);
+
+function hasSecretQueryName(name: string): boolean {
+  // Core terms are substrings. Short ambiguous terms must be complete words;
+  // '+' represents a form-encoded space, and raw whitespace is also possible
+  // in an originalUrl. Neither may leave a credential value readable.
+  const words = name.split(/[+\s]+/);
+  return (
+    SECRET_QUERY_CORE.test(name) || words.some((word) => SECRET_QUERY_EXACT.has(word.toLowerCase()))
+  );
+}
+
+function isSecretQueryName(rawName: string, includeXAmz: boolean): boolean {
+  let name = rawName;
+  try {
+    for (let round = 0; round < 5 && name.includes('%'); round++) {
+      const decoded = decodeURIComponent(name);
+      if (decoded === name) break;
+      name = decoded;
+    }
+  } catch {
+    // A malformed escape prevents reliable classification: fail closed.
+    return true;
+  }
+  // More than five encoding layers (or a literal %) cannot be classified safely.
+  return (
+    name.includes('%') || hasSecretQueryName(name) || (includeXAmz && /^X-Amz[-+\s]/i.test(name))
+  );
+}
+
+function stripSecretQueryParams(input: string, includeXAmz = false): string {
+  let out = input;
+  QUERY_PARAM.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = QUERY_PARAM.exec(out)) !== null) {
+    if (!isSecretQueryName(match[2], includeXAmz)) continue;
+
+    const trailing = out[match.index + match[0].length] === '&';
+    const replacement = trailing ? match[1] : '';
+    out =
+      out.slice(0, match.index) +
+      replacement +
+      out.slice(match.index + match[0].length + (trailing ? 1 : 0));
+    // The next parameter shifts into the removed span. Restart there, not at
+    // the start of the URL, so a long query is scanned only once.
+    QUERY_PARAM.lastIndex = match.index;
+  }
+  return out;
+}
 // Quoted-value keyword forms: password="a b", password: "a b", "password":"a b",
 // the single-quoted forms password='a b', and the backslash-escaped forms that
 // appear inside a JSON string value (JSON-in-JSON: password=\"a b\"). A run of
@@ -128,20 +172,7 @@ export function redactText(input: string): string {
     },
   );
 
-  // Loop: removing one secret param can leave the next one without its leading
-  // delimiter (the previous match consumed it), so re-scan until stable.
-  let prev: string;
-  do {
-    prev = out;
-    out = out.replace(
-      SECRET_PARAM,
-      (_m, delim: string, _name: string, _val: string, trailing: string) => {
-        // When a trailing `&` was consumed, keep the leading delimiter so the
-        // remaining params stay attached; otherwise drop the param and its `?`/`&`.
-        return trailing ? delim : '';
-      },
-    );
-  } while (out !== prev);
+  out = stripSecretQueryParams(out);
 
   // libpq keyword form (space-separated `password=...` pairs).
   out = out.replace(SECRET_KEYWORD, '');
@@ -210,5 +241,11 @@ const CLIENT_SIGNUP_TOKEN = /\/client-signup\/(?!\/)([^/?#\s]+)/gi;
 
 export function redactRequestUrl(input: string): string {
   if (!input) return input;
-  return input.replace(CLIENT_SIGNUP_TOKEN, '/client-signup/[REDACTED]');
+  const pathRedacted = input.replace(CLIENT_SIGNUP_TOKEN, '/client-signup/[REDACTED]');
+  const queryStart = pathRedacted.indexOf('?');
+  if (queryStart === -1) return pathRedacted;
+  // Request URLs also suppress every X-Amz-* query field, including fields
+  // that redactText preserves in general diagnostic text.
+  const query = stripSecretQueryParams(redactText(pathRedacted.slice(queryStart)), true);
+  return pathRedacted.slice(0, queryStart) + query;
 }
