@@ -1,3 +1,4 @@
+import { assertWebAppChange } from '../auth/web-app-session';
 import { Injectable, NotFoundException, BadRequestException, Logger } from '@nestjs/common';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
@@ -61,6 +62,7 @@ export class OrganizationsService {
     user: User,
     createOrganizationDto: CreateOrganizationDto,
   ): Promise<Organization> {
+    if (createOrganizationDto.portalAccessEnabled !== undefined) assertWebAppChange();
     const { parentOrgId, ...data } = createOrganizationDto;
 
     return this.workspaceContext.runForUser(
@@ -287,6 +289,7 @@ export class OrganizationsService {
     id: string,
     updateOrganizationDto: UpdateOrganizationDto,
   ): Promise<Organization> {
+    if (updateOrganizationDto.portalAccessEnabled !== undefined) assertWebAppChange();
     const { parentOrgId, ...data } = updateOrganizationDto;
 
     return this.workspaceContext.runForUser(
@@ -625,6 +628,7 @@ export class OrganizationsService {
     id: string,
     enabled: boolean,
   ): Promise<Organization> {
+    assertWebAppChange();
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {

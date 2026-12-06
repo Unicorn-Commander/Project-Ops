@@ -1,0 +1,220 @@
+import { classifyAuthenticatedRequest, requestContext } from './web-app-session';
+import { PatService } from './pat/pat.service';
+import { WorkspacesService } from '../workspaces/workspaces.service';
+import { WorkspaceInvitationsService } from '../workspaces/workspace-invitations.service';
+import { WebhooksService } from '../webhooks/webhooks.service';
+import { UsersService } from '../users/users.service';
+import { ContactsService } from '../contacts/contacts.service';
+import { OrganizationsService } from '../organizations/organizations.service';
+import { ProjectMembersService } from '../projects/project-members.service';
+import { ProjectOpsTools } from '../mcp/mcp.tools';
+
+const config = {
+  get: (key: string) =>
+    ({
+      KEYCLOAK_CLIENT_ID: 'project-ops',
+      KEYCLOAK_URL: 'https://sso.example.com',
+      KEYCLOAK_REALM: 'example',
+    })[key],
+} as any;
+const realm = 'https://sso.example.com/realms/example';
+const callers = [
+  [
+    'PO Keycloak',
+    { verifiedJwt: { alg: 'RS256', payload: { iss: realm, azp: 'project-ops', sid: 's' } } },
+    true,
+  ],
+  ['PO local', { verifiedJwt: { alg: 'HS256', payload: { po_session: true } } }, true],
+  ['legacy local', { verifiedJwt: { alg: 'HS256', payload: { sub: 'u' } } }, false],
+  [
+    'sibling browser',
+    { verifiedJwt: { alg: 'RS256', payload: { iss: realm, azp: 'meeting-ops-prod', sid: 's' } } },
+    false,
+  ],
+  [
+    'connector',
+    { verifiedJwt: { alg: 'RS256', payload: { iss: realm, azp: 'self-registered', sid: 's' } } },
+    false,
+  ],
+  ['full-scope PAT', { pat: { scopes: ['write:projects', 'write:users'] } }, false],
+  ['Brigade-style machine', { verifiedJwt: { alg: 'HS256', payload: { sub: 'u' } } }, false],
+] as const;
+
+const user = { id: 'u' } as any;
+const serviceMethods: [string, any, string, unknown[]][] = [
+  ['PAT create', PatService.prototype, 'create', [user, { name: 'fixture' }]],
+  ['PAT revoke', PatService.prototype, 'revoke', ['u', 'p']],
+  [
+    'workspace add member',
+    WorkspacesService.prototype,
+    'addMember',
+    [user, 'w', { email: 'member' }],
+  ],
+  ['workspace role', WorkspacesService.prototype, 'updateMemberRole', [user, 'w', 'u', 'MEMBER']],
+  ['workspace remove member', WorkspacesService.prototype, 'removeMember', [user, 'w', 'u']],
+  [
+    'invitation create',
+    WorkspaceInvitationsService.prototype,
+    'create',
+    [user, 'w', 'member', 'MEMBER'],
+  ],
+  ['invitation revoke', WorkspaceInvitationsService.prototype, 'revoke', [user, 'w', 'i']],
+  ['webhook create', WebhooksService.prototype, 'create', ['w', user, {}]],
+  ['webhook update', WebhooksService.prototype, 'update', ['w', user, 'e', {}]],
+  ['webhook remove', WebhooksService.prototype, 'remove', ['w', user, 'e']],
+  ['webhook test', WebhooksService.prototype, 'sendTest', ['w', user, 'e']],
+  ['user create', UsersService.prototype, 'create', [{}]],
+  ['user workspace create', UsersService.prototype, 'createInWorkspace', ['w', {}]],
+  ['user operator create', UsersService.prototype, 'createAsOperator', ['w', {}]],
+  ['user update', UsersService.prototype, 'update', ['u', {}]],
+  ['user profile', UsersService.prototype, 'updateProfile', ['u', {}]],
+  ['user operator update', UsersService.prototype, 'updateAccount', ['u', {}]],
+  ['user remove', UsersService.prototype, 'removeInWorkspace', ['w', 'u']],
+  ['user deactivate', UsersService.prototype, 'deactivateInWorkspace', ['w', user]],
+  ['user global deactivate', UsersService.prototype, 'deactivate', ['u']],
+  ['user activate', UsersService.prototype, 'activate', ['u']],
+  ['portal invite', ContactsService.prototype, 'inviteToPortal', ['w', user, 'c']],
+  [
+    'organization portal toggle',
+    OrganizationsService.prototype,
+    'togglePortalAccess',
+    ['w', user, 'o', true],
+  ],
+  [
+    'project member add',
+    ProjectMembersService.prototype,
+    'add',
+    ['w', user, 'p', { userKey: 'u' }],
+  ],
+  ['project member remove', ProjectMembersService.prototype, 'remove', ['w', user, 'p', 'u']],
+];
+
+describe('FENCE0-PO-2 shared service fence', () => {
+  it.each(callers)(
+    '%s classifies and enforces the service boundary',
+    async (_label, fields, permitted) => {
+      const req = { headers: {}, ...fields } as any;
+      await requestContext.run({ request: req }, async () => {
+        const callerClass = classifyAuthenticatedRequest(req, config);
+        expect(callerClass === 'H1').toBe(permitted);
+        for (const [_label, proto, method, args] of serviceMethods) {
+          const instance = Object.create(proto);
+          const outcome = await Promise.resolve()
+            .then(() => instance[method](...args))
+            .then(
+              () => null,
+              (error) => error,
+            );
+          if (permitted)
+            expect(outcome?.message).not.toContain('only allowed from the Project-Ops web app');
+          else expect(outcome?.message).toContain('only allowed from the Project-Ops web app');
+        }
+      });
+    },
+  );
+
+  it('refuses the entire organization update when the portal field is present', async () => {
+    const req = {
+      headers: {},
+      verifiedJwt: { alg: 'RS256', payload: { iss: realm, azp: 'meeting-ops-prod', sid: 's' } },
+    } as any;
+    await requestContext.run({ request: req }, async () => {
+      classifyAuthenticatedRequest(req, config);
+      await expect(
+        OrganizationsService.prototype.update.call({} as any, 'w', user, 'o', {
+          name: 'changed',
+          portalAccessEnabled: true,
+        }),
+      ).rejects.toThrow('only allowed from the Project-Ops web app');
+      await expect(
+        OrganizationsService.prototype.create.call({} as any, 'w', user, {
+          name: 'created',
+          portalAccessEnabled: true,
+        }),
+      ).rejects.toThrow('only allowed from the Project-Ops web app');
+      await expect(
+        ProjectOpsTools.prototype.updateOrganization.call(
+          { assertCanManageOrgs: () => {} } as any,
+          user,
+          { id: 'o', name: 'changed', portalAccessEnabled: true },
+        ),
+      ).rejects.toThrow('only allowed from the Project-Ops web app');
+      await expect(
+        ProjectOpsTools.prototype.createOrganization.call(
+          { assertCanManageOrgs: () => {} } as any,
+          user,
+          { name: 'created', type: 'AGENCY', portalAccessEnabled: true },
+        ),
+      ).rejects.toThrow('only allowed from the Project-Ops web app');
+    });
+  });
+
+  it('MCP member tools reject connector calls before a membership write', async () => {
+    const req = {
+      headers: {},
+      verifiedJwt: { alg: 'RS256', payload: { iss: realm, azp: 'self-registered', sid: 's' } },
+    } as any;
+    const writes = jest.fn();
+    const workspaceAdmin = {
+      requireRole: writes,
+      addMember: WorkspacesService.prototype.addMember,
+      updateMemberRole: WorkspacesService.prototype.updateMemberRole,
+      removeMember: WorkspacesService.prototype.removeMember,
+    };
+    const tools = {
+      requireWorkspaceAdmin: () => workspaceAdmin,
+      resolveWorkspace: async () => 'w',
+    };
+    await requestContext.run({ request: req }, async () => {
+      classifyAuthenticatedRequest(req, config);
+      await expect(
+        ProjectOpsTools.prototype.inviteMember.call(tools as any, user, { email: 'member' }),
+      ).rejects.toThrow('only allowed from the Project-Ops web app');
+      await expect(
+        ProjectOpsTools.prototype.updateMemberRole.call(tools as any, user, {
+          userKey: 'u',
+          role: 'MEMBER',
+        }),
+      ).rejects.toThrow('only allowed from the Project-Ops web app');
+      await expect(
+        ProjectOpsTools.prototype.removeMember.call(tools as any, user, { userKey: 'u' }),
+      ).rejects.toThrow('only allowed from the Project-Ops web app');
+      expect(writes).not.toHaveBeenCalled();
+    });
+  });
+
+  it('sibling callers may update other organization fields over REST and MCP', async () => {
+    const req = {
+      headers: {},
+      verifiedJwt: { alg: 'RS256', payload: { iss: realm, azp: 'meeting-ops-prod', sid: 's' } },
+    } as any;
+    const update = jest.fn(async ({ data }: any) => ({ id: 'o', ...data }));
+    const tx = { organization: { findFirst: async () => ({ id: 'o' }), update } };
+    await requestContext.run({ request: req }, async () => {
+      classifyAuthenticatedRequest(req, config);
+      const rest = {
+        workspaceContext: { runForUser: async (_user: any, fn: any) => fn(tx) },
+        logger: { log: () => {} },
+      };
+      await expect(
+        OrganizationsService.prototype.update.call(rest as any, 'w', user, 'o', {
+          name: 'changed',
+        }),
+      ).resolves.toMatchObject({ name: 'changed' });
+      const mcp = {
+        assertCanManageOrgs: () => {},
+        runScoped: async (_user: any, fn: any) => fn(tx, 'w'),
+        resolveOrganizationId: async () => 'o',
+        logger: { log: () => {} },
+      };
+      await expect(
+        ProjectOpsTools.prototype.updateOrganization.call(mcp as any, user, {
+          id: 'o',
+          name: 'changed',
+        }),
+      ).resolves.toMatchObject({ name: 'changed' });
+      expect(update).toHaveBeenCalledTimes(2);
+      expect(update.mock.calls.every(([arg]) => !('portalAccessEnabled' in arg.data))).toBe(true);
+    });
+  });
+});

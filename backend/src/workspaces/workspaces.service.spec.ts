@@ -1,3 +1,4 @@
+import { requestContext } from '../auth/web-app-session';
 import {
   BadRequestException,
   ConflictException,
@@ -1208,3 +1209,9 @@ describe('WorkspacesService', () => {
     });
   });
 });
+
+// Existing service cases exercise an authenticated Project-Ops web session.
+beforeEach(() =>
+  jest.spyOn(requestContext, 'getStore').mockReturnValue({ request: { callerClass: 'H1' } as any }),
+);
+afterEach(() => jest.restoreAllMocks());

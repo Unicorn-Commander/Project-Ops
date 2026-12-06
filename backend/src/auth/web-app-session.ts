@@ -20,7 +20,10 @@ export function webAppSessionContext(req: Request, _res: Response, next: NextFun
 }
 
 /** Call only after a guard has verified the bearer. Never classify an unverified JWT. */
-export function classifyAuthenticatedRequest(req: CallerRequest, config: ConfigService): CallerClass {
+export function classifyAuthenticatedRequest(
+  req: CallerRequest,
+  config: ConfigService,
+): CallerClass {
   let callerClass: CallerClass = 'M';
   if (req.pat) {
     callerClass = 'P';
@@ -32,10 +35,18 @@ export function classifyAuthenticatedRequest(req: CallerRequest, config: ConfigS
       callerClass = 'H1';
     } else if (payload && alg === 'RS256') {
       const issuer = `${(config.get<string>('KEYCLOAK_URL') || '').replace(/\/$/, '')}/realms/${config.get<string>('KEYCLOAK_REALM') || ''}`;
-      const trusted = new Set([issuer, ...(config.get<string>('OIDC_TRUSTED_ISSUERS') || '').split(',').map((s) => s.trim()).filter(Boolean)]);
+      const trusted = new Set([
+        issuer,
+        ...(config.get<string>('OIDC_TRUSTED_ISSUERS') || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      ]);
       if (trusted.has(payload.iss as string)) {
         callerClass = isHumanSessionPayload(payload)
-          ? payload.azp === (config.get<string>('KEYCLOAK_CLIENT_ID') || 'project-ops') ? 'H1' : 'H-OTHER'
+          ? payload.azp === (config.get<string>('KEYCLOAK_CLIENT_ID') || 'project-ops')
+            ? 'H1'
+            : 'H-OTHER'
           : 'M';
       }
     }

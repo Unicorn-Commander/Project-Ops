@@ -1,3 +1,4 @@
+import { assertWebAppChange } from '../auth/web-app-session';
 import type { InternalApprovalsService } from '../internal-approvals/internal-approvals.service';
 import type {
   InternalApprovalBindingDto,
@@ -2381,6 +2382,7 @@ export class ProjectOpsTools {
     if (args.zipCode !== undefined) data.zipCode = args.zipCode;
     if (args.country !== undefined) data.country = args.country;
     if (args.portalAccessEnabled !== undefined) {
+      assertWebAppChange();
       data.portalAccessEnabled = args.portalAccessEnabled;
     }
     if (args.isActive !== undefined) data.isActive = args.isActive;
@@ -2459,6 +2461,7 @@ export class ProjectOpsTools {
     },
   ) {
     this.assertCanManageOrgs(user);
+    if (args.portalAccessEnabled !== undefined) assertWebAppChange();
 
     const validTypes = ['AGENCY', 'BUSINESS', 'INDIVIDUAL', 'PARTNER'];
     const type = (args.type || '').toUpperCase();

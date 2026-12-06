@@ -1,3 +1,4 @@
+import { requestContext } from '../auth/web-app-session';
 import { GoneException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
@@ -1168,3 +1169,9 @@ describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () 
     expect(jwt.sign).not.toHaveBeenCalled();
   });
 });
+
+// Service fixtures here run as an authenticated web session.
+beforeEach(() =>
+  jest.spyOn(requestContext, 'getStore').mockReturnValue({ request: { callerClass: 'H1' } as any }),
+);
+afterEach(() => jest.restoreAllMocks());

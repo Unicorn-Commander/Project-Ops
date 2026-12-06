@@ -22,6 +22,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { PatScope } from '../auth/guards/pat-scope.decorator';
 import { PAT_ROUTE_UNMAPPED_MESSAGE } from '../auth/guards/pat-scope.guard';
 import { PatService } from '../auth/pat/pat.service';
+import { requestContext } from '../auth/web-app-session';
 import { SentryFilter } from '../common/filters/sentry.filter';
 import { MembershipService } from '../common/workspace/membership.service';
 import { SkipWorkspaceMembership } from '../common/workspace/skip-workspace-membership.decorator';
@@ -464,6 +465,9 @@ describe('provisioning workspaces API', () => {
   } as unknown as ConfigService;
   const membership = new MembershipService(db as never, config);
   const pats = new PatService(db as never, membership);
+  const mintFixturePat = pats.create.bind(pats);
+  pats.create = (...args) =>
+    requestContext.run({ request: { callerClass: 'H1' } as any }, () => mintFixturePat(...args));
   const auditRows: CreateAuditLogDto[] = [];
   const audit = {
     log: async (dto: CreateAuditLogDto) => {
@@ -1902,7 +1906,14 @@ describe('provisioning workspaces API', () => {
       expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
       const auditBefore = auditRows.length;
 
-      await addMember(id, DANA_SUBJECT, undefined, 'MEMBER').expect(200);
+      // The removal and re-add can share a millisecond; make the new event
+      // unambiguously later than the tombstone's database timestamp.
+      await addMember(
+        id,
+        DANA_SUBJECT,
+        new Date(Date.now() + 1_000).toISOString(),
+        'MEMBER',
+      ).expect(200);
       expect(db.members).toEqual([
         {
           userKey: DANA_SUBJECT,

@@ -1,3 +1,4 @@
+import { requestContext } from '../auth/web-app-session';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { User, WorkspaceRole } from '@prisma/client';
@@ -428,3 +429,9 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
     });
   });
 });
+
+// Existing service cases exercise an authenticated Project-Ops web session.
+beforeEach(() =>
+  jest.spyOn(requestContext, 'getStore').mockReturnValue({ request: { callerClass: 'H1' } as any }),
+);
+afterEach(() => jest.restoreAllMocks());

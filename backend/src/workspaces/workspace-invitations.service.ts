@@ -1,3 +1,4 @@
+import { assertWebAppChange } from '../auth/web-app-session';
 import {
   BadRequestException,
   ConflictException,
@@ -32,6 +33,7 @@ export class WorkspaceInvitationsService {
   }
 
   async create(user: User, workspaceId: string, email: string, role: WorkspaceRole) {
+    assertWebAppChange();
     const normalized = email.trim().toLowerCase();
     if (
       !normalized ||
@@ -121,6 +123,7 @@ export class WorkspaceInvitationsService {
   }
 
   async revoke(user: User, workspaceId: string, id: string) {
+    assertWebAppChange();
     return this.prisma.$transaction(async (tx) => {
       await this.owner(tx, user, workspaceId);
       const result = await tx.workspaceInvitation.updateMany({

@@ -1,3 +1,4 @@
+import { assertWebAppChange } from '../web-app-session';
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { MembershipStatus, PersonalAccessToken, Prisma, User } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -78,6 +79,7 @@ export class PatService {
    * a non-member workspace when it is on.
    */
   async create(user: User, input: CreatePatInput): Promise<CreatePatResult> {
+    assertWebAppChange();
     const name = (input.name ?? '').trim();
     if (!name) {
       throw new BadRequestException('Token name is required');
@@ -214,6 +216,7 @@ export class PatService {
    * have to race state.
    */
   async revoke(userId: string, id: string): Promise<PatMetadata> {
+    assertWebAppChange();
     const existing = await this.prisma.personalAccessToken.findUnique({
       where: { id },
     });
