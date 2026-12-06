@@ -184,6 +184,29 @@ describe('redactText: secret query params', () => {
     expect(redactRequestUrl(input)).toBe(expected);
   });
 
+  it('resumes the query scan at each removed span', () => {
+    const pairs = Array.from({ length: 120 }, (_, i) => `keep${i}=v${i}&token=hidden${i}`);
+    const input = `/api/v1/things?${pairs.join('&')}`;
+    const expected = `/api/v1/things?${pairs.map((_, i) => `keep${i}=v${i}`).join('&')}`;
+    const originalExec = RegExp.prototype.exec;
+    let queryScans = 0;
+    const execSpy = jest.spyOn(RegExp.prototype, 'exec').mockImplementation(function (
+      value: string,
+    ) {
+      if (this.source.startsWith('([?&])(')) queryScans++;
+      return originalExec.call(this, value);
+    });
+
+    try {
+      expect(redactRequestUrl(input)).toBe(expected);
+    } finally {
+      execSpy.mockRestore();
+    }
+    // Two passes are expected here; restarting at zero after each removal
+    // would rescan the growing safe prefix and exceed this linear bound.
+    expect(queryScans).toBeLessThan(pairs.length * 5);
+  });
+
   // PO146-R2-1 (grok P1): password= in URL query form was not stripped.
   it('drops a password= query param and keeps the rest of the query', () => {
     const out = redactText('postgresql://db:5432/x?user=app&password=s3cret&sslmode=require');
