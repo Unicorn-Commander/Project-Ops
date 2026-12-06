@@ -10,7 +10,7 @@ const SLUG = 'org-acme-corp';
 
 function make(
   status = 'active',
-  options: { tenancy?: boolean; access?: Record<string, unknown> } = {},
+  options: { tenancy?: boolean; entitlements?: boolean; access?: Record<string, unknown> } = {},
 ) {
   const users: any[] = [];
   const memberships: any[] = [];
@@ -129,6 +129,8 @@ function make(
     get: (key: string, fallback?: unknown) =>
       ({
         PROJECT_OPS_TENANCY_ENABLED: options.tenancy === false ? 'false' : 'true',
+        PROJECT_OPS_ENTITLEMENTS_ENABLED: options.entitlements === true ? 'true' : 'false',
+        UC_ENTITLEMENTS_URL: 'https://entitlements.fictional.example',
         DEFAULT_WORKSPACE_ID: 'ws-bootstrap',
       })[key] ?? fallback,
   } as unknown as ConfigService;
@@ -219,7 +221,10 @@ describe('AuthService SSO lifecycle fence', () => {
   });
 
   it('locks all invitation workspaces canonically before choosing the newest eligible one', async () => {
-    const t = make('active', { access: { allowed: false, orgId: null } });
+    const t = make('active', {
+      entitlements: false,
+      access: { allowed: false, orgId: null },
+    });
     t.workspaces.push(
       { id: 'ws-a', slug: 'a', displayName: 'A', status: 'active' },
       { id: 'ws-z', slug: 'z', displayName: 'Z', status: 'active' },
@@ -299,6 +304,42 @@ describe('AuthService SSO lifecycle fence', () => {
 
     expect(result.access_token).toBe('late-token');
     expect(t.jwt.sign).toHaveBeenCalledTimes(1);
+  });
+
+  it('fetches the fresh role before taking the lifecycle lock', async () => {
+    const t = make('active', { entitlements: true });
+    t.users.push({
+      id: 'owner-1',
+      email: 'owner@fictional.example',
+      keycloakId: 'sub-owner',
+      isActive: true,
+      tokenVersion: 0,
+    });
+    t.memberships.push({
+      userKey: 'sub-owner',
+      workspaceId: 'ws-acme',
+      status: MembershipStatus.ACTIVE,
+      role: WorkspaceRole.OWNER,
+      isDefault: true,
+    });
+    const order: string[] = [];
+    jest.spyOn(t.auth as any, 'freshWorkspaceRole').mockImplementation(async () => {
+      order.push('fresh-role');
+      return WorkspaceRole.MEMBER;
+    });
+    t.transactionClient.$queryRaw.mockImplementation(async () => {
+      order.push('lifecycle-lock');
+      return [];
+    });
+
+    await t.auth.validateKeycloakUser(
+      'sub-owner',
+      { email: 'owner@fictional.example', email_verified: true },
+      'entitlement-bearer',
+    );
+
+    expect(order.indexOf('fresh-role')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('fresh-role')).toBeLessThan(order.indexOf('lifecycle-lock'));
   });
 
   it('refuses if the workspace is suspended after identity commit', async () => {
