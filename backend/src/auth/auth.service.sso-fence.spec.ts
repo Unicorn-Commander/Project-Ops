@@ -16,6 +16,37 @@ const lockBatches = (client: any): string[][] =>
     .filter((call: any[]) => isWorkspaceLockStatement(call[0]))
     .map((call: any[]) => call[1]);
 
+/**
+ * PO-231 (3271-4): each listed transaction-client write was CALLED (a fixture
+ * that skips a branch fails here), and every call of it came after a lock
+ * statement whose batch held every workspace id that write needs.
+ */
+function expectWritesUnderLock(client: any, writes: Array<[string, string, string[]]>) {
+  const raw = client.$queryRaw.mock;
+  const locks = raw.calls
+    .map((call: any[], i: number) => ({ call, order: raw.invocationCallOrder[i] }))
+    .filter(({ call }: any) => isWorkspaceLockStatement(call[0]))
+    .map(({ call, order }: any) => ({ ids: call[1] as string[], order: order as number }));
+  expect(locks.length).toBeGreaterThan(0);
+  for (const [model, method, ids] of writes) {
+    const spy = client[model][method];
+    expect({ write: `${model}.${method}`, called: spy.mock.calls.length > 0 }).toEqual({
+      write: `${model}.${method}`,
+      called: true,
+    });
+    for (const order of spy.mock.invocationCallOrder) {
+      const covering = locks.filter(
+        (lock: { ids: string[]; order: number }) =>
+          lock.order < order && ids.every((id) => lock.ids.includes(id)),
+      );
+      expect({ write: `${model}.${method}`, underLock: covering.length > 0 }).toEqual({
+        write: `${model}.${method}`,
+        underLock: true,
+      });
+    }
+  }
+}
+
 const ORG = 'Acme Corp!';
 const SLUG = 'org-acme-corp';
 
@@ -163,13 +194,11 @@ function make(
       );
     }
   }
-  for (const [model, methods] of Object.entries({
-    user: ['create', 'updateMany'],
-    workspace: ['create', 'updateMany'],
-    membership: ['upsert', 'update', 'updateMany', 'delete'],
-    personalAccessToken: ['updateMany'],
-  })) {
-    for (const method of methods) {
+  // PO-231 (3271-4): EVERY root-client write of every model is fatal, not a
+  // chosen few: the fenced operation writes on the transaction client only.
+  for (const model of Object.keys(transactionClient).filter((key) => !key.startsWith('$'))) {
+    for (const method of Object.keys(prisma[model])) {
+      if (!/^(create|update|upsert|delete)/.test(method)) continue;
       prisma[model][method] = jest.fn(() => {
         throw new Error(`root-client write: ${model}.${method}`);
       });
@@ -460,24 +489,146 @@ describe('AuthService SSO lifecycle fence', () => {
       email_verified: true,
     });
 
-    const lifecycleLockOrder = t.transactionClient.$queryRaw.mock.invocationCallOrder[0];
-    for (const [model, method] of [
-      ['user', 'updateMany'],
-      ['personalAccessToken', 'updateMany'],
-      ['workspaceInvitation', 'updateMany'],
-      ['membership', 'update'],
-      ['membership', 'delete'],
-      ['projectMember', 'updateMany'],
-      ['agentEvent', 'updateMany'],
-      ['auditLog', 'create'],
-    ]) {
-      const spy = t.transactionClient[model][method];
-      if (spy.mock.invocationCallOrder.length > 0) {
-        expect(lifecycleLockOrder).toBeLessThan(spy.mock.invocationCallOrder[0]);
-      }
-    }
+    expectWritesUnderLock(t.transactionClient, [
+      ['user', 'updateMany', ['ws-acme']],
+      ['personalAccessToken', 'updateMany', ['ws-acme']],
+      ['workspaceInvitation', 'updateMany', ['ws-acme']],
+      ['membership', 'update', ['ws-acme']],
+      ['projectMember', 'updateMany', ['ws-acme']],
+      ['agentEvent', 'updateMany', ['ws-acme']],
+      ['auditLog', 'create', ['ws-acme']],
+    ]);
     expect(t.prisma.user.updateMany).not.toHaveBeenCalled();
     expect(t.prisma.membership.update).not.toHaveBeenCalled();
+  });
+
+  it('3271-4: a merge-collision re-key writes every membership and project row under the one locked batch', async () => {
+    const t = make('active', { entitlements: false });
+    t.workspaces.push({ id: 'ws-merge', slug: 'merge', displayName: 'Merge', status: 'active' });
+    t.users.push({
+      id: 'local-merge',
+      email: 'local-merge@fictional.example',
+      keycloakId: null,
+      isActive: true,
+      tokenVersion: 0,
+    });
+    const at = new Date('2026-01-01');
+    t.memberships.push(
+      {
+        userKey: 'local-merge',
+        workspaceId: 'ws-acme',
+        status: MembershipStatus.ACTIVE,
+        role: WorkspaceRole.MEMBER,
+        isDefault: true,
+        createdAt: at,
+      },
+      {
+        userKey: 'local-merge',
+        workspaceId: 'ws-merge',
+        status: MembershipStatus.ACTIVE,
+        role: WorkspaceRole.ADMIN,
+        isDefault: false,
+        createdAt: at,
+      },
+      // Already under the new subject: the re-key MERGES into it (update + delete).
+      {
+        userKey: 'sub-merge',
+        workspaceId: 'ws-merge',
+        status: MembershipStatus.ACTIVE,
+        role: WorkspaceRole.MEMBER,
+        isDefault: false,
+        createdAt: at,
+      },
+    );
+    const projects: Record<string, any[]> = {
+      'ws-acme': [
+        {
+          projectId: 'p-move',
+          userKey: 'local-merge',
+          role: 'PROJECT_CONTRIBUTOR',
+          workspaceId: 'ws-acme',
+        },
+      ],
+      'ws-merge': [
+        {
+          projectId: 'p-merge',
+          userKey: 'local-merge',
+          role: 'PROJECT_MANAGER',
+          workspaceId: 'ws-merge',
+        },
+      ],
+    };
+    t.transactionClient.projectMember.findMany.mockImplementation(async ({ where }: any) =>
+      where.userKey === 'local-merge' ? (projects[where.workspaceId] ?? []) : [],
+    );
+    t.transactionClient.projectMember.findUnique.mockImplementation(async ({ where }: any) =>
+      where.projectId_userKey.projectId === 'p-merge' &&
+      where.projectId_userKey.userKey === 'sub-merge'
+        ? {
+            projectId: 'p-merge',
+            userKey: 'sub-merge',
+            role: 'PROJECT_VIEWER',
+            workspaceId: 'ws-merge',
+          }
+        : null,
+    );
+    t.transactionClient.projectMember.update.mockResolvedValue({});
+    t.transactionClient.projectMember.delete.mockResolvedValue({});
+
+    await t.auth.validateKeycloakUser('sub-merge', {
+      email: 'local-merge@fictional.example',
+      email_verified: true,
+    });
+
+    // ONE lock statement, both identity workspaces, primary-key order.
+    expect(lockBatches(t.transactionClient)).toEqual([['ws-acme', 'ws-merge']]);
+    const both = ['ws-acme', 'ws-merge'];
+    expectWritesUnderLock(t.transactionClient, [
+      ['user', 'updateMany', both],
+      ['workspaceInvitation', 'updateMany', both],
+      ['membership', 'update', both],
+      ['membership', 'delete', both],
+      ['projectMember', 'update', both],
+      ['projectMember', 'delete', both],
+      ['projectMember', 'updateMany', both],
+      ['agentEvent', 'updateMany', both],
+      ['auditLog', 'create', both],
+    ]);
+    // The collision really merged: the project role was raised, then the old row dropped.
+    expect(t.transactionClient.projectMember.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { role: 'PROJECT_MANAGER' } }),
+    );
+    expect(t.memberships.filter((m) => m.userKey === 'local-merge')).toEqual([]);
+  });
+
+  it('3271-4: a first entitled login creates the absent org workspace and writes only into the row it holds', async () => {
+    const t = make('active');
+    t.workspaces.splice(
+      t.workspaces.findIndex((w) => w.id === 'ws-acme'),
+      1,
+    );
+
+    const user = await t.auth.validateKeycloakUser('sub-create', {
+      email: 'create@fictional.example',
+      email_verified: true,
+    });
+
+    // Nothing existing to decide on: the plan is empty and no row is locked.
+    // The new row is held by its own INSERT (invisible to a suspend until
+    // commit; a concurrent creator waits on the slug key or gets P2002 and
+    // restarts), and the membership goes only into that adopted row.
+    expect(lockBatches(t.transactionClient)).toEqual([]);
+    expect(t.transactionClient.workspace.create).toHaveBeenCalledTimes(1);
+    expect(t.transactionClient.workspace.create.mock.calls[0][0].data).toMatchObject({
+      slug: SLUG,
+      status: 'active',
+    });
+    const createdOrder = t.transactionClient.workspace.create.mock.invocationCallOrder[0];
+    expect(createdOrder).toBeLessThan(
+      t.transactionClient.membership.upsert.mock.invocationCallOrder[0],
+    );
+    const created = t.workspaces.find((w) => w.slug === SLUG);
+    expect((user as any).__fencedWorkspaceId).toBe(created.id);
   });
 
   it('locks before placeholder rename and owner reconciliation writes', async () => {
@@ -508,13 +659,11 @@ describe('AuthService SSO lifecycle fence', () => {
       'entitlement-bearer',
     );
 
-    const lifecycleLockOrder = t.transactionClient.$queryRaw.mock.invocationCallOrder[0];
-    expect(lifecycleLockOrder).toBeLessThan(
-      t.transactionClient.workspace.updateMany.mock.invocationCallOrder[0],
-    );
-    expect(lifecycleLockOrder).toBeLessThan(
-      t.transactionClient.membership.updateMany.mock.invocationCallOrder[0],
-    );
+    expectWritesUnderLock(t.transactionClient, [
+      ['workspace', 'updateMany', ['ws-acme']],
+      ['membership', 'upsert', ['ws-acme']],
+      ['membership', 'updateMany', ['ws-acme']],
+    ]);
     expect(t.prisma.workspace.updateMany).not.toHaveBeenCalled();
     expect(t.prisma.membership.updateMany).not.toHaveBeenCalled();
   });
@@ -609,20 +758,11 @@ describe('AuthService SSO lifecycle fence', () => {
     expect(t.transactionClient.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
       t.transactionClient.user.create.mock.invocationCallOrder[0],
     );
-    const lifecycleLockOrder = t.transactionClient.$queryRaw.mock.invocationCallOrder[0];
-    for (const [model, method] of [
-      ['user', 'create'],
-      ['workspace', 'create'],
-      ['workspace', 'updateMany'],
-      ['membership', 'upsert'],
-      ['membership', 'updateMany'],
-      ['personalAccessToken', 'updateMany'],
-    ]) {
-      const spy = t.transactionClient[model][method];
-      if (spy.mock.invocationCallOrder.length > 0) {
-        expect(lifecycleLockOrder).toBeLessThan(spy.mock.invocationCallOrder[0]);
-      }
-    }
+    expectWritesUnderLock(t.transactionClient, [
+      ['user', 'create', ['ws-acme']],
+      ['membership', 'upsert', ['ws-acme']],
+    ]);
+    expect(t.transactionClient.workspace.create).not.toHaveBeenCalled();
     expect(t.prisma.user.create).not.toHaveBeenCalled();
   });
 });
