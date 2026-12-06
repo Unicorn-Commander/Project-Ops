@@ -54,11 +54,12 @@ export function workspaceNeedsName(ws: {
 /** Sign-in hooks for `ensureEntitledWorkspace`. */
 export interface EntitledSignInOptions {
   /**
-   * An UNCACHED Ops-Center answer for the org's workspace role, consulted only
-   * when an existing OWNER membership is about to be demoted. Throw an
-   * HttpException to refuse the login instead.
+   * An UNCACHED Ops-Center answer for the org's workspace role, fetched before
+   * the lifecycle transaction and reconciled only when an existing OWNER
+   * membership is about to be demoted. The function form remains for direct
+   * service callers that predate the SSO transaction wrapper.
    */
-  freshRole?: () => Promise<WorkspaceRole>;
+  freshRole?: WorkspaceRole | (() => Promise<WorkspaceRole>);
 }
 
 export interface ActiveWorkspaceMembership {
@@ -793,7 +794,8 @@ export class MembershipService {
   ): Promise<void> {
     let fresh: WorkspaceRole;
     try {
-      fresh = freshRole ? await freshRole() : cachedRole;
+      fresh =
+        typeof freshRole === 'function' ? await freshRole() : (freshRole ?? cachedRole);
     } catch (err) {
       if (err instanceof HttpException) throw err;
       this.logger.error(

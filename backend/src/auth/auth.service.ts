@@ -377,6 +377,18 @@ export class AuthService {
       }
     }
 
+    // Fetch this external refresh before taking any workspace lifecycle lock.
+    // The value is reconciled with the locked membership in the identity
+    // transaction; an Ops-Center request must never run under FOR UPDATE.
+    const freshWorkspaceRole =
+      resolvedAccess?.allowed &&
+      resolvedAccess.orgId &&
+      resolvedAccess.workspaceRole &&
+      resolvedAccess.workspaceRole !== WorkspaceRole.OWNER &&
+      accessToken
+        ? await this.freshWorkspaceRole(email, accessToken, resolvedAccess.orgId)
+        : undefined;
+
     // Production runs the complete SSO identity + workspace operation under
     // one transaction. Small unit doubles from the older suites do not expose
     // the transaction surface, so the compatibility path below remains useful
@@ -395,6 +407,7 @@ export class AuthService {
         email,
         resolvedAccess,
         additionalOidcIssuer,
+        freshWorkspaceRole,
       );
     }
 
@@ -584,6 +597,7 @@ export class AuthService {
     email: string | undefined,
     resolvedAccess: SsoAccessResolution | null,
     additionalOidcIssuer: boolean,
+    freshWorkspaceRole?: WorkspaceRole,
   ): Promise<User> {
     return this.runIdentityTransaction(async (tx) => {
       let user = await tx.user.findUnique({ where: { keycloakId } });
@@ -675,13 +689,15 @@ export class AuthService {
       const activeExisting = existingMemberships
         .filter((membership) => membership.status === MembershipStatus.ACTIVE)
         .sort((a, b) => Number(b.isDefault) - Number(a.isDefault))[0];
-      const sessionWorkspaceIdBeforeWrites = access?.allowed
-        ? access.orgId
+      // resolveAndAuthorize selects the user's ACTIVE default membership (or
+      // first membership), not the entitlement workspace. Mirror that choice
+      // for the session fence. The entitlement workspace remains a separate
+      // provisioning target and is locked below as well.
+      const sessionWorkspaceIdBeforeWrites =
+        activeExisting?.workspaceId ??
+        (access?.allowed && access.orgId
           ? entitledWorkspaceId
-          : this.membershipService.bootstrapWorkspaceId
-        : (invitedWorkspaceId ??
-          activeExisting?.workspaceId ??
-          this.membershipService.bootstrapWorkspaceId);
+          : (invitedWorkspaceId ?? this.membershipService.bootstrapWorkspaceId));
       const workspacesToLock = [
         sessionWorkspaceIdBeforeWrites,
         ...(user && !user.keycloakId
@@ -732,7 +748,7 @@ export class AuthService {
             profile.display_name ??
             profile.displayName ??
             null,
-          { freshRole: () => this.freshWorkspaceRole(email, accessToken!, access.orgId!) },
+          { freshRole: freshWorkspaceRole },
         );
         if (!provisionedWorkspaceId) throw new NoWorkspaceAccessException();
         sessionWorkspaceId = provisionedWorkspaceId;
@@ -1022,13 +1038,11 @@ export class AuthService {
       ver: sessionVersion(user),
     };
 
-    const fencedWorkspaceId = (user as User & { __fencedWorkspaceId?: string }).__fencedWorkspaceId;
     const fencedToken =
       typeof (this.membershipService as any).withSessionFence === 'function'
         ? await this.membershipService.withSessionFence(
             user,
             async () => this.jwtService.sign(payload),
-            fencedWorkspaceId,
           )
         : typeof (this.membershipService as any).assertSessionWorkspaceOpen === 'function'
           ? (await this.membershipService.assertSessionWorkspaceOpen(user),
@@ -1573,7 +1587,6 @@ export class AuthService {
         ? await this.membershipService.withSessionFence(
             user,
             async () => this.jwtService.sign(payload),
-            workspaceId,
           )
         : typeof (this.membershipService as any).assertWorkspaceOpenForSignIn === 'function'
           ? (await this.membershipService.assertWorkspaceOpenForSignIn(workspaceId),

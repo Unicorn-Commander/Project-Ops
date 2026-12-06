@@ -8,10 +8,16 @@ import { AuthService } from './auth.service';
 const ORG = 'Acme Corp!';
 const SLUG = 'org-acme-corp';
 
-function make(status = 'active') {
+function make(
+  status = 'active',
+  options: { tenancy?: boolean; access?: Record<string, unknown> } = {},
+) {
   const users: any[] = [];
   const memberships: any[] = [];
-  const workspaces: any[] = [{ id: 'ws-acme', slug: SLUG, displayName: 'New workspace', status }];
+  const workspaces: any[] = [
+    { id: 'ws-acme', slug: SLUG, displayName: 'New workspace', status },
+    { id: 'ws-bootstrap', slug: 'bootstrap', displayName: 'Bootstrap', status: 'active' },
+  ];
   let committed = false;
   const prisma: any = {
     user: {
@@ -112,6 +118,8 @@ function make(status = 'active') {
       });
     }
   }
+  transactionClient.$queryRaw = jest.fn(async () => []);
+  transactionClient.$executeRaw = jest.fn(async () => 1);
   prisma.$transaction = jest.fn(async (fn: any) => {
     const result = await fn(transactionClient);
     committed = true;
@@ -119,7 +127,10 @@ function make(status = 'active') {
   });
   const config = {
     get: (key: string, fallback?: unknown) =>
-      ({ PROJECT_OPS_TENANCY_ENABLED: 'true', DEFAULT_WORKSPACE_ID: 'ws-bootstrap' })[key] ??
+      ({
+        PROJECT_OPS_TENANCY_ENABLED: options.tenancy === false ? 'false' : 'true',
+        DEFAULT_WORKSPACE_ID: 'ws-bootstrap',
+      })[key] ??
       fallback,
   } as unknown as ConfigService;
   const membership = new MembershipService(prisma, config);
@@ -129,14 +140,14 @@ function make(status = 'active') {
   } as unknown as JwtService;
   const auth = new AuthService(usersService as any, jwt, config, prisma, {} as any, membership);
   jest.spyOn(auth as any, 'resolveSsoAccess').mockResolvedValue({
-    allowed: true,
+    allowed: options.access?.allowed ?? true,
     role: UserRole.STAFF,
     workspaceRole: WorkspaceRole.MEMBER,
     reason: 'fixture',
-    orgId: ORG,
+    orgId: (options.access?.orgId as string | null | undefined) ?? ORG,
     displayNameHint: null,
   });
-  return { auth, jwt, prisma, users, memberships };
+  return { auth, jwt, prisma, transactionClient, users, memberships, workspaces };
 }
 
 describe('AuthService SSO lifecycle fence', () => {
@@ -152,6 +163,56 @@ describe('AuthService SSO lifecycle fence', () => {
     expect(t.prisma.user.create).not.toHaveBeenCalled();
     expect(t.prisma.user.updateMany).not.toHaveBeenCalled();
     expect(t.prisma.membership.upsert).not.toHaveBeenCalled();
+    expect(t.jwt.sign).not.toHaveBeenCalled();
+  });
+
+  it('refuses a locked default workspace even when entitlement points elsewhere', async () => {
+    const t = make('active');
+    t.workspaces.push({
+      id: 'ws-default-locked',
+      slug: 'default-locked',
+      displayName: 'Default',
+      status: 'suspended',
+    });
+    t.users.push({
+      id: 'local-1',
+      email: 'member@fictional.example',
+      keycloakId: 'sub-default-locked',
+      isActive: true,
+      tokenVersion: 0,
+    });
+    t.memberships.push({
+      userKey: 'sub-default-locked',
+      workspaceId: 'ws-default-locked',
+      status: MembershipStatus.ACTIVE,
+      isDefault: true,
+    });
+    t.prisma.workspace.findUnique.mockImplementation(async ({ where }: any) =>
+      t.workspaces.find((w) => (where.id ? w.id === where.id : w.slug === where.slug)) ?? null,
+    );
+
+    await expect(
+      t.auth.validateKeycloakUser('sub-default-locked', {
+        email: 'member@fictional.example',
+        email_verified: true,
+      }),
+    ).rejects.toBeInstanceOf(ProblemDocumentException);
+    expect(t.prisma.user.create).not.toHaveBeenCalled();
+    expect(t.jwt.sign).not.toHaveBeenCalled();
+  });
+
+  it('refuses a locked bootstrap session target when tenancy is off', async () => {
+    const t = make('active', { tenancy: false, access: { orgId: null } });
+    const bootstrap = t.workspaces.find((w) => w.id === 'ws-bootstrap');
+    bootstrap.status = 'archived';
+
+    await expect(
+      t.auth.validateKeycloakUser('sub-bootstrap-locked', {
+        email: 'bootstrap@fictional.example',
+        email_verified: true,
+      }),
+    ).rejects.toBeInstanceOf(ProblemDocumentException);
+    expect(t.prisma.user.create).not.toHaveBeenCalled();
     expect(t.jwt.sign).not.toHaveBeenCalled();
   });
 
@@ -237,7 +298,7 @@ describe('AuthService SSO lifecycle fence', () => {
     });
 
     expect(t.prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(t.prisma.$queryRaw).toHaveBeenCalled();
+    expect(t.transactionClient.$queryRaw).toHaveBeenCalled();
     expect(t.prisma.user.create).not.toHaveBeenCalled();
   });
 });
