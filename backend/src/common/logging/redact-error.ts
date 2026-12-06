@@ -47,7 +47,7 @@ const SECRET_NAME_CORE = 'password|passwd|pwd|secret|token|key|credential|signat
 // `;`, `)`, `}`) so a value inside JSON text stops at the closing quote and
 // the rest of the object survives.
 const SECRET_PARAM = new RegExp(
-  `([?&])([^&#=\\s]*(?:${SECRET_NAME_CORE})[^&#=\\s]*)(=[^&#\\s"'<>,;)}]*)?(&)?`,
+  `([?&])([^&#=\\s]*(?:${SECRET_NAME_CORE}|code|invite|ticket|sig)[^&#=\\s]*)(=[^&#\\s"'<>,;)}]*)?(&)?`,
   'gi',
 );
 // Quoted-value keyword forms: password="a b", password: "a b", "password":"a b",
@@ -210,5 +210,19 @@ const CLIENT_SIGNUP_TOKEN = /\/client-signup\/(?!\/)([^/?#\s]+)/gi;
 
 export function redactRequestUrl(input: string): string {
   if (!input) return input;
-  return input.replace(CLIENT_SIGNUP_TOKEN, '/client-signup/[REDACTED]');
+  const pathRedacted = input.replace(CLIENT_SIGNUP_TOKEN, '/client-signup/[REDACTED]');
+  const queryStart = pathRedacted.indexOf('?');
+  if (queryStart === -1) return pathRedacted;
+  let query = redactText(pathRedacted.slice(queryStart));
+  // Request URLs also suppress every X-Amz-* query field, including fields
+  // that redactText preserves in general diagnostic text.
+  const xAmzParam = /([?&])X-Amz-[^&#=\s]*(?:=[^&#\s"'<>,;)}]*)?(&)?/gi;
+  let previous: string;
+  do {
+    previous = query;
+    query = query.replace(xAmzParam, (_match, delimiter: string, trailing: string) =>
+      trailing ? delimiter : '',
+    );
+  } while (query !== previous);
+  return pathRedacted.slice(0, queryStart) + query;
 }

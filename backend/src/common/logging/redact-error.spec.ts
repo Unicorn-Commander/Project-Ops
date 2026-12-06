@@ -345,6 +345,14 @@ describe('redactError: thrown values', () => {
 });
 
 describe('redactRequestUrl: client-signup invite token (PO-SSO-2)', () => {
+  it.each(['token', 'key', 'secret', 'code', 'invite', 'ticket', 'sig', 'signature', 'X-Amz-Date'])(
+    'removes secret query parameter %s while keeping safe parameters',
+    (name) => {
+      const redacted = redactRequestUrl(`/api/v1/things?${name}=example-value&a=1`);
+      expect(redacted).not.toContain('example-value');
+      expect(redacted).toContain('a=1');
+    },
+  );
   it('replaces the invite token in the path with the marker, keeping the route', () => {
     expect(redactRequestUrl('/auth/client-signup/inv_abc123')).toBe(
       '/auth/client-signup/[REDACTED]',
