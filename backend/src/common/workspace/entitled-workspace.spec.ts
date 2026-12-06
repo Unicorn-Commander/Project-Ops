@@ -1,6 +1,9 @@
 import { ConfigService } from '@nestjs/config';
 import { MembershipStatus, User, WorkspaceRole } from '@prisma/client';
+import { ProblemDocumentException } from '../http/problem-document';
 import { MembershipService } from './membership.service';
+import { OwnershipReconcileException } from './ownership-reconcile.exception';
+import { withWorkspaceLockDouble } from '../../test-compat/workspace-lock-double';
 import { PrismaService } from '../../prisma/prisma.service';
 import { __resetAccessListCacheForTests } from '../../auth/access-list';
 
@@ -38,16 +41,18 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     const config = {
       get: (k: string, def?: unknown) => (k in env ? env[k] : def),
     } as unknown as ConfigService;
-    return new MembershipService(prismaMock as PrismaService, config);
+    return new MembershipService(withWorkspaceLockDouble(prismaMock) as PrismaService, config);
   }
 
   /** An in-memory stand-in for the workspaces + memberships control-plane. */
   function fakePrisma() {
     const workspaces: any[] = [];
     const memberships: any[] = [];
-    return {
+    const prisma = {
       _workspaces: workspaces,
       _memberships: memberships,
+      $transaction: jest.fn(async (fn: any) => fn(prisma)),
+      $queryRaw: jest.fn(),
       workspace: {
         findUnique: jest.fn(
           async ({ where }: any) =>
@@ -63,6 +68,16 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
           }
           workspaces.push({ ...data });
           return { ...data };
+        }),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          let count = 0;
+          for (const workspace of workspaces) {
+            if (workspace.id === where.id && workspace.displayName === where.displayName) {
+              Object.assign(workspace, data);
+              count++;
+            }
+          }
+          return { count };
         }),
       },
       membership: {
@@ -95,6 +110,7 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
         }),
       },
     };
+    return prisma;
   }
 
   beforeEach(() => {
@@ -161,6 +177,169 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     expect(prisma._workspaces[0].displayName).toBe('Fictional Acme Studio');
   });
 
+  // PO-STATE-1 R2-3: an EXISTING workspace that is locked (suspended /
+  // archived / deleting) refuses the SSO sign-in that would rename it and
+  // mint an ACTIVE membership into the locked row: the same problem
+  // documents the guard emits, no writes of any kind. A brand-new org still
+  // provisions.
+  describe('locked existing workspace refuses sign-in (PO-STATE-1 R2-3)', () => {
+    function lockedPrisma(status: string) {
+      const prisma = fakePrisma();
+      // The org's workspace already exists, created before the org name was
+      // known (placeholder name), and is now locked.
+      prisma._workspaces.push({
+        id: CUSTOMER_ORG,
+        slug: `org-${CUSTOMER_ORG.slice(0, 8)}`,
+        displayName: 'New workspace',
+        status,
+      });
+      return prisma;
+    }
+
+    it.each([
+      ['suspended', 'workspace_suspended'],
+      ['archived', 'workspace_archived'],
+      ['deleting', 'workspace_archived'],
+    ])(
+      'a %s existing workspace is refused with %s and nothing is written',
+      async (status, code) => {
+        const prisma = lockedPrisma(status);
+        const svc = make(ENV_ON, prisma);
+
+        let caught: unknown;
+        try {
+          await svc.ensureEntitledWorkspace(
+            customer,
+            CUSTOMER_ORG,
+            WorkspaceRole.OWNER,
+            'Fictional Acme Studio',
+          );
+        } catch (err) {
+          caught = err;
+        }
+
+        expect(caught).toBeInstanceOf(ProblemDocumentException);
+        const body = (caught as ProblemDocumentException).getResponse() as Record<string, unknown>;
+        expect(body.status).toBe(403);
+        expect(body.code).toBe(code);
+        expect(body.workspace_status).toBe(status);
+        // No rename, no membership, nothing written into the locked row.
+        expect(prisma._workspaces[0].displayName).toBe('New workspace');
+        expect(prisma._memberships).toHaveLength(0);
+      },
+    );
+
+    it('locks an existing workspace before rename and membership writes', async () => {
+      const prisma = lockedPrisma('active');
+      const svc = make(ENV_ON, prisma);
+
+      await svc.ensureEntitledWorkspace(
+        customer,
+        CUSTOMER_ORG,
+        WorkspaceRole.OWNER,
+        'Fictional Acme Studio',
+      );
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(String(prisma.$queryRaw.mock.calls[0][0])).toContain('FOR UPDATE');
+      expect(prisma.workspace.updateMany).toHaveBeenCalledWith({
+        where: { id: CUSTOMER_ORG, displayName: 'New workspace' },
+        data: { displayName: 'Fictional Acme Studio' },
+      });
+      expect(prisma.membership.upsert).toHaveBeenCalledTimes(1);
+    });
+
+    it('PO-231: a create conflict restarts in a NEW transaction and refuses the locked winner', async () => {
+      const prisma = fakePrisma();
+      const winner = {
+        id: CUSTOMER_ORG,
+        slug: `org-${CUSTOMER_ORG.slice(0, 8)}`,
+        displayName: 'New workspace',
+        status: 'suspended',
+      };
+      // The row is absent when the first attempt locks; a concurrent creator
+      // commits it (suspended) before this attempt's INSERT, which therefore
+      // fails on the unique key (P2002) and aborts the whole transaction.
+      prisma.workspace.create.mockImplementationOnce(async () => {
+        prisma._workspaces.push(winner);
+        // The shape Prisma 5 reports for this race on PostgreSQL (pinned in
+        // the lock-set integration suite).
+        throw Object.assign(new Error('Unique constraint failed'), {
+          code: 'P2002',
+          meta: { modelName: 'Workspace', target: ['id'] },
+        });
+      });
+      const svc = make(ENV_ON, prisma);
+
+      await expect(
+        svc.ensureEntitledWorkspace(
+          customer,
+          CUSTOMER_ORG,
+          WorkspaceRole.OWNER,
+          'Fictional Acme Studio',
+        ),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'workspace_suspended' }),
+      });
+      expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+      expect(prisma.workspace.create).toHaveBeenCalledTimes(1);
+      expect(prisma.workspace.updateMany).not.toHaveBeenCalled();
+      expect(prisma.membership.upsert).not.toHaveBeenCalled();
+    });
+
+    it('r2 MINOR-3: a unique violation that is not the create race surfaces on the first attempt', async () => {
+      const prisma = fakePrisma();
+      const unrelated = Object.assign(new Error('Unique constraint failed'), {
+        code: 'P2002',
+        meta: { modelName: 'Workspace', target: ['orgId'] },
+      });
+      prisma.workspace.create.mockImplementationOnce(async () => {
+        throw unrelated;
+      });
+      const svc = make(ENV_ON, prisma);
+
+      await expect(
+        svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER, 'Acme'),
+      ).rejects.toBe(unrelated);
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.membership.upsert).not.toHaveBeenCalled();
+    });
+
+    it('a brand-new org still provisions when no row exists yet', async () => {
+      const prisma = fakePrisma();
+      const svc = make(ENV_ON, prisma);
+
+      const id = await svc.ensureEntitledWorkspace(
+        customer,
+        CUSTOMER_ORG,
+        WorkspaceRole.OWNER,
+        'Fictional Acme Studio',
+      );
+
+      expect(id).toBe(CUSTOMER_ORG);
+      expect(prisma._memberships).toHaveLength(1);
+    });
+
+    it('resolves a locked non-UUID organization by its deterministic slug', async () => {
+      const prisma = fakePrisma();
+      prisma._workspaces.push({
+        id: 'local-acme-workspace',
+        slug: 'org-acme-corp',
+        displayName: 'New workspace',
+        status: 'archived',
+      });
+      const svc = make(ENV_ON, prisma);
+
+      await expect(
+        svc.ensureEntitledWorkspace(customer, 'Acme Corp!', WorkspaceRole.MEMBER),
+      ).rejects.toBeInstanceOf(ProblemDocumentException);
+      expect(prisma.workspace.updateMany).not.toHaveBeenCalled();
+      expect(prisma.membership.upsert).not.toHaveBeenCalled();
+    });
+  });
+
   it('is idempotent: a second login does not mint a second workspace', async () => {
     const prisma = fakePrisma();
     const svc = make(ENV_ON, prisma);
@@ -202,12 +381,26 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
       await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
       expect(membershipOf(prisma, 'kc-customer-sub').role).toBe(WorkspaceRole.OWNER);
 
-      await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.MEMBER);
+      // The demotion is decided on the FRESH answer the sign-in fetched first.
+      await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.MEMBER, null, {
+        freshRole: WorkspaceRole.MEMBER,
+      });
 
       const row = membershipOf(prisma, 'kc-customer-sub');
       expect(row.role).toBe(WorkspaceRole.MEMBER);
       expect(row.status).toBe(MembershipStatus.ACTIVE);
       expect(prisma._memberships).toHaveLength(1);
+    });
+
+    it('PO-231: a pending demotion with no fresh answer refuses and keeps OWNER', async () => {
+      const prisma = fakePrisma();
+      const svc = make(ENV_ON, prisma);
+      await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.OWNER);
+
+      await expect(
+        svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.MEMBER),
+      ).rejects.toBeInstanceOf(OwnershipReconcileException);
+      expect(membershipOf(prisma, 'kc-customer-sub').role).toBe(WorkspaceRole.OWNER);
     });
 
     it('never promotes an existing member at sign-in, even when the entitlement says owner', async () => {
@@ -247,8 +440,9 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
       prisma.membership.updateMany.mockClear();
       prisma.membership.upsert.mockClear();
 
-      await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.MEMBER);
-      await svc.ensureEntitledWorkspace(colleague, CUSTOMER_ORG, WorkspaceRole.MEMBER);
+      const fresh = { freshRole: WorkspaceRole.MEMBER };
+      await svc.ensureEntitledWorkspace(customer, CUSTOMER_ORG, WorkspaceRole.MEMBER, null, fresh);
+      await svc.ensureEntitledWorkspace(colleague, CUSTOMER_ORG, WorkspaceRole.MEMBER, null, fresh);
 
       expect(membershipOf(prisma, 'kc-customer-sub')).toMatchObject({
         role: WorkspaceRole.MEMBER,
@@ -324,6 +518,7 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
 
   it('never creates a second workspace when the org id IS the bootstrap id', async () => {
     const prisma = fakePrisma();
+    prisma._workspaces.push({ id: BOOTSTRAP, slug: 'bootstrap', status: 'active' });
     const svc = make(ENV_ON, prisma);
 
     const id = await svc.ensureEntitledWorkspace(customer, BOOTSTRAP, WorkspaceRole.OWNER);
@@ -331,4 +526,35 @@ describe('MembershipService.ensureEntitledWorkspace', () => {
     expect(id).toBe(BOOTSTRAP);
     expect(prisma.workspace.create).not.toHaveBeenCalled();
   });
+
+  it('PO-231: an entitlement naming an ABSENT bootstrap row is refused, never treated as open', async () => {
+    const prisma = fakePrisma();
+    const svc = make(ENV_ON, prisma);
+
+    await expect(
+      svc.ensureEntitledWorkspace(customer, BOOTSTRAP, WorkspaceRole.OWNER),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(prisma.workspace.create).not.toHaveBeenCalled();
+    expect(prisma._memberships).toEqual([]);
+  });
+
+  it.each(['suspended', 'archived', 'deleting'])(
+    'refuses a locked bootstrap workspace during entitled sign-in (%s)',
+    async (status) => {
+      const prisma = fakePrisma();
+      prisma._workspaces.push({ id: BOOTSTRAP, status });
+      const svc = make(ENV_ON, prisma);
+
+      await expect(
+        svc.ensureEntitledWorkspace(customer, BOOTSTRAP, WorkspaceRole.OWNER),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({
+          status: 403,
+          workspace_id: BOOTSTRAP,
+          workspace_status: status,
+        }),
+      });
+      expect(prisma._memberships).toHaveLength(0);
+    },
+  );
 });

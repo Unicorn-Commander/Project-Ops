@@ -1,6 +1,8 @@
 import { ConfigService } from '@nestjs/config';
 import { UnauthorizedException } from '@nestjs/common';
 import { User, UserRole } from '@prisma/client';
+import { MembershipService } from '../common/workspace/membership.service';
+import { withWorkspaceLockDouble } from '../test-compat/workspace-lock-double';
 import { AuthService } from './auth.service';
 import { NoWorkspaceAccessException } from './no-workspace-access.exception';
 import { __resetAccessListCacheForTests, resolveUserAccess } from './access-list';
@@ -78,18 +80,40 @@ describe('AuthService no-email connector sign-in (PO-CONN-1, PO-CONN-2a..2d)', (
         tokenVersion: 0,
       })),
     };
-    const config = { get: (key: string) => process.env[key] } as unknown as ConfigService;
-    const prisma = {
-      user: { findMany: jest.fn().mockResolvedValue([]) },
+    const config = {
+      get: (key: string, fallback?: unknown) => process.env[key] ?? fallback,
+    } as unknown as ConfigService;
+    // PO-231: SSO runs in one transaction behind the workspace lock set, so
+    // the double backs the user reads/writes on the transaction client with
+    // the same `users` map; there are no memberships or invitations.
+    const byId = (id: string) => Object.values(users).find((u: any) => u.id === id) ?? null;
+    const prisma: any = withWorkspaceLockDouble({
+      user: {
+        findUnique: jest.fn(async ({ where }: any) =>
+          where.keycloakId !== undefined ? (users[where.keycloakId] ?? null) : byId(where.id),
+        ),
+        findUniqueOrThrow: jest.fn(async ({ where }: any) => byId(where.id)),
+        findMany: jest.fn().mockResolvedValue([]),
+        // Like the usersService double before it, a created row is not stored:
+        // every request in these tests is a first sign-in.
+        create: jest.fn(async ({ data }: any) => ({
+          ...data,
+          id: `created-${Object.keys(users).length + 1}`,
+          isActive: true,
+          tokenVersion: 0,
+        })),
+        updateMany: jest.fn(async () => ({ count: 0 })),
+      },
+      membership: { findMany: jest.fn().mockResolvedValue([]) },
       workspaceInvitation: { findMany: jest.fn().mockResolvedValue([]) },
-    };
+    });
     const auth = new AuthService(
       usersService as any,
       {} as any,
       config,
-      prisma as any,
+      prisma,
       {} as any,
-      {} as any,
+      new MembershipService(prisma, config),
     );
     return { auth, usersService };
   }
@@ -172,7 +196,7 @@ describe('AuthService no-email connector sign-in (PO-CONN-1, PO-CONN-2a..2d)', (
         email_verified: true,
       }),
     );
-    const { auth, usersService } = makeService({});
+    const { auth } = makeService({});
     const error = await auth
       .validateJwtPayload({ ...connectorPayload }, 'fictional-access-token')
       .then(
@@ -184,7 +208,7 @@ describe('AuthService no-email connector sign-in (PO-CONN-1, PO-CONN-2a..2d)', (
     expect((error as NoWorkspaceAccessException).getStatus()).toBe(403);
     // The connector-shaped bearer did cost its one userinfo fetch.
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(usersService.create).not.toHaveBeenCalled();
+    expect((auth as any).prisma.user.create).not.toHaveBeenCalled();
   });
 
   it('refuses a userinfo whose sub does not match the token, creating no user (test 3)', async () => {
@@ -198,7 +222,7 @@ describe('AuthService no-email connector sign-in (PO-CONN-1, PO-CONN-2a..2d)', (
         email_verified: true,
       }),
     );
-    const { auth, usersService } = makeService({});
+    const { auth } = makeService({});
     const error = await auth
       .validateJwtPayload({ ...connectorPayload }, 'fictional-access-token')
       .then(
@@ -207,12 +231,12 @@ describe('AuthService no-email connector sign-in (PO-CONN-1, PO-CONN-2a..2d)', (
       );
 
     expect(error).toBeInstanceOf(NoWorkspaceAccessException);
-    expect(usersService.create).not.toHaveBeenCalled();
+    expect((auth as any).prisma.user.create).not.toHaveBeenCalled();
   });
 
   it('behaves as today when the userinfo endpoint errors (test 4)', async () => {
     fetchSpy.mockRejectedValue(new Error('ECONNRESET'));
-    const { auth, usersService } = makeService({});
+    const { auth } = makeService({});
     const error = await auth
       .validateJwtPayload({ ...connectorPayload }, 'fictional-access-token')
       .then(
@@ -221,7 +245,7 @@ describe('AuthService no-email connector sign-in (PO-CONN-1, PO-CONN-2a..2d)', (
       );
 
     expect(error).toBeInstanceOf(NoWorkspaceAccessException);
-    expect(usersService.create).not.toHaveBeenCalled();
+    expect((auth as any).prisma.user.create).not.toHaveBeenCalled();
   });
 
   it('never calls userinfo when the sub is already linked by keycloakId (test 5)', async () => {
@@ -314,7 +338,7 @@ describe('AuthService no-email connector sign-in (PO-CONN-1, PO-CONN-2a..2d)', (
       tokenVersion: 0,
     } as unknown as User;
     fetchSpy.mockResolvedValue(userinfoResponse({ sub: SUB, email: EMAIL, email_verified: true }));
-    const { auth, usersService } = makeService({});
+    const { auth } = makeService({});
     // Seed the unbound row so the email-link path WOULD find it if it ran —
     // the point is to prove it never does (no link, no rekey, no create).
     const prisma = (auth as any).prisma as {
@@ -339,7 +363,7 @@ describe('AuthService no-email connector sign-in (PO-CONN-1, PO-CONN-2a..2d)', (
     expect(fetchSpy).not.toHaveBeenCalled();
     // The unbound row must stay unlinked (no keycloakId, no rekey, no create).
     expect(prisma.user.findMany).not.toHaveBeenCalled();
-    expect(usersService.create).not.toHaveBeenCalled();
+    expect((auth as any).prisma.user.create).not.toHaveBeenCalled();
   });
 
   it('a sid + client_id + email_verified token never fetches and does not link an unbound user (PO-CONN-2a)', async () => {
@@ -355,7 +379,7 @@ describe('AuthService no-email connector sign-in (PO-CONN-1, PO-CONN-2a..2d)', (
       tokenVersion: 0,
     } as unknown as User;
     fetchSpy.mockResolvedValue(userinfoResponse({ sub: SUB, email: EMAIL, email_verified: true }));
-    const { auth, usersService } = makeService({});
+    const { auth } = makeService({});
     const prisma = (auth as any).prisma as {
       user: { findMany: jest.Mock };
     };
@@ -374,7 +398,7 @@ describe('AuthService no-email connector sign-in (PO-CONN-1, PO-CONN-2a..2d)', (
     expect(error).toBeInstanceOf(NoWorkspaceAccessException);
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(prisma.user.findMany).not.toHaveBeenCalled();
-    expect(usersService.create).not.toHaveBeenCalled();
+    expect((auth as any).prisma.user.create).not.toHaveBeenCalled();
   });
 
   // PO-CONN-2c: the already-linked check must look up the SAME key
@@ -471,14 +495,14 @@ describe('AuthService no-email connector sign-in (PO-CONN-1, PO-CONN-2a..2d)', (
     fetchSpy.mockResolvedValue(
       userinfoResponse({ sub: 'oidc:stolen-sub', email: EMAIL, email_verified: true }),
     );
-    const { auth, usersService } = makeService({});
+    const { auth } = makeService({});
     await expect(
       auth.validateJwtPayload(
         { ...connectorPayload, sub: 'oidc:stolen-sub', uc_uid: 'oidc:stolen-sub' },
         'fictional-access-token',
       ),
     ).rejects.toThrow('Invalid subject for primary identity');
-    expect(usersService.create).not.toHaveBeenCalled();
+    expect((auth as any).prisma.user.create).not.toHaveBeenCalled();
   });
 
   // PO-CONN-3 / P3-1: a userinfo result for a token with no `exp` (computed

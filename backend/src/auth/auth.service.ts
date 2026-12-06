@@ -5,7 +5,6 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
-  HttpException,
   Optional,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -15,7 +14,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
 import { LoginDto } from './dto/login.dto';
 import { ClientSignupDto } from './dto/client-signup.dto';
-import { User, UserRole, WorkspaceRole, MembershipStatus } from '@prisma/client';
+import { Prisma, User, UserRole, WorkspaceRole, MembershipStatus } from '@prisma/client';
 import { isEffectiveAdmin } from '../common/workspace/effective-role';
 import * as bcrypt from 'bcrypt';
 import { createHash } from 'crypto';
@@ -29,6 +28,7 @@ import {
 import {
   MembershipService,
   ActiveWorkspaceMembership,
+  selectEffectiveWorkspace,
 } from '../common/workspace/membership.service';
 import { NoWorkspaceAccessException } from './no-workspace-access.exception';
 import { OwnershipReconcileException } from '../common/workspace/ownership-reconcile.exception';
@@ -37,7 +37,7 @@ import {
   assertClientInviteCurrent,
   sha256Hex,
 } from '../contacts/client-invite';
-import { rekeyIdentity } from './identity-rekey';
+import { RekeyOptions, rekeyIdentity } from './identity-rekey';
 import { LoginAttemptLimiter } from './login-attempt-limiter';
 import {
   isHumanSessionPayload,
@@ -252,7 +252,6 @@ export class AuthService {
     }
 
     await this.loginAttemptLimiter?.reset(loginDto.email, clientIp);
-    await this.usersService.updateLastLogin(user.id);
 
     const payload: JwtPayload = {
       sub: user.id,
@@ -261,9 +260,14 @@ export class AuthService {
       username: user.username,
       ver: sessionVersion(user),
     };
+    // PO-231: signed only while the effective workspace row is locked open.
+    const fencedToken = await this.membershipService.withSessionFence(user, async () =>
+      this.jwtService.sign(payload),
+    );
+    await this.usersService.updateLastLogin(user.id);
 
     return {
-      access_token: this.jwtService.sign(payload),
+      access_token: fencedToken,
       user: {
         id: user.id,
         email: user.email,
@@ -330,10 +334,11 @@ export class AuthService {
       primaryBase && primaryRealm ? `${primaryBase}/realms/${primaryRealm}` : null;
     const configuredIssuers =
       this.configService.get?.<string>('OIDC_TRUSTED_ISSUERS')?.trim() || undefined;
-    const additionalOidcIssuer =
-      !!issuer &&
+    const additionalOidcIssuer = !!(
+      issuer &&
       issuer !== primaryIssuer &&
-      configuredIssuers?.split(',').some((trusted) => trusted.trim() === issuer);
+      configuredIssuers?.split(',').some((trusted) => trusted.trim() === issuer)
+    );
     // Main's exact namespacing + refusal structure: an ADDITIONAL trusted
     // issuer ALWAYS namespaces (early return) — even a raw sub that itself
     // starts with `oidc:` (it is stored as `oidc:<b64(iss)>:<b64("oidc:...")>`,
@@ -367,168 +372,291 @@ export class AuthService {
       }
     }
 
-    // First try to find by keycloakId, then fall back to email match
-    let user = await this.usersService.findByKeycloakId(keycloakId);
+    // PO-231: the whole SSO identity + workspace operation is ONE transaction
+    // behind ONE ordered workspace lock set (MembershipService.
+    // withWorkspaceLocks). Every network answer it needs is fetched first: an
+    // Ops-Center request never runs while a workspace row is locked.
+    // The fresh (uncached) role is needed only when an existing OWNER
+    // membership would be demoted by the cached non-owner answer; asking for
+    // it on every sign-in would defeat the per-bearer entitlement cache.
+    const freshWorkspaceRole =
+      resolvedAccess?.allowed &&
+      resolvedAccess.orgId &&
+      resolvedAccess.workspaceRole &&
+      resolvedAccess.workspaceRole !== WorkspaceRole.OWNER &&
+      accessToken &&
+      (await this.ownerDemotionMayBePending(keycloakId, email, resolvedAccess.orgId))
+        ? await this.freshWorkspaceRole(email, accessToken, resolvedAccess.orgId)
+        : undefined;
+    // Used only when no local User exists yet (first JIT). Unarmed, this is
+    // the static allowlist; armed, it is the verdict fetched above.
+    const firstLoginAccess = resolvedAccess ?? (await this.resolveSsoAccess(email, accessToken));
+    return this.validateKeycloakUserFenced(
+      keycloakId,
+      profile,
+      email,
+      resolvedAccess,
+      firstLoginAccess,
+      additionalOidcIssuer,
+      freshWorkspaceRole,
+    );
+  }
 
-    if (!user && email) {
-      // Check if a local user exists with this email (link accounts)
-      const matches = await this.prisma.user.findMany({
-        where: { email: { equals: email.trim().toLowerCase(), mode: 'insensitive' } },
+  /**
+   * Read-only, outside any transaction: does this subject (or the unlinked
+   * local row its verified email would link) hold OWNER in the entitled org's
+   * workspace? Only then can the sign-in demote, and only then is the fresh
+   * Ops-Center answer fetched (before any lock). If an OWNER grant lands
+   * after this read, the demotion refuses inside the transaction instead.
+   */
+  private async ownerDemotionMayBePending(
+    keycloakId: string,
+    email: string | undefined,
+    orgId: string,
+  ): Promise<boolean> {
+    if (!this.membershipService.isTenancyEnabled()) return false;
+    const reader = this.prisma as unknown as Prisma.TransactionClient;
+    const workspaceId = await this.membershipService.entitledWorkspaceIdForPlan(reader, orgId);
+    if (!workspaceId) return false;
+    const keys = [keycloakId];
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (normalizedEmail) {
+      const local = await reader.user.findMany({
+        where: { email: { equals: normalizedEmail, mode: 'insensitive' }, keycloakId: null },
+        select: { id: true },
+        take: 2,
+      });
+      keys.push(...local.map((u) => u.id));
+    }
+    const owner = await reader.membership.findFirst({
+      where: { userKey: { in: keys }, workspaceId, role: WorkspaceRole.OWNER },
+      select: { userKey: true },
+    });
+    return !!owner;
+  }
+
+  /**
+   * PO-231: the SSO decision flow under one ordered workspace lock set.
+   *
+   * plan (no locks): the user (by subject, else by email), every membership
+   * row under each key the operation reads or re-keys (REVOKED tombstones
+   * included: the re-key writes them, so they are locked, but they never
+   * veto), the entitled org's workspace, any pending-invitation workspaces
+   * of a legacy first login, and the predicted session workspace.
+   *
+   * act (all of those rows held FOR UPDATE): re-read everything, decide only
+   * from the locked rows, then link / re-key, create the user, provision the
+   * entitlement, and check the ACTUAL session workspace. A row the plan did
+   * not lock (a membership added meanwhile, a slug created meanwhile)
+   * restarts the operation from a new transaction; a locked row refuses. Any
+   * refusal rolls back every write. Session signing happens afterwards in
+   * generateTokenForUser, under its own fence.
+   */
+  private async validateKeycloakUserFenced(
+    keycloakId: string,
+    profile: any,
+    email: string | undefined,
+    resolvedAccess: SsoAccessResolution | null,
+    firstLoginAccess: SsoAccessResolution,
+    additionalOidcIssuer: boolean,
+    freshWorkspaceRole?: WorkspaceRole,
+  ): Promise<User> {
+    const getEnv = (k: string) => this.configService.get<string>(k);
+    const tenancy = this.membershipService.isTenancyEnabled();
+    const bootstrapId = this.membershipService.bootstrapWorkspaceId;
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    // POREM-FU-B / 3254-1: the invitation way in exists only for a legacy
+    // (tenancy on, entitlements off) first login with a VERIFIED, non-empty email.
+    const invitationsApply =
+      tenancyEnabled(getEnv) &&
+      !entitlementsEnabled(getEnv) &&
+      profile.email_verified === true &&
+      normalizedEmail !== '';
+
+    const findUser = async (tx: Prisma.TransactionClient): Promise<User | null> => {
+      const bySubject = await tx.user.findUnique({ where: { keycloakId } });
+      if (bySubject || !normalizedEmail) return bySubject;
+      const matches = await tx.user.findMany({
+        where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
         take: 2,
       });
       if (matches.length > 1) throw new UnauthorizedException('Ambiguous email identity.');
-      user = matches[0] ?? null;
-      if (user) {
-        if (user.keycloakId && user.keycloakId !== keycloakId) {
-          throw new UnauthorizedException('This email is linked to a different identity.');
-        }
-        // Only link an unbound existing account; never replace a known subject.
-        if (!user.keycloakId && profile.email_verified !== true) {
-          throw new UnauthorizedException('Verified email required to link an identity.');
-        }
-        await this.linkIdentity(user.id, keycloakId);
-        user = await this.prisma.user.findUniqueOrThrow({ where: { id: user.id } });
-        if (user.keycloakId !== keycloakId) {
-          throw new UnauthorizedException('This email is linked to a different identity.');
-        }
-        this.logger.log(`Linked existing user ${email} to Keycloak ID ${keycloakId}`);
+      const byEmail = matches[0] ?? null;
+      if (byEmail?.keycloakId && byEmail.keycloakId !== keycloakId) {
+        throw new UnauthorizedException('This email is linked to a different identity.');
       }
-    }
+      if (byEmail && !byEmail.keycloakId && profile.email_verified !== true) {
+        throw new UnauthorizedException('Verified email required to link an identity.');
+      }
+      return byEmail;
+    };
+    // Every membership key the operation reads or moves: an unbound local row
+    // is keyed by its id and is re-keyed to the subject; rows provisioned for
+    // the subject before any User existed are keyed by the subject.
+    const keysFor = (user: User | null): string[] =>
+      user?.keycloakId ? [user.keycloakId] : user ? [user.id, keycloakId] : [keycloakId];
+    const accessFor = (user: User | null) => (user ? resolvedAccess : firstLoginAccess);
+    const entitledOrg = (user: User | null): string | null => {
+      const access = accessFor(user);
+      return tenancy && access?.allowed && access.orgId ? access.orgId : null;
+    };
+    const pendingInvitations = (tx: Prisma.TransactionClient) =>
+      tx.workspaceInvitation.findMany({
+        where: { email: normalizedEmail, status: 'pending', expiresAt: { gt: new Date() } },
+        select: { id: true, workspaceId: true, createdAt: true },
+        orderBy: { createdAt: 'desc' },
+      });
+    // Stands for a workspace this operation will create (never a real id).
+    const NEW_ENTITLED_WORKSPACE = '(new entitled workspace)';
 
-    if (!user) {
-      // Gate (first JIT): Project-Ops is single-tenant internal. Just because an
-      // email exists in the shared `uchub` Keycloak realm does NOT mean they get
-      // a Project-Ops account. When armed, the entitlements verdict above already
-      // governs; otherwise the static `PROJECT_OPS_ACCESS_LIST` defines who may
-      // JIT-provision and at what role. See `auth/access-list.ts` +
-      // `auth/entitlements.client.ts`.
-      const access = resolvedAccess ?? (await this.resolveSsoAccess(email, accessToken));
-      let invited = false;
-      if (
-        tenancyEnabled(getEnv) &&
-        !entitlementsEnabled(getEnv) &&
-        !access.allowed &&
-        profile.email_verified === true &&
-        typeof email === 'string'
-      ) {
-        // POREM-FU-B: EVERY pending invitation for this email is looked at,
-        // newest first, not only the newest. A person can hold a good
-        // invitation to one workspace and a stale one (older than their
-        // removal) to another; the stale one being the newer of the two must
-        // not shut them out of the workspace that did invite them.
-        const pendingInvites = await this.prisma.workspaceInvitation.findMany({
-          where: {
-            email: email.trim().toLowerCase(),
-            status: 'pending',
-            expiresAt: { gt: new Date() },
-            workspace: { status: 'active' },
-          },
-          select: { id: true, workspaceId: true, createdAt: true },
-          orderBy: { createdAt: 'desc' },
+    return this.membershipService.withWorkspaceLocks<User>(
+      // ---- plan: read only, names every row to lock ----------------------
+      async (tx) => {
+        const user = await findUser(tx);
+        const memberships = await tx.membership.findMany({
+          where: { userKey: { in: keysFor(user) } },
         });
-        // POREM-R4-14: a pending invitation is a way in ONLY when it is not
-        // older than a removal. If this subject already has a REVOKED
-        // tombstone in that workspace stamped at or after the invitation was
-        // issued (a NULL stamp fails closed), the invitation predates the
-        // removal and must NOT JIT-provision them — the same rule the accept
-        // fence enforces, applied to the sign-in gate. One invitation that is
-        // not blocked is enough; the accept fence still refuses the others.
-        for (const pendingInvite of pendingInvites) {
-          const blocking = await this.prisma.membership.findFirst({
-            where: {
-              userKey: keycloakId,
-              workspaceId: pendingInvite.workspaceId,
-              status: MembershipStatus.REVOKED,
-              OR: [{ revokedAt: null }, { revokedAt: { gte: pendingInvite.createdAt } }],
-            },
-            select: { userKey: true },
-          });
-          if (!blocking) {
-            invited = true;
-            break;
+        const ids = memberships.map((m) => m.workspaceId);
+        const org = entitledOrg(user);
+        let entitledId: string | null = null;
+        if (org) {
+          entitledId = await this.membershipService.entitledWorkspaceIdForPlan(tx, org);
+          if (entitledId) ids.push(entitledId);
+        }
+        if (!user && !accessFor(user)?.allowed && invitationsApply) {
+          ids.push(...(await pendingInvitations(tx)).map((invite) => invite.workspaceId));
+        }
+        const provisioned =
+          org && org !== bootstrapId ? (entitledId ?? NEW_ENTITLED_WORKSPACE) : null;
+        const predicted = selectEffectiveWorkspace(memberships, tenancy, bootstrapId, provisioned);
+        if (predicted !== NEW_ENTITLED_WORKSPACE) ids.push(predicted);
+        return ids;
+      },
+      // ---- act: decide from the locked rows, then write -----------------
+      async (tx, locks) => {
+        let user = await findUser(tx);
+        const keys = keysFor(user);
+        const memberships = await tx.membership.findMany({ where: { userKey: { in: keys } } });
+        locks.requireCovered(memberships.map((m) => m.workspaceId));
+        const access = accessFor(user);
+        const org = entitledOrg(user);
+        const linking = !!user && !user.keycloakId;
+
+        // Invitation eligibility (legacy first login only). A candidate in a
+        // locked or absent workspace is skipped, never a veto (3254-11); a
+        // tombstone at or after the invitation blocks it (POREM-R4-14).
+        let invited = false;
+        if (!user && !access?.allowed && invitationsApply) {
+          for (const invite of await pendingInvitations(tx)) {
+            if (locks.state(invite.workspaceId) !== 'open') continue;
+            const blocking = await tx.membership.findFirst({
+              where: {
+                userKey: keycloakId,
+                workspaceId: invite.workspaceId,
+                status: MembershipStatus.REVOKED,
+                OR: [{ revokedAt: null }, { revokedAt: { gte: invite.createdAt } }],
+              },
+              select: { userKey: true },
+            });
+            if (!blocking) {
+              invited = true;
+              break;
+            }
           }
         }
-      }
-      if (!access.allowed && !invited) {
-        this.logger.warn(`Rejected SSO JIT for ${email || '(no email)'} — ${access.reason}`);
-        throw new NoWorkspaceAccessException();
-      }
+        if (!user && !access?.allowed && !invited) {
+          this.logger.warn(`Rejected SSO JIT for ${email || '(no email)'} — ${access?.reason}`);
+          throw new NoWorkspaceAccessException();
+        }
+        if (user && !user.isActive) throw new UnauthorizedException('User account is inactive');
 
-      // Auto-create from the Keycloak profile with the resolved role. The role
-      // is seeded ONCE here; later logins re-check ACCESS but never clobber an
-      // in-app role change. The entitlements GLOBAL role is STAFF for every
-      // customer (an org owner is OWNER of their workspace, not a global
-      // ADMIN; only the operator org's owner is); MANAGER/CLIENT are refined
-      // in-app.
-      user = await this.usersService.create({
-        email,
-        username: additionalOidcIssuer
-          ? email
-          : profile.preferred_username || profile.username || email,
-        firstName: profile.given_name || profile.firstName || '',
-        lastName: profile.family_name || profile.lastName || '',
-        keycloakId,
-        role: invited ? UserRole.STAFF : access.role,
-      });
+        // Refuse before any write: every workspace where a re-key moves a
+        // row that can veto (3271-1; r2: a REVOKED tombstone is moved but
+        // never vetoes), the entitlement target unless it is to be created,
+        // and the session workspace the result will resolve to. The re-key
+        // repeats the membership check on the rows it reads under its own
+        // membership lock, which is the read that decides.
+        if (linking) locks.requireMembershipsOpen(memberships);
+        let entitledTarget: string | null = null;
+        if (org) {
+          const id = await this.membershipService.entitledWorkspaceIdForPlan(tx, org);
+          if (id && locks.state(id) !== 'absent') entitledTarget = locks.requireOpen(id).id;
+        }
+        const provisioned =
+          org && org !== bootstrapId ? (entitledTarget ?? NEW_ENTITLED_WORKSPACE) : null;
+        const predicted = selectEffectiveWorkspace(memberships, tenancy, bootstrapId, provisioned);
+        if (predicted !== NEW_ENTITLED_WORKSPACE) locks.requireSessionTarget(predicted);
 
-      this.logger.log(
-        `Created new user from Keycloak SSO: ${email} with role ${access.role} (${access.reason})`,
-      );
-    }
+        // ---- writes ------------------------------------------------------
+        if (user && linking) {
+          await this.linkIdentityInTx(tx, user.id, keycloakId, (rows) =>
+            locks.requireMembershipsOpen(rows),
+          );
+          user = await tx.user.findUniqueOrThrow({ where: { id: user.id } });
+          if (user.keycloakId !== keycloakId) {
+            throw new UnauthorizedException('This email is linked to a different identity.');
+          }
+          this.logger.log(`Linked existing user ${email} to Keycloak ID ${keycloakId}`);
+        }
+        if (!user) {
+          user = await tx.user.create({
+            data: {
+              email: email ?? '',
+              username: additionalOidcIssuer
+                ? (email ?? '')
+                : profile.preferred_username || profile.username || email || '',
+              firstName: profile.given_name || profile.firstName || '',
+              lastName: profile.family_name || profile.lastName || '',
+              keycloakId,
+              role: invited ? UserRole.STAFF : access!.role,
+            },
+          });
+          this.logger.log(
+            `Created new user from Keycloak SSO: ${email} with role ${user.role} (${access?.reason})`,
+          );
+        }
+        if (org) {
+          await this.membershipService.ensureEntitledWorkspaceLocked(
+            tx,
+            locks,
+            user,
+            org,
+            access!.workspaceRole ?? MembershipService.suiteRoleForAccess(access!.role),
+            access!.displayNameHint ??
+              profile.organization ??
+              profile.org_name ??
+              profile.display_name ??
+              profile.displayName ??
+              null,
+            { freshRole: freshWorkspaceRole },
+          );
+        }
 
-    if (!user.isActive) {
-      throw new UnauthorizedException('User account is inactive');
-    }
+        // The ACTUAL session workspace after this transaction's writes.
+        const sessionWorkspaceId = await this.membershipService.sessionWorkspaceIdInTx(tx, user);
+        locks.requireSessionTarget(sessionWorkspaceId);
 
-    // SELF-SERVE ONBOARDING. Project-Ops is sold inside both paid Suite tiers,
-    // so a customer who just subscribed must be able to USE it without a human
-    // editing PROJECT_OPS_ACCESS_LIST and restarting the container.
-    //
-    // Authenticating was never the blocker once the entitlements gate is armed
-    // — that path already allows an entitled org. The blocker was AFTER login:
-    // memberships are what gate workspace routes, and the only seeding path
-    // (ensureSeededMembership) reads the static allowlist and targets the
-    // BOOTSTRAP workspace. A new customer therefore authenticated and then 403'd
-    // on every workspace route.
-    //
-    // Provision the ENTITLED ORG's own workspace instead (never the operator's
-    // bootstrap tenant), keyed on org_id so all users of one org share it.
-    // Best-effort: a provisioning failure must not break a login that the
-    // entitlements gate already approved.
-    if (resolvedAccess?.allowed && resolvedAccess.orgId) {
-      const orgId = resolvedAccess.orgId;
-      try {
-        await this.membershipService.ensureEntitledWorkspace(
-          user,
-          orgId,
-          resolvedAccess.workspaceRole ?? MembershipService.suiteRoleForAccess(resolvedAccess.role),
-          resolvedAccess.displayNameHint ??
-            profile.organization ??
-            profile.org_name ??
-            profile.display_name ??
-            profile.displayName ??
-            null,
-          // Consulted only when an existing OWNER membership is about to be
-          // demoted: the cached decision above may be 900 s old.
-          { freshRole: () => this.freshWorkspaceRole(email, accessToken!, orgId) },
-        );
-      } catch (err) {
-        // An access decision (a fresh deny, or an OWNER that could not be
-        // demoted) refuses the login. A provisioning failure must not: the
-        // entitlements gate already approved it.
-        if (err instanceof HttpException) throw err;
-        this.logger.error(
-          `Entitled workspace provisioning failed for ${email}: ${(err as Error).message}`,
-        );
-      }
-    }
-
-    return Object.assign(user, {
-      __verifiedEmail:
-        profile.email_verified === true &&
-        typeof email === 'string' &&
-        email.trim().toLowerCase() === user.email.trim().toLowerCase(),
-    });
+        return Object.assign(user, {
+          __verifiedEmail:
+            profile.email_verified === true &&
+            normalizedEmail !== '' &&
+            normalizedEmail === user.email.trim().toLowerCase(),
+          __fencedWorkspaceId: sessionWorkspaceId,
+        });
+      },
+      (fn) => this.runIdentityTransaction(fn),
+      // r2 MINOR-3: a first login's User INSERT races another first login of
+      // the same subject (when nothing else is locked, e.g. a new slug org).
+      // PostgreSQL reports whichever unique index it checks first, email or
+      // keycloakId; the restart then finds the user by subject or email.
+      // A username collision is not this race and surfaces as itself.
+      {
+        createRaces: [
+          { model: Prisma.ModelName.User, fields: ['keycloakId'] },
+          { model: Prisma.ModelName.User, fields: ['email'] },
+        ],
+      },
+    );
   }
 
   /**
@@ -552,33 +680,48 @@ export class AuthService {
    * `keycloakId: null` in the where keeps the update conditional: a
    * concurrent link to another subject wins and the caller's re-read refuses.
    */
-  private async linkIdentity(userId: string, keycloakId: string): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      const linked = await tx.user.updateMany({
-        where: { id: userId, keycloakId: null },
-        data: {
-          keycloakId,
-          password: null,
-          forcePasswordChange: false,
-          localLoginAllowed: false,
-          tokenVersion: { increment: 1 },
-        },
-      });
-      if (linked.count === 0) return;
-      const revoked = await tx.personalAccessToken.updateMany({
-        where: { userId, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-      if (revoked.count > 0) {
-        this.logger.warn(
-          `Revoked ${revoked.count} personal access token(s) issued before user ${userId} was linked to SSO`,
-        );
-      }
-      // The row had no keycloakId (the where above proved it), so every row of
-      // the person is keyed by the local id. Move them to the new key; a
-      // failure here throws and rolls the link back with it.
-      await rekeyIdentity(tx, { userId, oldKey: userId, newKey: keycloakId }, this.logger);
+  private async linkIdentityInTx(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    keycloakId: string,
+    beforeMembershipWrites: NonNullable<RekeyOptions['beforeMembershipWrites']>,
+  ): Promise<void> {
+    const linked = await tx.user.updateMany({
+      where: { id: userId, keycloakId: null },
+      data: {
+        keycloakId,
+        password: null,
+        forcePasswordChange: false,
+        localLoginAllowed: false,
+        tokenVersion: { increment: 1 },
+      },
     });
+    if (linked.count === 0) return;
+    const revoked = await tx.personalAccessToken.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    if (revoked.count > 0) {
+      this.logger.warn(
+        `Revoked ${revoked.count} personal access token(s) issued before user ${userId} was linked to SSO`,
+      );
+    }
+    // The row had no keycloakId (the where above proved it), so every row of
+    // the person is keyed by the local id. Move them to the new key; a
+    // failure here throws and rolls the link back with it.
+    await rekeyIdentity(tx, { userId, oldKey: userId, newKey: keycloakId }, this.logger, {
+      beforeMembershipWrites,
+    });
+  }
+
+  /** The SSO identity operation always runs in one interactive transaction. */
+  private async runIdentityTransaction<T>(
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    if (typeof (this.prisma as any).$transaction !== 'function') {
+      throw new Error('SSO sign-in requires an interactive transaction.');
+    }
+    return (this.prisma as any).$transaction(fn);
   }
 
   /**
@@ -790,8 +933,17 @@ export class AuthService {
       ver: sessionVersion(user),
     };
 
+    // PO-231: the identity transaction has committed; this second fence locks
+    // the effective workspace (re-selected now) while the session is signed,
+    // so a suspension committed in between refuses it.
+    const fencedToken = await this.membershipService.withSessionFence(user, async () =>
+      this.jwtService.sign(payload),
+    );
+
     return {
-      access_token: this.jwtService.sign(payload),
+      // The identity transaction has committed. This second transaction takes
+      // a fresh lifecycle lock for the effective workspace while signing.
+      access_token: fencedToken,
       user: {
         id: user.id,
         email: user.email,
@@ -1221,92 +1373,102 @@ export class AuthService {
     const hashedPassword = await bcrypt.hash(dto.password, 10);
 
     // Everything touching contacts (FORCE-RLS) runs inside the workspace GUC.
-    const user = await this.prisma.withWorkspace(workspaceId, null, async (tx) => {
-      // PO-KEY-1: the column holds sha256(token); look the presented token up
-      // by its hash first. The raw-token fallback is gated on the legacy shape
-      // (LEGACY_RAW_TOKEN_RE): only pre-deploy rows still store the raw 32-hex
-      // token, and a 64-hex hash read from the database and presented here must
-      // be refused, not matched by the fallback.
-      // PO-KEY-1 transition: remove the raw-token fallback after 2026-12-17
-      // (14 days from merge). Invites minted before this deploy keep the raw
-      // token for at most the 14-day invite lifetime, so the fallback is only
-      // needed during that window.
-      const tokenHash = sha256Hex(token);
-      let contact = await tx.contact.findUnique({
-        where: { invitationToken: tokenHash },
-      });
-      if (!contact && isLegacyRawShape) {
-        contact = await tx.contact.findUnique({
-          where: { invitationToken: token },
+    // PO-STATE-1 / PO-231: a suspended / archived / deleting workspace is
+    // closed to every credential route, and signup skips the global
+    // WorkspaceMembershipGuard. The invite's workspace row is therefore locked
+    // (the one ordered lock set, here of one row) inside the GUC transaction
+    // before its first write: a suspend that commits first is seen and
+    // refused, one that wants the row waits for this transaction.
+    const fencedSignup = await this.membershipService.withWorkspaceLocks(
+      async () => [workspaceId],
+      async (tx, locks) => {
+        locks.requireOpen(workspaceId);
+
+        // PO-KEY-1: the column holds sha256(token); look the presented token up
+        // by its hash first. The raw-token fallback is gated on the legacy shape
+        // (LEGACY_RAW_TOKEN_RE): only pre-deploy rows still store the raw 32-hex
+        // token, and a 64-hex hash read from the database and presented here must
+        // be refused, not matched by the fallback.
+        // PO-KEY-1 transition: remove the raw-token fallback after 2026-12-17
+        // (14 days from merge). Invites minted before this deploy keep the raw
+        // token for at most the 14-day invite lifetime, so the fallback is only
+        // needed during that window.
+        const tokenHash = sha256Hex(token);
+        let contact = await tx.contact.findUnique({
+          where: { invitationToken: tokenHash },
         });
-      }
-      if (!contact) {
-        throw new NotFoundException('Invalid invitation token');
-      }
-      if (contact.userId) {
-        throw new BadRequestException('Contact already signed up');
-      }
+        if (!contact && isLegacyRawShape) {
+          contact = await tx.contact.findUnique({
+            where: { invitationToken: token },
+          });
+        }
+        if (!contact) {
+          throw new NotFoundException('Invalid invitation token');
+        }
+        if (contact.userId) {
+          throw new BadRequestException('Contact already signed up');
+        }
 
-      // Lifetime is invitationSentAt + CLIENT_INVITE_TTL_DAYS (default 14).
-      // Reject before creating a user so an expired link cannot be consumed.
-      assertClientInviteCurrent(contact.invitationSentAt);
+        // Lifetime is invitationSentAt + CLIENT_INVITE_TTL_DAYS (default 14).
+        // Reject before creating a user so an expired link cannot be consumed.
+        assertClientInviteCurrent(contact.invitationSentAt);
 
-      // Create user account (users is RLS-OFF; on tx for atomicity).
-      const created = await tx.user.create({
-        data: {
-          email: contact.email,
-          username: contact.email,
-          password: hashedPassword,
-          firstName: contact.firstName,
-          lastName: contact.lastName,
-          role: 'CLIENT',
-          isActive: true,
-        },
-      });
+        // Create user account (users is RLS-OFF; on tx for atomicity).
+        const created = await tx.user.create({
+          data: {
+            email: contact.email,
+            username: contact.email,
+            password: hashedPassword,
+            firstName: contact.firstName,
+            lastName: contact.lastName,
+            role: 'CLIENT',
+            isActive: true,
+          },
+        });
 
-      // Link contact to user and clear invitation token.
-      await tx.contact.update({
-        where: { id: contact.id },
-        data: {
-          userId: created.id,
-          invitationToken: null, // Clear token after use
-          portalAccessEnabled: true,
-        },
-      });
+        // Link contact to user and clear invitation token.
+        await tx.contact.update({
+          where: { id: contact.id },
+          data: {
+            userId: created.id,
+            invitationToken: null, // Clear token after use
+            portalAccessEnabled: true,
+          },
+        });
 
-      // Reconcile the provisional invite membership onto the real user key.
-      // A CLIENT has no keycloakId, so membershipKey() == created.id.
-      const finalUserKey = MembershipService.membershipKey(created);
-      await tx.membership.upsert({
-        where: {
-          userKey_workspaceId: { userKey: finalUserKey, workspaceId },
-        },
-        update: {
-          status: MembershipStatus.ACTIVE,
-          role: WorkspaceRole.VIEWER,
-          isDefault: true,
-        },
-        create: {
-          userKey: finalUserKey,
-          workspaceId,
-          role: WorkspaceRole.VIEWER, // CLIENT → VIEWER (suite role map)
-          status: MembershipStatus.ACTIVE,
-          isDefault: true,
-        },
-      });
-      // Consume the provisional row so the token can't be replayed. Delete the
-      // SAME key the lookup above matched (hash for post-deploy invites, raw
-      // for the legacy transition rows) so a replay can never resolve.
-      await tx.membership.deleteMany({
-        where: { userKey: matchedInviteKey },
-      });
+        // Reconcile the provisional invite membership onto the real user key.
+        // A CLIENT has no keycloakId, so membershipKey() == created.id.
+        const finalUserKey = MembershipService.membershipKey(created);
+        await tx.membership.upsert({
+          where: {
+            userKey_workspaceId: { userKey: finalUserKey, workspaceId },
+          },
+          update: {
+            status: MembershipStatus.ACTIVE,
+            role: WorkspaceRole.VIEWER,
+            isDefault: true,
+          },
+          create: {
+            userKey: finalUserKey,
+            workspaceId,
+            role: WorkspaceRole.VIEWER, // CLIENT → VIEWER (suite role map)
+            status: MembershipStatus.ACTIVE,
+            isDefault: true,
+          },
+        });
+        // Consume the provisional row so the token can't be replayed. Delete the
+        // SAME key the lookup above matched (hash for post-deploy invites, raw
+        // for the legacy transition rows) so a replay can never resolve.
+        await tx.membership.deleteMany({
+          where: { userKey: matchedInviteKey },
+        });
 
-      return created;
-    });
+        return created;
+      },
+      (fn) => this.prisma.withWorkspace(workspaceId, null, fn),
+    );
+    const user = fencedSignup;
 
-    this.logger.log(`Client ${user.email} signed up successfully with invitation token`);
-
-    // Generate JWT token
     const payload: JwtPayload = {
       sub: user.id,
       email: user.email,
@@ -1314,9 +1476,16 @@ export class AuthService {
       username: user.username,
       ver: sessionVersion(user),
     };
+    const fencedToken = await this.membershipService.withSessionFence(user, async () =>
+      this.jwtService.sign(payload),
+    );
+
+    this.logger.log(`Client ${user.email} signed up successfully with invitation token`);
 
     return {
-      access_token: this.jwtService.sign(payload),
+      // The signup transaction has committed; this fresh fence locks the
+      // workspace while the session is signed.
+      access_token: fencedToken,
       user: {
         id: user.id,
         email: user.email,

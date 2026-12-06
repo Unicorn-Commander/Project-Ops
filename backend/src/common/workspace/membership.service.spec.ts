@@ -5,10 +5,12 @@ import { Membership, MembershipStatus, User, WorkspaceRole } from '@prisma/clien
 import {
   MembershipService,
   UNNAMED_WORKSPACE_DISPLAY_NAME,
+  selectEffectiveWorkspace,
   workspaceNeedsName,
 } from './membership.service';
 import { OwnershipReconcileException } from './ownership-reconcile.exception';
 import { PrismaService } from '../../prisma/prisma.service';
+import { withWorkspaceLockDouble } from '../../test-compat/workspace-lock-double';
 import { __resetAccessListCacheForTests } from '../../auth/access-list';
 
 const ORIGINAL_ACCESS_LIST = process.env.PROJECT_OPS_ACCESS_LIST;
@@ -41,7 +43,7 @@ describe('MembershipService', () => {
     const config = {
       get: (k: string, def?: unknown) => (k in env ? env[k] : def),
     } as unknown as ConfigService;
-    return new MembershipService(prismaMock as PrismaService, config);
+    return new MembershipService(withWorkspaceLockDouble(prismaMock) as PrismaService, config);
   }
 
   beforeEach(() => {
@@ -53,6 +55,75 @@ describe('MembershipService', () => {
     if (ORIGINAL_ACCESS_LIST === undefined) delete process.env.PROJECT_OPS_ACCESS_LIST;
     else process.env.PROJECT_OPS_ACCESS_LIST = ORIGINAL_ACCESS_LIST;
     __resetAccessListCacheForTests();
+  });
+
+  describe('selectEffectiveWorkspace', () => {
+    it('uses the bootstrap workspace when tenancy is disabled', () => {
+      expect(
+        selectEffectiveWorkspace(
+          [
+            {
+              workspaceId: 'entitled',
+              status: MembershipStatus.ACTIVE,
+              isDefault: true,
+              createdAt: new Date('2026-01-01'),
+            },
+          ],
+          false,
+          BOOTSTRAP,
+          'entitled',
+        ),
+      ).toBe(BOOTSTRAP);
+    });
+
+    it('uses createdAt order when active memberships have no default', () => {
+      expect(
+        selectEffectiveWorkspace(
+          [
+            {
+              workspaceId: 'newer',
+              status: MembershipStatus.ACTIVE,
+              isDefault: false,
+              createdAt: new Date('2026-01-02'),
+            },
+            {
+              workspaceId: 'older',
+              status: MembershipStatus.ACTIVE,
+              isDefault: false,
+              createdAt: new Date('2026-01-01'),
+            },
+          ],
+          true,
+          BOOTSTRAP,
+        ),
+      ).toBe('older');
+    });
+
+    it('counts a membership created by this transaction as the effective default', () => {
+      expect(selectEffectiveWorkspace([], true, BOOTSTRAP, 'entitled')).toBe('entitled');
+    });
+
+    it('keeps the oldest no-default membership ahead of a new entitlement membership', () => {
+      expect(
+        selectEffectiveWorkspace(
+          [
+            {
+              workspaceId: 'older',
+              status: MembershipStatus.ACTIVE,
+              isDefault: false,
+              createdAt: new Date('2026-01-01'),
+            },
+          ],
+          true,
+          BOOTSTRAP,
+          'entitled',
+        ),
+      ).toBe('older');
+    });
+
+    it('does not treat an invitation-only target as a membership', () => {
+      expect(selectEffectiveWorkspace([], true, BOOTSTRAP)).toBe(BOOTSTRAP);
+    });
   });
 
   describe('flag OFF (default)', () => {
@@ -303,7 +374,7 @@ describe('MembershipService', () => {
       expect(prisma.workspace.findMany).not.toHaveBeenCalled();
     });
 
-    it('drops a suspended or archived workspace from the switcher, but keeps the operator workspace', async () => {
+    it('drops a suspended or archived workspace from the switcher, including operator', async () => {
       const memberships = [
         {
           userKey: 'kc-owner-sub',
@@ -339,7 +410,7 @@ describe('MembershipService', () => {
       };
       const svc = make({ DEFAULT_WORKSPACE_ID: 'ws-op' }, prisma);
       const result = await svc.listActiveWorkspaces(owner);
-      expect(result.map((w) => w.workspaceId)).toEqual(['ws-op', 'ws-live']);
+      expect(result.map((w) => w.workspaceId)).toEqual(['ws-live']);
     });
 
     it('drops a membership whose workspace row is not present locally (cannot render a switcher entry)', async () => {
@@ -469,10 +540,29 @@ describe('MembershipService', () => {
       },
     );
 
-    it('exempts the operator workspace even when its row is suspended', async () => {
-      const svc = svcFor('suspended', { DEFAULT_WORKSPACE_ID: 'ws-operator' });
+    // PO-STATE-1 R2-1: the bootstrap workspace is NOT exempt. Its real row
+    // status decides, exactly like any other workspace id.
+    it.each([
+      ['suspended', 'workspace_suspended'],
+      ['archived', 'workspace_archived'],
+      ['deleting', 'workspace_archived'],
+    ])(
+      'refuses the bootstrap workspace when its row is %s (PO-STATE-1 R2-1)',
+      async (status, code) => {
+        const svc = svcFor(status, { DEFAULT_WORKSPACE_ID: 'ws-operator' });
+        const err = await refusalOf(svc, 'ws-operator');
+        expect(err).toBeInstanceOf(ProblemDocumentException);
+        const body = (err as ProblemDocumentException).getResponse() as Record<string, unknown>;
+        expect((err as ProblemDocumentException).getStatus()).toBe(403);
+        expect(body.code).toBe(code);
+        expect(body.workspace_status).toBe(status);
+        expect(body.workspace_id).toBe('ws-operator');
+      },
+    );
+
+    it('still treats a MISSING bootstrap workspace row as open (PO-STATE-1 R2-1)', async () => {
+      const svc = svcFor(null, { DEFAULT_WORKSPACE_ID: 'ws-operator' });
       await expect(svc.assertWorkspaceOpen('ws-operator')).resolves.toBeUndefined();
-      expect(await refusalOf(svc, 'ws-1')).toBeInstanceOf(ProblemDocumentException);
     });
   });
 
@@ -1011,5 +1101,26 @@ describe('MembershipService', () => {
       await svc.ensureSeededMembership(owner);
       expect(prisma.membership.upsert).toHaveBeenCalledTimes(1);
     });
+
+    it.each(['suspended', 'archived', 'deleting'])(
+      'refuses a locked bootstrap before the allow-list seed (%s)',
+      async (status) => {
+        const prisma = {
+          membership: {
+            findFirst: jest.fn().mockResolvedValue(null),
+            upsert: jest.fn(),
+          },
+          workspace: {
+            findUnique: jest.fn().mockResolvedValue({ id: BOOTSTRAP, status }),
+          },
+        };
+        const svc = make(ON, prisma);
+
+        await expect(svc.ensureSeededMembership(owner)).rejects.toBeInstanceOf(
+          ProblemDocumentException,
+        );
+        expect(prisma.membership.upsert).not.toHaveBeenCalled();
+      },
+    );
   });
 });

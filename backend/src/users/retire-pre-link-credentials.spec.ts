@@ -279,7 +279,14 @@ describe('end to end: pre-release sessions on rows linked under the old release'
     const usersService = new UsersService(prisma as any);
     const config = new ConfigService({ JWT_SECRET: SECRET });
     const jwt = new JwtService({ secret: SECRET });
-    const membership = { listActiveWorkspaces: jest.fn(async () => []) };
+    const membership = {
+      listActiveWorkspaces: jest.fn(async () => []),
+      // PO-231: the session fence (locks the effective workspace row; proven
+      // on PostgreSQL) passes through here.
+      withSessionFence: jest.fn(async (_user: unknown, sign: (ws: string) => unknown) =>
+        sign('bootstrap'),
+      ),
+    };
     const auth = new AuthService(
       usersService,
       jwt,

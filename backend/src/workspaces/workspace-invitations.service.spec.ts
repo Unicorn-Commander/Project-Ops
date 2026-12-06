@@ -2,7 +2,9 @@ import { BadRequestException, ConflictException, ForbiddenException } from '@nes
 import { createHash } from 'crypto';
 import { User, WorkspaceRole } from '@prisma/client';
 import { MembershipService } from '../common/workspace/membership.service';
+import { ProblemDocumentException } from '../common/http/problem-document';
 import { WorkspaceInvitationsService } from './workspace-invitations.service';
+import { withWorkspaceLockDouble } from '../test-compat/workspace-lock-double';
 
 /**
  * Manual workspace invitations. PO-REMOVE-4 pins the invitation path as an
@@ -36,13 +38,18 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
     revokedAt?: Date | null;
   }
 
-  function make(opts: { members?: MemberRow[]; invitation?: any | null }) {
+  function make(opts: {
+    members?: MemberRow[];
+    invitation?: any | null;
+    workspaceStatus?: string;
+  }) {
     const members = opts.members ?? [];
     const invitations: any[] = opts.invitation ? [opts.invitation] : [];
     const audit: any[] = [];
 
     const tx: any = {
       // Row locks are no-ops in the fake; the guards below do the deciding.
+      // The PO-231 lock statement answers from `workspace.findUnique` below.
       $queryRaw: async () => [],
       // Emulate the race-safe membership INSERT ... ON CONFLICT DO NOTHING the
       // accept path issues (PO-REMOVE LOW-1): insert only when no row exists.
@@ -59,7 +66,14 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
       workspace: {
         // Any id answers active (the POREM-R3-3 flow test uses a second id).
         findUnique: async ({ where }: any) =>
-          where.id ? { id: where.id, slug: 'ws', displayName: 'WS', status: 'active' } : null,
+          where.id
+            ? {
+                id: where.id,
+                slug: 'ws',
+                displayName: 'WS',
+                status: opts.workspaceStatus ?? 'active',
+              }
+            : null,
       },
       membership: {
         findUnique: async ({ where }: any) =>
@@ -162,6 +176,8 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
       workspace: tx.workspace,
       membership: tx.membership,
     } as any;
+    withWorkspaceLockDouble(tx);
+    prisma.$queryRaw = tx.$queryRaw;
     return { svc: new WorkspaceInvitationsService(prisma), prisma, members, invitations, audit };
   }
 
@@ -264,6 +280,18 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
       expect(members.find((m) => m.userKey === 'kc-dana')).toMatchObject({ status: 'SUSPENDED' });
     });
 
+    it('uses the lifecycle problem for a locked workspace', async () => {
+      const token = 'fictional-invite-token-locked';
+      const { svc, members } = make({
+        members: [],
+        invitation: pendingInvite(token),
+        workspaceStatus: 'suspended',
+      });
+
+      await expect(svc.accept(invitee, token)).rejects.toBeInstanceOf(ProblemDocumentException);
+      expect(members).toHaveLength(0);
+    });
+
     it('PO-REMOVE-2B: a revoked invitation (issued before a removal) cannot reactivate a tombstone', async () => {
       // Removal revokes any still-pending invitation for that email, so the
       // only invitation that can flip a REVOKED row back is one issued AFTER
@@ -364,8 +392,11 @@ describe('WorkspaceInvitationsService (PO-REMOVE-4: the way back)', () => {
       } as unknown as User;
 
       // First SSO sign-in after the removal, org still entitled: the REVOKED
-      // row stays REVOKED (the upsert's update writes nothing).
-      await membership.ensureEntitledWorkspace(dana, W, WorkspaceRole.MEMBER, null);
+      // row stays REVOKED (the upsert's update writes nothing). The removed
+      // row is an OWNER, so the sign-in fetched a fresh answer first (PO-231).
+      await membership.ensureEntitledWorkspace(dana, W, WorkspaceRole.MEMBER, null, {
+        freshRole: WorkspaceRole.MEMBER,
+      });
       const row = members.find((m) => m.userKey === 'idp-sub-dana');
       expect(row).toMatchObject({ status: 'REVOKED' });
 

@@ -1,7 +1,7 @@
 import { ForbiddenException, HttpException, Injectable, Logger } from '@nestjs/common';
 import { workspaceUnavailableProblem } from '../http/problem-document';
 import { ConfigService } from '@nestjs/config';
-import { Membership, MembershipStatus, User, WorkspaceRole } from '@prisma/client';
+import { Membership, MembershipStatus, Prisma, User, WorkspaceRole } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
 import { PrismaService } from '../../prisma/prisma.service';
 import { resolveUserAccess } from '../../auth/access-list';
@@ -9,11 +9,58 @@ import { tenancyEnabled } from './feature-flags';
 import { DEFAULT_WORKSPACE_FALLBACK } from './workspace.util';
 import { ProjectCaller, projectCallerFrom } from './project-visibility';
 import { OwnershipReconcileException } from './ownership-reconcile.exception';
+import { WorkspaceLockOperation, WorkspaceLocks, withWorkspaceLocks } from './workspace-lock-set';
 
 /** Workspace lifecycle states that refuse every workspace-scoped request. */
 const LOCKED_WORKSPACE_STATUSES: readonly string[] = ['suspended', 'archived', 'deleting'];
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type EffectiveWorkspaceMembership = Pick<
+  Membership,
+  'workspaceId' | 'status' | 'isDefault' | 'createdAt'
+>;
+
+/**
+ * Select the workspace used when a request or session has no explicit target.
+ * Keep this pure so provisioning can predict the result after its own writes.
+ */
+export function selectEffectiveWorkspace(
+  memberships: readonly EffectiveWorkspaceMembership[],
+  tenancyIsEnabled: boolean,
+  bootstrapWorkspaceId: string,
+  entitlementWorkspaceId?: string | null,
+): string {
+  if (!tenancyIsEnabled) return bootstrapWorkspaceId;
+
+  const rows = memberships.filter((membership) => membership.status === MembershipStatus.ACTIVE);
+  if (
+    entitlementWorkspaceId &&
+    !memberships.some((membership) => membership.workspaceId === entitlementWorkspaceId)
+  ) {
+    const hasNonRevokedMembership = memberships.some(
+      (membership) => membership.status !== MembershipStatus.REVOKED,
+    );
+    rows.push({
+      workspaceId: entitlementWorkspaceId,
+      status: MembershipStatus.ACTIVE,
+      isDefault: !hasNonRevokedMembership,
+      // The upsert's createdAt is assigned at commit time. Existing rows are
+      // older than a new membership, so use the current instant for the
+      // pre-write prediction rather than elevating the synthetic row.
+      createdAt: new Date(),
+    });
+  }
+
+  const selected = [...rows].sort((a, b) => {
+    const defaultOrder = Number(b.isDefault) - Number(a.isDefault);
+    if (defaultOrder !== 0) return defaultOrder;
+    const aCreatedAt = a.createdAt instanceof Date ? a.createdAt.getTime() : 0;
+    const bCreatedAt = b.createdAt instanceof Date ? b.createdAt.getTime() : 0;
+    return aCreatedAt - bCreatedAt;
+  })[0];
+  return selected?.workspaceId ?? bootstrapWorkspaceId;
+}
 
 /**
  * Name given to an entitled workspace when neither Ops-Center nor the sign-in
@@ -54,11 +101,12 @@ export function workspaceNeedsName(ws: {
 /** Sign-in hooks for `ensureEntitledWorkspace`. */
 export interface EntitledSignInOptions {
   /**
-   * An UNCACHED Ops-Center answer for the org's workspace role, consulted only
-   * when an existing OWNER membership is about to be demoted. Throw an
-   * HttpException to refuse the login instead.
+   * An UNCACHED Ops-Center answer for the org's workspace role, fetched before
+   * the lifecycle transaction and reconciled only when an existing OWNER
+   * membership is about to be demoted. The function form remains for direct
+   * service callers that predate the SSO transaction wrapper.
    */
-  freshRole?: () => Promise<WorkspaceRole>;
+  freshRole?: WorkspaceRole | (() => Promise<WorkspaceRole>);
 }
 
 export interface ActiveWorkspaceMembership {
@@ -175,9 +223,9 @@ export class MembershipService {
       }
       // A suspended, archived, or deleting workspace refuses every request, so
       // offering it as a switch target would only land the user on the notice
-      // again. The operator workspace stays listed: it is exempt from the lock.
+      // again. This includes the bootstrap/operator workspace.
       const isOperator = m.workspaceId === this.bootstrapWorkspaceId;
-      if (!isOperator && LOCKED_WORKSPACE_STATUSES.includes(ws.status)) continue;
+      if (LOCKED_WORKSPACE_STATUSES.includes(ws.status)) continue;
       result.push({
         workspaceId: m.workspaceId,
         slug: ws.slug,
@@ -206,15 +254,122 @@ export class MembershipService {
   /**
    * A suspended, archived, or deleting workspace is closed to every
    * workspace-scoped request, reads included: 403 `workspace_suspended` or
-   * `workspace_archived`. The operator workspace is exempt. Routes that skip
-   * the membership guard (health, auth, provisioning) never reach this check.
+   * `workspace_archived`. PO-STATE-1 R2-1: the bootstrap workspace is NOT
+   * exempt. A locked row is a locked workspace whatever id it carries, so the
+   * real status is checked for every workspace id; a missing row stays open,
+   * exactly as before.
    */
   async assertWorkspaceOpen(workspaceId: string): Promise<void> {
-    if (workspaceId === this.bootstrapWorkspaceId) return;
     const status = await this.getWorkspaceStatus(workspaceId);
-    if (status === 'suspended' || status === 'archived' || status === 'deleting') {
+    if (status !== null && LOCKED_WORKSPACE_STATUSES.includes(status)) {
       throw workspaceUnavailableProblem(workspaceId, status);
     }
+  }
+
+  /**
+   * PO-231: run `act` with every workspace row named by `plan` locked FOR
+   * UPDATE in ONE ordered statement on this service's transaction. The only
+   * entry point for lifecycle-fenced sign-in, bootstrap, entitlement and
+   * session work; see `workspace-lock-set.ts` for the protocol.
+   */
+  async withWorkspaceLocks<T>(
+    plan: WorkspaceLockOperation<T>['plan'],
+    act: WorkspaceLockOperation<T>['act'],
+    transaction?: WorkspaceLockOperation<T>['transaction'],
+    options: Pick<WorkspaceLockOperation<T>, 'createRaces'> = {},
+  ): Promise<T> {
+    return withWorkspaceLocks({
+      plan,
+      act,
+      transaction: transaction ?? ((fn) => this.runWorkspaceTransaction(fn)),
+      ...options,
+    });
+  }
+
+  /**
+   * The workspace a session for `user` runs in when it names none, read on
+   * the caller's transaction: the same rule requests use (default first, then
+   * the oldest ACTIVE membership; bootstrap when tenancy is off or there is
+   * none).
+   */
+  async sessionWorkspaceIdInTx(
+    tx: Prisma.TransactionClient,
+    user: Pick<User, 'id' | 'keycloakId'>,
+  ): Promise<string> {
+    const memberships = this.enabled
+      ? await tx.membership.findMany({
+          where: {
+            userKey: MembershipService.membershipKey(user),
+            status: MembershipStatus.ACTIVE,
+          },
+        })
+      : [];
+    return selectEffectiveWorkspace(memberships, this.enabled, this.bootstrapWorkspaceId);
+  }
+
+  /**
+   * Run session issuance while the effective workspace row is locked; the
+   * session is refused when that workspace is locked or absent.
+   */
+  async withSessionFence<T>(
+    user: Pick<User, 'id' | 'keycloakId'>,
+    fn: (workspaceId: string) => Promise<T>,
+    requestedWorkspaceId?: string,
+  ): Promise<T> {
+    const target = async (tx: Prisma.TransactionClient) =>
+      requestedWorkspaceId?.trim() || (await this.sessionWorkspaceIdInTx(tx, user));
+    return this.withWorkspaceLocks(
+      async (tx) => [await target(tx)],
+      async (tx, locks) => {
+        const workspaceId = await target(tx);
+        locks.requireSessionTarget(workspaceId);
+        return fn(workspaceId);
+      },
+    );
+  }
+
+  /** Interactive transaction for every fenced operation; no transaction, no fence. */
+  private async runWorkspaceTransaction<T>(
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    if (typeof this.prisma.$transaction !== 'function') {
+      throw new Error('A workspace lifecycle fence requires an interactive transaction.');
+    }
+    return this.prisma.$transaction(fn);
+  }
+
+  /** The deterministic slug a non-UUID Ops-Center org id maps to. */
+  static entitledSlug(org: string): string {
+    return UUID_RE.test(org)
+      ? `org-${org.slice(0, 8)}`
+      : `org-${
+          org
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 40) || 'tenant'
+        }`;
+  }
+
+  /**
+   * The workspace id an entitled org resolves to right now, for a lock plan
+   * (no lock taken): the bootstrap id, the org id itself when it is a UUID
+   * (present or not), or the id currently holding the org's slug. Null only
+   * for a slug nobody holds yet: that row does not exist, so it cannot be
+   * locked; creating it goes through the slug's unique index instead.
+   */
+  async entitledWorkspaceIdForPlan(
+    tx: Prisma.TransactionClient,
+    orgId: string,
+  ): Promise<string | null> {
+    const org = orgId.trim();
+    if (!org) return null;
+    if (org === this.bootstrapWorkspaceId || UUID_RE.test(org)) return org;
+    const row = await tx.workspace.findUnique({
+      where: { slug: MembershipService.entitledSlug(org) },
+      select: { id: true },
+    });
+    return row?.id ?? null;
   }
 
   /** True iff the user has an ACTIVE membership in `workspaceId`. */
@@ -283,9 +438,7 @@ export class MembershipService {
       return target;
     }
 
-    // No explicit target: the default membership, else the first.
-    const def = memberships.find((m) => m.isDefault) ?? memberships[0];
-    return def.workspaceId;
+    return selectEffectiveWorkspace(memberships, this.enabled, fallback);
   }
 
   /** Fresh workspace management authority; never promotes the app-wide user role. */
@@ -393,53 +546,56 @@ export class MembershipService {
   async ensureSeededMembership(user: User): Promise<void> {
     if (!this.enabled) return;
     const userKey = MembershipService.membershipKey(user);
-
-    // A removal tombstone in the bootstrap workspace outranks the allow-list:
-    // no re-seed, whatever else the user's rows look like.
-    const revokedHere = await this.prisma.membership.findFirst({
-      where: { userKey, workspaceId: this.bootstrapWorkspaceId, status: MembershipStatus.REVOKED },
-    });
-    if (revokedHere) return;
-
-    // POREM-FU-G: a REVOKED row in ANOTHER workspace no longer blocks the
-    // allow-list seed here. The PO-REMOVE-3 guard above (revoked in the
-    // bootstrap workspace) still stops re-seeding into the bootstrap
-    // workspace where the user was removed, and an ACTIVE row anywhere still
-    // suppresses the seed (the user already belongs somewhere; the
-    // entitlements path manages that workspace).
-    const existing = await this.prisma.membership.findFirst({
-      where: { userKey, status: { not: MembershipStatus.REVOKED } },
-    });
-    if (existing) return;
-
+    const workspaceId = this.bootstrapWorkspaceId;
     const access = resolveUserAccess(user.email);
     if (!access.allowed) return; // not allow-listed -> no seed; gate will 403.
-
-    const workspaceId = this.bootstrapWorkspaceId;
-    // Only seed if the bootstrap workspace actually exists locally.
-    const ws = await this.prisma.workspace.findUnique({ where: { id: workspaceId } });
-    if (!ws) {
-      this.logger.warn(
-        `Cannot seed membership for ${user.email}: bootstrap workspace ${workspaceId} not present`,
-      );
-      return;
-    }
-
     const role = MembershipService.suiteRoleForAccess(access.role);
-    await this.prisma.membership.upsert({
-      where: { userKey_workspaceId: { userKey, workspaceId } },
-      update: {},
-      create: {
-        userKey,
-        workspaceId,
-        role,
-        status: MembershipStatus.ACTIVE,
-        isDefault: true,
+
+    // PO-231: the bootstrap row is locked (one-row lock set) before the seed
+    // decision is read, so a suspend either commits first and is seen, or
+    // waits for this insert to commit.
+    const seeded = await this.withWorkspaceLocks(
+      async () => [workspaceId],
+      async (tx, locks) => {
+        // A removal tombstone in the bootstrap workspace outranks the
+        // allow-list: no re-seed, whatever else the user's rows look like.
+        // POREM-FU-G: a REVOKED row in ANOTHER workspace no longer blocks the
+        // seed; an ACTIVE (or SUSPENDED) row anywhere still suppresses it.
+        const revokedHere = await tx.membership.findFirst({
+          where: { userKey, workspaceId, status: MembershipStatus.REVOKED },
+        });
+        if (revokedHere) return false;
+        const existing = await tx.membership.findFirst({
+          where: { userKey, status: { not: MembershipStatus.REVOKED } },
+        });
+        if (existing) return false;
+        if (locks.state(workspaceId) === 'absent') {
+          // Absent is never a membership target.
+          this.logger.warn(
+            `Cannot seed membership for ${user.email}: bootstrap workspace ${workspaceId} not present`,
+          );
+          return false;
+        }
+        locks.requireOpen(workspaceId);
+        await tx.membership.upsert({
+          where: { userKey_workspaceId: { userKey, workspaceId } },
+          update: {},
+          create: {
+            userKey,
+            workspaceId,
+            role,
+            status: MembershipStatus.ACTIVE,
+            isDefault: true,
+          },
+        });
+        return true;
       },
-    });
-    this.logger.log(
-      `Seeded ${role} membership for ${user.email} in workspace ${workspaceId} (allow-list)`,
     );
+    if (seeded) {
+      this.logger.log(
+        `Seeded ${role} membership for ${user.email} in workspace ${workspaceId} (allow-list)`,
+      );
+    }
   }
 
   /**
@@ -498,62 +654,65 @@ export class MembershipService {
     const org = orgId?.trim();
     if (!org) return null;
 
-    // NEVER route an entitled customer into the operator's bootstrap tenant.
+    return this.withWorkspaceLocks(
+      async (tx) => [await this.entitledWorkspaceIdForPlan(tx, org)],
+      (tx, locks) =>
+        this.ensureEntitledWorkspaceLocked(tx, locks, user, org, role, displayNameHint, opts),
+    );
+  }
+
+  /**
+   * The entitlement write for a caller that already holds the PO-231 lock
+   * set (`withWorkspaceLocks`) on `tx`. Every lifecycle decision is read from
+   * `locks`; a target the plan did not lock restarts the operation, a locked
+   * target refuses, and an absent target is created by THIS transaction
+   * (INSERT on the id / slug unique keys; a concurrent creator that commits
+   * first makes it fail with P2002 and the operation restarts and locks it).
+   */
+  async ensureEntitledWorkspaceLocked(
+    tx: Prisma.TransactionClient,
+    locks: WorkspaceLocks,
+    user: User,
+    orgId: string,
+    role: WorkspaceRole,
+    displayNameHint?: string | null,
+    opts?: EntitledSignInOptions,
+  ): Promise<string> {
+    const org = orgId.trim();
+
+    // NEVER route an entitled customer into the operator's bootstrap tenant;
+    // an entitlement naming it signs in there only while it is open.
     if (org === this.bootstrapWorkspaceId) {
+      locks.requireOpen(org);
       return this.bootstrapWorkspaceId;
     }
 
     const userKey = MembershipService.membershipKey(user);
-    const isUuid = UUID_RE.test(org);
-    const slug = isUuid
-      ? `org-${org.slice(0, 8)}`
-      : `org-${
-          org
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/^-+|-+$/g, '')
-            .slice(0, 40) || 'tenant'
-        }`;
-    // The Ops-Center org name (entitlement answer or token claim). Without one
-    // the workspace gets a neutral placeholder and the owner is prompted to
-    // rename it; never an ID-like name.
+    const slug = MembershipService.entitledSlug(org);
     const orgName = displayNameHint?.trim().slice(0, 120) || null;
     const displayName = orgName ?? UNNAMED_WORKSPACE_DISPLAY_NAME;
 
-    // Find an existing workspace for this org: by id when the org id IS the
-    // workspace id, else by the deterministic slug.
-    let workspace = isUuid
-      ? await this.prisma.workspace.findUnique({ where: { id: org } })
-      : await this.prisma.workspace.findUnique({ where: { slug } });
-
-    if (!workspace) {
-      const id = isUuid ? org : uuidv4();
-      try {
-        workspace = await this.prisma.workspace.create({
-          data: { id, slug, displayName },
-        });
-        this.logger.log(`Provisioned workspace ${workspace.id} (${slug}) for entitled org ${org}`);
-      } catch (err) {
-        // Concurrent first-login from two users of the same org: one create
-        // wins, the other re-reads rather than failing the login.
-        workspace = isUuid
-          ? await this.prisma.workspace.findUnique({ where: { id: org } })
-          : await this.prisma.workspace.findUnique({ where: { slug } });
-        if (!workspace) {
-          this.logger.error(
-            `Failed to provision workspace for org ${org}: ${(err as Error).message}`,
-          );
-          return null;
-        }
-      }
+    // Resolve the org's workspace AFTER the batch is locked: by id when the
+    // org id IS the workspace id, else by the deterministic slug. `locks.row`
+    // restarts the operation if this resolves to a row the plan did not lock.
+    const targetId = await this.entitledWorkspaceIdForPlan(tx, org);
+    let workspace = targetId ? locks.row(targetId) : null;
+    if (workspace) {
+      locks.requireOpen(workspace.id);
+    } else {
+      const created = await tx.workspace.create({
+        data: { id: targetId ?? uuidv4(), slug, displayName, status: 'active' },
+        select: { id: true, status: true, slug: true, displayName: true, orgId: true },
+      });
+      locks.adoptCreated(created);
+      workspace = locks.requireOpen(created.id);
+      this.logger.log(`Provisioned workspace ${workspace.id} (${slug}) for entitled org ${org}`);
     }
 
     // A workspace created before the org name was known adopts it on the
     // first sign-in that carries one. A name anyone has chosen is kept.
-    // Conditional on the placeholder still being there, so a rename that
-    // lands between the read and this write is never overwritten.
     if (orgName && workspaceNeedsName(workspace)) {
-      await this.prisma.workspace.updateMany({
+      await tx.workspace.updateMany({
         where: { id: workspace.id, displayName: workspace.displayName },
         data: { displayName: orgName },
       });
@@ -563,7 +722,7 @@ export class MembershipService {
     // belongs somewhere keeps their existing default. PO-REMOVE-5: a REVOKED
     // tombstone is not "somewhere they belong" — it must not suppress the
     // default flag of a genuinely new membership elsewhere.
-    const hasAny = await this.prisma.membership.findFirst({
+    const hasAny = await tx.membership.findFirst({
       where: { userKey, status: { not: MembershipStatus.REVOKED } },
     });
     // PO-REMOVE-2: a REVOKED tombstone (a removal) is never created over or
@@ -572,7 +731,7 @@ export class MembershipService {
     // only fires when NO row exists, which removal guarantees is not the case
     // for a removed member. The entitled org therefore can never undo a
     // removal at web or MCP sign-in; only an explicit add can (PO-REMOVE-4).
-    const current = await this.prisma.membership.upsert({
+    const current = await tx.membership.upsert({
       where: { userKey_workspaceId: { userKey, workspaceId: workspace.id } },
       // Authentication may create a missing membership, but only an explicit
       // owner resume may reactivate a suspended one, and sign-in never
@@ -588,7 +747,7 @@ export class MembershipService {
     });
 
     if (current.role === WorkspaceRole.OWNER && role !== WorkspaceRole.OWNER) {
-      await this.demoteOwnerAtSignIn(user, workspace.id, userKey, role, opts?.freshRole);
+      await this.demoteOwnerAtSignIn(tx, user, workspace.id, userKey, role, opts?.freshRole);
     }
 
     this.logger.log(
@@ -605,6 +764,7 @@ export class MembershipService {
    * role write that fails, refuses the login (403) with the row unchanged.
    */
   private async demoteOwnerAtSignIn(
+    tx: Prisma.TransactionClient,
     user: User,
     workspaceId: string,
     userKey: string,
@@ -613,7 +773,14 @@ export class MembershipService {
   ): Promise<void> {
     let fresh: WorkspaceRole;
     try {
-      fresh = freshRole ? await freshRole() : cachedRole;
+      if (freshRole === undefined) {
+        // PO-231: the fresh answer is fetched BEFORE the lifecycle locks are
+        // taken. A demotion that only became pending after that (an OWNER
+        // grant committed in between) has no fresh answer: refuse, never
+        // demote on the possibly 900 s old cached decision.
+        throw new Error('no fresh entitlement answer was fetched for a pending demotion');
+      }
+      fresh = typeof freshRole === 'function' ? await freshRole() : freshRole;
     } catch (err) {
       if (err instanceof HttpException) throw err;
       this.logger.error(
@@ -634,7 +801,7 @@ export class MembershipService {
       // Conditional on role: writes `role` only, so it can never reactivate
       // a SUSPENDED or REVOKED row, and is a no-op when a concurrent sign-in
       // already demoted.
-      ({ count } = await this.prisma.membership.updateMany({
+      ({ count } = await tx.membership.updateMany({
         where: { userKey, workspaceId, role: WorkspaceRole.OWNER },
         data: { role: fresh },
       }));

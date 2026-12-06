@@ -33,6 +33,7 @@ import { JtiReplayStore } from './jti-replay-store';
 import { ProvisioningController } from './provisioning.controller';
 import { ProvisioningAccessGuard } from './provisioning-access.guard';
 import { ProvisioningService } from './provisioning.service';
+import { withWorkspaceLockDouble } from '../test-compat/workspace-lock-double';
 
 const SECRET = 'fictional-provisioning-secret';
 const ORG = '11111111-1111-4111-8111-111111111111';
@@ -362,7 +363,8 @@ function memoryPrisma() {
     },
     $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(db),
   };
-  return db;
+  // PO-231: the sign-in lock statement answers from `workspace.findUnique`.
+  return withWorkspaceLockDouble(db);
 }
 
 function sign(

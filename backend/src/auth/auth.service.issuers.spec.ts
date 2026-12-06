@@ -2,6 +2,8 @@ import { ConfigService } from '@nestjs/config';
 import { UnauthorizedException } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { AuthService } from './auth.service';
+import { MembershipService } from '../common/workspace/membership.service';
+import { withWorkspaceLockDouble } from '../test-compat/workspace-lock-double';
 
 describe('OIDC issuer user isolation', () => {
   const primary = 'https://a.example.com/realms/uchub';
@@ -12,12 +14,12 @@ describe('OIDC issuer user isolation', () => {
   beforeEach(() => {
     users.clear();
     const config = {
-      get: (key: string) =>
+      get: (key: string, fallback?: unknown) =>
         ({
           KEYCLOAK_URL: 'https://a.example.com',
           KEYCLOAK_REALM: 'uchub',
           OIDC_TRUSTED_ISSUERS: `${primary},${secondary}`,
-        })[key],
+        })[key] ?? fallback,
     } as ConfigService;
     const usersService = {
       findByKeycloakId: async (id: string) => users.get(id) ?? null,
@@ -27,19 +29,28 @@ describe('OIDC issuer user isolation', () => {
         return user;
       },
     };
-    const prisma = {
+    // PO-231: SSO reads and creates the User on its transaction client, so
+    // the double backs those with the same `users` map.
+    const byId = (id: string) => [...users.values()].find((u) => u.id === id) ?? null;
+    const prisma: any = withWorkspaceLockDouble({
       user: {
+        findUnique: async ({ where }: any) =>
+          where.keycloakId !== undefined ? (users.get(where.keycloakId) ?? null) : byId(where.id),
+        findUniqueOrThrow: async ({ where }: any) => byId(where.id),
         findMany: async ({ where }: any) =>
           [...users.values()].filter((user) => user.email.toLowerCase() === where.email.equals),
+        create: async ({ data }: any) => usersService.create(data),
+        updateMany: async () => ({ count: 0 }),
       },
-    };
+      membership: { findMany: async () => [] },
+    });
     auth = new AuthService(
       usersService as any,
       {} as any,
       config,
-      prisma as any,
+      prisma,
       {} as any,
-      {} as any,
+      new MembershipService(prisma, config),
     );
     jest.spyOn(auth as any, 'resolveSsoAccess').mockResolvedValue({
       allowed: true,

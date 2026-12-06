@@ -2,6 +2,9 @@ import { GoneException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { AuthService } from '../auth/auth.service';
+import { MembershipService } from '../common/workspace/membership.service';
+import { withWorkspaceLockDouble } from '../test-compat/workspace-lock-double';
+import { ProblemDocumentException } from '../common/http/problem-document';
 import { ContactsService } from './contacts.service';
 import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
 import {
@@ -28,6 +31,28 @@ const DAY = 24 * 60 * 60 * 1000;
 function goneMessage(err: unknown): string {
   const body = (err as GoneException).getResponse();
   return typeof body === 'string' ? body : (body as { message: string }).message;
+}
+
+/**
+ * PO-231: clientSignup locks the invite's workspace through the ONE lock set
+ * (inside the GUC transaction) and signs the session under the session fence.
+ * The REAL MembershipService runs both; this gives the doubles a lock
+ * statement answer (every planned workspace an open row) and a root
+ * `$transaction`. The lifecycle refusals are pinned in the PO-STATE-1 block
+ * below and on PostgreSQL.
+ */
+function fencedMembership(prisma: any): MembershipService {
+  const withWorkspace = prisma.withWorkspace;
+  prisma.withWorkspace = jest.fn(async (ws: string, user: unknown, fn: (client: any) => unknown) =>
+    withWorkspace(ws, user, (client: any) => fn(withWorkspaceLockDouble(client))),
+  );
+  prisma.membership.findMany ??= jest.fn(async () => []);
+  withWorkspaceLockDouble(prisma);
+  const membership = new MembershipService(prisma, {
+    get: (_key: string, fallback?: unknown) => fallback,
+  } as never);
+  jest.spyOn(membership, 'listActiveWorkspaces').mockResolvedValue([]);
+  return membership;
 }
 
 describe('client invite url and lifetime', () => {
@@ -450,7 +475,7 @@ describe('AuthService.clientSignup invite lifetime', () => {
       ),
     };
     const jwt = { sign: jest.fn(() => 'signed-session') };
-    const membershipService = { listActiveWorkspaces: jest.fn(async () => []) };
+    const membershipService = fencedMembership(prisma);
     const auth = new AuthService(
       {} as never,
       jwt as never,
@@ -560,7 +585,7 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
       ),
     };
     const jwt = { sign: jest.fn(() => 'signed-session') };
-    const membershipService = { listActiveWorkspaces: jest.fn(async () => []) };
+    const membershipService = fencedMembership(prisma);
     const auth = new AuthService(
       {} as never,
       jwt as never,
@@ -765,7 +790,7 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
       ),
     };
     const jwt = { sign: jest.fn(() => 'signed-session') };
-    const membershipService = { listActiveWorkspaces: jest.fn(async () => []) };
+    const membershipService = fencedMembership(prisma);
     const auth = new AuthService(
       {} as never,
       jwt as never,
@@ -823,7 +848,7 @@ describe('AuthService.clientSignup PO-KEY-1 stored hashed token', () => {
       ),
     };
     const jwt = { sign: jest.fn(() => 'signed-session') };
-    const membershipService = { listActiveWorkspaces: jest.fn(async () => []) };
+    const membershipService = fencedMembership(prisma);
     const auth = new AuthService(
       {} as never,
       jwt as never,
@@ -888,5 +913,258 @@ describe('ContactsService.update PO-KEY-1 audit details never carry the token', 
         data: expect.objectContaining({ invitationToken: 'raw-or-hashed-value' }),
       }),
     );
+  });
+});
+
+describe('AuthService.clientSignup refuses a locked workspace (PO-STATE-1)', () => {
+  const dto = { password: 'correct-horse', confirmPassword: 'correct-horse' };
+  const BOOTSTRAP = '0190a000-7e57-7000-8000-0000b007';
+
+  // The REAL MembershipService is wired in so the lifecycle check exercised
+  // here is the same one the global guard runs; only the prisma workspace
+  // row is faked. `calls` records the order the workspace lock and the
+  // writes happen in.
+  function makeAuth(workspaceStatus: string, workspaceId = 'ws-locked-1') {
+    const calls: string[] = [];
+    const userCreate = jest.fn();
+    const contactUpdate = jest.fn();
+    const membershipUpsert = jest.fn();
+    const membershipDeleteMany = jest.fn();
+    const tx = {
+      // The PO-231 lock statement (one ordered FOR UPDATE) answers from the
+      // faked row; the real-lock proof is the SQL itself, asserted below, and
+      // the PostgreSQL suite.
+      $queryRaw: jest.fn(async () => []),
+      workspace: {
+        findUnique: jest.fn(async (_args?: unknown) => ({ status: workspaceStatus })),
+      },
+      contact: {
+        findUnique: jest.fn(async () => ({
+          id: 'contact-1',
+          email: 'pat.example@example.com',
+          firstName: 'Pat',
+          lastName: 'Example',
+          userId: null,
+          invitationSentAt: new Date(),
+        })),
+        update: contactUpdate,
+      },
+      user: { create: userCreate },
+      membership: { upsert: membershipUpsert, deleteMany: membershipDeleteMany },
+    };
+    withWorkspaceLockDouble(tx, async (ids) => {
+      calls.push('workspace.lock');
+      return Promise.all(
+        ids.map(async (id) => ({ id, ...(await tx.workspace.findUnique({ where: { id } })) })),
+      );
+    });
+    const prisma = {
+      membership: {
+        findFirst: jest.fn(async () => ({ workspaceId })),
+        findMany: jest.fn(async () => []),
+      },
+      workspace: { findUnique: jest.fn(async (_args?: unknown) => ({ status: workspaceStatus })) },
+      withWorkspace: jest.fn(
+        async (_ws: string, _user: unknown, fn: (client: typeof tx) => unknown) => fn(tx),
+      ),
+      $queryRaw: jest.fn(async () => []),
+      $transaction: jest.fn(async (fn: (client: unknown) => unknown): Promise<unknown> =>
+        fn(prisma),
+      ),
+    };
+    // The post-commit session fence locks the session workspace on the root
+    // client; its row comes from `prisma.workspace.findUnique` (so a
+    // `...Once` value there models a suspend that committed after signup).
+    withWorkspaceLockDouble(prisma, async (ids) =>
+      Promise.all(
+        ids.map(async (id) => ({ id, ...(await prisma.workspace.findUnique({ where: { id } })) })),
+      ),
+    );
+    const membershipService = new MembershipService(
+      prisma as never,
+      {
+        get: (key: string, fallback?: string) =>
+          key === 'DEFAULT_WORKSPACE_ID' ? BOOTSTRAP : fallback,
+      } as never,
+    );
+    const jwt = { sign: jest.fn(() => 'signed-session') };
+    const auth = new AuthService(
+      {} as never,
+      jwt as never,
+      {} as never,
+      prisma as never,
+      {} as never,
+      membershipService as never,
+    );
+    return {
+      auth,
+      prisma,
+      tx,
+      jwt,
+      calls,
+      userCreate,
+      contactUpdate,
+      membershipUpsert,
+      membershipDeleteMany,
+    };
+  }
+
+  it.each([
+    ['suspended', 'workspace_suspended'],
+    ['archived', 'workspace_archived'],
+    ['deleting', 'workspace_archived'],
+  ])(
+    'refuses a %s workspace whose lock committed before the check: %s, no writes (PO-STATE-1 R2-2)',
+    async (status, code) => {
+      const {
+        auth,
+        prisma,
+        tx,
+        jwt,
+        userCreate,
+        contactUpdate,
+        membershipUpsert,
+        membershipDeleteMany,
+      } = makeAuth(status);
+
+      let caught: unknown;
+      try {
+        await auth.clientSignup('tok-locked', dto as never);
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(ProblemDocumentException);
+      const body = (caught as ProblemDocumentException).getResponse() as Record<string, unknown>;
+      expect(body.status).toBe(403);
+      expect(body.code).toBe(code);
+      expect(body.workspace_status).toBe(status);
+      // The check ran INSIDE the signup transaction, on the tx client, under
+      // the ONE ordered FOR UPDATE lock statement, taken before any write.
+      expect(prisma.withWorkspace).toHaveBeenCalled();
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+      const lockSql = String((tx.$queryRaw as jest.Mock).mock.calls[0][0]);
+      expect(lockSql).toContain('ORDER BY id');
+      expect(lockSql).toContain('FOR UPDATE');
+      expect((tx.$queryRaw as jest.Mock).mock.calls[0][1]).toEqual(['ws-locked-1']);
+      // Nothing was written: no user, no contact flip, no membership rows,
+      // and no session was issued.
+      expect(userCreate).not.toHaveBeenCalled();
+      expect(contactUpdate).not.toHaveBeenCalled();
+      expect(membershipUpsert).not.toHaveBeenCalled();
+      expect(membershipDeleteMany).not.toHaveBeenCalled();
+      expect(jwt.sign).not.toHaveBeenCalled();
+    },
+  );
+
+  // PO-STATE-1 R2-2: the status check uses the transaction client and runs
+  // BEFORE the first write (user.create), so a lock that commits first is
+  // seen under the lock and nothing can slip in between check and write.
+  it('takes the workspace row lock on the tx client before user.create', async () => {
+    const created = {
+      id: 'user-1',
+      email: 'pat.example@example.com',
+      username: 'pat.example@example.com',
+      firstName: 'Pat',
+      lastName: 'Example',
+      role: 'CLIENT',
+    };
+    const { auth, calls, tx, userCreate, contactUpdate, membershipUpsert, membershipDeleteMany } =
+      makeAuth('active');
+    userCreate.mockImplementation(async () => {
+      calls.push('user.create');
+      return created;
+    });
+    contactUpdate.mockImplementation(async () => ({}));
+    membershipUpsert.mockImplementation(async () => ({}));
+    membershipDeleteMany.mockImplementation(async () => ({ count: 1 }));
+
+    await auth.clientSignup('tok-open', dto as never);
+
+    expect(tx.$queryRaw).toHaveBeenCalled();
+    expect(calls).toContain('workspace.lock');
+    expect(calls).toContain('user.create');
+    expect(calls.indexOf('workspace.lock')).toBeLessThan(calls.indexOf('user.create'));
+  });
+
+  // PO-STATE-1 R2-1: the bootstrap (DEFAULT_WORKSPACE_ID) workspace is not
+  // exempt either: a locked row refuses the signup, writes nothing and
+  // issues no JWT.
+  it.each([
+    ['suspended', 'workspace_suspended'],
+    ['archived', 'workspace_archived'],
+    ['deleting', 'workspace_archived'],
+  ])(
+    'refuses the BOOTSTRAP workspace when its row is %s (PO-STATE-1 R2-1)',
+    async (status, code) => {
+      const { auth, jwt, userCreate, contactUpdate, membershipUpsert, membershipDeleteMany } =
+        makeAuth(status, BOOTSTRAP);
+
+      let caught: unknown;
+      try {
+        await auth.clientSignup('tok-locked', dto as never);
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(ProblemDocumentException);
+      const body = (caught as ProblemDocumentException).getResponse() as Record<string, unknown>;
+      expect(body.status).toBe(403);
+      expect(body.code).toBe(code);
+      expect(body.workspace_status).toBe(status);
+      expect(userCreate).not.toHaveBeenCalled();
+      expect(contactUpdate).not.toHaveBeenCalled();
+      expect(membershipUpsert).not.toHaveBeenCalled();
+      expect(membershipDeleteMany).not.toHaveBeenCalled();
+      expect(jwt.sign).not.toHaveBeenCalled();
+    },
+  );
+
+  it('still signs up normally when the workspace is active', async () => {
+    const created = {
+      id: 'user-1',
+      email: 'pat.example@example.com',
+      username: 'pat.example@example.com',
+      firstName: 'Pat',
+      lastName: 'Example',
+      role: 'CLIENT',
+    };
+    const { auth, userCreate, contactUpdate, membershipUpsert, membershipDeleteMany } =
+      makeAuth('active');
+    userCreate.mockImplementation(async () => created);
+    contactUpdate.mockImplementation(async () => ({}));
+    membershipUpsert.mockImplementation(async () => ({}));
+    membershipDeleteMany.mockImplementation(async () => ({ count: 1 }));
+
+    const result = await auth.clientSignup('tok-open', dto as never);
+
+    expect(result.access_token).toBe('signed-session');
+    expect(userCreate).toHaveBeenCalled();
+    expect(contactUpdate).toHaveBeenCalled();
+    expect(membershipUpsert).toHaveBeenCalled();
+    expect(membershipDeleteMany).toHaveBeenCalled();
+  });
+
+  it('rechecks lifecycle after signup commits and before signing the session', async () => {
+    const created = {
+      id: 'user-1',
+      email: 'pat.example@example.com',
+      username: 'pat.example@example.com',
+      firstName: 'Pat',
+      lastName: 'Example',
+      role: 'CLIENT',
+    };
+    const { auth, prisma, jwt, userCreate, contactUpdate, membershipUpsert, membershipDeleteMany } =
+      makeAuth('active');
+    userCreate.mockResolvedValue(created);
+    contactUpdate.mockResolvedValue({});
+    membershipUpsert.mockResolvedValue({});
+    membershipDeleteMany.mockResolvedValue({ count: 1 });
+    prisma.workspace.findUnique.mockResolvedValueOnce({ status: 'suspended' });
+
+    await expect(auth.clientSignup('tok-raced', dto as never)).rejects.toBeInstanceOf(
+      ProblemDocumentException,
+    );
+    expect(jwt.sign).not.toHaveBeenCalled();
   });
 });

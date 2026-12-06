@@ -2,10 +2,12 @@ import { ConfigService } from '@nestjs/config';
 import { User, UserRole, WorkspaceRole } from '@prisma/client';
 import { AuthService } from './auth.service';
 import { MembershipService } from '../common/workspace/membership.service';
+import { withWorkspaceLockDouble } from '../test-compat/workspace-lock-double';
 import { OwnershipReconcileException } from '../common/workspace/ownership-reconcile.exception';
 import { NoWorkspaceAccessException } from './no-workspace-access.exception';
 import { __resetAccessListCacheForTests } from './access-list';
 import { userinfoEndpointForIssuer } from './userinfo';
+import { ProblemDocumentException } from '../common/http/problem-document';
 
 const REALM_ISSUER = 'https://auth.fictional.example/realms/fictional';
 const ENTITLEMENTS_URL = 'https://ops.fictional.example/api/v1/entitlements';
@@ -32,6 +34,54 @@ function config(overrides: Record<string, string | undefined> = {}): ConfigServi
   } as unknown as ConfigService;
 }
 
+/**
+ * PO-231: SSO runs in ONE transaction behind the workspace lock set, with a
+ * real MembershipService. This routes the transaction client's user reads and
+ * creates to the usersService double (so its spies keep their meaning), reads
+ * memberships from `rows`, and answers the lock statement (every planned
+ * workspace is an open row unless the double has a `workspace.findUnique`).
+ */
+function ssoPrisma(prisma: any, users: any, rows: any[] = []) {
+  const keyMatches = (where: any, userKey: string) =>
+    typeof where.userKey === 'object' && where.userKey !== null
+      ? where.userKey.in.includes(userKey)
+      : where.userKey === userKey;
+  const originalFindFirst = prisma.membership?.findFirst;
+  prisma.user = {
+    findMany: jest.fn().mockResolvedValue([]),
+    ...prisma.user,
+    findUnique: jest.fn(async ({ where }: any) =>
+      where.keycloakId !== undefined ? users.findByKeycloakId(where.keycloakId) : null,
+    ),
+    create: jest.fn(async ({ data }: any) => users.create(data)),
+    updateMany: jest.fn(async () => ({ count: 0 })),
+  };
+  prisma.membership = {
+    ...prisma.membership,
+    findMany: jest.fn(async ({ where }: any) =>
+      rows.filter(
+        (r) =>
+          keyMatches(where, r.userKey) && (where.status === undefined || r.status === where.status),
+      ),
+    ),
+    findFirst: jest.fn(async (args: any) => {
+      const where = args.where;
+      if (typeof where.userKey === 'object' && where.userKey !== null) {
+        return (
+          rows.find(
+            (r) =>
+              keyMatches(where, r.userKey) &&
+              (where.workspaceId === undefined || r.workspaceId === where.workspaceId) &&
+              (where.role === undefined || r.role === where.role),
+          ) ?? null
+        );
+      }
+      return originalFindFirst ? originalFindFirst(args) : null;
+    }),
+  };
+  return withWorkspaceLockDouble(prisma);
+}
+
 function makeService(overrides: Record<string, string | undefined> = {}) {
   const createdUser = {
     id: 'fictional-local-user',
@@ -47,22 +97,36 @@ function makeService(overrides: Record<string, string | undefined> = {}) {
     findByKeycloakId: jest.fn().mockResolvedValue(null),
     create: jest.fn().mockResolvedValue(createdUser),
   };
-  const prisma = {
-    user: { findMany: jest.fn().mockResolvedValue([]) },
-  };
-  const membership = {
-    ensureEntitledWorkspace: jest.fn().mockResolvedValue(ORG_ID),
-  };
-  const auth = new AuthService(
-    users as any,
-    {} as any,
-    config(overrides),
-    prisma as any,
-    {} as any,
-    membership as any,
-  );
+  const rows: any[] = [];
+  const prisma: any = ssoPrisma({}, users, rows);
+  const cfg = config(overrides);
+  const membership = new MembershipService(prisma, cfg);
+  // The entitlement write itself is covered by entitled-workspace.spec and
+  // the PostgreSQL suite; here it records the call and the membership.
+  jest
+    .spyOn(membership, 'ensureEntitledWorkspaceLocked')
+    .mockImplementation(async (_tx, _locks, user, org, role) => {
+      if (org !== membership.bootstrapWorkspaceId) {
+        rows.push({
+          userKey: MembershipService.membershipKey(user),
+          workspaceId: org,
+          role,
+          status: 'ACTIVE',
+          isDefault: true,
+          createdAt: new Date(),
+        });
+      }
+      return org;
+    });
+  const auth = new AuthService(users as any, {} as any, cfg, prisma, {} as any, membership);
   return { auth, createdUser, users, prisma, membership };
 }
+
+/** The entitlement write's (user, org, role, display-name hint) arguments. */
+const provisionedWith = (membership: MembershipService) =>
+  (membership.ensureEntitledWorkspaceLocked as jest.Mock).mock.calls.map((call: any[]) =>
+    call.slice(2, 6),
+  );
 
 describe('AuthService bearer entitlement path', () => {
   const originalAccessList = process.env.PROJECT_OPS_ACCESS_LIST;
@@ -103,13 +167,51 @@ describe('AuthService bearer entitlement path', () => {
     );
 
     expect(user).toBe(createdUser);
-    expect(membership.ensureEntitledWorkspace).toHaveBeenCalledWith(
-      createdUser,
-      ORG_ID,
-      WorkspaceRole.MEMBER,
-      'Fictional Acme Studio',
-      { freshRole: expect.any(Function) },
+    expect(provisionedWith(membership)).toEqual([
+      [createdUser, ORG_ID, WorkspaceRole.MEMBER, 'Fictional Acme Studio'],
+    ]);
+  });
+
+  it('refuses a locked entitled workspace before any identity mutation', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      entitlementResponse({
+        org_id: ORG_ID,
+        tier: 'byok',
+        role: 'member',
+        entitlements: ['project_ops_access'],
+      }),
     );
+    const { auth, users, prisma, membership } = makeService();
+    // The entitled workspace row the ONE lock statement returns is suspended.
+    prisma.workspace = {
+      findUnique: jest.fn(async ({ where }: any) => ({
+        id: where.id,
+        status: where.id === ORG_ID ? 'suspended' : 'active',
+      })),
+    };
+
+    const refusal = await auth
+      .validateKeycloakUser(
+        'fictional-keycloak-sub',
+        {
+          email: 'owner@fictional.example',
+          email_verified: true,
+          preferred_username: 'fictional-owner',
+        },
+        FIXTURE_BEARER,
+      )
+      .then(
+        () => null,
+        (caught) => caught,
+      );
+    expect(refusal).toBeInstanceOf(ProblemDocumentException);
+    expect(refusal.getResponse()).toMatchObject({
+      code: 'workspace_suspended',
+      workspace_id: ORG_ID,
+    });
+    expect(users.create).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    expect(membership.ensureEntitledWorkspaceLocked).not.toHaveBeenCalled();
   });
 
   // AUD-PO-5 fix: a token `slug` claim is not a display name. With no org name
@@ -137,13 +239,7 @@ describe('AuthService bearer entitlement path', () => {
       FIXTURE_BEARER,
     );
 
-    expect(membership.ensureEntitledWorkspace).toHaveBeenCalledWith(
-      createdUser,
-      ORG_ID,
-      WorkspaceRole.OWNER,
-      null,
-      { freshRole: expect.any(Function) },
-    );
+    expect(provisionedWith(membership)).toEqual([[createdUser, ORG_ID, WorkspaceRole.OWNER, null]]);
   });
 
   // Every Ops-Center org OWNER used to be minted a GLOBAL UserRole.ADMIN here,
@@ -175,13 +271,9 @@ describe('AuthService bearer entitlement path', () => {
 
     expect(users.create).toHaveBeenCalledTimes(1);
     expect(users.create.mock.calls[0][0].role).toBe(UserRole.STAFF);
-    expect(membership.ensureEntitledWorkspace).toHaveBeenCalledWith(
-      createdUser,
-      ORG_ID,
-      WorkspaceRole.OWNER,
-      'Fictional Acme Studio',
-      { freshRole: expect.any(Function) },
-    );
+    expect(provisionedWith(membership)).toEqual([
+      [createdUser, ORG_ID, WorkspaceRole.OWNER, 'Fictional Acme Studio'],
+    ]);
   });
 
   it('keeps global ADMIN for the owner of the operator org (DEFAULT_WORKSPACE_ID)', async () => {
@@ -271,7 +363,7 @@ describe('AuthService bearer entitlement path', () => {
       message: 'You are signed in but have no Project-Ops access. Contact your administrator.',
     });
     expect(users.findByKeycloakId).not.toHaveBeenCalled();
-    expect(membership.ensureEntitledWorkspace).not.toHaveBeenCalled();
+    expect(membership.ensureEntitledWorkspaceLocked).not.toHaveBeenCalled();
   });
 
   it('keeps the static allowlist behavior when entitlements are disabled', async () => {
@@ -296,7 +388,7 @@ describe('AuthService bearer entitlement path', () => {
       expect.objectContaining({ email: 'allowlisted@fictional.example', role: UserRole.ADMIN }),
     );
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(membership.ensureEntitledWorkspace).not.toHaveBeenCalled();
+    expect(membership.ensureEntitledWorkspaceLocked).not.toHaveBeenCalled();
   });
 
   /**
@@ -376,7 +468,8 @@ describe('AuthService bearer entitlement path', () => {
         findByKeycloakId: jest.fn().mockResolvedValue(existing),
         create: jest.fn().mockResolvedValue(existing),
       };
-      const { prisma, rows } = memoryMemberships();
+      const { prisma: base, rows } = memoryMemberships();
+      const prisma = ssoPrisma(base, users, rows);
       const cfg = config();
       const membership = new MembershipService(prisma as any, cfg);
       const auth = new AuthService(
@@ -629,6 +722,7 @@ describe('PO-REMOVE-2: sign-in never undoes a removal', () => {
       findByKeycloakId: jest.fn().mockResolvedValue(existing),
       create: jest.fn().mockResolvedValue(existing),
     };
+    ssoPrisma(prisma, users, rows);
     const cfg = config(overrides);
     const membership = new MembershipService(prisma as any, cfg);
     const auth = new AuthService(
@@ -817,15 +911,14 @@ describe('POREM-R4-14: the JIT invitation gate respects a removal', () => {
       PROJECT_OPS_ENTITLEMENTS_ENABLED: 'false',
       PROJECT_OPS_TENANCY_ENABLED: 'true',
     });
+    ssoPrisma(prisma, users);
     const auth = new AuthService(
       users as any,
       {} as any,
       cfg,
       prisma as any,
       {} as any,
-      {
-        ensureEntitledWorkspace: jest.fn(),
-      } as any,
+      new MembershipService(prisma as any, cfg),
     );
     return { auth, users, created };
   }
