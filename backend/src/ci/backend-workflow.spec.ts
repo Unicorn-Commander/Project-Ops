@@ -14,23 +14,15 @@ const packageJson = JSON.parse(readFileSync(join(backendRoot, 'package.json'), '
   scripts?: Record<string, string>;
 };
 
-function migrationList(text: string): string[] {
-  const block = text.match(/MIGRATIONS=\(\n([\s\S]*?)\n\s*\)/);
-  if (!block) throw new Error('could not find a MIGRATIONS array');
-  return [...block[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
-}
-
 describe('backend CI RLS workflow contract', () => {
-  it('applies the same complete tenancy migration sequence as the local harness', () => {
-    const ciMigrations = migrationList(workflow);
-    const localMigrations = migrationList(localRlsHarness);
-
-    expect(ciMigrations).toEqual(localMigrations);
-    expect(ciMigrations).toContain('20260617000000_phase3_workspace_not_null');
-
-    for (const migration of ciMigrations) {
-      expect(existsSync(join(backendRoot, 'prisma/migrations', migration, 'migration.sql'))).toBe(
-        true,
+  it('builds an empty Postgres 16 database through Prisma in both harnesses', () => {
+    for (const harness of [workflow, localRlsHarness]) {
+      expect(harness).toContain('postgres:16-alpine');
+      expect(harness).toContain('npx prisma migrate deploy');
+      expect(harness).toContain('npx prisma migrate status');
+      expect(harness).not.toMatch(/npx prisma db push|MIGRATIONS=\(/);
+      expect(harness.indexOf('npx prisma migrate deploy')).toBeLessThan(
+        harness.indexOf('npx ts-node tests/integration/rls/seed-rls-fixtures.ts'),
       );
     }
   });
