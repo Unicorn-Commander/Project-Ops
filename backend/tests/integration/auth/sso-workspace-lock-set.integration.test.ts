@@ -445,6 +445,19 @@ suite('PO-231 one ordered workspace lock set (real PostgreSQL)', () => {
     expect(await userBySub(kc)).toBeNull();
   });
 
+  it('rule 2: an ABSENT bootstrap row is never a session target; the first login refuses and writes nothing', async () => {
+    const missing = randomUUID();
+    const s = await stack({ DEFAULT_WORKSPACE_ID: missing });
+    const kc = sub('allowlist-absent');
+    expect(
+      await outcome(
+        s.auth.validateKeycloakUser(kc, { email: email('allow-absent'), email_verified: true }),
+      ),
+    ).toBe('403 Forbidden');
+    expect(await userBySub(kc)).toBeNull();
+    expect(await admin.workspace.findUnique({ where: { id: missing } })).toBeNull();
+  });
+
   it('3243-3: the request-time bootstrap seed never inserts a membership into a locked bootstrap', async () => {
     const boot = await workspace('suspended');
     const s = await stack({ DEFAULT_WORKSPACE_ID: boot.id });
@@ -828,6 +841,30 @@ suite('PO-231 one ordered workspace lock set (real PostgreSQL)', () => {
     expect((await membershipsOf(user.id)).length).toBe(2);
   });
 
+  it('3254-5b: a membership inserted after the pre-write check, before the re-key locks memberships, restarts and refuses', async () => {
+    const boot = await workspace();
+    const home = await workspace();
+    const late = await workspace('suspended');
+    // Held just before the re-key's membership FOR UPDATE: the act-time
+    // check has already passed, so only the re-key's own hook sees the row.
+    const g = gate('before-rekey', (op) => op === 'personalAccessToken.updateMany');
+    const s = await stack({ DEFAULT_WORKSPACE_ID: boot.id }, [g]);
+    const user = await localUser('rekey-late');
+    await member(user.id, home.id, { isDefault: true });
+    const kc = sub('rekey-late');
+    const signIn = outcome(
+      s.auth.validateKeycloakUser(kc, { email: user.email, email_verified: true }),
+    );
+    await g.reached;
+    await member(user.id, late.id);
+    g.release();
+    expect(await signIn).toBe('403 workspace_suspended');
+    expect((await admin.user.findUnique({ where: { id: user.id } }))!.keycloakId).toBeNull();
+    expect((await membershipsOf(user.id)).map((m) => m.workspaceId).sort()).toEqual(
+      [home.id, late.id].sort(),
+    );
+  });
+
   it('3243-4: two first logins renaming the same placeholder workspace both succeed', async () => {
     const boot = await workspace();
     const org = await workspace('active', { displayName: 'New workspace' });
@@ -920,6 +957,51 @@ suite('PO-231 one ordered workspace lock set (real PostgreSQL)', () => {
     expect((await membershipsOf(ky)).map((m) => m.workspaceId).sort()).toEqual(
       [lowId, highId].sort(),
     );
+  });
+
+  it('race 2c (rule 1): with HIGH held elsewhere, a sign-in planning HIGH before LOW already holds LOW while it waits', async () => {
+    // The plan names X's default HIGH before its entitled LOW. Locking in
+    // plan (caller) order would wait on HIGH holding nothing; the ONE
+    // statement in primary-key order takes LOW first, then waits on HIGH.
+    const boot = await workspace();
+    const [lowId, highId] = orderedIds();
+    await workspace('active', { id: lowId });
+    await workspace('active', { id: highId });
+    const kx = sub('order-x');
+    const ux = await localUser('order-x', kx);
+    await member(kx, highId, { isDefault: true });
+    const x = await stack({ ...ENTITLED, DEFAULT_WORKSPACE_ID: boot.id });
+    entitle(x.auth, lowId);
+    let holding!: () => void;
+    let finish!: () => void;
+    const held = new Promise<void>((r) => (holding = r));
+    const done = new Promise<void>((r) => (finish = r));
+    const holder = peer.$transaction(
+      async (ptx) => {
+        await ptx.$queryRaw`SELECT id FROM workspaces WHERE id = ${highId} FOR UPDATE`;
+        holding();
+        await done;
+      },
+      { timeout: 20_000 },
+    );
+    await held;
+    const rx = outcome(
+      x.auth.validateKeycloakUser(kx, { email: ux.email, email_verified: true }, BEARER),
+    );
+    await lockWaiters(1);
+    // Its own transaction: the expected lock_not_available aborts only it.
+    const probe = await admin
+      .$transaction(
+        (atx) => atx.$queryRaw`SELECT id FROM workspaces WHERE id = ${lowId} FOR UPDATE NOWAIT`,
+      )
+      .then(
+        () => 'acquired',
+        (e: unknown) => (/55P03|could not obtain lock/.test(String(e)) ? 'held' : String(e)),
+      );
+    finish();
+    await holder;
+    expect(probe).toBe('held');
+    expect(await rx).toBe('ok');
   });
 
   it('race 2b: two local users re-keying the same two workspaces concurrently both link, no deadlock', async () => {
