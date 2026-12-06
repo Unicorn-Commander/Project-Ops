@@ -20,7 +20,12 @@ export function webAppSessionContext(req: Request, _res: Response, next: NextFun
   requestContext.run({ request: req as CallerRequest }, next);
 }
 
-/** Call only after a guard has verified the bearer. Never classify an unverified JWT. */
+/**
+ * Fenced: membership, credentials, webhooks, users and portal access.
+ * Deliberately open: member weeklyCapacityHours and the caller's own
+ * notificationPreferences.
+ * Call only after a guard has verified the bearer.
+ */
 export function classifyAuthenticatedRequest(
   req: CallerRequest,
   config: ConfigService,
