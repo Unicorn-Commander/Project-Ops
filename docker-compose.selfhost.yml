@@ -52,6 +52,7 @@ services:
       PORT: "3201"
       PROJECT_OPS_SELFHOST_CONFIG: /var/lib/project-ops/runtime.json
       PROJECT_OPS_AUTH_MODE: ${PROJECT_OPS_AUTH_MODE:-local}
+      PO_SESSION_JWT_SECRET: ${PO_SESSION_JWT_SECRET:-}
       # PO-RLS-4: a fresh self-hosted install is a single-tenant instance, so
       # the membership gate is OFF by default. Schema init here is
       # `prisma db push` (backend/src/selfhost/start.ts), which installs NO

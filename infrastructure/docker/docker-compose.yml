@@ -125,6 +125,7 @@ services:
       MINIO_PUBLIC_PORT: 443
       MINIO_PUBLIC_USE_SSL: "true"
       JWT_SECRET: ${JWT_SECRET}
+      PO_SESSION_JWT_SECRET: ${PO_SESSION_JWT_SECRET:-}
       JWT_EXPIRATION: ${JWT_EXPIRATION:-3600}
       # Fail-closed secret for SMTP password encryption (required in production;
       # generate with: openssl rand -hex 32). The backend refuses to boot without it.
