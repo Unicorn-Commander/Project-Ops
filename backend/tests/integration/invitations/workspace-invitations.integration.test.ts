@@ -1594,7 +1594,9 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       (tx) =>
         tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "userKey"=${subject} AND "workspaceId"=${f.ws.id} FOR SHARE`,
     );
-    const removal = settled(new UsersService(prisma).removeInWorkspace(f.ws.id, target.id));
+    const removal = settled(
+      asWebSession(() => new UsersService(prisma).removeInWorkspace(f.ws.id, target.id)),
+    );
     // An invitation to ANOTHER address of the same person: the delete's
     // revoke-by-email cannot reach it, only the fence can.
     const other = email();
@@ -1654,7 +1656,7 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       'user delete',
       true,
       (f: { owner: User; ws: { id: string } }, who: User) =>
-        new UsersService(prisma).removeInWorkspace(f.ws.id, who.id),
+        asWebSession(() => new UsersService(prisma).removeInWorkspace(f.ws.id, who.id)),
     ],
   ])(
     'POREM-N1 lock order (%s): an accept forced to overlap the removal of the same person ends REVOKED with no deadlock and no 500',
@@ -1867,7 +1869,7 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
           status: 'ACTIVE',
         },
       });
-      await new UsersService(zoned as any).removeInWorkspace(f.ws.id, target.id);
+      await asWebSession(() => new UsersService(zoned as any).removeInWorkspace(f.ws.id, target.id));
       const deleted = await membershipRow(target.keycloakId!, f.ws.id);
       expect(deleted.status).toBe('REVOKED');
       expect(offNow(deleted.revokedAt)).toBeLessThan(60_000);
@@ -1928,13 +1930,13 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       },
     });
     const address = email();
-    await new UsersService(prisma).createAsOperator(f.ws.id, {
+    await asWebSession(() => new UsersService(prisma).createAsOperator(f.ws.id, {
       email: address,
       username: address,
       firstName: 'Operator',
       lastName: 'Created',
       keycloakId: subject,
-    });
+    }));
     expect(await membershipRow(subject, f.ws.id)).toMatchObject({
       status: 'ACTIVE',
       revokedAt: null,
