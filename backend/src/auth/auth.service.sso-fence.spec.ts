@@ -216,6 +216,32 @@ describe('AuthService SSO lifecycle fence', () => {
     expect(t.jwt.sign).not.toHaveBeenCalled();
   });
 
+  it('locks all invitation workspaces canonically before choosing the newest eligible one', async () => {
+    const t = make('active', { access: { allowed: false, orgId: null } });
+    t.workspaces.push(
+      { id: 'ws-a', slug: 'a', displayName: 'A', status: 'active' },
+      { id: 'ws-z', slug: 'z', displayName: 'Z', status: 'active' },
+    );
+    const older = new Date('2026-12-05T00:00:00Z');
+    const newer = new Date('2026-12-05T01:00:00Z');
+    t.prisma.workspaceInvitation.findMany.mockResolvedValue([
+      { id: 'invite-z', workspaceId: 'ws-z', createdAt: newer },
+      { id: 'invite-a', workspaceId: 'ws-a', createdAt: older },
+    ]);
+    t.prisma.workspace.findUnique.mockImplementation(async ({ where }: any) =>
+      t.workspaces.find((w) => (where.id ? w.id === where.id : w.slug === where.slug)) ?? null,
+    );
+
+    await t.auth.validateKeycloakUser('sub-invited', {
+      email: 'invited@fictional.example',
+      email_verified: true,
+    });
+
+    expect(
+      t.transactionClient.$queryRaw.mock.calls.map((call: any[]) => call[1]),
+    ).toEqual(['ws-a', 'ws-z']);
+  });
+
   it('locks an existing identity workspace before re-keying it', async () => {
     const t = make('active');
     t.users.push({

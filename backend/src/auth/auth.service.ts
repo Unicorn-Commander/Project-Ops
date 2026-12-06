@@ -643,20 +643,22 @@ export class AuthService {
           select: { id: true, workspaceId: true, createdAt: true },
           orderBy: { createdAt: 'desc' },
         });
+        // Take every candidate workspace lock in one canonical order before
+        // evaluating invitations newest-first. Locking in invitation order
+        // lets two first logins with opposite invite order deadlock.
+        const openInviteWorkspaces = new Set(
+          await this.membershipService.assertWorkspacesOpenInTx(
+            tx,
+            pendingInvites.map((invite) => invite.workspaceId),
+            'update',
+            { skipLocked: true },
+          ),
+        );
         for (const pendingInvite of pendingInvites) {
-          // An invitation to a locked workspace is skipped. An eligible
-          // invitation is locked before its tombstone is consulted, so the
-          // authoritative status and invitation decision share this tx.
-          try {
-            await this.membershipService.assertWorkspaceOpenInTx(
-              tx,
-              pendingInvite.workspaceId,
-              'update',
-            );
-          } catch (err) {
-            if (err instanceof HttpException) continue;
-            throw err;
-          }
+          // An invitation to a locked workspace is skipped. All candidates
+          // were status-checked under their locks above, so this tombstone
+          // decision shares the same transaction and lock snapshot.
+          if (!openInviteWorkspaces.has(pendingInvite.workspaceId)) continue;
           const blocking = await tx.membership.findFirst({
             where: {
               userKey: keycloakId,

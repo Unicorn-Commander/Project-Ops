@@ -306,10 +306,18 @@ export class MembershipService {
     tx: Prisma.TransactionClient,
     workspaceIds: readonly string[],
     lock: 'share' | 'update' = 'share',
-  ): Promise<void> {
+    options: { skipLocked?: boolean } = {},
+  ): Promise<readonly string[]> {
+    const open: string[] = [];
     for (const workspaceId of [...new Set(workspaceIds)].sort()) {
-      await this.assertWorkspaceOpenInTx(tx, workspaceId, lock);
+      try {
+        await this.assertWorkspaceOpenInTx(tx, workspaceId, lock);
+        open.push(workspaceId);
+      } catch (err) {
+        if (!options.skipLocked || !(err instanceof HttpException)) throw err;
+      }
     }
+    return open;
   }
 
   /** Use the real interactive transaction in production; test doubles may expose model methods only. */
