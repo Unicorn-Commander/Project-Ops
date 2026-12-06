@@ -1,40 +1,27 @@
-import {
-  CanActivate,
-  ExecutionContext,
-  INestApplication,
-  Injectable,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { APP_GUARD, HttpAdapterHost, Reflector } from '@nestjs/core';
+import { APP_GUARD, HttpAdapterHost } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { HttpHealthIndicator, TerminusModule } from '@nestjs/terminus';
+import jwt from 'jsonwebtoken';
 import request from 'supertest';
+import { AuthService } from '../auth/auth.service';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { JwtStrategy } from '../auth/strategies/jwt.strategy';
 import { SentryFilter } from '../common/filters/sentry.filter';
 import { PrismaService } from '../prisma/prisma.service';
 import { HealthController } from './health.controller';
 import { IntegrationsHealthService } from './integrations.health';
 import { PrismaHealthIndicator } from './prisma.health';
 
-@Injectable()
-class MetadataAuthGuard implements CanActivate {
-  constructor(private readonly reflector: Reflector) {}
-
-  canActivate(context: ExecutionContext): boolean {
-    const isPublic = this.reflector.getAllAndOverride<boolean>('isPublic', [
-      context.getHandler(),
-      context.getClass(),
-    ]);
-    if (isPublic) return true;
-    if (context.switchToHttp().getRequest().headers.authorization === 'Bearer signed-in-example') {
-      return true;
-    }
-    throw new UnauthorizedException();
-  }
-}
-
 describe('integrations dashboard authentication', () => {
   let app: INestApplication;
+  const localSecret = 'fictional-jwt-secret-for-integrations-tests';
+  const signedInToken = jwt.sign({ sub: 'fictional-user' }, localSecret, { expiresIn: '5m' });
+  const configValues: Record<string, string> = {
+    JWT_SECRET: localSecret,
+    BRIGADE_TRUSTED_ISSUERS: '',
+  };
   const report = {
     status: 'healthy',
     integrations: {
@@ -53,9 +40,17 @@ describe('integrations dashboard authentication', () => {
       providers: [
         PrismaHealthIndicator,
         { provide: PrismaService, useValue: { $queryRaw: jest.fn() } },
-        { provide: ConfigService, useValue: { get: () => undefined } },
+        {
+          provide: ConfigService,
+          useValue: { get: (name: string) => configValues[name] },
+        },
+        {
+          provide: AuthService,
+          useValue: { validateJwtPayload: () => ({ id: 'fictional-user' }) },
+        },
+        JwtStrategy,
         { provide: IntegrationsHealthService, useValue: { check: () => report } },
-        { provide: APP_GUARD, useClass: MetadataAuthGuard },
+        { provide: APP_GUARD, useClass: JwtAuthGuard },
       ],
     })
       .overrideProvider(HttpHealthIndicator)
@@ -75,7 +70,7 @@ describe('integrations dashboard authentication', () => {
     expect((await request(app.getHttpServer()).get('/api/v1/health/live')).status).toBe(200);
     const signedIn = await request(app.getHttpServer())
       .get(path)
-      .set('Authorization', 'Bearer signed-in-example');
+      .set('Authorization', `Bearer ${signedInToken}`);
     expect(signedIn.status).toBe(200);
     expect(signedIn.body).toEqual(report);
   });
@@ -94,10 +89,10 @@ describe('integrations dashboard authentication', () => {
         method === 'HEAD'
           ? await request(app.getHttpServer())
               .head(path)
-              .set('Authorization', 'Bearer signed-in-example')
+              .set('Authorization', `Bearer ${signedInToken}`)
           : await request(app.getHttpServer())
               .get(path)
-              .set('Authorization', 'Bearer signed-in-example');
+              .set('Authorization', `Bearer ${signedInToken}`);
       expect(signedIn.status).toBe(200);
       if (method === 'GET') expect(signedIn.body).toEqual(report);
     },
