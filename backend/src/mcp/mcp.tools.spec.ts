@@ -5609,3 +5609,66 @@ describe('ProjectOpsTools — PO-CDX30-C2-R2-W5 task parent by raw id is workspa
     expect((taskUpdate.mock.calls[0] as any[])[0].data.parentTaskId).toBeNull();
   });
 });
+
+describe('PO-CDX30-B-R2-K2: update_task response never leaks a raw claim token', () => {
+  function makeClaimedTaskTools() {
+    const tx = {
+      project: { findFirst: jest.fn(async () => null) },
+      task: {
+        findFirst: jest.fn(async () => ({
+          id: 't1',
+          projectId: 'p1',
+          status: TaskStatus.IN_PROGRESS,
+          metadata: null,
+          fixedAmount: null,
+          invoicedAt: new Date(1),
+          assignedToId: null,
+          parentTaskId: null,
+        })),
+        update: jest.fn(async () => ({
+          id: 't1',
+          projectId: 'p1',
+          title: 'x',
+          status: TaskStatus.IN_PROGRESS,
+          priority: 'HIGH',
+          dueDate: null,
+          recurrenceRule: null,
+          estimatedHours: null,
+          fixedAmount: null,
+          invoicedAt: new Date(1),
+          metadata: null,
+          invoiceExternalRef: 'claim:abc',
+          project: { id: 'p1', projectNumber: 'P-00001', title: 'P' },
+          assignedTo: null,
+        })),
+      },
+      taskDependency: { findMany: jest.fn(async () => []) },
+      user: { findUnique: jest.fn(async () => null) },
+    };
+    const workspace: any = {
+      resolveAuthorized: async () => 'ws-1',
+      runForUser: async (_u: User, fn: (t: any) => Promise<any>) => fn(tx),
+    };
+    const tools = new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+    return { tools };
+  }
+
+  it('nulls invoiceExternalRef when the updated task row carries a claim token', async () => {
+    const { tools } = makeClaimedTaskTools();
+    const out: any = await tools.updateTask(baseUser({ role: UserRole.STAFF }), {
+      taskId: 't1',
+      title: 'x',
+    });
+    expect(out.invoiceExternalRef).toBeNull();
+    expect(out.invoicedAt).toBeTruthy();
+  });
+});

@@ -87,7 +87,11 @@ import {
   ProjectCaller,
 } from '../common/workspace/project-visibility';
 import { EXCLUDED_FROM_OPEN_WORK } from '../tasks/open-work-statuses';
-import { withProjectQuote, withTaskMetadataForRole } from '../common/serializers/client-metadata';
+import {
+  redactClaimInvoiceRef,
+  withProjectQuote,
+  withTaskMetadataForRole,
+} from '../common/serializers/client-metadata';
 import { coerceDateOnly, serializeDateOnlyFields } from '../common/time/business-time';
 import {
   MCP_CONTENT_EXTRACT_LIMIT,
@@ -2948,7 +2952,8 @@ export class ProjectOpsTools {
     this.logger.log(
       `MCP update_task: user=${user.email} task=${updated.id} project=${updated.project.projectNumber}`,
     );
-    return updated;
+    // PO-CDX30-B-R2-K2: never answer with a raw claim token as invoiceExternalRef.
+    return redactClaimInvoiceRef(updated);
   }
 
   async createTask(
@@ -4169,7 +4174,8 @@ export class ProjectOpsTools {
     this.logger.log(
       `MCP update_billing_fields: user=${user.email} project=${updated.projectNumber}`,
     );
-    return updated;
+    // PO-CDX30-B-R2-K2: same contract as update_task: no raw claim token.
+    return redactClaimInvoiceRef(updated);
   }
 
   // ─────────────────────────────────────────────────────────────────────

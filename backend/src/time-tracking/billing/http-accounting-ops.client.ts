@@ -72,6 +72,41 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
     return name === 'TimeoutError' || name === 'AbortError';
   }
 
+  /**
+   * PO-CDX30-B-R2-C1: only a failure that PROVES the request never left this
+   * process may be a definite UNREACHABLE: a DNS failure or a refused
+   * connection (the socket never opened). Everything else after connect —
+   * UND_ERR_HEADERS_TIMEOUT, resets, hangs, any unknown transport breakage —
+   * is AMBIGUOUS: AO may have received the write, so the claim stays.
+   */
+  private isPreSendError(err: unknown): boolean {
+    const e = err as { code?: string; cause?: { code?: string }; message?: string };
+    const code = String(e?.code ?? e?.cause?.code ?? '');
+    if (['ENOTFOUND', 'EAI_NONAME', 'EAI_AGAIN', 'ECONNREFUSED'].includes(code)) return true;
+    return /getaddrinfo|enotfound|eai_again|connection refused/i.test(String(e?.message ?? ''));
+  }
+
+  /**
+   * PO-CDX30-B2: an ambiguous write. AO may have created the invoice, so this
+   * is never a clean failure: the caller keeps the claim (claim-ref stays on
+   * the entries) and one warning names the op for operator reconciliation.
+   * PO-CDX30-B-R2-C4: AO error bodies can carry a reflected bearer or another
+   * credential, so NO part of them (not even a short code field) and no body
+   * excerpt ever reaches a log; failure logs carry the fixed operation name
+   * and the HTTP status only.
+   */
+  private ambiguous(op: string, detail: string): AoCreateResult {
+    this.logger.warn(
+      `Accounting-Ops ${op} outcome unknown (${detail}); the invoice may exist. ` +
+        `Keep the claim and reconcile with Accounting-Ops.`,
+    );
+    return {
+      ok: false,
+      reason: 'INVALID_RESPONSE',
+      message: 'Accounting-Ops did not answer cleanly; the invoice may exist.',
+    };
+  }
+
   isLive(): boolean {
     return (
       billableRollupLive((k) => this.config.get<string>(k)) &&
@@ -147,19 +182,21 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
       });
     } catch (err) {
       if (this.isTimeout(err)) return this.timedOut('create_invoice');
-      this.logger.error(
-        `Accounting-Ops unreachable at ${redactText(url)}: ${(err as Error).message}`,
-      );
-      return {
-        ok: false,
-        reason: 'UNREACHABLE',
-        message: 'Accounting-Ops is unreachable right now.',
-      };
+      if (this.isPreSendError(err)) {
+        this.logger.error(
+          `Accounting-Ops unreachable at ${redactText(url)}: ${(err as Error).message}`,
+        );
+        return {
+          ok: false,
+          reason: 'UNREACHABLE',
+          message: 'Accounting-Ops is unreachable right now.',
+        };
+      }
+      return this.ambiguous('create_invoice', 'transport error after send');
     }
 
     if (res.status === 401 || res.status === 403) {
-      const text = await res.text().catch(() => '');
-      this.logger.warn(`Accounting-Ops denied invoice (${res.status}): ${text.slice(0, 300)}`);
+      this.logger.warn(`Accounting-Ops create_invoice denied (${res.status})`);
       return {
         ok: false,
         reason: 'NOT_ENTITLED',
@@ -169,8 +206,10 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
       };
     }
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      this.logger.warn(`Accounting-Ops invoice failed ${res.status}: ${text.slice(0, 300)}`);
+      // PO-CDX30-B2: a 5xx after the create was sent is ambiguous (AO may have
+      // created the invoice); only a 4xx is a definite rejection.
+      if (res.status >= 500) return this.ambiguous('create_invoice', `HTTP ${res.status}`);
+      this.logger.warn(`Accounting-Ops create_invoice failed (${res.status})`);
       return { ok: false, reason: 'ERROR', message: `Accounting-Ops error ${res.status}.` };
     }
 
@@ -214,16 +253,21 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
       });
     } catch (err) {
       if (this.isTimeout(err)) return this.timedOut('issue_invoice');
-      this.logger.error(
-        `Accounting-Ops unreachable at ${redactText(url)}: ${(err as Error).message}`,
-      );
-      return {
-        ok: false,
-        reason: 'UNREACHABLE',
-        message: 'Accounting-Ops is unreachable right now.',
-      };
+      if (this.isPreSendError(err)) {
+        this.logger.error(
+          `Accounting-Ops unreachable at ${redactText(url)}: ${(err as Error).message}`,
+        );
+        return {
+          ok: false,
+          reason: 'UNREACHABLE',
+          message: 'Accounting-Ops is unreachable right now.',
+        };
+      }
+      return this.ambiguous('issue_invoice', 'transport error after send');
     }
     if (res.status === 401 || res.status === 403) {
+      // PO-CDX30-B-R2-C4: operation name + status only, never the AO body.
+      this.logger.warn(`Accounting-Ops issue_invoice denied (${res.status})`);
       return {
         ok: false,
         reason: 'NOT_ENTITLED',
@@ -231,6 +275,10 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
       };
     }
     if (!res.ok) {
+      // PO-CDX30-B2: a 5xx after the issue was sent is ambiguous; only a 4xx
+      // is a definite rejection.
+      if (res.status >= 500) return this.ambiguous('issue_invoice', `HTTP ${res.status}`);
+      this.logger.warn(`Accounting-Ops issue_invoice failed (${res.status})`);
       return { ok: false, reason: 'ERROR', message: `Accounting-Ops error ${res.status}.` };
     }
     return this.readInvoice(res, 'issue_invoice');
@@ -249,10 +297,10 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
   }
 
   /**
-   * PO-SILENT-2: a 2xx whose body is unreadable or has no invoice id is NOT a
-   * success and NOT a clean failure: the AO invoice may exist. Return a
-   * distinct INVALID_RESPONSE (never retried here) and log the status and a
-   * short, redacted excerpt so it can be reconciled by hand.
+   * PO-SILENT-2: a 2xx whose body is unreadable or has no usable invoice is
+   * NOT a success and NOT a clean failure: the AO invoice may exist. Return a
+   * distinct INVALID_RESPONSE (never retried here) and log the operation name
+   * and the status only - never the body (PO-CDX30-B-R2-C4).
    */
   private async readInvoice(res: Response, op: string): Promise<AoCreateResult> {
     const text = await res.text().catch(() => '');
@@ -262,16 +310,38 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
     } catch {
       data = null;
     }
-    const id = data && typeof data === 'object' ? data.id : null;
-    if (id === null || id === undefined || String(id) === '') {
+    // PO-CDX30-B4: a non-string or blank id ({} or {"id":{}}) must NOT pass:
+    // entries would be marked billed against "[object Object]". Anything that
+    // is not a non-empty string is ambiguous per PO-CDX30-B2.
+    const id = data && typeof data === 'object' ? (data as any).id : undefined;
+    // PO-CDX30-B-R2-C2: EVERY field the rollup reads off a success must be
+    // usable BEFORE the success is returned. A valid id with a malformed
+    // status/total/number used to be accepted; the rollup then threw while
+    // reading it and the finally released the claim of an invoice that may
+    // exist. A malformed success is ambiguous and keeps the claim.
+    const strOrNull = (v: unknown) => v === undefined || v === null || typeof v === 'string';
+    const moneyOrNull = (v: unknown) => strOrNull(v) || typeof v === 'number';
+    const usable =
+      typeof id === 'string' &&
+      id.trim() !== '' &&
+      strOrNull(data.status) &&
+      strOrNull(data.invoice_number) &&
+      strOrNull(data.external_ref) &&
+      strOrNull(data.journal_entry_id) &&
+      strOrNull(data.pdf_url) &&
+      strOrNull(data.hosted_pay_url) &&
+      strOrNull(data.public_url) &&
+      moneyOrNull(data.total) &&
+      moneyOrNull(data.balance_due);
+    if (!usable) {
       this.logger.error(
-        `Accounting-Ops ${op} returned ${res.status} with an unusable body (no invoice id); ` +
-          `the invoice may exist, reconcile before retrying. body: ${redactText(text.slice(0, 200))}`,
+        `Accounting-Ops ${op} returned ${res.status} with an unusable body (no usable invoice); ` +
+          `the invoice may exist, reconcile before retrying.`,
       );
       return {
         ok: false,
         reason: 'INVALID_RESPONSE',
-        message: `Accounting-Ops answered ${res.status} without a usable invoice id.`,
+        message: `Accounting-Ops answered ${res.status} without a usable invoice.`,
       };
     }
     return { ok: true, invoice: this.mapInvoice(data) };

@@ -8,9 +8,19 @@ import { Prisma } from '@prisma/client';
  */
 export const CLAIM_PREFIX = 'claim:';
 
-/** True when `ref` is a claim token (optionally carrying the known AO id). */
+/** Broad masking check: even malformed legacy claim refs must never be exposed as invoice ids. */
 export function isClaimRef(ref: string | null | undefined): boolean {
   return typeof ref === 'string' && ref.startsWith(CLAIM_PREFIX);
+}
+
+/** True only for a complete claim token (optionally carrying the known AO id). */
+export function isCompleteClaimRef(ref: string | null | undefined): boolean {
+  return (
+    typeof ref === 'string' &&
+    /^claim:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?::ao:[^:\s]+)?$/i.test(
+      ref,
+    )
+  );
 }
 
 /** Token for a claim that already knows its AO invoice id (reconcile from the DB). */
@@ -20,9 +30,15 @@ export function claimRefWithAoId(token: string, aoInvoiceId: string): string {
 
 /** Pull the AO invoice id out of a `claim:<uuid>:ao:<id>` ref, if present. */
 export function aoIdFromClaimRef(ref: string | null | undefined): string | null {
-  if (!isClaimRef(ref)) return null;
+  if (!isCompleteClaimRef(ref)) return null;
   const i = (ref as string).indexOf(':ao:');
   return i === -1 ? null : (ref as string).slice(i + 4) || null;
+}
+
+/** The claim token without any recorded AO id suffix (PO-CDX30-B-R2-K1). */
+export function claimBaseRef(ref: string): string {
+  const i = ref.indexOf(':ao:');
+  return i === -1 ? ref : ref.slice(0, i);
 }
 
 /** Where-fragment: entry is claimed, not yet invoiced. Put it under `AND`. */
