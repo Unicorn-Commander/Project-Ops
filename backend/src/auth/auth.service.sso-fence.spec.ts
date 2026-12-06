@@ -144,7 +144,9 @@ function make(
     role: UserRole.STAFF,
     workspaceRole: WorkspaceRole.MEMBER,
     reason: 'fixture',
-    orgId: (options.access?.orgId as string | null | undefined) ?? ORG,
+    orgId: Object.prototype.hasOwnProperty.call(options.access ?? {}, 'orgId')
+      ? (options.access?.orgId as string | null | undefined) ?? null
+      : ORG,
     displayNameHint: null,
   });
   return { auth, jwt, prisma, transactionClient, users, memberships, workspaces };

@@ -377,18 +377,6 @@ export class AuthService {
       }
     }
 
-    // Fetch this external refresh before taking any workspace lifecycle lock.
-    // The value is reconciled with the locked membership in the identity
-    // transaction; an Ops-Center request must never run under FOR UPDATE.
-    const freshWorkspaceRole =
-      resolvedAccess?.allowed &&
-      resolvedAccess.orgId &&
-      resolvedAccess.workspaceRole &&
-      resolvedAccess.workspaceRole !== WorkspaceRole.OWNER &&
-      accessToken
-        ? await this.freshWorkspaceRole(email, accessToken, resolvedAccess.orgId)
-        : undefined;
-
     // Production runs the complete SSO identity + workspace operation under
     // one transaction. Small unit doubles from the older suites do not expose
     // the transaction surface, so the compatibility path below remains useful
@@ -399,6 +387,18 @@ export class AuthService {
       typeof (this.membershipService as any).assertWorkspacesOpenInTx === 'function' &&
       typeof (this.membershipService as any).ensureEntitledWorkspaceInTx === 'function'
     ) {
+      // Fetch this external refresh before taking any workspace lifecycle
+      // lock. The value is reconciled with the locked membership in the
+      // identity transaction; an Ops-Center request must never run under
+      // FOR UPDATE.
+      const freshWorkspaceRole =
+        resolvedAccess?.allowed &&
+        resolvedAccess.orgId &&
+        resolvedAccess.workspaceRole &&
+        resolvedAccess.workspaceRole !== WorkspaceRole.OWNER &&
+        accessToken
+          ? await this.freshWorkspaceRole(email, accessToken, resolvedAccess.orgId)
+          : undefined;
       return this.validateKeycloakUserFenced(
         keycloakId,
         profile,
@@ -624,6 +624,7 @@ export class AuthService {
         : (resolvedAccess ?? (await this.resolveSsoAccess(email, accessToken)));
       let invited = false;
       let invitedWorkspaceId: string | null = null;
+      let invitationWorkspaceIds = new Set<string>();
       if (
         !user &&
         tenancyEnabled((k) => this.configService.get<string>(k)) &&
@@ -654,6 +655,7 @@ export class AuthService {
             { skipLocked: true },
           ),
         );
+        invitationWorkspaceIds = new Set(pendingInvites.map((invite) => invite.workspaceId));
         for (const pendingInvite of pendingInvites) {
           // An invitation to a locked workspace is skipped. All candidates
           // were status-checked under their locks above, so this tombstone
@@ -701,7 +703,10 @@ export class AuthService {
           ? entitledWorkspaceId
           : (invitedWorkspaceId ?? this.membershipService.bootstrapWorkspaceId));
       const workspacesToLock = [
-        sessionWorkspaceIdBeforeWrites,
+        ...(sessionWorkspaceIdBeforeWrites &&
+        !invitationWorkspaceIds.has(sessionWorkspaceIdBeforeWrites)
+          ? [sessionWorkspaceIdBeforeWrites]
+          : []),
         ...(user && !user.keycloakId
           ? existingMemberships.map((membership) => membership.workspaceId)
           : []),
