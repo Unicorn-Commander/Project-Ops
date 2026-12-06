@@ -170,7 +170,7 @@ describe('AuthService SSO lifecycle fence', () => {
   });
 
   it('refuses a locked default workspace even when entitlement points elsewhere', async () => {
-    const t = make('active');
+    const t = make('active', { entitlements: true });
     t.workspaces.push({
       id: 'ws-default-locked',
       slug: 'default-locked',
@@ -196,10 +196,11 @@ describe('AuthService SSO lifecycle fence', () => {
     );
 
     await expect(
-      t.auth.validateKeycloakUser('sub-default-locked', {
-        email: 'member@fictional.example',
-        email_verified: true,
-      }),
+      t.auth.validateKeycloakUser(
+        'sub-default-locked',
+        { email: 'member@fictional.example', email_verified: true },
+        'entitlement-bearer',
+      ),
     ).rejects.toBeInstanceOf(ProblemDocumentException);
     expect(t.prisma.user.create).not.toHaveBeenCalled();
     expect(t.jwt.sign).not.toHaveBeenCalled();
