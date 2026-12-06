@@ -86,11 +86,37 @@ function make(
         return created;
       }),
       updateMany: jest.fn(async () => ({ count: 0 })),
-      update: jest.fn(),
-      delete: jest.fn(),
+      update: jest.fn(async ({ where, data }: any) => {
+        const key = where.userKey_workspaceId;
+        const row = memberships.find(
+          (m) => m.userKey === key.userKey && m.workspaceId === key.workspaceId,
+        );
+        if (row) Object.assign(row, data);
+        return row;
+      }),
+      delete: jest.fn(async ({ where }: any) => {
+        const key = where.userKey_workspaceId;
+        const index = memberships.findIndex(
+          (m) => m.userKey === key.userKey && m.workspaceId === key.workspaceId,
+        );
+        if (index >= 0) memberships.splice(index, 1);
+        return {};
+      }),
     },
     personalAccessToken: { updateMany: jest.fn(async () => ({ count: 0 })) },
-    workspaceInvitation: { findMany: jest.fn(async () => []) },
+    workspaceInvitation: {
+      findMany: jest.fn(async () => []),
+      updateMany: jest.fn(async () => ({ count: 0 })),
+    },
+    projectMember: {
+      findMany: jest.fn(async () => []),
+      findUnique: jest.fn(async () => null),
+      update: jest.fn(),
+      updateMany: jest.fn(async () => ({ count: 0 })),
+      delete: jest.fn(),
+    },
+    agentEvent: { updateMany: jest.fn(async () => ({ count: 0 })) },
+    auditLog: { create: jest.fn(async () => ({})) },
     $queryRaw: jest.fn(async () => []),
     $executeRaw: jest.fn(async () => 1),
     $transaction: jest.fn(),
@@ -99,7 +125,16 @@ function make(
   // the fenced SSO operation must fail loudly instead of being accidentally
   // accepted by a mock that aliases both clients.
   const transactionClient: any = { ...prisma };
-  for (const model of ['user', 'workspace', 'membership', 'personalAccessToken']) {
+  for (const model of [
+    'user',
+    'workspace',
+    'membership',
+    'personalAccessToken',
+    'workspaceInvitation',
+    'projectMember',
+    'agentEvent',
+    'auditLog',
+  ]) {
     transactionClient[model] = {};
     for (const [method, implementation] of Object.entries(prisma[model])) {
       transactionClient[model][method] = jest.fn((...args: any[]) =>
@@ -110,7 +145,7 @@ function make(
   for (const [model, methods] of Object.entries({
     user: ['create', 'updateMany'],
     workspace: ['create', 'updateMany'],
-    membership: ['upsert', 'updateMany', 'delete'],
+    membership: ['upsert', 'update', 'updateMany', 'delete'],
     personalAccessToken: ['updateMany'],
   })) {
     for (const method of methods) {
@@ -381,6 +416,87 @@ describe('AuthService SSO lifecycle fence', () => {
       }),
     ).rejects.toBeInstanceOf(ProblemDocumentException);
     expect(t.prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('keeps re-key mutations on the transaction client after the lifecycle lock', async () => {
+    const t = make('active', { entitlements: false });
+    t.users.push({
+      id: 'local-rekey',
+      email: 'local-rekey@fictional.example',
+      keycloakId: null,
+      isActive: true,
+      tokenVersion: 0,
+    });
+    t.memberships.push({
+      userKey: 'local-rekey',
+      workspaceId: 'ws-acme',
+      status: MembershipStatus.ACTIVE,
+      isDefault: true,
+      createdAt: new Date('2026-01-01'),
+    });
+
+    await t.auth.validateKeycloakUser('sub-rekey', {
+      email: 'local-rekey@fictional.example',
+      email_verified: true,
+    });
+
+    const lifecycleLockOrder = t.transactionClient.$queryRaw.mock.invocationCallOrder[0];
+    for (const [model, method] of [
+      ['user', 'updateMany'],
+      ['personalAccessToken', 'updateMany'],
+      ['workspaceInvitation', 'updateMany'],
+      ['membership', 'update'],
+      ['membership', 'delete'],
+      ['projectMember', 'updateMany'],
+      ['agentEvent', 'updateMany'],
+      ['auditLog', 'create'],
+    ]) {
+      const spy = t.transactionClient[model][method];
+      if (spy.mock.invocationCallOrder.length > 0) {
+        expect(lifecycleLockOrder).toBeLessThan(spy.mock.invocationCallOrder[0]);
+      }
+    }
+    expect(t.prisma.user.updateMany).not.toHaveBeenCalled();
+    expect(t.prisma.membership.update).not.toHaveBeenCalled();
+  });
+
+  it('locks before placeholder rename and owner reconciliation writes', async () => {
+    const t = make('active', { entitlements: true });
+    t.users.push({
+      id: 'owner-reconcile',
+      email: 'owner-reconcile@fictional.example',
+      keycloakId: 'sub-owner-reconcile',
+      isActive: true,
+      tokenVersion: 0,
+    });
+    t.memberships.push({
+      userKey: 'sub-owner-reconcile',
+      workspaceId: 'ws-acme',
+      status: MembershipStatus.ACTIVE,
+      role: WorkspaceRole.OWNER,
+      isDefault: true,
+      createdAt: new Date('2026-01-01'),
+    });
+
+    await t.auth.validateKeycloakUser(
+      'sub-owner-reconcile',
+      {
+        email: 'owner-reconcile@fictional.example',
+        email_verified: true,
+        organization: 'Renamed Fixture Workspace',
+      },
+      'entitlement-bearer',
+    );
+
+    const lifecycleLockOrder = t.transactionClient.$queryRaw.mock.invocationCallOrder[0];
+    expect(lifecycleLockOrder).toBeLessThan(
+      t.transactionClient.workspace.updateMany.mock.invocationCallOrder[0],
+    );
+    expect(lifecycleLockOrder).toBeLessThan(
+      t.transactionClient.membership.updateMany.mock.invocationCallOrder[0],
+    );
+    expect(t.prisma.workspace.updateMany).not.toHaveBeenCalled();
+    expect(t.prisma.membership.updateMany).not.toHaveBeenCalled();
   });
 
   it('defers SSO signing until after the identity transaction commits', async () => {
