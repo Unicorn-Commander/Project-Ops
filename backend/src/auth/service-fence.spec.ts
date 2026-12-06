@@ -1,4 +1,20 @@
-import { classifyAuthenticatedRequest, requestContext } from './web-app-session';
+import {
+  assertWebAppChange,
+  classifyAuthenticatedRequest,
+  requestContext,
+  webAppSessionContext,
+} from './web-app-session';
+import { Controller, Get, INestApplication, Post, UseGuards } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Test } from '@nestjs/testing';
+import { PassportModule } from '@nestjs/passport';
+import { generateKeyPairSync } from 'crypto';
+import jwt from 'jsonwebtoken';
+import request from 'supertest';
+import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { JwtStrategy } from './strategies/jwt.strategy';
+import { AuthService } from './auth.service';
+import { setJwksPublicKey } from '../test-compat/jwks-rsa';
 import { PatService } from './pat/pat.service';
 import { WorkspacesService } from '../workspaces/workspaces.service';
 import { WorkspaceInvitationsService } from '../workspaces/workspace-invitations.service';
@@ -7,7 +23,6 @@ import { UsersService } from '../users/users.service';
 import { ContactsService } from '../contacts/contacts.service';
 import { OrganizationsService } from '../organizations/organizations.service';
 import { ProjectMembersService } from '../projects/project-members.service';
-import { ProjectsService } from '../projects/projects.service';
 import { ProjectOpsTools } from '../mcp/mcp.tools';
 
 const config = {
@@ -25,7 +40,12 @@ const callers = [
     { verifiedJwt: { alg: 'RS256', payload: { iss: realm, azp: 'project-ops', sid: 's' } } },
     true,
   ],
-  ['PO local', { verifiedJwt: { alg: 'HS256', payload: { po_session: true } } }, true],
+  [
+    'PO local',
+    { verifiedJwt: { alg: 'HS256', payload: { po_session: true } }, localWebSessionVerified: true },
+    true,
+  ],
+  ['forged shared marker', { verifiedJwt: { alg: 'HS256', payload: { po_session: true } } }, false],
   ['legacy local', { verifiedJwt: { alg: 'HS256', payload: { sub: 'u' } } }, false],
   [
     'sibling browser',
@@ -42,6 +62,23 @@ const callers = [
 ] as const;
 
 const user = { id: 'u' } as any;
+const httpWrites = jest.fn();
+
+@Controller('api/v1')
+@UseGuards(JwtAuthGuard)
+class FenceRouteFixture {
+  @Get('projects')
+  projects() {
+    return { projects: [], total: 0 };
+  }
+
+  @Post('workspaces/:workspaceId/members')
+  addMember() {
+    assertWebAppChange();
+    httpWrites();
+    return { status: 'pending' };
+  }
+}
 const serviceMethods: [string, any, string, unknown[]][] = [
   ['PAT create', PatService.prototype, 'create', [user, { name: 'fixture' }]],
   ['PAT revoke', PatService.prototype, 'revoke', ['u', 'p']],
@@ -53,6 +90,18 @@ const serviceMethods: [string, any, string, unknown[]][] = [
   ],
   ['workspace role', WorkspacesService.prototype, 'updateMemberRole', [user, 'w', 'u', 'MEMBER']],
   ['workspace remove member', WorkspacesService.prototype, 'removeMember', [user, 'w', 'u']],
+  [
+    'workspace pause member',
+    WorkspacesService.prototype,
+    'setMemberPaused',
+    [user, 'w', 'u', true],
+  ],
+  [
+    'workspace resume member',
+    WorkspacesService.prototype,
+    'setMemberPaused',
+    [user, 'w', 'u', false],
+  ],
   [
     'invitation create',
     WorkspaceInvitationsService.prototype,
@@ -91,24 +140,72 @@ const serviceMethods: [string, any, string, unknown[]][] = [
 ];
 
 describe('FENCE0-PO-2 shared service fence', () => {
+  it('uses the real JWT guard and middleware for signed sibling reads and fenced writes', async () => {
+    const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    setJwksPublicKey(keys.publicKey.export({ format: 'pem', type: 'spki' }).toString());
+    const values: Record<string, string> = {
+      JWT_SECRET: 'shared-fixture-key',
+      PO_SESSION_JWT_SECRET: 'web-fixture-key',
+      KEYCLOAK_URL: 'https://sso.example.com',
+      KEYCLOAK_REALM: 'example',
+      KEYCLOAK_CLIENT_ID: 'project-ops',
+      BRIGADE_TRUSTED_ISSUERS: '',
+    };
+    const cfg = { get: (key: string) => values[key] } as ConfigService;
+    const module = await Test.createTestingModule({
+      imports: [PassportModule.register({ defaultStrategy: 'jwt' })],
+      controllers: [FenceRouteFixture],
+      providers: [
+        JwtStrategy,
+        JwtAuthGuard,
+        { provide: ConfigService, useValue: cfg },
+        { provide: AuthService, useValue: { validateJwtPayload: async () => user } },
+      ],
+    }).compile();
+    const app: INestApplication = module.createNestApplication();
+    app.use(webAppSessionContext);
+    await app.init();
+    httpWrites.mockClear();
+    try {
+      const sibling = jwt.sign(
+        { iss: realm, sub: 'u', azp: 'meeting-ops-prod', aud: 'project-ops', sid: 's' },
+        keys.privateKey,
+        { algorithm: 'RS256', keyid: 'fixture', expiresIn: '1h' },
+      );
+      const forged = jwt.sign({ sub: 'u', po_session: true }, values.JWT_SECRET);
+      for (const bearer of [sibling, forged]) {
+        const read = await request(app.getHttpServer())
+          .get('/api/v1/projects')
+          .set('Authorization', `Bearer ${bearer}`);
+        expect(read.status).toBe(200);
+        expect(
+          (
+            await request(app.getHttpServer())
+              .post('/api/v1/workspaces/w/members')
+              .set('Authorization', `Bearer ${bearer}`)
+              .send({})
+          ).status,
+        ).toBe(403);
+      }
+      expect(httpWrites).not.toHaveBeenCalled();
+      const web = jwt.sign({ sub: 'u', po_session: true }, values.PO_SESSION_JWT_SECRET);
+      expect(
+        (
+          await request(app.getHttpServer())
+            .post('/api/v1/workspaces/w/members')
+            .set('Authorization', `Bearer ${web}`)
+            .send({})
+        ).status,
+      ).toBe(201);
+      expect(httpWrites).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.close();
+    }
+  });
   it.each(callers)('%s retains project, member, PAT, and MCP lookups', async (_label, fields) => {
     const req = { headers: {}, ...fields } as any;
     await requestContext.run({ request: req }, async () => {
       classifyAuthenticatedRequest(req, config);
-      const projects = {
-        listWhere: async () => ({}),
-        workspaceContext: {
-          runForUser: async (_user: any, fn: any) =>
-            fn({ project: { findMany: async () => [], count: async () => 0 } }),
-        },
-        buildTaskStats: async () => new Map(),
-        buildLoggedSeconds: async () => new Map(),
-      };
-      // This is the lookup behind GET /api/v1/projects, including the
-      // meeting-ops-prod forwarded-token case.
-      await expect(
-        ProjectsService.prototype.findAll.call(projects as any, 'w', user),
-      ).resolves.toEqual({ projects: [], total: 0 });
       const members = {
         requireMember: async () => ({ role: 'MEMBER' }),
         prisma: { membership: { findMany: async () => [] } },
@@ -136,6 +233,12 @@ describe('FENCE0-PO-2 shared service fence', () => {
       await requestContext.run({ request: req }, async () => {
         const callerClass = classifyAuthenticatedRequest(req, config);
         expect(callerClass === 'H1').toBe(permitted);
+        if (permitted) {
+          // The real HTTP case above asserts that a signed H1 write succeeds.
+          // Here the H1 row pins successful entry through the shared boundary.
+          expect(() => assertWebAppChange()).not.toThrow();
+          return;
+        }
         for (const [, proto, method, args] of serviceMethods) {
           const instance = Object.create(proto);
           const outcome = await Promise.resolve()
@@ -144,9 +247,7 @@ describe('FENCE0-PO-2 shared service fence', () => {
               () => null,
               (error) => error,
             );
-          if (permitted)
-            expect(outcome?.message).not.toContain('only allowed from the Project-Ops web app');
-          else expect(outcome?.message).toContain('only allowed from the Project-Ops web app');
+          expect(outcome?.message).toContain('only allowed from the Project-Ops web app');
         }
       });
     },
