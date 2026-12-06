@@ -337,11 +337,31 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
       }),
     ).not.toBeNull();
 
-    const invite = await iso.toolsFor(f.wsA).inviteMember(f.managerA, {
-      email: `iso1-${Date.now()}@iso1.example.com`,
-      role: 'MEMBER',
+    const inviteEmail = `iso1-${Date.now()}@iso1.example.com`;
+    const workspaceIds = [f.wsA, f.wsB];
+    const beforeInvitations = await admin.workspaceInvitation.count({
+      where: { workspaceId: { in: workspaceIds }, email: inviteEmail },
     });
-    expectNoOther(invite);
+    const beforeMemberships = await admin.membership.count({
+      where: { workspaceId: { in: workspaceIds } },
+    });
+    await expect(
+      requestContext.run({ request: { callerClass: 'H-OTHER' } as any }, () =>
+        iso.toolsFor(f.wsA).inviteMember(f.managerA, {
+          email: inviteEmail,
+          role: 'MEMBER',
+        }),
+      ),
+    ).rejects.toThrow('only allowed from the Project-Ops web app');
+    expect(await admin.workspaceInvitation.count({
+      where: { workspaceId: { in: workspaceIds }, email: inviteEmail },
+    })).toBe(beforeInvitations);
+    expect(await admin.membership.count({
+      where: { workspaceId: { in: workspaceIds } },
+    })).toBe(beforeMemberships);
+    expect(await admin.membership.findUnique({
+      where: { userKey_workspaceId: { userKey: memberB!.userKey, workspaceId: f.wsB } },
+    })).toEqual(memberB);
   });
 
   it('workspace B rows are byte-identical after every refusal', async () => {
