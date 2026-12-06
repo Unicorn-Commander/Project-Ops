@@ -67,6 +67,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Deployment script checks
+        run: |
+          bash ../scripts/deploy.test.sh
+          bash ../scripts/healthcheck-removal.test.sh
+
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
