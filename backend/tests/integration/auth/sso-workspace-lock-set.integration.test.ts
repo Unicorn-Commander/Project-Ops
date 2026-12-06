@@ -7,6 +7,7 @@ import * as bcrypt from 'bcrypt';
 import { AuthService } from '../../../src/auth/auth.service';
 import { __resetAccessListCacheForTests } from '../../../src/auth/access-list';
 import { MembershipService } from '../../../src/common/workspace/membership.service';
+import { withWorkspaceLocks } from '../../../src/common/workspace/workspace-lock-set';
 import { PrismaService } from '../../../src/prisma/prisma.service';
 import { UsersService } from '../../../src/users/users.service';
 import { WorkspaceInvitationsService } from '../../../src/workspaces/workspace-invitations.service';
@@ -106,6 +107,13 @@ function wrapTx(tx: Prisma.TransactionClient, gates: Gate[], log: string[]): any
   });
 }
 
+/** Planner settings that leave a sequential (heap-order) scan as the only access path. */
+const SEQ_SCAN = [
+  'SET LOCAL enable_indexscan = off',
+  'SET LOCAL enable_indexonlyscan = off',
+  'SET LOCAL enable_bitmapscan = off',
+];
+
 const isWorkspaceLock = (op: string) =>
   op.startsWith('$queryRaw:') && /FROM\s+workspaces/i.test(op) && /FOR UPDATE/i.test(op);
 
@@ -137,18 +145,25 @@ suite('PO-231 one ordered workspace lock set (real PostgreSQL)', () => {
     return db;
   }
 
-  /** A service stack on its own pool, with gates on its transaction client. */
-  async function stack(env: Record<string, string> = {}, gates: Gate[] = []) {
+  /**
+   * A service stack on its own pool, with gates on its transaction client.
+   * `seqScan` turns the index scans off for every service transaction, so a
+   * lock statement without ORDER BY would lock in PHYSICAL (heap) order.
+   */
+  async function stack(
+    env: Record<string, string> = {},
+    gates: Gate[] = [],
+    opts: { seqScan?: boolean } = {},
+  ) {
     const db = await newDb();
     const log: string[] = [];
     const original = db.$transaction.bind(db) as (...a: unknown[]) => Promise<unknown>;
-    jest.spyOn(db, '$transaction').mockImplementation(((arg: unknown, opts?: unknown) => {
-      if (typeof arg !== 'function') return original(arg, opts);
-      return original(
-        (tx: Prisma.TransactionClient) =>
-          (arg as (t: unknown) => Promise<unknown>)(wrapTx(tx, gates, log)),
-        opts,
-      );
+    jest.spyOn(db, '$transaction').mockImplementation(((arg: unknown, txOpts?: unknown) => {
+      if (typeof arg !== 'function') return original(arg, txOpts);
+      return original(async (tx: Prisma.TransactionClient) => {
+        if (opts.seqScan) for (const s of SEQ_SCAN) await tx.$executeRawUnsafe(s);
+        return (arg as (t: unknown) => Promise<unknown>)(wrapTx(tx, gates, log));
+      }, txOpts);
     }) as any);
     const config = new ConfigService({
       PROJECT_OPS_TENANCY_ENABLED: 'true',
@@ -286,6 +301,30 @@ suite('PO-231 one ordered workspace lock set (real PostgreSQL)', () => {
       if (Date.now() > deadline) throw new Error(`expected ${n} lock waiter(s), saw ${rows[0].n}`);
       await new Promise((r) => setTimeout(r, 20));
     }
+  }
+
+  /** The order a sequential scan returns these workspace rows in (heap order). */
+  async function heapOrder(ids: string[]): Promise<string[]> {
+    return admin.$transaction(async (atx) => {
+      for (const s of SEQ_SCAN) await atx.$executeRawUnsafe(s);
+      const rows = await atx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM workspaces WHERE id = ANY(${ids}::text[])`;
+      return rows.map((r) => r.id);
+    });
+  }
+
+  /**
+   * Make HIGH come before LOW in heap order (the reverse of key order). The
+   * rows are inserted HIGH first; a freed slot can still put LOW earlier, so
+   * LOW is re-written (a new tuple version) until a scan returns HIGH first.
+   */
+  async function reverseHeapOrder(lowId: string, highId: string): Promise<void> {
+    for (let i = 0; i < 50; i += 1) {
+      const order = await heapOrder([lowId, highId]);
+      if (order[0] === highId && order[1] === lowId) return;
+      await admin.$executeRaw`UPDATE workspaces SET "displayName" = "displayName" WHERE id = ${lowId}`;
+    }
+    throw new Error('could not place the HIGH workspace row before LOW in heap order');
   }
 
   function settled<T>(p: Promise<T>): () => boolean {
@@ -975,14 +1014,22 @@ suite('PO-231 one ordered workspace lock set (real PostgreSQL)', () => {
     // The plan names X's default HIGH before its entitled LOW. Locking in
     // plan (caller) order would wait on HIGH holding nothing; the ONE
     // statement in primary-key order takes LOW first, then waits on HIGH.
+    //
+    // r2 MINOR-1: the rows sit in the REVERSE of key order on the heap (HIGH
+    // first) and the service's transactions may only scan sequentially, so
+    // a lock statement without `ORDER BY id` would lock HIGH first (heap
+    // order), wait there holding nothing, and the NOWAIT probe on LOW below
+    // would acquire it. Only the ORDER BY makes LOW held while it waits.
     const boot = await workspace();
     const [lowId, highId] = orderedIds();
-    await workspace('active', { id: lowId });
     await workspace('active', { id: highId });
+    await workspace('active', { id: lowId });
+    await reverseHeapOrder(lowId, highId);
+    expect(await heapOrder([lowId, highId])).toEqual([highId, lowId]);
     const kx = sub('order-x');
     const ux = await localUser('order-x', kx);
     await member(kx, highId, { isDefault: true });
-    const x = await stack({ ...ENTITLED, DEFAULT_WORKSPACE_ID: boot.id });
+    const x = await stack({ ...ENTITLED, DEFAULT_WORKSPACE_ID: boot.id }, [], { seqScan: true });
     entitle(x.auth, lowId);
     let holding!: () => void;
     let finish!: () => void;
@@ -1084,5 +1131,217 @@ suite('PO-231 one ordered workspace lock set (real PostgreSQL)', () => {
       [lowId, highId].sort(),
     );
     expect(await admin.workspace.count({ where: { slug } })).toBe(1);
+  });
+
+  // ---------------------------------------------------------------------------
+  // r2 MAJOR: only a membership that grants (ACTIVE) or holds a grant an owner
+  // can resume (SUSPENDED) vetoes the re-key. A REVOKED tombstone grants
+  // nothing: its workspace stays in the locked batch (the re-key writes the
+  // row) but it never refuses the link. Decided from the rows read under the
+  // locks, never from the plan read.
+  // ---------------------------------------------------------------------------
+
+  async function linkWithTombstone(lifecycle: 'archived' | 'suspended') {
+    const boot = await workspace();
+    const home = await workspace();
+    const closed = await workspace(lifecycle);
+    const s = await stack({ DEFAULT_WORKSPACE_ID: boot.id });
+    const user = await localUser(`tomb-${lifecycle}`);
+    await member(user.id, home.id, { isDefault: true });
+    const revokedAt = new Date('2026-11-01T12:00:00Z');
+    await member(user.id, closed.id, {
+      status: MembershipStatus.REVOKED,
+      role: WorkspaceRole.ADMIN,
+      revokedAt,
+    });
+    const kc = sub(`tomb-${lifecycle}`);
+    const result = await outcome(
+      s.auth.validateKeycloakUser(kc, { email: user.email, email_verified: true }),
+    );
+    return { result, user, kc, home, closed, revokedAt };
+  }
+
+  it('r2 (a): a REVOKED membership in an ARCHIVED workspace does not block linking into an active one', async () => {
+    const { result, user, kc, home } = await linkWithTombstone('archived');
+    expect(result).toBe('ok');
+    expect((await admin.user.findUnique({ where: { id: user.id } }))!.keycloakId).toBe(kc);
+    const home2 = (await membershipsOf(kc)).find((m) => m.workspaceId === home.id);
+    expect(home2).toMatchObject({ status: MembershipStatus.ACTIVE, isDefault: true });
+  });
+
+  it('r2 (b): a REVOKED membership in a SUSPENDED workspace does not block linking into an active one', async () => {
+    const { result, user, kc, home } = await linkWithTombstone('suspended');
+    expect(result).toBe('ok');
+    expect((await admin.user.findUnique({ where: { id: user.id } }))!.keycloakId).toBe(kc);
+    expect((await membershipsOf(kc)).map((m) => m.workspaceId)).toContain(home.id);
+  });
+
+  it('r2 (c): an ACTIVE or a SUSPENDED membership in a suspended workspace still vetoes the re-key', async () => {
+    for (const status of [MembershipStatus.ACTIVE, MembershipStatus.SUSPENDED]) {
+      const boot = await workspace();
+      const home = await workspace();
+      const frozen = await workspace('suspended');
+      const s = await stack({ DEFAULT_WORKSPACE_ID: boot.id });
+      const user = await localUser(`veto-${status}`);
+      await member(user.id, home.id, { isDefault: true });
+      await member(user.id, frozen.id, { status });
+      const kc = sub(`veto-${status}`);
+      expect(
+        await outcome(s.auth.validateKeycloakUser(kc, { email: user.email, email_verified: true })),
+      ).toBe('403 workspace_suspended');
+      expect((await admin.user.findUnique({ where: { id: user.id } }))!.keycloakId).toBeNull();
+      expect((await membershipsOf(user.id)).map((m) => m.status).sort()).toEqual(
+        [MembershipStatus.ACTIVE, status].sort(),
+      );
+      expect(await membershipsOf(kc)).toEqual([]);
+    }
+  });
+
+  it('r2 (d): the tombstone MOVES with the account: still REVOKED, same role and revokedAt, nothing left under the old key', async () => {
+    const { result, user, kc, closed, revokedAt } = await linkWithTombstone('archived');
+    expect(result).toBe('ok');
+    expect(await membershipsOf(user.id)).toEqual([]);
+    const tomb = (await membershipsOf(kc)).find((m) => m.workspaceId === closed.id);
+    expect(tomb).toMatchObject({
+      status: MembershipStatus.REVOKED,
+      role: WorkspaceRole.ADMIN,
+      revokedAt,
+      isDefault: false,
+    });
+  });
+
+  it('r2 (e): REVOKED when planned, re-activated before the workspace lock: the locked read vetoes', async () => {
+    const boot = await workspace();
+    const home = await workspace();
+    const closed = await workspace('archived');
+    const g = gate('at-lock', (op) => isWorkspaceLock(op));
+    const s = await stack({ DEFAULT_WORKSPACE_ID: boot.id }, [g]);
+    const user = await localUser('revive-at-lock');
+    await member(user.id, home.id, { isDefault: true });
+    await member(user.id, closed.id, {
+      status: MembershipStatus.REVOKED,
+      revokedAt: new Date(Date.now() - 3_600_000),
+    });
+    const kc = sub('revive-at-lock');
+    const signIn = outcome(
+      s.auth.validateKeycloakUser(kc, { email: user.email, email_verified: true }),
+    );
+    await g.reached; // planned with the row REVOKED
+    await peer.$executeRaw`UPDATE memberships SET status = 'ACTIVE', "revokedAt" = NULL
+      WHERE "userKey" = ${user.id} AND "workspaceId" = ${closed.id}`;
+    g.release();
+    expect(await signIn).toBe('403 workspace_archived');
+    expect((await admin.user.findUnique({ where: { id: user.id } }))!.keycloakId).toBeNull();
+    expect((await membershipsOf(user.id)).map((m) => m.status)).toEqual([
+      MembershipStatus.ACTIVE,
+      MembershipStatus.ACTIVE,
+    ]);
+    expect(await membershipsOf(kc)).toEqual([]);
+  });
+
+  it('r2 (e2): re-activated after the act read, before the re-key locks memberships: the re-key decides from its locked read', async () => {
+    const boot = await workspace();
+    const home = await workspace();
+    const closed = await workspace('archived');
+    // Held after the act-time check, just before the re-key's membership
+    // FOR UPDATE: only the rows the re-key reads under that lock can veto.
+    const g = gate('before-rekey', (op) => op === 'personalAccessToken.updateMany');
+    const s = await stack({ DEFAULT_WORKSPACE_ID: boot.id }, [g]);
+    const user = await localUser('revive-before-rekey');
+    await member(user.id, home.id, { isDefault: true });
+    await member(user.id, closed.id, {
+      status: MembershipStatus.REVOKED,
+      revokedAt: new Date(Date.now() - 3_600_000),
+    });
+    const kc = sub('revive-before-rekey');
+    const signIn = outcome(
+      s.auth.validateKeycloakUser(kc, { email: user.email, email_verified: true }),
+    );
+    // The tombstone must not refuse at the act-time check: the re-key starts.
+    await Promise.race([g.reached, signIn]);
+    expect(g.hits).toBe(1);
+    await peer.$executeRaw`UPDATE memberships SET status = 'ACTIVE', "revokedAt" = NULL
+      WHERE "userKey" = ${user.id} AND "workspaceId" = ${closed.id}`;
+    g.release();
+    expect(await signIn).toBe('403 workspace_archived');
+    expect((await admin.user.findUnique({ where: { id: user.id } }))!.keycloakId).toBeNull();
+    expect(await membershipsOf(kc)).toEqual([]);
+  });
+
+  // ---------------------------------------------------------------------------
+  // r2 MINOR-3: only the create race restarts. Any other unique violation is
+  // a real conflict and surfaces as itself on the first attempt.
+  // ---------------------------------------------------------------------------
+
+  it('r2 MINOR-3: an unrelated unique violation inside act surfaces on the first attempt', async () => {
+    const db = await newDb();
+    const taken = await localUser('p2002-unrelated');
+    let attempts = 0;
+    const err = await withWorkspaceLocks({
+      transaction: (fn) => db.$transaction(fn),
+      plan: async () => [],
+      act: async (tx) => {
+        attempts += 1;
+        return tx.user.create({
+          data: {
+            email: email('p2002-other'),
+            username: taken.username,
+            firstName: 'Fixture',
+            lastName: 'Unrelated',
+          },
+        });
+      },
+    }).then(
+      () => null,
+      (e: any) => e,
+    );
+    expect(attempts).toBe(1);
+    expect(err?.code).toBe('P2002');
+    expect(err?.meta).toEqual({ modelName: 'User', target: ['username'] });
+  });
+
+  it('r2 MINOR-3: the create races (a workspace key, a membership key) still restart', async () => {
+    const db = await newDb();
+    const taken = await workspace();
+    const holder = sub('p2002-race');
+    await member(holder, taken.id);
+    let attempts = 0;
+    const result = await withWorkspaceLocks({
+      transaction: (fn) => db.$transaction(fn),
+      plan: async () => [taken.id],
+      act: async (tx, locks) => {
+        attempts += 1;
+        if (attempts === 1) {
+          await tx.workspace.create({
+            data: { id: randomUUID(), slug: taken.slug, displayName: 'Race', status: 'active' },
+          });
+        }
+        if (attempts === 2) {
+          await tx.membership.create({ data: { userKey: holder, workspaceId: taken.id } });
+        }
+        return locks.state(taken.id);
+      },
+    });
+    expect(attempts).toBe(3);
+    expect(result).toBe('open');
+  });
+
+  it('r2 MINOR-3: two first logins of one subject race on the User row: the loser restarts and signs in', async () => {
+    const boot = await workspace();
+    const orgName = `PO231 Twin ${randomUUID().slice(0, 6)}`;
+    const g = gate('hold-a', (op) => op === 'workspace.create');
+    const a = await stack({ ...ENTITLED, DEFAULT_WORKSPACE_ID: boot.id }, [g]);
+    const b = await stack({ ...ENTITLED, DEFAULT_WORKSPACE_ID: boot.id });
+    entitle(a.auth, orgName);
+    entitle(b.auth, orgName);
+    const kc = sub('twin');
+    const mail = email('twin');
+    const ra = outcome(a.auth.validateKeycloakUser(kc, { email: mail, email_verified: true }, BEARER));
+    await g.reached; // A inserted the User (uncommitted); nothing is locked (new slug org)
+    const rb = outcome(b.auth.validateKeycloakUser(kc, { email: mail, email_verified: true }, BEARER));
+    await lockWaiters(1); // B's User INSERT waits on A's uncommitted unique keys
+    g.release();
+    expect([await ra, await rb]).toEqual(['ok', 'ok']);
+    expect(await admin.user.count({ where: { keycloakId: kc } })).toBe(1);
   });
 });
