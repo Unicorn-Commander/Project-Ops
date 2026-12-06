@@ -44,7 +44,26 @@ const SECRET_NAME_CORE = 'password|passwd|pwd|secret|token|key|credential|signat
 // Match every query name so percent escapes can be decoded before deciding
 // whether it carries a secret. Leave a trailing & for the next match.
 const QUERY_PARAM = /([?&])([^&#=\s"'<>,;)}]+)(=[^&#\s"'<>,;)}]*)?/g;
-const SECRET_QUERY_NAME = new RegExp(`${SECRET_NAME_CORE}|code|invite|ticket|sig`, 'i');
+const SECRET_QUERY_WORDS = new Set(SECRET_NAME_CORE.split('|'));
+const SECRET_QUERY_EXACT = new Set([
+  'code',
+  'invite',
+  'ticket',
+  'sig',
+  'apikey',
+  'accesskey',
+  'secretkey',
+]);
+
+function hasSecretQueryWord(name: string): boolean {
+  // Split separators and camel-case boundaries. A fragment inside an ordinary
+  // word (for example, "sig" in "assigned") must not make it secret.
+  if (SECRET_QUERY_WORDS.has(name.toLowerCase())) return true;
+  const words = name.split(/[_-]|(?<=[a-z0-9])(?=[A-Z])/).map((word) => word.toLowerCase());
+  return (
+    words.some((word) => SECRET_QUERY_WORDS.has(word)) || SECRET_QUERY_EXACT.has(name.toLowerCase())
+  );
+}
 
 function isSecretQueryName(rawName: string, includeXAmz: boolean): boolean {
   let name = rawName;
@@ -59,9 +78,7 @@ function isSecretQueryName(rawName: string, includeXAmz: boolean): boolean {
     return true;
   }
   // More than five encoding layers (or a literal %) cannot be classified safely.
-  return (
-    name.includes('%') || SECRET_QUERY_NAME.test(name) || (includeXAmz && /^X-Amz-/i.test(name))
-  );
+  return name.includes('%') || hasSecretQueryWord(name) || (includeXAmz && /^X-Amz-/i.test(name));
 }
 
 function stripSecretQueryParams(input: string, includeXAmz = false): string {
