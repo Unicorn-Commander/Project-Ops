@@ -285,10 +285,11 @@ export class PatService {
     if (d.getTime() <= now) {
       throw new BadRequestException('expiresAt must be in the future');
     }
-    if (d.getTime() > now + 365 * 86_400_000) {
+    const maximum = now + 365 * 86_400_000;
+    if (d.getTime() > maximum + 86_400_000) {
       throw new BadRequestException('expiresAt must be within 365 days');
     }
-    return d;
+    return new Date(Math.min(d.getTime(), maximum));
   }
 }
 

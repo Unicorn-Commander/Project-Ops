@@ -174,13 +174,19 @@ describe('PatService', () => {
       );
     });
 
-    it('accepts 365 days and rejects 366 days', async () => {
+    it('clamps small browser clock skew and rejects expiry beyond the grace window', async () => {
       const base = Date.now();
       await expect(
         service.create(user, { name: 'X', expiresAt: new Date(base + 365 * 86_400_000 - 1000) }),
       ).resolves.toBeDefined();
+      const clamped = await service.create(user, {
+        name: 'X',
+        expiresAt: new Date(base + 365 * 86_400_000 + 3_600_000),
+      });
+      expect(clamped.expiresAt!.getTime()).toBeGreaterThanOrEqual(base + 365 * 86_400_000);
+      expect(clamped.expiresAt!.getTime()).toBeLessThanOrEqual(Date.now() + 365 * 86_400_000);
       await expect(
-        service.create(user, { name: 'X', expiresAt: new Date(base + 366 * 86_400_000) }),
+        service.create(user, { name: 'X', expiresAt: new Date(base + 367 * 86_400_000) }),
       ).rejects.toThrow(BadRequestException);
     });
   });
