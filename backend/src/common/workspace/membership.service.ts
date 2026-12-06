@@ -802,8 +802,7 @@ export class MembershipService {
   ): Promise<void> {
     let fresh: WorkspaceRole;
     try {
-      fresh =
-        typeof freshRole === 'function' ? await freshRole() : (freshRole ?? cachedRole);
+      fresh = typeof freshRole === 'function' ? await freshRole() : (freshRole ?? cachedRole);
     } catch (err) {
       if (err instanceof HttpException) throw err;
       this.logger.error(

@@ -130,8 +130,7 @@ function make(
       ({
         PROJECT_OPS_TENANCY_ENABLED: options.tenancy === false ? 'false' : 'true',
         DEFAULT_WORKSPACE_ID: 'ws-bootstrap',
-      })[key] ??
-      fallback,
+      })[key] ?? fallback,
   } as unknown as ConfigService;
   const membership = new MembershipService(prisma, config);
   const usersService = { findByKeycloakId: jest.fn(), create: jest.fn() };
@@ -145,7 +144,7 @@ function make(
     workspaceRole: WorkspaceRole.MEMBER,
     reason: 'fixture',
     orgId: Object.prototype.hasOwnProperty.call(options.access ?? {}, 'orgId')
-      ? (options.access?.orgId as string | null | undefined) ?? null
+      ? ((options.access?.orgId as string | null | undefined) ?? null)
       : ORG,
     displayNameHint: null,
   });
@@ -189,8 +188,9 @@ describe('AuthService SSO lifecycle fence', () => {
       status: MembershipStatus.ACTIVE,
       isDefault: true,
     });
-    t.prisma.workspace.findUnique.mockImplementation(async ({ where }: any) =>
-      t.workspaces.find((w) => (where.id ? w.id === where.id : w.slug === where.slug)) ?? null,
+    t.prisma.workspace.findUnique.mockImplementation(
+      async ({ where }: any) =>
+        t.workspaces.find((w) => (where.id ? w.id === where.id : w.slug === where.slug)) ?? null,
     );
 
     await expect(
@@ -230,8 +230,9 @@ describe('AuthService SSO lifecycle fence', () => {
       { id: 'invite-z', workspaceId: 'ws-z', createdAt: newer },
       { id: 'invite-a', workspaceId: 'ws-a', createdAt: older },
     ]);
-    t.prisma.workspace.findUnique.mockImplementation(async ({ where }: any) =>
-      t.workspaces.find((w) => (where.id ? w.id === where.id : w.slug === where.slug)) ?? null,
+    t.prisma.workspace.findUnique.mockImplementation(
+      async ({ where }: any) =>
+        t.workspaces.find((w) => (where.id ? w.id === where.id : w.slug === where.slug)) ?? null,
     );
 
     await t.auth.validateKeycloakUser('sub-invited', {
@@ -239,9 +240,10 @@ describe('AuthService SSO lifecycle fence', () => {
       email_verified: true,
     });
 
-    expect(
-      t.transactionClient.$queryRaw.mock.calls.map((call: any[]) => call[1]),
-    ).toEqual(['ws-a', 'ws-z']);
+    expect(t.transactionClient.$queryRaw.mock.calls.map((call: any[]) => call[1])).toEqual([
+      'ws-a',
+      'ws-z',
+    ]);
   });
 
   it('locks an existing identity workspace before re-keying it', async () => {

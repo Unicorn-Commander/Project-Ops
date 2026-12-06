@@ -1047,9 +1047,8 @@ export class AuthService {
 
     const fencedToken =
       typeof (this.membershipService as any).withSessionFence === 'function'
-        ? await this.membershipService.withSessionFence(
-            user,
-            async () => this.jwtService.sign(payload),
+        ? await this.membershipService.withSessionFence(user, async () =>
+            this.jwtService.sign(payload),
           )
         : typeof (this.membershipService as any).assertSessionWorkspaceOpen === 'function'
           ? (await this.membershipService.assertSessionWorkspaceOpen(user),
@@ -1591,9 +1590,8 @@ export class AuthService {
     };
     const fencedToken =
       typeof (this.membershipService as any).withSessionFence === 'function'
-        ? await this.membershipService.withSessionFence(
-            user,
-            async () => this.jwtService.sign(payload),
+        ? await this.membershipService.withSessionFence(user, async () =>
+            this.jwtService.sign(payload),
           )
         : typeof (this.membershipService as any).assertWorkspaceOpenForSignIn === 'function'
           ? (await this.membershipService.assertWorkspaceOpenForSignIn(workspaceId),
