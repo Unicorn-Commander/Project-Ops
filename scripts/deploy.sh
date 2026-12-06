@@ -39,15 +39,32 @@ fi
 
 echo "Waiting for database readiness..."
 ready=false
+ready_body=$(mktemp "${TMPDIR:-/tmp}/project-ops-readiness.XXXXXX")
+trap 'rm -f "$ready_body"' EXIT
+last_status=000
 for i in {1..30}; do
-  if curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:3201/api/v1/health/ready; then
+  : > "$ready_body"
+  # --fail-with-body keeps the fixed readiness reason on a 503 while retaining
+  # curl's non-zero exit status (the -f gate).
+  if last_status=$(curl -fsS --fail-with-body --max-time 3 -o "$ready_body" -w '%{http_code}' http://127.0.0.1:3201/api/v1/health/ready); then
     ready=true
     break
   fi
   sleep 2
 done
 if [ "$ready" != true ]; then
-  echo "ERROR: backend did not become ready." >&2
+  [[ "$last_status" =~ ^[0-9]{3}$ ]] || last_status=000
+  last_reason=$(sed -nE 's/.*"reason"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' "$ready_body" | head -n 1)
+  case "$last_reason" in
+    probe_timeout|probe_busy|query_failed) ;;
+    *) last_reason=unavailable ;;
+  esac
+  {
+    echo "ERROR: backend is still running and NOT ready."
+    echo "Last readiness answer: HTTP $last_status; reason=$last_reason."
+    echo "Read its logs: cd \"$PROJECT_DIR/infrastructure/docker\" && docker compose logs project-ops-backend"
+    echo "Previous image rollback command unavailable: deploy.sh does not record the previous image."
+  } >&2
   exit 1
 fi
 docker compose ps

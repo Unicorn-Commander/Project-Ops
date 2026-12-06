@@ -15,7 +15,22 @@ EOF
 cat > "$scratch/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$PROBE_CALLS"
-if [ "$PROBE_RESULT" = 503 ]; then exit 22; fi
+output_path=/dev/null
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -o ]; then
+    output_path="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+if [ "$PROBE_RESULT" = 503 ]; then
+  printf '{"status":"error","details":{"database":{"status":"down","reason":"query_failed"}}}\n' > "$output_path"
+  printf '503'
+  exit 22
+fi
+printf '{"status":"ok"}\n' > "$output_path"
+printf '200'
 EOF
 cat > "$scratch/bin/sleep" <<'EOF'
 #!/usr/bin/env bash
@@ -24,12 +39,20 @@ EOF
 chmod +x "$scratch/bin/"*
 
 export PATH="$scratch/bin:$PATH" PROBE_CALLS="$scratch/calls"
-PROBE_RESULT=503 "$scratch/scripts/deploy.sh" > "$scratch/failure-output" 2>&1 && {
+set +e
+PROBE_RESULT=503 "$scratch/scripts/deploy.sh" > "$scratch/failure-stdout" 2> "$scratch/failure-stderr"
+failure_status=$?
+set -e
+if [ "$failure_status" -eq 0 ]; then
   echo '503 readiness unexpectedly passed deploy' >&2
   exit 1
-}
+fi
 grep -q '/api/v1/health/ready' "$PROBE_CALLS"
-! grep -q 'Deployment Complete' "$scratch/failure-output"
+grep -q 'still running and NOT ready' "$scratch/failure-stderr"
+grep -q 'HTTP 503; reason=query_failed' "$scratch/failure-stderr"
+grep -q 'docker compose logs project-ops-backend' "$scratch/failure-stderr"
+grep -q 'Previous image rollback command unavailable' "$scratch/failure-stderr"
+! grep -q 'Deployment Complete' "$scratch/failure-stdout" "$scratch/failure-stderr"
 
 : > "$PROBE_CALLS"
 PROBE_RESULT=200 "$scratch/scripts/deploy.sh" > "$scratch/success-output" 2>&1
