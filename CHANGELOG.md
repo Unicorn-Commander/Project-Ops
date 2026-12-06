@@ -9,6 +9,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- **FENCE0-PO web session boundary.** Member pause and resume, member and
+  project-member changes, invitations, personal access token creation and
+  revocation, webhooks, user changes, contact portal invites and organization
+  portal-access changes now require a Project-Ops web app session. This also
+  covers a user's own password change, admin reset-password and
+  force-password-change. Local sessions require a distinct
+  `PO_SESSION_JWT_SECRET` configured on the host and must sign in again to make
+  fenced changes; this is not a global logout. Lookups and other writes keep
+  working with existing sessions. New PATs default to 90 days and have a
+  365-day maximum (up to one day of browser clock skew is clamped). Existing
+  PAT rows, including never-expiring ones, are unchanged.
+
 - **The Next image optimizer is no longer an open proxy (PO-IMG-1).**
   `images.remotePatterns` allowed `https://**`, so anyone could make the
   frontend server fetch any https URL through `/_next/image` (blind SSRF).
