@@ -44,13 +44,11 @@ jobs:
       run:
         working-directory: backend
 
-    # Postgres 17 to match run.sh (postgres:17-alpine). The default `postgres`
-    # superuser is the BYPASSRLS owner used for db push + migrations + seeds;
-    # the RLS test reconnects as project_ops_app (created by the rls_roles
-    # migration) to actually exercise the fence.
+    # Empty Postgres 16: migrate deploy must build the complete schema, roles
+    # and RLS before any database suite runs.
     services:
       postgres:
-        image: postgres:17-alpine
+        image: postgres:16-alpine
         env:
           POSTGRES_PASSWORD: pw
           POSTGRES_DB: project_ops
@@ -94,65 +92,16 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=4096
         run: npm test -- --ci --runInBand
 
-      # --- RLS isolation proof -------------------------------------------------
-      # Replicates run.sh against the Postgres service container:
-      #   1. prisma db push as superuser (the repo deploys via db push, NOT
-      #      `migrate deploy`; there is no _prisma_migrations history).
-      #   2. apply the tenancy migrations' SQL BY HAND, in apply order, via
-      #      psql -v ON_ERROR_STOP=1. These create the project_ops_app
-      #      NOBYPASSRLS role + grant it, install the GUC chokepoint
-      #      current_workspace_id(), and ENABLE+FORCE the workspace_isolation
-      #      policy on every scoped table. (DO $$...$$ dollar-quoting survives
-      #      because each file is fed to psql -f -.)
-      #   3. seed base users -> phase2 workspaces/memberships -> §9 fixtures.
-      #   4. run the §9 suite as project_ops_app via PROJECT_OPS_APP_DATABASE_URL;
-      #      its beforeAll guard HARD-FAILS if the connected role is BYPASSRLS or
-      #      superuser, so a misconfigured URL can never produce a false green.
-      - name: Apply schema (prisma db push, as superuser)
-        run: npx prisma db push --skip-generate
+      # Exercise the same complete migration history used by fresh installs.
+      # Never substitute db push or a hand-picked SQL list for this regression.
+      - name: Apply all migrations to an empty database
+        run: npx prisma migrate deploy
+
+      - name: Verify migration history
+        run: npx prisma migrate status
 
       - name: Install psql client
         run: apt-get update && apt-get install -y --no-install-recommends postgresql-client
-
-      - name: Apply tenancy migrations (roles, GUC, RLS, seeds) by hand
-        env:
-          PGPASSWORD: pw
-        run: |
-          set -euo pipefail
-          MIGRATIONS=(
-            "20260603051046_suite_tenancy_rls_roles"
-            "20260609000000_phase2_tenancy_cols"
-            "20260609120000_phase2_workspace_seed"
-            "20260610090000_mu_canonical_rekey"
-            "20260617000000_phase3_workspace_not_null"
-            "20260916040000_manual_workspace_invitations"
-            "20261025000000_rls_for_db_push_tables"
-            "20261109160000_internal_approvals"
-            "20261115180000_project_members"
-            "20261124000000_project_number_high_water"
-            "20261124120000_project_number_high_water_rls"
-            "20261124230000_project_number_high_water_revoke_delete"
-            "20261125000000_login_attempt_windows"
-          )
-          for m in "${MIGRATIONS[@]}"; do
-            file="prisma/migrations/${m}/migration.sql"
-            echo "Applying migration: ${m}"
-            if [ "${m}" = "20261109160000_internal_approvals" ]; then
-              # db push already created the enum types, table, indexes and FKs
-              # that sit ABOVE the "-- Custom migration additions" marker, so
-              # feeding the whole file to psql fails (type
-              # "InternalApprovalType" already exists). Apply only the RLS +
-              # trigger + grants tail below the marker, which db push never
-              # creates. Fail loudly if the marker is ever removed.
-              if ! grep -q '^-- Custom migration additions' "${file}"; then
-                echo "ERROR: marker '-- Custom migration additions' missing from ${file}" >&2
-                exit 1
-              fi
-              sed -n '/^-- Custom migration additions/,$p' "${file}" | psql -v ON_ERROR_STOP=1 -h postgres -U postgres -d project_ops -f -
-            else
-              psql -v ON_ERROR_STOP=1 -h postgres -U postgres -d project_ops -f "${file}"
-            fi
-          done
 
       - name: Verify project_ops_app is genuinely NOBYPASSRLS
         # Belt-and-suspenders: prove the role exists and is non-bypass BEFORE the
@@ -174,12 +123,6 @@ jobs:
           $$;
           SQL
           echo "project_ops_app is NOBYPASSRLS, non-superuser ✓"
-
-      - name: Seed base users (prisma:seed)
-        run: npm run prisma:seed
-
-      - name: Seed phase2 workspaces + memberships (seed:phase2)
-        run: npm run seed:phase2
 
       - name: Seed §9 RLS fixtures
         run: npx ts-node tests/integration/rls/seed-rls-fixtures.ts
