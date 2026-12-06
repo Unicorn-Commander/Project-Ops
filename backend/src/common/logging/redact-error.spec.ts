@@ -71,6 +71,24 @@ describe('redactText: URL userinfo', () => {
 });
 
 describe('redactText: secret query params', () => {
+  it.each([2, 3, 6])('redacts a secret name encoded %i times', (depth) => {
+    const name = Array.from({ length: depth - 1 }).reduce<string>(
+      (encoded) => encodeURIComponent(encoded),
+      '%74%6F%6B%65%6E',
+    );
+    expect(redactText(`/api/v1/things?${name}=example-value&a=1`)).toBe('/api/v1/things?a=1');
+  });
+
+  it.each([1, 2])('keeps a safe name encoded %i times', (depth) => {
+    const name = Array.from({ length: depth - 1 }).reduce<string>(
+      (encoded) => encodeURIComponent(encoded),
+      'a%62',
+    );
+    expect(redactText(`/api/v1/things?${name}=1&token=example-value`)).toBe(
+      `/api/v1/things?${name}=1`,
+    );
+  });
+
   it.each(['%74%6F%6B%65%6E', '%54o%4BeN', '%ZZ'])(
     'redacts encoded or malformed query name %s and keeps safe names',
     (name) => {
@@ -355,6 +373,24 @@ describe('redactError: thrown values', () => {
 });
 
 describe('redactRequestUrl: client-signup invite token (PO-SSO-2)', () => {
+  it.each([2, 3, 6])('redacts a secret request name encoded %i times', (depth) => {
+    const name = Array.from({ length: depth - 1 }).reduce<string>(
+      (encoded) => encodeURIComponent(encoded),
+      '%74%6F%6B%65%6E',
+    );
+    expect(redactRequestUrl(`/api/v1/things?${name}=example-value&a=1`)).toBe('/api/v1/things?a=1');
+  });
+
+  it.each([1, 2])('keeps a safe request name encoded %i times', (depth) => {
+    const name = Array.from({ length: depth - 1 }).reduce<string>(
+      (encoded) => encodeURIComponent(encoded),
+      'a%62',
+    );
+    expect(redactRequestUrl(`/api/v1/things?${name}=1&token=example-value`)).toBe(
+      `/api/v1/things?${name}=1`,
+    );
+  });
+
   it.each(['%74%6F%6B%65%6E', '%54o%4BeN', '%ZZ', 'X-%41mz-Date'])(
     'redacts encoded or malformed request parameter name %s',
     (name) => {

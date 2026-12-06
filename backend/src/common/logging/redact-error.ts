@@ -46,20 +46,30 @@ const SECRET_NAME_CORE = 'password|passwd|pwd|secret|token|key|credential|signat
 const QUERY_PARAM = /([?&])([^&#=\s"'<>,;)}]+)(=[^&#\s"'<>,;)}]*)?/g;
 const SECRET_QUERY_NAME = new RegExp(`${SECRET_NAME_CORE}|code|invite|ticket|sig`, 'i');
 
+function isSecretQueryName(rawName: string, includeXAmz: boolean): boolean {
+  let name = rawName;
+  try {
+    for (let round = 0; round < 5 && name.includes('%'); round++) {
+      const decoded = decodeURIComponent(name);
+      if (decoded === name) break;
+      name = decoded;
+    }
+  } catch {
+    // A malformed escape prevents reliable classification: fail closed.
+    return true;
+  }
+  // More than five encoding layers (or a literal %) cannot be classified safely.
+  return (
+    name.includes('%') || SECRET_QUERY_NAME.test(name) || (includeXAmz && /^X-Amz-/i.test(name))
+  );
+}
+
 function stripSecretQueryParams(input: string, includeXAmz = false): string {
   let out = input;
   QUERY_PARAM.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = QUERY_PARAM.exec(out)) !== null) {
-    let secret: boolean;
-    try {
-      const name = decodeURIComponent(match[2]);
-      secret = SECRET_QUERY_NAME.test(name) || (includeXAmz && /^X-Amz-/i.test(name));
-    } catch {
-      // A malformed escape prevents reliable classification: fail closed.
-      secret = true;
-    }
-    if (!secret) continue;
+    if (!isSecretQueryName(match[2], includeXAmz)) continue;
 
     const trailing = out[match.index + match[0].length] === '&';
     const replacement = trailing ? match[1] : '';
