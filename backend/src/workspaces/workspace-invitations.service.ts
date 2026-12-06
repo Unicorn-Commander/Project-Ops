@@ -139,24 +139,22 @@ export class WorkspaceInvitationsService {
     // PO-231: the invitation's workspace row is locked through the one
     // ordered lock set (FOR UPDATE) before the decision; lock order stays
     // workspace -> membership -> invitation.
+    // POREM-N1 (lock order): every removal locks the person's membership row
+    // and THEN their pending invitations. Accept takes the two in the same
+    // order, or an accept and a removal of the same person deadlock (40P01
+    // and a 500, measured). So the invitation is first read WITHOUT a lock
+    // (the plan read), only to learn the workspace and to refuse early; it is
+    // locked and read again below, after the membership row, and every check
+    // made on this first read is made again on the locked one: a change in
+    // between refuses, it is never followed.
+    let seen: Awaited<ReturnType<typeof this.prisma.workspaceInvitation.findUnique>> = null;
     const outcome = await withWorkspaceLocks({
       transaction: (fn) => this.prisma.$transaction(fn),
       plan: async (tx) => {
-        const planned = await tx.workspaceInvitation.findUnique({
-          where: { tokenHash },
-          select: { workspaceId: true },
-        });
-        return [planned?.workspaceId];
+        seen = await tx.workspaceInvitation.findUnique({ where: { tokenHash } });
+        return [seen?.workspaceId];
       },
       act: async (tx, locks) => {
-        // POREM-N1 (lock order): every removal locks the person's membership row
-        // and THEN their pending invitations. Accept takes the two in the same
-        // order, or an accept and a removal of the same person deadlock (40P01
-        // and a 500, measured). So the invitation is first read WITHOUT a lock,
-        // only to learn the workspace and to refuse early; it is locked and read
-        // again below, after the membership row, and every check made on this
-        // first read is made again on the locked one.
-        const seen = await tx.workspaceInvitation.findUnique({ where: { tokenHash } });
         if (!seen || seen.status !== 'pending' || seen.expiresAt <= new Date())
           throw new BadRequestException('Invitation is invalid or expired.');
         if (seen.email !== user.email.trim().toLowerCase())
