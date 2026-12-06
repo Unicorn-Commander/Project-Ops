@@ -1,3 +1,4 @@
+import { requestContext } from '../web-app-session';
 /**
  * Integration test for the PAT auth flow.
  *
@@ -304,3 +305,9 @@ describe('PAT auth flow', () => {
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
   });
 });
+
+// Service fixtures here run as an authenticated web session.
+beforeEach(() =>
+  jest.spyOn(requestContext, 'getStore').mockReturnValue({ request: { callerClass: 'H1' } as any }),
+);
+afterEach(() => jest.restoreAllMocks());

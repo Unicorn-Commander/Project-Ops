@@ -1,3 +1,4 @@
+import { assertWebAppChange } from '../auth/web-app-session';
 import { Injectable, NotFoundException, ConflictException, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateUserDto } from './dto/create-user.dto';
@@ -219,6 +220,7 @@ export class UsersService {
    * from), so the two writes belong together.
    */
   async createInWorkspace(workspaceId: string, createUserDto: CreateUserDto): Promise<SafeUser> {
+    assertWebAppChange();
     // Field-by-field on purpose: a workspace admin never chooses the GLOBAL
     // role (always STAFF), never pre-links an SSO identity, never sets the
     // active flag and never sets a password AT CREATE, even if a caller
@@ -242,6 +244,7 @@ export class UsersService {
    * the operator says otherwise, so it keeps password login when SSO-linked.
    */
   async createAsOperator(workspaceId: string, dto: OperatorCreateUserDto): Promise<SafeUser> {
+    assertWebAppChange();
     return this.createMember(workspaceId, {
       ...dto,
       role: dto.role ?? UserRole.STAFF,
@@ -271,6 +274,7 @@ export class UsersService {
   }
 
   async create(createUserDto: OperatorCreateUserDto): Promise<User> {
+    assertWebAppChange();
     try {
       // Hash password if provided
       const data: any = { ...createUserDto };
@@ -423,6 +427,7 @@ export class UsersService {
 
   /** Display fields only (workspace-scoped PATCH /users/:id). */
   async updateProfile(id: string, dto: UpdateUserProfileDto): Promise<User> {
+    assertWebAppChange();
     const data: UpdateUserDto = {};
     if (dto.firstName !== undefined) data.firstName = dto.firstName;
     if (dto.lastName !== undefined) data.lastName = dto.lastName;
@@ -431,6 +436,7 @@ export class UsersService {
 
   /** Global account fields (instance-operator PATCH /operator/users/:id). */
   async updateAccount(id: string, dto: OperatorUpdateUserDto): Promise<User> {
+    assertWebAppChange();
     const data: UpdateUserDto = {};
     if (dto.email !== undefined) data.email = dto.email;
     if (dto.username !== undefined) data.username = dto.username;
@@ -447,6 +453,7 @@ export class UsersService {
    * shape (see updateProfile / updateAccount / AuthService password flows).
    */
   async update(id: string, updateUserDto: UpdateUserDto): Promise<User> {
+    assertWebAppChange();
     try {
       const user = await this.prisma.user.update({
         where: { id },
@@ -491,6 +498,7 @@ export class UsersService {
    * old link is not a way back either.
    */
   async removeInWorkspace(workspaceId: string, id: string): Promise<User> {
+    assertWebAppChange();
     const target = await this.assertInWorkspace(workspaceId, id);
     // PO-EXP-2 (live route DELETE /users/:id): the users row is shared by
     // every workspace this person belongs to, and hard-deleting it cascades
@@ -560,6 +568,7 @@ export class UsersService {
    * two owners deactivating each other in turn leave one of them refused.
    */
   async deactivateInWorkspace(workspaceId: string, target: User): Promise<User> {
+    assertWebAppChange();
     const user = await guardLastOwner(
       this.prisma,
       workspaceId,
@@ -579,10 +588,12 @@ export class UsersService {
   }
 
   async deactivate(id: string): Promise<User> {
+    assertWebAppChange();
     return this.update(id, { isActive: false });
   }
 
   async activate(id: string): Promise<User> {
+    assertWebAppChange();
     return this.update(id, { isActive: true });
   }
 }

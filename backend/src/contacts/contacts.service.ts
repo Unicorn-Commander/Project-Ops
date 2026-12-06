@@ -1,3 +1,4 @@
+import { assertWebAppChange } from '../auth/web-app-session';
 import {
   Injectable,
   NotFoundException,
@@ -580,6 +581,7 @@ export class ContactsService {
     emailSent: boolean;
     emailMessage?: string;
   }> {
+    assertWebAppChange();
     // Resolve the contact + write the invitation fields inside the workspace tx.
     // Email send (external I/O) happens AFTER the tx, on the returned values.
     const { contact, invitationToken } = await this.workspaceContext.runForUser(

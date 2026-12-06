@@ -49,13 +49,9 @@ const FALLBACK_SCOPES = [
 ];
 
 const EXPIRY_OPTIONS = [
-  { label: "1 day", days: 1 },
   { label: "30 days", days: 30 },
-  { label: "60 days", days: 60 },
   { label: "90 days", days: 90 },
-  { label: "180 days", days: 180 },
-  { label: "1 year", days: 365 },
-  { label: "Never", days: null },
+  { label: "365 days", days: 365 },
 ];
 
 /**
@@ -284,7 +280,7 @@ function CreateTokenModal({
     "read:projects",
     "read:tasks",
   ]);
-  const [expiryDays, setExpiryDays] = useState<number | null>(90);
+  const [expiryDays, setExpiryDays] = useState(90);
   const [submitting, setSubmitting] = useState(false);
 
   function toggleScope(scope: string) {
@@ -315,10 +311,8 @@ function CreateTokenModal({
         scopes: selectedScopes,
         workspaceId,
       };
-      if (expiryDays !== null) {
-        const expiresAt = new Date(Date.now() + expiryDays * 86_400_000);
-        body.expiresAt = expiresAt.toISOString();
-      }
+      const expiresAt = new Date(Date.now() + expiryDays * 86_400_000);
+      body.expiresAt = expiresAt.toISOString();
       const { data } = await api.post<CreatePatResult>("/auth/pats", body);
       onCreated(data);
     } catch (err: any) {
@@ -418,13 +412,6 @@ function CreateTokenModal({
               </button>
             ))}
           </div>
-          {expiryDays === null && (
-            <p className="text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1">
-              <ShieldAlert className="h-3 w-3" />
-              Tokens that never expire are convenient but a long-term audit
-              risk. Prefer a finite lifetime.
-            </p>
-          )}
         </div>
       </div>
 

@@ -1,3 +1,4 @@
+import { requestContext } from './web-app-session';
 import {
   BadRequestException,
   ConflictException,
@@ -383,3 +384,9 @@ describe('operator-created local accounts', () => {
     expect(t.users[0].localLoginAllowed).toBe(true);
   });
 });
+
+// Service fixtures here run as an authenticated web session.
+beforeEach(() =>
+  jest.spyOn(requestContext, 'getStore').mockReturnValue({ request: { callerClass: 'H1' } as any }),
+);
+afterEach(() => jest.restoreAllMocks());

@@ -1,3 +1,4 @@
+import { assertWebAppChange } from '../auth/web-app-session';
 import {
   BadRequestException,
   ForbiddenException,
@@ -147,6 +148,7 @@ export class ProjectMembersService {
   }
 
   async add(workspaceId: string, user: User, projectId: string, dto: AddProjectMemberDto) {
+    assertWebAppChange();
     const userKey = dto.userKey?.trim();
     const email = dto.email?.trim();
     if ((userKey ? 1 : 0) + (email ? 1 : 0) !== 1) {
@@ -211,6 +213,7 @@ export class ProjectMembersService {
    * the invitation step.
    */
   async remove(workspaceId: string, user: User, projectId: string, target: string) {
+    assertWebAppChange();
     const caller = await this.caller(user, workspaceId);
     const removedKey = await this.workspaceContext.runForUser(
       user,

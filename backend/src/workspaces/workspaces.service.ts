@@ -1,3 +1,4 @@
+import { assertWebAppChange } from '../auth/web-app-session';
 import {
   BadRequestException,
   ConflictException,
@@ -507,6 +508,7 @@ export class WorkspacesService {
 
   /** Pause or resume a member without changing or revoking their tokens. */
   async setMemberPaused(user: User, workspaceId: string, targetUserKey: string, paused: boolean) {
+    assertWebAppChange();
     await this.requireRole(user, workspaceId, WorkspaceRole.OWNER);
     if (targetUserKey.startsWith('invite:')) {
       throw new BadRequestException('A pending invite cannot be paused or resumed');
@@ -575,6 +577,7 @@ export class WorkspacesService {
    *
    */
   async addMember(user: User, workspaceId: string, dto: AddMemberDto) {
+    assertWebAppChange();
     await this.requireRole(user, workspaceId, WorkspaceRole.ADMIN);
 
     const email = dto.email.trim();
@@ -705,6 +708,7 @@ export class WorkspacesService {
     targetUserKey: string,
     newRole: WorkspaceRole,
   ) {
+    assertWebAppChange();
     await this.requireRole(user, workspaceId, WorkspaceRole.OWNER);
 
     const target = await this.prisma.membership.findUnique({
@@ -759,6 +763,7 @@ export class WorkspacesService {
    * REVOKED answers 404, exactly as a deleted row did before the tombstone.
    */
   async removeMember(user: User, workspaceId: string, targetUserKey: string) {
+    assertWebAppChange();
     await this.requireRole(user, workspaceId, WorkspaceRole.OWNER);
 
     const target = await this.prisma.membership.findUnique({

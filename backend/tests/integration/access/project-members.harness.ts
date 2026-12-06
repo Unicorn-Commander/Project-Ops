@@ -11,6 +11,7 @@ import { AuditService } from '../../../src/audit/audit.service';
 import { AuditController } from '../../../src/audit/audit.controller';
 import { JwtStrategy } from '../../../src/auth/strategies/jwt.strategy';
 import { JwtAuthGuard } from '../../../src/auth/guards/jwt-auth.guard';
+import { webAppSessionContext } from '../../../src/auth/web-app-session';
 import { InvitationSessionGuard } from '../../../src/auth/guards/invitation-session.guard';
 import { MembershipService } from '../../../src/common/workspace/membership.service';
 import { WorkspaceMembershipGuard } from '../../../src/common/workspace/workspace-membership.guard';
@@ -64,6 +65,7 @@ import { TimerService } from '../../../src/time-tracking/timer.service';
 import { ProjectOpsTools } from '../../../src/mcp/mcp.tools';
 
 export const PROJECT_MEMBERS_JWT_SECRET = 'project-members-test-secret';
+export const PROJECT_MEMBERS_WEB_SECRET = 'project-members-web-test-secret';
 
 export interface ProjectMembersHarness {
   app: INestApplication;
@@ -95,6 +97,7 @@ export async function buildProjectMembersApp(
 ): Promise<ProjectMembersHarness> {
   const config = new ConfigService({
     JWT_SECRET: PROJECT_MEMBERS_JWT_SECRET,
+    PO_SESSION_JWT_SECRET: PROJECT_MEMBERS_WEB_SECRET,
     PROJECT_OPS_TENANCY_ENABLED: 'true',
     PROJECT_OPS_ENTITLEMENTS_ENABLED: 'false',
     TIME_TRACKING_ENABLED: 'true',
@@ -212,6 +215,7 @@ export async function buildProjectMembersApp(
   }).compile();
 
   const app = module.createNestApplication();
+  app.use(webAppSessionContext);
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   // main.ts registers this one with useGlobalInterceptors.
   app.useGlobalInterceptors(new PublicUserInterceptor());

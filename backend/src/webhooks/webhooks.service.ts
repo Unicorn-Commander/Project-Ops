@@ -1,3 +1,4 @@
+import { assertWebAppChange } from '../auth/web-app-session';
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { User, WebhookDelivery, WebhookEndpoint } from '@prisma/client';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
@@ -92,6 +93,7 @@ export class WebhooksService {
     user: User,
     dto: CreateWebhookDto,
   ): Promise<CreatedWebhookEndpoint> {
+    assertWebAppChange();
     await this.assertDeliverableUrl(dto.url);
     const events = this.normalizeEvents(dto.events);
     const secret = generateWebhookSecret();
@@ -131,6 +133,7 @@ export class WebhooksService {
     id: string,
     dto: UpdateWebhookDto,
   ): Promise<SafeWebhookEndpoint | CreatedWebhookEndpoint> {
+    assertWebAppChange();
     if (dto.url !== undefined) await this.assertDeliverableUrl(dto.url);
     const events = dto.events !== undefined ? this.normalizeEvents(dto.events) : undefined;
     const rotatedSecret = dto.rotateSecret ? generateWebhookSecret() : undefined;
@@ -164,6 +167,7 @@ export class WebhooksService {
 
   /** Delete an endpoint (cascade-deletes its deliveries via the FK). */
   async remove(workspaceId: string, user: User, id: string): Promise<{ message: string }> {
+    assertWebAppChange();
     await this.workspaceContext.runForUser(
       user,
       async (tx) => {
@@ -227,6 +231,7 @@ export class WebhooksService {
     user: User,
     id: string,
   ): Promise<{ deliveryId: string; status: string }> {
+    assertWebAppChange();
     const endpoint = await this.workspaceContext.runForUser(
       user,
       (tx) => this.getOrThrow(tx, workspaceId, id),

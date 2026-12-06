@@ -1,3 +1,4 @@
+import { requestContext } from '../auth/web-app-session';
 import 'reflect-metadata';
 import {
   BadRequestException,
@@ -743,3 +744,9 @@ describe('DELETE /users/:id (PO-EXP-2): a hard delete refuses users who belong e
     expect(t.byId('alice')).toBeUndefined();
   });
 });
+
+// Existing service cases exercise an authenticated Project-Ops web session.
+beforeEach(() =>
+  jest.spyOn(requestContext, 'getStore').mockReturnValue({ request: { callerClass: 'H1' } as any }),
+);
+afterEach(() => jest.restoreAllMocks());

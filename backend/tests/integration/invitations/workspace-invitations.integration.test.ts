@@ -39,6 +39,7 @@ import { AuthController } from '../../../src/auth/auth.controller';
 import { AuthService } from '../../../src/auth/auth.service';
 import { JwtStrategy } from '../../../src/auth/strategies/jwt.strategy';
 import { JwtAuthGuard } from '../../../src/auth/guards/jwt-auth.guard';
+import { requestContext, webAppSessionContext } from '../../../src/auth/web-app-session';
 import { PatService } from '../../../src/auth/pat/pat.service';
 import { MembershipService } from '../../../src/common/workspace/membership.service';
 import { __resetAccessListCacheForTests } from '../../../src/auth/access-list';
@@ -218,7 +219,10 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
   const mail = jest.fn(() => {
     throw new Error('No outbound email permitted');
   });
-  const jwt = new JwtService({ secret: 'isolated-workspace-invite-test-only' });
+  const jwt = new JwtService({
+    secret: 'isolated-workspace-invite-test-only',
+    signOptions: { expiresIn: '1h' },
+  });
   let jwksServer: Server, realmIssuer: string, brigadeIssuer: string, privateKey: string;
   const previousBrigadeIssuers = process.env.BRIGADE_TRUSTED_ISSUERS;
   const signMachine = (claims: Record<string, unknown>) =>
@@ -247,6 +251,7 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     await prisma.$connect();
     config = new ConfigService({
       JWT_SECRET: 'isolated-workspace-invite-test-only',
+      PO_SESSION_JWT_SECRET: 'isolated-web-session-test-only',
       KEYCLOAK_URL: issuerBase,
       KEYCLOAK_REALM: 'uchub',
       BRIGADE_TRUSTED_ISSUERS: brigadeIssuer,
@@ -348,6 +353,7 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       ],
     }).compile();
     app = module.createNestApplication();
+    app.use(webAppSessionContext);
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
     app.use((req: any, _res: any, next: any) => {
       req.url = req.url.replace(/^\/api\/v1(?=\/)/, '');
@@ -405,12 +411,48 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     return { owner, ws };
   }
   const token = (u: User, verified = true) =>
-    jwt.sign({ sub: u.id, email: u.email, email_verified: verified }, { expiresIn: '1h' });
+    jwt.sign({ sub: u.id, email: u.email, email_verified: verified, po_session: true }, { secret: 'isolated-web-session-test-only', expiresIn: '1h' });
+  const asWebSession = <T>(fn: () => T): T =>
+    requestContext.run({ request: { callerClass: 'H1' } as any }, fn);
   const post = (u: User, path: string, body: any, verified = true) =>
     request(app.getHttpServer())
       .post(path)
       .set('Authorization', 'Bearer ' + token(u, verified))
       .send(body);
+  it('requires a web session for member writes while shared and sibling sessions can read projects', async () => {
+    const f = await fixture();
+    const endpoint = `/workspaces/${f.ws.id}/members`;
+    const before = await admin.membership.count({ where: { workspaceId: f.ws.id } });
+    const forged = jwt.sign(
+      { sub: f.owner.id, email: f.owner.email, po_session: true },
+      { expiresIn: '1h' },
+    );
+    const sibling = signMachine({
+      iss: realmIssuer,
+      sub: f.owner.keycloakId,
+      email: f.owner.email,
+      email_verified: true,
+      sid: 'fixture-session',
+      azp: 'meeting-ops-prod',
+      aud: 'project-ops',
+    });
+    for (const credential of [forged, sibling]) {
+      const denied = await request(app.getHttpServer())
+        .post(endpoint)
+        .set('Authorization', `Bearer ${credential}`)
+        .set('X-Workspace-Id', f.ws.id)
+        .send({ email: email() });
+      expect(denied.status).toBe(403);
+      expect(denied.body.message).toContain('only allowed from the Project-Ops web app');
+      const read = await request(app.getHttpServer())
+        .get('/projects')
+        .set('Authorization', `Bearer ${credential}`)
+        .set('X-Workspace-Id', f.ws.id);
+      expect(read.status).toBe(200);
+    }
+    expect(await admin.membership.count({ where: { workspaceId: f.ws.id } })).toBe(before);
+    expect((await post(f.owner, endpoint, { email: email() })).status).toBe(202);
+  });
   async function proposal() {
     const f = await fixture();
     const invited = email();
@@ -576,12 +618,12 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     expect(
       (await post(other.owner, '/workspace-invitations/accept', { token: f.invite.token })).status,
     ).toBe(403);
-    const p = await pat.create(f.owner, {
+    const p = await asWebSession(() => pat.create(f.owner, {
       name: 'isolated narrow PAT',
       scopes: ['read:projects'],
       expiresAt: new Date(Date.now() + 60000),
       workspaceId: f.ws.id,
-    });
+    }));
     for (const [method, path, body] of [
       ['post', `/workspaces/${f.ws.id}/invitations`, { email: email() }],
       ['get', `/workspaces/${f.ws.id}/invitations`, {}],
@@ -866,12 +908,12 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
         })
       ).status,
     ).toBe(403);
-    const p = await pat.create(f.owner, {
+    const p = await asWebSession(() => pat.create(f.owner, {
       name: 'isolated overscoped fixture',
       scopes: ['read:projects', 'write:projects', 'write:tasks', 'write:time'],
       workspaceId: f.ws.id,
       expiresAt: new Date(Date.now() + 60000),
-    });
+    }));
     for (const credential of [token(f.owner), p.plaintext])
       for (const path of ['/projects', '/tasks', '/time-entries', '/time-entries/timer/start']) {
         expect(
@@ -922,12 +964,12 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       where: { userKey_workspaceId: { userKey: f.owner.keycloakId!, workspaceId: f.ws.id } },
       data: { role: 'VIEWER' },
     });
-    const p = await pat.create(f.owner, {
+    const p = await asWebSession(() => pat.create(f.owner, {
       name: 'isolated MCP fixture',
       scopes: ['read:projects', 'write:projects'],
       workspaceId: f.ws.id,
       expiresAt: new Date(Date.now() + 60000),
-    });
+    }));
     async function rpc(credential: string, name: string, args = {}) {
       const r = await request(app.getHttpServer())
         .post('/mcp')
@@ -1186,9 +1228,12 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     await app.listen(0, '127.0.0.1');
     const port = (app.getHttpServer().address() as any).port;
     const sockets: ClientSocket[] = [];
-    async function connect(user: User, workspaceId: string) {
+    async function connect(user: User, workspaceId: string, issuedSession = false) {
+      const credential = issuedSession
+        ? (await auth.generateTokenForUser(user)).access_token
+        : token(user);
       const sock = io(`http://127.0.0.1:${port}/realtime`, {
-        auth: { token: token(user), workspaceId },
+        auth: { token: credential, workspaceId },
         transports: ['websocket'],
         reconnection: false,
       });
@@ -1223,7 +1268,7 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     }
     const gateway = app.get(RealtimeGateway);
     try {
-      const writer = await connect(f.owner, f.ws.id),
+      const writer = await connect(f.owner, f.ws.id, true),
         viewer = await connect(peer, f.ws.id),
         outsider = await connect(foreign.owner, foreign.ws.id);
       const events: any[] = [];
@@ -1469,7 +1514,7 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
     [
       'owner removes the member',
       (f: { owner: User; ws: { id: string } }, subject: string) =>
-        workspacesService().removeMember(f.owner, f.ws.id, subject),
+        asWebSession(() => workspacesService().removeMember(f.owner, f.ws.id, subject)),
     ],
   ])(
     'POREM-N1 (%s): a removal that waited on the membership row lock is stamped AFTER the wait, so an invitation issued during the wait cannot bring the person back',
@@ -1549,7 +1594,9 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       (tx) =>
         tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "userKey"=${subject} AND "workspaceId"=${f.ws.id} FOR SHARE`,
     );
-    const removal = settled(new UsersService(prisma).removeInWorkspace(f.ws.id, target.id));
+    const removal = settled(
+      asWebSession(() => new UsersService(prisma).removeInWorkspace(f.ws.id, target.id)),
+    );
     // An invitation to ANOTHER address of the same person: the delete's
     // revoke-by-email cannot reach it, only the fence can.
     const other = email();
@@ -1603,13 +1650,13 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       'owner removes the member',
       true,
       (f: { owner: User; ws: { id: string } }, who: User) =>
-        workspacesService().removeMember(f.owner, f.ws.id, who.keycloakId!),
+        asWebSession(() => workspacesService().removeMember(f.owner, f.ws.id, who.keycloakId!)),
     ],
     [
       'user delete',
       true,
       (f: { owner: User; ws: { id: string } }, who: User) =>
-        new UsersService(prisma).removeInWorkspace(f.ws.id, who.id),
+        asWebSession(() => new UsersService(prisma).removeInWorkspace(f.ws.id, who.id)),
     ],
   ])(
     'POREM-N1 lock order (%s): an accept forced to overlap the removal of the same person ends REVOKED with no deadlock and no 500',
@@ -1822,7 +1869,7 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
           status: 'ACTIVE',
         },
       });
-      await new UsersService(zoned as any).removeInWorkspace(f.ws.id, target.id);
+      await asWebSession(() => new UsersService(zoned as any).removeInWorkspace(f.ws.id, target.id));
       const deleted = await membershipRow(target.keycloakId!, f.ws.id);
       expect(deleted.status).toBe('REVOKED');
       expect(offNow(deleted.revokedAt)).toBeLessThan(60_000);
@@ -1883,13 +1930,13 @@ suite('manual workspace invitations: real HTTP guards and non-BYPASSRLS PostgreS
       },
     });
     const address = email();
-    await new UsersService(prisma).createAsOperator(f.ws.id, {
+    await asWebSession(() => new UsersService(prisma).createAsOperator(f.ws.id, {
       email: address,
       username: address,
       firstName: 'Operator',
       lastName: 'Created',
       keycloakId: subject,
-    });
+    }));
     expect(await membershipRow(subject, f.ws.id)).toMatchObject({
       status: 'ACTIVE',
       revokedAt: null,

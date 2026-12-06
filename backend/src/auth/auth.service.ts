@@ -47,6 +47,7 @@ import {
 import { fetchOidcUserInfo, trustedIssuerSet, OidcUserInfoResult } from './userinfo';
 
 export interface JwtPayload {
+  po_session?: true;
   sub: string;
   email: string;
   role: string;
@@ -186,6 +187,11 @@ export class AuthService {
     );
   }
 
+  private signWebSession(payload: JwtPayload): string {
+    const secret = this.configService.get<string>('PO_SESSION_JWT_SECRET');
+    return secret ? this.jwtService.sign(payload, { secret }) : this.jwtService.sign(payload);
+  }
+
   async validateUser(email: string): Promise<User | null> {
     const user = await this.usersService.findByEmail(email);
     if (!user || !user.isActive) {
@@ -259,10 +265,11 @@ export class AuthService {
       role: user.role,
       username: user.username,
       ver: sessionVersion(user),
+      po_session: true,
     };
     // PO-231: signed only while the effective workspace row is locked open.
     const fencedToken = await this.membershipService.withSessionFence(user, async () =>
-      this.jwtService.sign(payload),
+      this.signWebSession(payload),
     );
     await this.usersService.updateLastLogin(user.id);
 
@@ -931,13 +938,14 @@ export class AuthService {
       username: user.username,
       email_verified: (user as any).__verifiedEmail === true,
       ver: sessionVersion(user),
+      po_session: true,
     };
 
     // PO-231: the identity transaction has committed; this second fence locks
     // the effective workspace (re-selected now) while the session is signed,
     // so a suspension committed in between refuses it.
     const fencedToken = await this.membershipService.withSessionFence(user, async () =>
-      this.jwtService.sign(payload),
+      this.signWebSession(payload),
     );
 
     return {
@@ -1475,9 +1483,10 @@ export class AuthService {
       role: user.role,
       username: user.username,
       ver: sessionVersion(user),
+      po_session: true,
     };
     const fencedToken = await this.membershipService.withSessionFence(user, async () =>
-      this.jwtService.sign(payload),
+      this.signWebSession(payload),
     );
 
     this.logger.log(`Client ${user.email} signed up successfully with invitation token`);
