@@ -165,12 +165,16 @@ const zero = (): RekeyCounts => ({
 
 export interface RekeyOptions {
   /**
-   * PO-231: called with every workspace that holds a row under either key,
-   * read AFTER those membership rows are locked and before any membership
-   * write. The SSO caller refuses (or restarts) here when one of them is not
-   * in its locked workspace set or is not open; a throw rolls back the link.
+   * PO-231: called with every membership row under either key (its
+   * workspace and status), read AFTER those rows are locked FOR UPDATE and
+   * before any membership write, so a status changed meanwhile is the one
+   * seen. The SSO caller restarts here when a row's workspace is not in its
+   * locked set and refuses when a row that can veto (r2: not REVOKED) sits
+   * in a workspace that is not open; a throw rolls back the link.
    */
-  beforeMembershipWrites?: (workspaceIds: string[]) => void | Promise<void>;
+  beforeMembershipWrites?: (
+    memberships: Array<Pick<Membership, 'workspaceId' | 'status'>>,
+  ) => void | Promise<void>;
 }
 
 export async function rekeyIdentity(
@@ -228,9 +232,13 @@ export async function rekeyIdentity(
     if (total.attributions > 0) logRekey(logger, userId, total);
     return total;
   }
-  await options.beforeMembershipWrites?.([
-    ...new Set([...oldRows, ...newRows].map((row) => row.workspaceId)),
-  ]);
+  // A REVOKED tombstone moves with the account like any other row (or
+  // merges, the tombstone winning): left under the old key it would trip the
+  // sweep below, and keyed by nobody it would stop fencing the removed
+  // person out of that workspace.
+  await options.beforeMembershipWrites?.(
+    [...oldRows, ...newRows].map(({ workspaceId, status }) => ({ workspaceId, status })),
+  );
 
   const perWorkspace = new Map<string, RekeyCounts>();
   const countsFor = (workspaceId: string): RekeyCounts => {

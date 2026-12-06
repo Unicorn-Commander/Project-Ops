@@ -1,5 +1,5 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { MembershipStatus, Prisma } from '@prisma/client';
 import { workspaceUnavailableProblem } from '../http/problem-document';
 
 /**
@@ -52,6 +52,25 @@ export class WorkspaceLockSetChanged extends Error {
     super(`workspace lock set changed: ${workspaceIds.join(',')}`);
     this.name = 'WorkspaceLockSetChanged';
   }
+}
+
+/** The membership facts a lifecycle veto is decided on. */
+export type MembershipVetoRow = { workspaceId: string; status: MembershipStatus };
+
+/**
+ * PO-231 r2: may this membership row refuse an operation because its
+ * workspace is locked? Every status but REVOKED vetoes (fail closed for any
+ * status added later):
+ *
+ *  - ACTIVE grants access.
+ *  - SUSPENDED is a paused grant: the row keeps its role and an owner
+ *    resumes it in place (`setMemberPaused`), with no new add or invitation.
+ *  - REVOKED is a removal tombstone. It grants nothing; only an explicit add
+ *    or a newer invitation brings the person back, and each of those is its
+ *    own fenced operation on that workspace. It never vetoes.
+ */
+export function membershipCanVeto(membership: Pick<MembershipVetoRow, 'status'>): boolean {
+  return membership.status !== MembershipStatus.REVOKED;
 }
 
 /** Refusal for a planned workspace that has no row (never treated as open). */
@@ -128,6 +147,19 @@ export class WorkspaceLocks {
     if (!row) throw workspaceAbsentRefusal(workspaceId);
     if (row.status !== 'active') throw workspaceUnavailableProblem(workspaceId, row.status);
     return row;
+  }
+
+  /**
+   * PO-231 r2: the ONE check for an operation that writes a set of a user's
+   * membership rows (the SSO re-key), fed rows read AFTER the locks. Every
+   * row's workspace must be in the locked batch, tombstones included (the
+   * row is written either way: restart otherwise). Only a row that can veto
+   * (`membershipCanVeto`: not REVOKED) needs its workspace open.
+   */
+  requireMembershipsOpen(memberships: Iterable<MembershipVetoRow>): void {
+    const rows = [...memberships];
+    this.requireCovered(rows.map((m) => m.workspaceId));
+    for (const m of rows) if (membershipCanVeto(m)) this.requireOpen(m.workspaceId);
   }
 }
 

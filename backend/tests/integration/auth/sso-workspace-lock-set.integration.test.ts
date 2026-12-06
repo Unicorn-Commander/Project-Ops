@@ -1336,9 +1336,13 @@ suite('PO-231 one ordered workspace lock set (real PostgreSQL)', () => {
     entitle(b.auth, orgName);
     const kc = sub('twin');
     const mail = email('twin');
-    const ra = outcome(a.auth.validateKeycloakUser(kc, { email: mail, email_verified: true }, BEARER));
+    const ra = outcome(
+      a.auth.validateKeycloakUser(kc, { email: mail, email_verified: true }, BEARER),
+    );
     await g.reached; // A inserted the User (uncommitted); nothing is locked (new slug org)
-    const rb = outcome(b.auth.validateKeycloakUser(kc, { email: mail, email_verified: true }, BEARER));
+    const rb = outcome(
+      b.auth.validateKeycloakUser(kc, { email: mail, email_verified: true }, BEARER),
+    );
     await lockWaiters(1); // B's User INSERT waits on A's uncommitted unique keys
     g.release();
     expect([await ra, await rb]).toEqual(['ok', 'ok']);

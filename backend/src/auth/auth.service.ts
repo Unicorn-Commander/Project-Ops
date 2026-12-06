@@ -37,7 +37,7 @@ import {
   assertClientInviteCurrent,
   sha256Hex,
 } from '../contacts/client-invite';
-import { rekeyIdentity } from './identity-rekey';
+import { RekeyOptions, rekeyIdentity } from './identity-rekey';
 import { LoginAttemptLimiter } from './login-attempt-limiter';
 import {
   isHumanSessionPayload,
@@ -439,9 +439,10 @@ export class AuthService {
    * PO-231: the SSO decision flow under one ordered workspace lock set.
    *
    * plan (no locks): the user (by subject, else by email), every membership
-   * row under each key the operation reads or re-keys, the entitled org's
-   * workspace, any pending-invitation workspaces of a legacy first login, and
-   * the predicted session workspace.
+   * row under each key the operation reads or re-keys (REVOKED tombstones
+   * included: the re-key writes them, so they are locked, but they never
+   * veto), the entitled org's workspace, any pending-invitation workspaces
+   * of a legacy first login, and the predicted session workspace.
    *
    * act (all of those rows held FOR UPDATE): re-read everything, decide only
    * from the locked rows, then link / re-key, create the user, provision the
@@ -569,10 +570,13 @@ export class AuthService {
         }
         if (user && !user.isActive) throw new UnauthorizedException('User account is inactive');
 
-        // Refuse before any write: every workspace a re-key will touch
-        // (3271-1), the entitlement target unless it is to be created, and
-        // the session workspace the result will resolve to.
-        if (linking) for (const m of memberships) locks.requireOpen(m.workspaceId);
+        // Refuse before any write: every workspace where a re-key moves a
+        // row that can veto (3271-1; r2: a REVOKED tombstone is moved but
+        // never vetoes), the entitlement target unless it is to be created,
+        // and the session workspace the result will resolve to. The re-key
+        // repeats the membership check on the rows it reads under its own
+        // membership lock, which is the read that decides.
+        if (linking) locks.requireMembershipsOpen(memberships);
         let entitledTarget: string | null = null;
         if (org) {
           const id = await this.membershipService.entitledWorkspaceIdForPlan(tx, org);
@@ -585,9 +589,9 @@ export class AuthService {
 
         // ---- writes ------------------------------------------------------
         if (user && linking) {
-          await this.linkIdentityInTx(tx, user.id, keycloakId, (workspaceIds) => {
-            for (const id of workspaceIds) locks.requireOpen(id);
-          });
+          await this.linkIdentityInTx(tx, user.id, keycloakId, (rows) =>
+            locks.requireMembershipsOpen(rows),
+          );
           user = await tx.user.findUniqueOrThrow({ where: { id: user.id } });
           if (user.keycloakId !== keycloakId) {
             throw new UnauthorizedException('This email is linked to a different identity.');
@@ -669,7 +673,7 @@ export class AuthService {
     tx: Prisma.TransactionClient,
     userId: string,
     keycloakId: string,
-    beforeMembershipWrites: (workspaceIds: string[]) => void,
+    beforeMembershipWrites: NonNullable<RekeyOptions['beforeMembershipWrites']>,
   ): Promise<void> {
     const linked = await tx.user.updateMany({
       where: { id: userId, keycloakId: null },
