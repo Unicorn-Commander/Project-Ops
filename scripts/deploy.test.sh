@@ -71,8 +71,8 @@ grep -q '/api/v1/health/ready' "$PROBE_CALLS"
 grep -q 'Deployment Complete' "$scratch/success-output"
 ! grep -q 'example.com' "$scratch/success-output"
 
-# Exercise curl 8.5 against an actual loopback HTTP response. The first 503
-# must be retried, then a 200 must allow the migration step and success text.
+# Exercise real curl (8.5 on hosts, 7.88.1 in CI) against a loopback response.
+# The first 503 must be retried, then a 200 must allow migration and success.
 cat > "$scratch/stub.js" <<'EOF'
 const http = require('http');
 const fs = require('fs');
@@ -95,6 +95,7 @@ for i in {1..100}; do
 done
 [ -s "$scratch/port" ]
 ln -sf "$real_curl" "$scratch/bin/curl"
+# GNU sed -i is available in CI; rewrite only the scratch copy.
 sed -i "s#http://127.0.0.1:3201/api/v1/health/ready#http://127.0.0.1:$(cat "$scratch/port")/api/v1/health/ready#" "$scratch/scripts/deploy.sh"
 "$scratch/scripts/deploy.sh" > "$scratch/real-curl-output" 2>&1
 [ "$(cat "$scratch/requests")" = 2 ]

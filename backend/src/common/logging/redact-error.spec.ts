@@ -71,6 +71,32 @@ describe('redactText: URL userinfo', () => {
 });
 
 describe('redactText: secret query params', () => {
+  it.each([
+    'accesstoken',
+    'refreshtoken',
+    'authtoken',
+    'idtoken',
+    'sessiontoken',
+    'clientsecret',
+    'apitoken',
+    'privatekey',
+    'newpassword',
+    'authorization',
+    'usercredential',
+    'serviceSession',
+    'jwtBearer',
+    'AcCeSsToKeN',
+    'clientSecret',
+    '%61ccess%74oken',
+    '%2561ccess%2574oken',
+    '%63lient%73ecret',
+    '%2563lient%2573ecret',
+  ])('redacts core secret substring in query name %s', (name) => {
+    const input = `/api/v1/things?${name}=example-value&a=1`;
+    expect(redactText(input)).toBe('/api/v1/things?a=1');
+    expect(redactRequestUrl(input)).toBe('/api/v1/things?a=1');
+  });
+
   it.each([2, 3, 6])('redacts a secret name encoded %i times', (depth) => {
     const name = Array.from({ length: depth - 1 }).reduce<string>(
       (encoded) => encodeURIComponent(encoded),

@@ -77,6 +77,12 @@ describe('SentryFilter', () => {
     '%54o%4BeN',
     '%ZZ',
     'X-%41mz-Date',
+    'accesstoken',
+    'clientsecret',
+    '%61ccess%74oken',
+    '%2561ccess%2574oken',
+    '%63lient%73ecret',
+    '%2563lient%2573ecret',
     ...[2, 3, 6].map((depth) =>
       Array.from({ length: depth - 1 }).reduce<string>(
         (encoded) => encodeURIComponent(encoded),
