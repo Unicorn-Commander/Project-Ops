@@ -86,12 +86,37 @@ function make(status = 'active') {
     workspaceInvitation: { findMany: jest.fn(async () => []) },
     $queryRaw: jest.fn(async () => []),
     $executeRaw: jest.fn(async () => 1),
-    $transaction: jest.fn(async (fn: any) => {
-      const result = await fn(prisma);
-      committed = true;
-      return result;
-    }),
+    $transaction: jest.fn(),
   };
+  // Keep root and transaction model clients distinct. A root-client write in
+  // the fenced SSO operation must fail loudly instead of being accidentally
+  // accepted by a mock that aliases both clients.
+  const transactionClient: any = { ...prisma };
+  for (const model of ['user', 'workspace', 'membership', 'personalAccessToken']) {
+    transactionClient[model] = {};
+    for (const [method, implementation] of Object.entries(prisma[model])) {
+      transactionClient[model][method] = jest.fn((...args: any[]) =>
+        (implementation as (...values: any[]) => unknown)(...args),
+      );
+    }
+  }
+  for (const [model, methods] of Object.entries({
+    user: ['create', 'updateMany'],
+    workspace: ['create', 'updateMany'],
+    membership: ['upsert', 'updateMany', 'delete'],
+    personalAccessToken: ['updateMany'],
+  })) {
+    for (const method of methods) {
+      prisma[model][method] = jest.fn(() => {
+        throw new Error(`root-client write: ${model}.${method}`);
+      });
+    }
+  }
+  prisma.$transaction = jest.fn(async (fn: any) => {
+    const result = await fn(transactionClient);
+    committed = true;
+    return result;
+  });
   const config = {
     get: (key: string, fallback?: unknown) =>
       ({ PROJECT_OPS_TENANCY_ENABLED: 'true', DEFAULT_WORKSPACE_ID: 'ws-bootstrap' })[key] ??
@@ -161,19 +186,18 @@ describe('AuthService SSO lifecycle fence', () => {
     expect(t.prisma.user.updateMany).not.toHaveBeenCalled();
   });
 
-  it('signs the SSO session while the transaction is still uncommitted', async () => {
+  it('defers SSO signing until after the identity transaction commits', async () => {
     const t = make('active');
     const user = await t.auth.validateKeycloakUser('sub-3', {
       email: 'member@fictional.example',
       email_verified: true,
     });
 
-    expect(t.jwt.sign).toHaveBeenCalledTimes(1);
-    expect((user as any).__fencedToken).toBe('fenced-token');
-    expect((user as any).__fencedToken).not.toBe('late-token');
+    expect(t.jwt.sign).not.toHaveBeenCalled();
+    expect((user as any).__fencedWorkspaceId).toBe('ws-acme');
   });
 
-  it('reuses the fenced session after commit instead of signing outside the fence', async () => {
+  it('takes a fresh workspace fence when the SSO session is issued', async () => {
     const t = make('active');
     const user = await t.auth.validateKeycloakUser('sub-4', {
       email: 'member2@fictional.example',
@@ -182,8 +206,26 @@ describe('AuthService SSO lifecycle fence', () => {
 
     const result = await t.auth.generateTokenForUser(user);
 
-    expect(result.access_token).toBe('fenced-token');
+    expect(result.access_token).toBe('late-token');
     expect(t.jwt.sign).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses if the workspace is suspended after identity commit', async () => {
+    const t = make('active');
+    const user = await t.auth.validateKeycloakUser('sub-6', {
+      email: 'member4@fictional.example',
+      email_verified: true,
+    });
+    t.prisma.workspace.findUnique.mockImplementation(async ({ where }: any) =>
+      where.id === 'ws-acme'
+        ? { id: 'ws-acme', slug: SLUG, displayName: 'New workspace', status: 'suspended' }
+        : null,
+    );
+
+    await expect(t.auth.generateTokenForUser(user)).rejects.toBeInstanceOf(
+      ProblemDocumentException,
+    );
+    expect(t.jwt.sign).not.toHaveBeenCalled();
   });
 
   it('takes the lifecycle lock before the transaction user write', async () => {
@@ -196,8 +238,6 @@ describe('AuthService SSO lifecycle fence', () => {
 
     expect(t.prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(t.prisma.$queryRaw).toHaveBeenCalled();
-    expect(t.prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
-      t.prisma.user.create.mock.invocationCallOrder[0],
-    );
+    expect(t.prisma.user.create).not.toHaveBeenCalled();
   });
 });
