@@ -11,7 +11,7 @@ printf 'DOMAIN=portal.example.com\nAPI_DOMAIN=api.example.com\n' > "$scratch/inf
 
 cat > "$scratch/bin/docker" <<'EOF'
 #!/usr/bin/env bash
-if [ "$1" = inspect ]; then echo healthy; fi
+if [ "$1" = inspect ]; then echo "${INSPECT_RESULT:-healthy}"; fi
 EOF
 cat > "$scratch/bin/curl" <<'EOF'
 #!/usr/bin/env bash
@@ -40,6 +40,16 @@ EOF
 chmod +x "$scratch/bin/"*
 
 export PATH="$scratch/bin:$PATH" PROBE_CALLS="$scratch/calls"
+set +e
+INSPECT_RESULT=unhealthy "$scratch/scripts/deploy.sh" > "$scratch/live-stdout" 2> "$scratch/live-stderr"
+live_status=$?
+set -e
+[ "$live_status" -ne 0 ]
+grep -q 'container health status: unhealthy' "$scratch/live-stderr"
+grep -q 'docker compose ps project-ops-backend' "$scratch/live-stderr"
+grep -q 'docker compose logs project-ops-backend' "$scratch/live-stderr"
+! grep -q 'Deployment Complete' "$scratch/live-stdout" "$scratch/live-stderr"
+
 set +e
 PROBE_RESULT=503 "$scratch/scripts/deploy.sh" > "$scratch/failure-stdout" 2> "$scratch/failure-stderr"
 failure_status=$?

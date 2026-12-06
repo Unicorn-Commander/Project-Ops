@@ -33,7 +33,11 @@ for i in {1..30}; do
   sleep 2
 done
 if [ "$healthy" != true ]; then
-  echo "ERROR: backend did not become live." >&2
+  {
+    echo "ERROR: backend did not become live (container health status: $status)."
+    echo "Inspect its state: cd \"$PROJECT_DIR/infrastructure/docker\" && docker compose ps project-ops-backend"
+    echo "Read its logs: cd \"$PROJECT_DIR/infrastructure/docker\" && docker compose logs project-ops-backend"
+  } >&2
   exit 1
 fi
 
