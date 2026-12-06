@@ -45,8 +45,8 @@ last_status=000
 for i in {1..30}; do
   : > "$ready_body"
   # --fail-with-body keeps the fixed readiness reason on a 503 while retaining
-  # curl's non-zero exit status (the -f gate).
-  if last_status=$(curl -fsS --fail-with-body --max-time 3 -o "$ready_body" -w '%{http_code}' http://127.0.0.1:3201/api/v1/health/ready); then
+  # curl's non-zero exit status.
+  if last_status=$(curl -sS --fail-with-body --max-time 3 -o "$ready_body" -w '%{http_code}' http://127.0.0.1:3201/api/v1/health/ready); then
     ready=true
     break
   fi

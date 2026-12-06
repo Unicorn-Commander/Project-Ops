@@ -2,8 +2,9 @@
 set -euo pipefail
 
 source_script="$(cd "$(dirname "$0")" && pwd)/deploy.sh"
+real_curl=$(command -v curl)
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/po-deploy-test.XXXXXX")
-trap 'rm -rf "$scratch"' EXIT
+trap 'if [ -n "${stub_pid:-}" ]; then kill "$stub_pid" 2>/dev/null || true; fi; rm -rf "$scratch"' EXIT
 mkdir -p "$scratch/scripts" "$scratch/infrastructure/docker" "$scratch/bin"
 cp "$source_script" "$scratch/scripts/deploy.sh"
 printf 'DOMAIN=portal.example.com\nAPI_DOMAIN=api.example.com\n' > "$scratch/infrastructure/docker/.env"
@@ -59,4 +60,33 @@ PROBE_RESULT=200 "$scratch/scripts/deploy.sh" > "$scratch/success-output" 2>&1
 grep -q '/api/v1/health/ready' "$PROBE_CALLS"
 grep -q 'Deployment Complete' "$scratch/success-output"
 ! grep -q 'example.com' "$scratch/success-output"
+
+# Exercise curl 8.5 against an actual loopback HTTP response. The first 503
+# must be retried, then a 200 must allow the migration step and success text.
+cat > "$scratch/stub.js" <<'EOF'
+const http = require('http');
+const fs = require('fs');
+let count = 0;
+const server = http.createServer((_request, response) => {
+  count += 1;
+  fs.writeFileSync(process.argv[3], String(count));
+  response.writeHead(count === 1 ? 503 : 200, { 'Content-Type': 'application/json' });
+  response.end(count === 1
+    ? '{"status":"error","details":{"database":{"status":"down","message":"query_failed"}}}'
+    : '{"status":"ok"}');
+});
+server.listen(0, '127.0.0.1', () => fs.writeFileSync(process.argv[2], String(server.address().port)));
+EOF
+node "$scratch/stub.js" "$scratch/port" "$scratch/requests" &
+stub_pid=$!
+for i in {1..100}; do
+  [ -s "$scratch/port" ] && break
+  /bin/sleep 0.05
+done
+[ -s "$scratch/port" ]
+ln -sf "$real_curl" "$scratch/bin/curl"
+sed -i "s#http://127.0.0.1:3201/api/v1/health/ready#http://127.0.0.1:$(cat "$scratch/port")/api/v1/health/ready#" "$scratch/scripts/deploy.sh"
+"$scratch/scripts/deploy.sh" > "$scratch/real-curl-output" 2>&1
+[ "$(cat "$scratch/requests")" = 2 ]
+grep -q 'Deployment Complete' "$scratch/real-curl-output"
 echo 'deploy readiness gate tests passed'
