@@ -79,4 +79,33 @@ describe('integrations dashboard authentication', () => {
     expect(signedIn.status).toBe(200);
     expect(signedIn.body).toEqual(report);
   });
+
+  it.each(['HEAD /api/v1/health/integrations', 'GET /api/v1/health/integrations/'])(
+    'requires sign-in for %s and serves signed-in callers',
+    async (route) => {
+      const [method, path] = route.split(' ');
+      const anonymous =
+        method === 'HEAD'
+          ? await request(app.getHttpServer()).head(path)
+          : await request(app.getHttpServer()).get(path);
+      expect(anonymous.status).toBe(401);
+
+      const signedIn =
+        method === 'HEAD'
+          ? await request(app.getHttpServer())
+              .head(path)
+              .set('Authorization', 'Bearer signed-in-example')
+          : await request(app.getHttpServer())
+              .get(path)
+              .set('Authorization', 'Bearer signed-in-example');
+      expect(signedIn.status).toBe(200);
+      if (method === 'GET') expect(signedIn.body).toEqual(report);
+    },
+  );
+
+  it('does not expose the report to an anonymous unrouted method', async () => {
+    const response = await request(app.getHttpServer()).post('/api/v1/health/integrations');
+    expect(response.status).toBe(404);
+    expect(response.body).not.toHaveProperty('integrations');
+  });
 });
