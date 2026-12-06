@@ -7,7 +7,7 @@ import { redactError } from '../common/logging/redact-error';
 export type IntegrationStatus = 'ok' | 'down' | 'not_configured';
 
 /**
- * Fixed, secret-free reason words surfaced on the PUBLIC /health/integrations
+ * Fixed, secret-free reason words surfaced on the signed-in /health/integrations
  * body for a `down` integration. The raw error (which can embed a DSN with a
  * password, or a presigned URL with a signature) goes only to the log, through
  * the single `redactError` helper.

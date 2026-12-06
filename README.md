@@ -307,7 +307,7 @@ Health endpoints distinguish process liveness, database readiness and integratio
 | `GET /api/v1/health/live` | Process liveness |
 | `GET /api/v1/health/ready` | Database readiness |
 | `GET /api/v1/health` | Database and memory checks |
-| `GET /api/v1/health/integrations` | Database, Keycloak, Brigade, registry and storage status as `ok`, `down` or `not_configured` |
+| `GET /api/v1/health/integrations` | Signed-in dashboard: database, Keycloak, Brigade, registry and storage status as `ok`, `down` or `not_configured` |
 | `GET /api/v1/health/mcp-metrics` | Process-local MCP call outcomes and latency |
 
 ## Part of Unicorn Commander
