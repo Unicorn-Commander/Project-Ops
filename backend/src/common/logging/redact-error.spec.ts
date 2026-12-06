@@ -133,6 +133,13 @@ describe('redactText: secret query params', () => {
     expect(redactText('https://h/b?a=1&signature=x&secretKey=y&b=2')).toBe('https://h/b?a=1&b=2');
   });
 
+  it('scans a long query with repeated secret and safe names', () => {
+    const pairs = Array.from({ length: 1000 }, (_, i) => `keep${i}=v${i}&token=hidden${i}`);
+    const input = `/api/v1/things?${pairs.join('&')}`;
+    const expected = `/api/v1/things?${pairs.map((_, i) => `keep${i}=v${i}`).join('&')}`;
+    expect(redactRequestUrl(input)).toBe(expected);
+  });
+
   // PO146-R2-1 (grok P1): password= in URL query form was not stripped.
   it('drops a password= query param and keeps the rest of the query', () => {
     const out = redactText('postgresql://db:5432/x?user=app&password=s3cret&sslmode=require');

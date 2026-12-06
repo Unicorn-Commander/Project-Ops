@@ -94,7 +94,9 @@ function stripSecretQueryParams(input: string, includeXAmz = false): string {
       out.slice(0, match.index) +
       replacement +
       out.slice(match.index + match[0].length + (trailing ? 1 : 0));
-    QUERY_PARAM.lastIndex = 0;
+    // The next parameter shifts into the removed span. Restart there, not at
+    // the start of the URL, so a long query is scanned only once.
+    QUERY_PARAM.lastIndex = match.index;
   }
   return out;
 }
