@@ -581,7 +581,7 @@ export class AuthService {
         const provisioned =
           org && org !== bootstrapId ? (entitledTarget ?? NEW_ENTITLED_WORKSPACE) : null;
         const predicted = selectEffectiveWorkspace(memberships, tenancy, bootstrapId, provisioned);
-        if (predicted !== NEW_ENTITLED_WORKSPACE) locks.requireOpen(predicted);
+        if (predicted !== NEW_ENTITLED_WORKSPACE) locks.requireSessionTarget(predicted);
 
         // ---- writes ------------------------------------------------------
         if (user && linking) {
@@ -630,7 +630,7 @@ export class AuthService {
 
         // The ACTUAL session workspace after this transaction's writes.
         const sessionWorkspaceId = await this.membershipService.sessionWorkspaceIdInTx(tx, user);
-        locks.requireOpen(sessionWorkspaceId);
+        locks.requireSessionTarget(sessionWorkspaceId);
 
         return Object.assign(user, {
           __verifiedEmail:

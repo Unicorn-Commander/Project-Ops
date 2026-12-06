@@ -445,17 +445,29 @@ suite('PO-231 one ordered workspace lock set (real PostgreSQL)', () => {
     expect(await userBySub(kc)).toBeNull();
   });
 
-  it('rule 2: an ABSENT bootstrap row is never a session target; the first login refuses and writes nothing', async () => {
+  it('rule 2: an ABSENT bootstrap row is never a membership or entitlement target', async () => {
     const missing = randomUUID();
-    const s = await stack({ DEFAULT_WORKSPACE_ID: missing });
-    const kc = sub('allowlist-absent');
+    // An entitlement naming the absent bootstrap is refused before any write.
+    const s = await stack({ ...ENTITLED, DEFAULT_WORKSPACE_ID: missing });
+    entitle(s.auth, missing);
+    const kc = sub('boot-absent');
     expect(
       await outcome(
-        s.auth.validateKeycloakUser(kc, { email: email('allow-absent'), email_verified: true }),
+        s.auth.validateKeycloakUser(
+          kc,
+          { email: email('boot-absent'), email_verified: true },
+          BEARER,
+        ),
       ),
     ).toBe('403 Forbidden');
     expect(await userBySub(kc)).toBeNull();
-    expect(await admin.workspace.findUnique({ where: { id: missing } })).toBeNull();
+    // As a session-only fallback it is admitted (the unconfigured default,
+    // as at request time), but no membership is ever written into it.
+    const plain = await stack({ DEFAULT_WORKSPACE_ID: missing });
+    const user = await localUser('boot-absent-seed');
+    await outcome(plain.membership.resolveAndAuthorize(user));
+    expect(await membershipsOf(user.id)).toEqual([]);
+    expect(await admin.membership.count({ where: { workspaceId: missing } })).toBe(0);
   });
 
   it('3243-3: the request-time bootstrap seed never inserts a membership into a locked bootstrap', async () => {

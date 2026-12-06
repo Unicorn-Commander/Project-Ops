@@ -320,7 +320,7 @@ export class MembershipService {
       async (tx) => [await target(tx)],
       async (tx, locks) => {
         const workspaceId = await target(tx);
-        locks.requireOpen(workspaceId);
+        locks.requireSessionTarget(workspaceId);
         return fn(workspaceId);
       },
     );

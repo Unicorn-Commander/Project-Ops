@@ -22,8 +22,10 @@ import { workspaceUnavailableProblem } from '../http/problem-document';
  *      operation ever locks a second batch.
  *
  * A planned id with no row is ABSENT: neither open nor locked, never a
- * membership or session target. An operation that creates the row does so
- * with a plain INSERT on the primary key / slug unique index: a concurrent
+ * membership or entitlement target (`requireOpen` refuses it); only a
+ * session-only fallback may be absent (`requireSessionTarget`). An
+ * operation that creates the row does so with a plain INSERT on the primary
+ * key / slug unique index: a concurrent
  * creator either commits first (the INSERT fails with P2002, the transaction
  * rolls back, and the next attempt locks and reads the row) or waits for this
  * transaction. That unique index is the lock a concurrent creator (and so any
@@ -103,6 +105,18 @@ export class WorkspaceLocks {
   adoptCreated(row: LockedWorkspaceRow): void {
     (this.planned as Set<string>).add(row.id);
     (this.rows as Map<string, LockedWorkspaceRow>).set(row.id, row);
+  }
+
+  /**
+   * A SESSION-only target (no row is written there: the bootstrap fallback
+   * of a user with no membership). Locked refuses with the lifecycle
+   * problem. Absent is the unconfigured default workspace and is admitted,
+   * exactly as request-time resolution treats it; it is never a membership
+   * target (`requireOpen`). A row created later is fenced per request.
+   */
+  requireSessionTarget(workspaceId: string): void {
+    const row = this.row(workspaceId);
+    if (row && row.status !== 'active') throw workspaceUnavailableProblem(workspaceId, row.status);
   }
 
   /**
