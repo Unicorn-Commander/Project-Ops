@@ -10,7 +10,7 @@ import { generatePat, isPatToken, verifyPat } from './pat.util';
 export interface CreatePatInput {
   name: string;
   scopes?: string[];
-  expiresAt?: Date | null;
+  expiresAt?: Date | string | null;
   /**
    * Workspace to bind the token to. When provided it MUST be a workspace the
    * caller is an active member of (enforced via MembershipService); when
@@ -272,16 +272,21 @@ export class PatService {
     return cleaned as PatScope[];
   }
 
-  private normalizeExpiry(expiresAt?: Date | string | null): Date | null {
-    if (expiresAt === null || expiresAt === undefined || expiresAt === '') {
-      return null;
+  private normalizeExpiry(expiresAt?: Date | string | null): Date {
+    const now = Date.now();
+    if (expiresAt === undefined) return new Date(now + 90 * 86_400_000);
+    if (expiresAt === null || expiresAt === '' || expiresAt === 'never') {
+      throw new BadRequestException('expiresAt must be a finite future date');
     }
     const d = expiresAt instanceof Date ? expiresAt : new Date(expiresAt);
     if (Number.isNaN(d.getTime())) {
       throw new BadRequestException('expiresAt must be a valid date');
     }
-    if (d.getTime() <= Date.now()) {
+    if (d.getTime() <= now) {
       throw new BadRequestException('expiresAt must be in the future');
+    }
+    if (d.getTime() > now + 365 * 86_400_000) {
+      throw new BadRequestException('expiresAt must be within 365 days');
     }
     return d;
   }

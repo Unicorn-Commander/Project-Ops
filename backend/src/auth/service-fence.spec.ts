@@ -7,6 +7,7 @@ import { UsersService } from '../users/users.service';
 import { ContactsService } from '../contacts/contacts.service';
 import { OrganizationsService } from '../organizations/organizations.service';
 import { ProjectMembersService } from '../projects/project-members.service';
+import { ProjectsService } from '../projects/projects.service';
 import { ProjectOpsTools } from '../mcp/mcp.tools';
 
 const config = {
@@ -90,6 +91,44 @@ const serviceMethods: [string, any, string, unknown[]][] = [
 ];
 
 describe('FENCE0-PO-2 shared service fence', () => {
+  it.each(callers)('%s retains project, member, PAT, and MCP lookups', async (_label, fields) => {
+    const req = { headers: {}, ...fields } as any;
+    await requestContext.run({ request: req }, async () => {
+      classifyAuthenticatedRequest(req, config);
+      const projects = {
+        listWhere: async () => ({}),
+        workspaceContext: {
+          runForUser: async (_user: any, fn: any) =>
+            fn({ project: { findMany: async () => [], count: async () => 0 } }),
+        },
+        buildTaskStats: async () => new Map(),
+        buildLoggedSeconds: async () => new Map(),
+      };
+      // This is the lookup behind GET /api/v1/projects, including the
+      // meeting-ops-prod forwarded-token case.
+      await expect(
+        ProjectsService.prototype.findAll.call(projects as any, 'w', user),
+      ).resolves.toEqual({ projects: [], total: 0 });
+      const members = {
+        requireMember: async () => ({ role: 'MEMBER' }),
+        prisma: { membership: { findMany: async () => [] } },
+      };
+      await expect(
+        WorkspacesService.prototype.listMembers.call(members as any, user, 'w'),
+      ).resolves.toEqual([]);
+      const pats = { prisma: { personalAccessToken: { findMany: async () => [] } } };
+      await expect(PatService.prototype.list.call(pats as any, 'u')).resolves.toEqual([]);
+      const tools = {
+        requireWorkspaceAdmin: () => ({ listMembers: async () => [] }),
+        resolveWorkspace: async () => 'w',
+        logger: { log: () => {} },
+      };
+      await expect(
+        ProjectOpsTools.prototype.listMembers.call(tools as any, user, {}),
+      ).resolves.toEqual([]);
+    });
+  });
+
   it.each(callers)(
     '%s classifies and enforces the service boundary',
     async (_label, fields, permitted) => {
@@ -97,7 +136,7 @@ describe('FENCE0-PO-2 shared service fence', () => {
       await requestContext.run({ request: req }, async () => {
         const callerClass = classifyAuthenticatedRequest(req, config);
         expect(callerClass === 'H1').toBe(permitted);
-        for (const [_label, proto, method, args] of serviceMethods) {
+        for (const [, proto, method, args] of serviceMethods) {
           const instance = Object.create(proto);
           const outcome = await Promise.resolve()
             .then(() => instance[method](...args))
