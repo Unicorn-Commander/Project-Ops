@@ -30,23 +30,24 @@ describe('PrismaHealthIndicator: public 503 body never carries the raw error', (
     const body = JSON.stringify(result);
 
     expect((result as any).database.status).toBe('down');
-    expect((result as any).database.message).toBe('connect_failed');
+    expect((result as any).database.message).toBe('query_failed');
     expect(body).not.toContain('127.0.0.1');
     expect(body).not.toContain('s3cret');
     expect(body).not.toContain('postgresql://');
     expect(body).not.toContain("Can't reach database server");
 
-    // The log keeps the redacted detail (credentials stripped, no password).
+    // Only a fixed reason reaches the log.
     const logged = errSpy.mock.calls.map((c) => c.join(' ')).join('\n');
     expect(logged).toContain('database probe failed');
     expect(logged).not.toContain('s3cret');
+    expect(logged).not.toContain('127.0.0.1');
   });
 
-  it('classifies a timeout as the fixed word "timeout"', async () => {
+  it('classifies a driver timeout as a query failure', async () => {
     const { indicator, prisma } = makeIndicator();
     prisma.$queryRaw.mockRejectedValue(new Error('connection timeout after 5000ms'));
     const result = await indicator.isHealthy('database');
-    expect((result as any).database.message).toBe('timeout');
+    expect((result as any).database.message).toBe('query_failed');
   });
 
   it('a successful probe is still reported up', async () => {
