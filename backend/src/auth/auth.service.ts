@@ -9,6 +9,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { v4 as uuidv4 } from 'uuid';
 import { ConfigService } from '@nestjs/config';
 import { UsersService } from '../users/users.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -29,6 +30,7 @@ import {
 import {
   MembershipService,
   ActiveWorkspaceMembership,
+  selectEffectiveWorkspace,
 } from '../common/workspace/membership.service';
 import { NoWorkspaceAccessException } from './no-workspace-access.exception';
 import { OwnershipReconcileException } from '../common/workspace/ownership-reconcile.exception';
@@ -89,6 +91,7 @@ type CachedSsoAccess = {
 };
 
 const ENTITLEMENT_CACHE_TTL_MS = 900_000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** PO-BF-1: the one refusal text for every failed password sign-in. */
 export const INVALID_CREDENTIALS_MESSAGE = 'Invalid credentials';
@@ -623,8 +626,7 @@ export class AuthService {
         ? resolvedAccess
         : (resolvedAccess ?? (await this.resolveSsoAccess(email, accessToken)));
       let invited = false;
-      let invitedWorkspaceId: string | null = null;
-      let invitationWorkspaceIds = new Set<string>();
+      let pendingInvites: Array<{ id: string; workspaceId: string; createdAt: Date }> = [];
       if (
         !user &&
         tenancyEnabled((k) => this.configService.get<string>(k)) &&
@@ -634,79 +636,51 @@ export class AuthService {
         typeof email === 'string' &&
         email.trim() !== ''
       ) {
-        const pendingInvites = await tx.workspaceInvitation.findMany({
+        pendingInvites = await tx.workspaceInvitation.findMany({
           where: {
             email: email.trim().toLowerCase(),
             status: 'pending',
             expiresAt: { gt: new Date() },
-            workspace: { status: 'active' },
           },
           select: { id: true, workspaceId: true, createdAt: true },
           orderBy: { createdAt: 'desc' },
         });
-        // Take every candidate workspace lock in one canonical order before
-        // evaluating invitations newest-first. Locking in invitation order
-        // lets two first logins with opposite invite order deadlock.
-        const openInviteWorkspaces = new Set(
-          await this.membershipService.assertWorkspacesOpenInTx(
-            tx,
-            pendingInvites.map((invite) => invite.workspaceId),
-            'update',
-            { skipLocked: true },
-          ),
-        );
-        invitationWorkspaceIds = new Set(pendingInvites.map((invite) => invite.workspaceId));
-        for (const pendingInvite of pendingInvites) {
-          // An invitation to a locked workspace is skipped. All candidates
-          // were status-checked under their locks above, so this tombstone
-          // decision shares the same transaction and lock snapshot.
-          if (!openInviteWorkspaces.has(pendingInvite.workspaceId)) continue;
-          const blocking = await tx.membership.findFirst({
-            where: {
-              userKey: keycloakId,
-              workspaceId: pendingInvite.workspaceId,
-              status: MembershipStatus.REVOKED,
-              OR: [{ revokedAt: null }, { revokedAt: { gte: pendingInvite.createdAt } }],
-            },
-            select: { userKey: true },
-          });
-          if (!blocking) {
-            invited = true;
-            invitedWorkspaceId = pendingInvite.workspaceId;
-            break;
-          }
-        }
       }
-      if (!user && !access?.allowed && !invited) throw new NoWorkspaceAccessException();
 
       const membershipKey = user ? MembershipService.membershipKey(user) : null;
       const existingMemberships = membershipKey
         ? await tx.membership.findMany({ where: { userKey: membershipKey } })
         : [];
       let entitledWorkspaceId: string | null = null;
-      if (access?.allowed && access.orgId) {
+      if (this.membershipService.isTenancyEnabled() && access?.allowed && access.orgId) {
         entitledWorkspaceId = await this.membershipService.entitledWorkspaceIdInTx(
           tx,
           access.orgId,
         );
       }
-      const activeExisting = existingMemberships
-        .filter((membership) => membership.status === MembershipStatus.ACTIVE)
-        .sort((a, b) => Number(b.isDefault) - Number(a.isDefault))[0];
-      // resolveAndAuthorize selects the user's ACTIVE default membership (or
-      // first membership), not the entitlement workspace. Mirror that choice
-      // for the session fence. The entitlement workspace remains a separate
-      // provisioning target and is locked below as well.
-      const sessionWorkspaceIdBeforeWrites =
-        activeExisting?.workspaceId ??
-        (access?.allowed && access.orgId
-          ? entitledWorkspaceId
-          : (invitedWorkspaceId ?? this.membershipService.bootstrapWorkspaceId));
+      let workspaceIdHint: string | undefined;
+      const entitledOrgIsProvisioned =
+        !!access?.allowed &&
+        !!access.orgId &&
+        access.orgId !== this.membershipService.bootstrapWorkspaceId;
+      if (entitledOrgIsProvisioned && !entitledWorkspaceId) {
+        workspaceIdHint = UUID_RE.test(access!.orgId!) ? access!.orgId! : uuidv4();
+        entitledWorkspaceId = workspaceIdHint;
+      }
+
+      // Predict the result after this transaction's own membership write. An
+      // invitation is deliberately not an input: it does not create a
+      // membership on this path.
+      const predictedSessionWorkspaceId = selectEffectiveWorkspace(
+        existingMemberships,
+        this.membershipService.isTenancyEnabled(),
+        this.membershipService.bootstrapWorkspaceId,
+        entitledOrgIsProvisioned ? entitledWorkspaceId : null,
+      );
       const workspacesToLock = [
-        ...(sessionWorkspaceIdBeforeWrites &&
-        !invitationWorkspaceIds.has(sessionWorkspaceIdBeforeWrites)
-          ? [sessionWorkspaceIdBeforeWrites]
-          : []),
+        ...pendingInvites.map((invite) => invite.workspaceId),
+        ...(entitledWorkspaceId ? [entitledWorkspaceId] : []),
+        predictedSessionWorkspaceId,
         ...(user && !user.keycloakId
           ? existingMemberships.map((membership) => membership.workspaceId)
           : []),
@@ -715,7 +689,41 @@ export class AuthService {
       // Lock in sorted order before linking/re-keying or creating the user.
       // FOR UPDATE is intentional: entitlement provisioning may rename the
       // same row and must never upgrade a SHARE lock concurrently.
-      await this.membershipService.assertWorkspacesOpenInTx(tx, workspacesToLock, 'update');
+      const openWorkspaces = new Set(
+        await this.membershipService.assertWorkspacesOpenInTx(tx, workspacesToLock, 'update', {
+          skipLocked: true,
+        }),
+      );
+      // Invitation candidates may be skipped when their workspace is locked,
+      // but the effective session and entitlement targets may never be.
+      for (const requiredWorkspaceId of [
+        predictedSessionWorkspaceId,
+        ...(entitledWorkspaceId ? [entitledWorkspaceId] : []),
+      ]) {
+        if (!openWorkspaces.has(requiredWorkspaceId)) {
+          await this.membershipService.assertWorkspaceOpenInTx(tx, requiredWorkspaceId, 'update');
+        }
+      }
+
+      // Evaluate invitations newest-first only after every candidate row has
+      // been locked in the same canonical batch as the other targets.
+      for (const pendingInvite of pendingInvites) {
+        if (!openWorkspaces.has(pendingInvite.workspaceId)) continue;
+        const blocking = await tx.membership.findFirst({
+          where: {
+            userKey: keycloakId,
+            workspaceId: pendingInvite.workspaceId,
+            status: MembershipStatus.REVOKED,
+            OR: [{ revokedAt: null }, { revokedAt: { gte: pendingInvite.createdAt } }],
+          },
+          select: { userKey: true },
+        });
+        if (!blocking) {
+          invited = true;
+          break;
+        }
+      }
+      if (!user && !access?.allowed && !invited) throw new NoWorkspaceAccessException();
 
       if (user && !user.keycloakId) {
         await this.linkIdentityInTx(tx, user.id, keycloakId);
@@ -741,9 +749,8 @@ export class AuthService {
       }
       if (!user.isActive) throw new UnauthorizedException('User account is inactive');
 
-      let sessionWorkspaceId =
-        sessionWorkspaceIdBeforeWrites ?? this.membershipService.bootstrapWorkspaceId;
-      if (access?.allowed && access.orgId) {
+      let sessionWorkspaceId = predictedSessionWorkspaceId;
+      if (this.membershipService.isTenancyEnabled() && access?.allowed && access.orgId) {
         const provisionedWorkspaceId = await this.membershipService.ensureEntitledWorkspaceInTx(
           tx,
           user,
@@ -755,11 +762,23 @@ export class AuthService {
             profile.display_name ??
             profile.displayName ??
             null,
-          { freshRole: freshWorkspaceRole },
+          {
+            freshRole: freshWorkspaceRole,
+            lockedWorkspaceIds: [...openWorkspaces],
+            workspaceIdHint,
+          },
         );
         if (!provisionedWorkspaceId) throw new NoWorkspaceAccessException();
-        sessionWorkspaceId = provisionedWorkspaceId;
       }
+
+      const membershipsAfterWrites = await tx.membership.findMany({
+        where: { userKey: MembershipService.membershipKey(user) },
+      });
+      sessionWorkspaceId = selectEffectiveWorkspace(
+        membershipsAfterWrites,
+        this.membershipService.isTenancyEnabled(),
+        this.membershipService.bootstrapWorkspaceId,
+      );
 
       return Object.assign(user, {
         __verifiedEmail:

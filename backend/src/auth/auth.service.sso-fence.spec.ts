@@ -81,8 +81,9 @@ function make(
           (m) => m.userKey === key.userKey && m.workspaceId === key.workspaceId,
         );
         if (row) return Object.assign(row, update);
-        memberships.push(create);
-        return create;
+        const created = { ...create, createdAt: create.createdAt ?? new Date() };
+        memberships.push(created);
+        return created;
       }),
       updateMany: jest.fn(async () => ({ count: 0 })),
       update: jest.fn(),
@@ -221,6 +222,104 @@ describe('AuthService SSO lifecycle fence', () => {
     expect(t.jwt.sign).not.toHaveBeenCalled();
   });
 
+  it('keeps an existing active default ahead of a newly provisioned entitlement', async () => {
+    const t = make('active', { entitlements: true });
+    t.workspaces.push({
+      id: 'ws-default',
+      slug: 'default',
+      displayName: 'Default',
+      status: 'active',
+    });
+    t.users.push({
+      id: 'member-1',
+      email: 'member-default@fictional.example',
+      keycloakId: 'sub-default',
+      isActive: true,
+      tokenVersion: 0,
+    });
+    t.memberships.push({
+      userKey: 'sub-default',
+      workspaceId: 'ws-default',
+      status: MembershipStatus.ACTIVE,
+      isDefault: true,
+      createdAt: new Date('2026-01-01'),
+    });
+
+    const user = await t.auth.validateKeycloakUser(
+      'sub-default',
+      { email: 'member-default@fictional.example', email_verified: true },
+      'entitlement-bearer',
+    );
+
+    expect((user as any).__fencedWorkspaceId).toBe('ws-default');
+    expect(t.transactionClient.$queryRaw.mock.calls.map((call: any[]) => call[1])).toEqual([
+      'ws-acme',
+      'ws-default',
+    ]);
+  });
+
+  it('refuses an invitation-only first login when bootstrap is locked', async () => {
+    const t = make('active', { entitlements: false, access: { allowed: false, orgId: null } });
+    t.workspaces.find((workspace) => workspace.id === 'ws-bootstrap')!.status = 'suspended';
+    t.workspaces.push({
+      id: 'ws-invited',
+      slug: 'invited',
+      displayName: 'Invited',
+      status: 'active',
+    });
+    t.prisma.workspaceInvitation.findMany.mockResolvedValue([
+      { id: 'invite-1', workspaceId: 'ws-invited', createdAt: new Date('2026-01-01') },
+    ]);
+
+    await expect(
+      t.auth.validateKeycloakUser('sub-invited-bootstrap', {
+        email: 'invited-bootstrap@fictional.example',
+        email_verified: true,
+      }),
+    ).rejects.toBeInstanceOf(ProblemDocumentException);
+    expect(t.prisma.user.create).not.toHaveBeenCalled();
+    expect(t.prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('uses createdAt order for active memberships without a default', async () => {
+    const t = make('active', { entitlements: true });
+    t.workspaces.push(
+      { id: 'ws-older', slug: 'older', displayName: 'Older', status: 'active' },
+      { id: 'ws-newer', slug: 'newer', displayName: 'Newer', status: 'active' },
+    );
+    t.users.push({
+      id: 'member-2',
+      email: 'member-order@fictional.example',
+      keycloakId: 'sub-order',
+      isActive: true,
+      tokenVersion: 0,
+    });
+    t.memberships.push(
+      {
+        userKey: 'sub-order',
+        workspaceId: 'ws-newer',
+        status: MembershipStatus.ACTIVE,
+        isDefault: false,
+        createdAt: new Date('2026-01-02'),
+      },
+      {
+        userKey: 'sub-order',
+        workspaceId: 'ws-older',
+        status: MembershipStatus.ACTIVE,
+        isDefault: false,
+        createdAt: new Date('2026-01-01'),
+      },
+    );
+
+    const user = await t.auth.validateKeycloakUser(
+      'sub-order',
+      { email: 'member-order@fictional.example', email_verified: true },
+      'entitlement-bearer',
+    );
+
+    expect((user as any).__fencedWorkspaceId).toBe('ws-older');
+  });
+
   it('locks all invitation workspaces canonically before choosing the newest eligible one', async () => {
     const t = make('active', {
       entitlements: false,
@@ -248,6 +347,7 @@ describe('AuthService SSO lifecycle fence', () => {
 
     expect(t.transactionClient.$queryRaw.mock.calls.map((call: any[]) => call[1])).toEqual([
       'ws-a',
+      'ws-bootstrap',
       'ws-z',
     ]);
   });
@@ -375,6 +475,20 @@ describe('AuthService SSO lifecycle fence', () => {
     expect(t.transactionClient.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
       t.transactionClient.user.create.mock.invocationCallOrder[0],
     );
+    const lifecycleLockOrder = t.transactionClient.$queryRaw.mock.invocationCallOrder[0];
+    for (const [model, method] of [
+      ['user', 'create'],
+      ['workspace', 'create'],
+      ['workspace', 'updateMany'],
+      ['membership', 'upsert'],
+      ['membership', 'updateMany'],
+      ['personalAccessToken', 'updateMany'],
+    ]) {
+      const spy = t.transactionClient[model][method];
+      if (spy.mock.invocationCallOrder.length > 0) {
+        expect(lifecycleLockOrder).toBeLessThan(spy.mock.invocationCallOrder[0]);
+      }
+    }
     expect(t.prisma.user.create).not.toHaveBeenCalled();
   });
 });
