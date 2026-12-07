@@ -78,6 +78,28 @@ describe('ReportingService — organizationId (PO-CLIENT-PICK-1 B2/B3)', () => {
       status: 404,
     });
   });
+
+  // PO-MCPSCOPE-FU-1: profitability had the same assertClientScopeInTx check
+  // (reporting.service.ts:206) but no test pinned it. A client of another
+  // workspace must 404 before any timeEntry aggregation runs.
+  it('profitability 404s on a client that is not in the active workspace', async () => {
+    const tx = makeOrgTx(null);
+    const { svc } = makeService(tx);
+    await expect(
+      svc.getProfitability('ws1', admin, { organizationId: 'org-foreign' }),
+    ).rejects.toMatchObject({
+      status: 404,
+      message: 'Organization not found',
+    });
+    // The miss is checked on the workspace-pinned tx, naming the workspace.
+    expect(tx.organization.findFirst).toHaveBeenCalledWith({
+      where: { id: 'org-foreign', workspaceId: 'ws1' },
+      select: { id: true },
+    });
+    // Nothing downstream of the check ran.
+    expect(tx.timeEntry.groupBy).not.toHaveBeenCalled();
+    expect(tx.project.findMany).not.toHaveBeenCalled();
+  });
 });
 
 describe('ReportingService.getPortfolio', () => {
