@@ -143,7 +143,7 @@ describe('OrganizationsService — hierarchy (N+1 fix)', () => {
 
       const result = await svc.getProjects('ws1', user, 'root', true);
 
-      expect(result).toBe(projectRows);
+      expect(result).toEqual([expect.objectContaining({ id: 'p1' })]);
       // exactly one descendant query (no per-level N+1)
       expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
       // FIXED (Push B): includeChildren now returns the org's OWN projects PLUS

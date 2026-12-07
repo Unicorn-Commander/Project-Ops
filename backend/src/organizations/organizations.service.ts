@@ -569,6 +569,8 @@ export class OrganizationsService {
             organizationId: { in: organizationIds },
           },
           include: {
+            contact: { where: { workspaceId }, select: { id: true } },
+            recurrenceParent: { where: { workspaceId }, select: { id: true } },
             organization: {
               where: { workspaceId },
               select: {
@@ -604,7 +606,15 @@ export class OrganizationsService {
           orderBy: { createdAt: 'desc' },
         });
 
-        return projects;
+        // FK scalars survive RLS even when their targets are invisible. Resolve
+        // every workspace-owned reference through the scoped relations above.
+        // createdBy/assignedTo reference global User rows (no workspaceId).
+        return projects.map(({ contact, recurrenceParent, ...project }) => ({
+          ...project,
+          contactId: contact?.id ?? null,
+          recurrenceParentId: recurrenceParent?.id ?? null,
+          organizationId: project.organization?.id ?? null,
+        }));
       },
       workspaceId,
     );
