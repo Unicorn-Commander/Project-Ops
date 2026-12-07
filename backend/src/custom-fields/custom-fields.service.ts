@@ -265,8 +265,8 @@ export class CustomFieldsService {
    * omitted), so callers can persist it as the authoritative customFields map.
    *
    * @param tx        the caller's workspace transaction client (RLS-scoped)
-   * @param workspaceId the active workspace (definitions are already fenced by RLS;
-   *                    passed for clarity/logging — the tx is what scopes the read)
+   * @param workspaceId the active workspace, explicitly filtering definitions
+   *                    even when the database role bypasses RLS
    * @param entity    TASK | PROJECT
    * @param incoming  raw values keyed by field key
    */
@@ -276,8 +276,9 @@ export class CustomFieldsService {
     entity: CustomFieldEntity,
     incoming: Record<string, any> | null | undefined,
   ): Promise<Record<string, any>> {
+    this.requireWorkspaceId(workspaceId);
     const definitions = await tx.customFieldDefinition.findMany({
-      where: { entity },
+      where: { entity, workspaceId },
     });
 
     const values = incoming ?? {};
@@ -313,6 +314,7 @@ export class CustomFieldsService {
     entity: CustomFieldEntity,
     incoming: Record<string, any> | null | undefined,
   ): Promise<Record<string, any>> {
+    this.requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       (tx) => this.validateValues(tx, workspaceId, entity, incoming),
