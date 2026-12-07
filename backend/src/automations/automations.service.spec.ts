@@ -133,12 +133,14 @@ describe('runRulesForEvent — gating', () => {
     );
   });
 
-  it('ignores an event with no workspaceId', async () => {
-    const { svc } = makeService({ rules: [] });
-    const fired = await svc.runRulesForEvent(AutomationTrigger.TASK_CREATED, {
-      taskId: 't',
-    } as any);
-    expect(fired).toBe(0);
+  it('rejects an event with no workspaceId before querying', async () => {
+    const { svc, workspaceContext } = makeService({ rules: [] });
+    await expect(
+      svc.runRulesForEvent(AutomationTrigger.TASK_CREATED, {
+        taskId: 't',
+      } as any),
+    ).rejects.toThrow('workspaceId is required');
+    expect(workspaceContext.runInWorkspace).not.toHaveBeenCalled();
   });
 });
 

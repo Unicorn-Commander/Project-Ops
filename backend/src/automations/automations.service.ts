@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AutomationRule, AutomationTrigger, Prisma, TaskStatus, User } from '@prisma/client';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
@@ -160,18 +160,16 @@ export class AutomationsService {
 
   /**
    * Run every enabled rule for (workspaceId, trigger) against `event`. Called by
-   * the listener. NEVER throws — a failing rule/action is logged and the rest
-   * continue. Returns the number of rules that fired (for tests / observability).
+   * the listener. Missing workspace ids throw before querying; failing rules/actions
+   * are logged and the rest continue. Returns the number of rules that fired
+   * (for tests / observability).
    *
    * Loop guard: if we are already inside an automation chain at/over maxDepth,
    * skip entirely (the event was caused by an automation action and must not
    * spawn another generation).
    */
   async runRulesForEvent(trigger: AutomationTrigger, event: AutomationEvent): Promise<number> {
-    if (!event?.workspaceId) {
-      this.logger.warn(`Ignoring ${trigger}: event missing workspaceId`);
-      return 0;
-    }
+    this.requireWorkspaceId(event?.workspaceId);
 
     // Depth from ALS (in-process async chain) OR the stamped payload marker,
     // whichever is higher — see AutomationContext.
@@ -193,7 +191,7 @@ export class AutomationsService {
         event.actorId ?? null,
         (tx) =>
           tx.automationRule.findMany({
-            where: { trigger, enabled: true },
+            where: { workspaceId: event.workspaceId, trigger, enabled: true },
             orderBy: { createdAt: 'asc' },
           }),
       );
@@ -346,6 +344,12 @@ export class AutomationsService {
   }
 
   // ── helpers ────────────────────────────────────────────────────────────
+
+  private requireWorkspaceId(workspaceId: string): void {
+    if (!workspaceId?.trim()) {
+      throw new BadRequestException('workspaceId is required');
+    }
+  }
 
   /** Parse + shape-check the stored actions JSON into valid actions only. */
   private parseActions(raw: unknown): AutomationAction[] {
