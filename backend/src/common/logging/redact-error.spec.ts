@@ -532,6 +532,12 @@ describe('redactRequestUrl: client-signup invite token (PO-SSO-2)', () => {
       expect(redacted).toContain('a=1');
     },
   );
+  // PO-F215-1 NEW-3: '?cookie=VALUE' was logged verbatim; cookie is a
+  // credential carrier and must be stripped by name.
+  it('PO-F215-1 NEW-3 strips a ?cookie= query param', () => {
+    expect(redactText('/api/v1/things?cookie=SECRETVAL&a=1')).toBe('/api/v1/things?a=1');
+    expect(redactRequestUrl('/api/v1/things?cookie=SECRETVAL&a=1')).toBe('/api/v1/things?a=1');
+  });
   it('replaces the invite token in the path with the marker, keeping the route', () => {
     expect(redactRequestUrl('/auth/client-signup/inv_abc123')).toBe(
       '/auth/client-signup/[REDACTED]',

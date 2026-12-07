@@ -48,7 +48,7 @@ const SECRET_NAME_CORE = 'password|passwd|pwd|secret|token|key|credential|signat
 // (all whitespace except a literal space) so prose is not over-deleted
 // (PO-F215-1 NEW-1).
 const QUERY_PARAM = /([?&])([^&#?="\t\n\v\f\r"'<>,;)}]+)(=[^&#\s"'<>,;)}]*)?/g;
-const SECRET_QUERY_CORE = new RegExp(`${SECRET_NAME_CORE}|auth|session|jwt|bearer`, 'i');
+const SECRET_QUERY_CORE = new RegExp(`${SECRET_NAME_CORE}|auth|session|jwt|bearer|cookie`, 'i');
 const SECRET_QUERY_EXACT = new Set(['code', 'invite', 'ticket', 'sig']);
 
 function hasSecretQueryName(name: string): boolean {
