@@ -1,5 +1,5 @@
 import { requestContext } from '../auth/web-app-session';
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-select';
 import { OrganizationsService } from './organizations.service';
@@ -215,6 +215,31 @@ describe('OrganizationsService — hierarchy (N+1 fix)', () => {
       expect('invitationToken' in result[0]).toBe(false);
       expect(JSON.stringify(result)).not.toContain('live-secret-token');
     });
+  });
+});
+
+describe('OrganizationsService — workspace read guards', () => {
+  it.each([undefined, ''])('rejects a missing workspace before querying (%p)', async (workspaceId) => {
+    const findMany = jest.fn();
+    const count = jest.fn();
+    const groupBy = jest.fn();
+    const tx = { organization: { findMany, count, groupBy } };
+    const workspaceContext = {
+      runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
+    };
+    const svc = new OrganizationsService({} as any, workspaceContext as any);
+
+    await expect(svc.findAll(workspaceId as any, user)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(svc.getStats(workspaceId as any, user)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+
+    expect(workspaceContext.runForUser).not.toHaveBeenCalled();
+    expect(findMany).not.toHaveBeenCalled();
+    expect(count).not.toHaveBeenCalled();
+    expect(groupBy).not.toHaveBeenCalled();
   });
 });
 

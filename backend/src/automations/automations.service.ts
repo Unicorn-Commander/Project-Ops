@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AutomationRule, AutomationTrigger, Prisma, TaskStatus, User } from '@prisma/client';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
@@ -57,6 +57,9 @@ export class AutomationsService {
     user: User,
     params: { trigger?: AutomationTrigger; enabled?: boolean } = {},
   ): Promise<AutomationRule[]> {
+    if (typeof workspaceId !== 'string' || workspaceId.trim() === '') {
+      throw new BadRequestException('workspaceId is required');
+    }
     const where: Prisma.AutomationRuleWhereInput = { workspaceId };
     if (params.trigger) where.trigger = params.trigger;
     if (typeof params.enabled === 'boolean') where.enabled = params.enabled;
@@ -70,6 +73,9 @@ export class AutomationsService {
 
   /** One rule by id (404 when not visible in the active workspace). */
   async findOne(workspaceId: string, user: User, id: string): Promise<AutomationRule> {
+    if (typeof workspaceId !== 'string' || workspaceId.trim() === '') {
+      throw new BadRequestException('workspaceId is required');
+    }
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {

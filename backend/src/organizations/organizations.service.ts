@@ -133,6 +133,9 @@ export class OrganizationsService {
       userId?: string;
     },
   ): Promise<{ organizations: Organization[]; total: number }> {
+    if (typeof workspaceId !== 'string' || workspaceId.trim() === '') {
+      throw new BadRequestException('workspaceId is required');
+    }
     const { skip, take, where = {}, orderBy, userRole, userId } = params || {};
 
     return this.workspaceContext.runForUser(
@@ -577,6 +580,9 @@ export class OrganizationsService {
   }
 
   async getStats(workspaceId: string, user: User): Promise<any> {
+    if (typeof workspaceId !== 'string' || workspaceId.trim() === '') {
+      throw new BadRequestException('workspaceId is required');
+    }
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
