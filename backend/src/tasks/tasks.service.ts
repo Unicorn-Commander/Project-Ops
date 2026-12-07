@@ -632,10 +632,13 @@ export class TasksService {
       user,
       async (tx) => {
         await this.assertClientScope(tx, workspaceId, organizationId);
-        const where = this.fenced(
-          { ...filters, ...(organizationId ? { project: { organizationId } } : {}) },
-          await this.guestScope(user, workspaceId),
-        );
+        const guest = await this.guestScope(user, workspaceId);
+        const projectWhere: Prisma.ProjectWhereInput = {
+          workspaceId,
+          ...(organizationId ? { organizationId } : {}),
+          ...(guest ? guest.fence : {}),
+        };
+        const where: Prisma.TaskWhereInput = { ...filters, project: projectWhere };
         const [tasks, total] = await Promise.all([
           tx.task.findMany({
             where,
@@ -714,7 +717,9 @@ export class TasksService {
         // the existing 404; an ambiguous prefix is refused, never picked.
         let resolvedId: string | null;
         try {
-          resolvedId = await resolveTaskIdByPrefix(tx, id, guest ? { project: guest.fence } : {});
+          resolvedId = await resolveTaskIdByPrefix(tx, id, {
+            project: { workspaceId, ...(guest ? guest.fence : {}) },
+          });
         } catch (error) {
           if (error instanceof AmbiguousIdPrefixError) {
             throw new ConflictException(error.message);
@@ -725,8 +730,12 @@ export class TasksService {
           throw new NotFoundException(`Task with ID ${id} not found`);
         }
         await assertGuestTaskReadable(tx, guest, resolvedId);
-        const task = await tx.task.findUnique({
-          where: { id: resolvedId },
+        const task = await tx.task.findFirst({
+          where: {
+            id: resolvedId,
+            workspaceId,
+            project: { workspaceId, ...(guest ? guest.fence : {}) },
+          },
           include: {
             project: {
               select: {
