@@ -93,6 +93,7 @@ export class AutomationsService {
     user: User,
     dto: CreateAutomationRuleDto,
   ): Promise<AutomationRule> {
+    this.requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
@@ -122,10 +123,11 @@ export class AutomationsService {
     id: string,
     dto: UpdateAutomationRuleDto,
   ): Promise<AutomationRule> {
+    this.requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const existing = await tx.automationRule.findUnique({ where: { id } });
+        const existing = await tx.automationRule.findUnique({ where: { id, workspaceId } });
         if (!existing) throw new NotFoundException(`Automation rule ${id} not found`);
 
         const data: Prisma.AutomationRuleUpdateInput = {};
@@ -137,7 +139,9 @@ export class AutomationsService {
         if (dto.actions !== undefined)
           data.actions = dto.actions as unknown as Prisma.InputJsonValue;
 
-        const rule = await tx.automationRule.update({ where: { id }, data });
+        const rule = await tx.automationRule
+          .update({ where: { id, workspaceId }, data })
+          .catch((err: unknown) => this.rethrowWriteError(err, id));
         this.logger.log(`Automation rule ${id} updated ws=${workspaceId}`);
         return rule;
       },
@@ -147,12 +151,15 @@ export class AutomationsService {
 
   /** Delete a rule. 404 when not in workspace. */
   async remove(workspaceId: string, user: User, id: string): Promise<{ message: string }> {
+    this.requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const existing = await tx.automationRule.findUnique({ where: { id } });
+        const existing = await tx.automationRule.findUnique({ where: { id, workspaceId } });
         if (!existing) throw new NotFoundException(`Automation rule ${id} not found`);
-        await tx.automationRule.delete({ where: { id } });
+        await tx.automationRule
+          .delete({ where: { id, workspaceId } })
+          .catch((err: unknown) => this.rethrowWriteError(err, id));
         this.logger.log(`Automation rule ${id} deleted ws=${workspaceId}`);
         return { message: 'Automation rule deleted successfully' };
       },
@@ -166,18 +173,16 @@ export class AutomationsService {
 
   /**
    * Run every enabled rule for (workspaceId, trigger) against `event`. Called by
-   * the listener. NEVER throws — a failing rule/action is logged and the rest
-   * continue. Returns the number of rules that fired (for tests / observability).
+   * the listener. Missing workspace ids throw before querying; failing rules/actions
+   * are logged and the rest continue. Returns the number of rules that fired
+   * (for tests / observability).
    *
    * Loop guard: if we are already inside an automation chain at/over maxDepth,
    * skip entirely (the event was caused by an automation action and must not
    * spawn another generation).
    */
   async runRulesForEvent(trigger: AutomationTrigger, event: AutomationEvent): Promise<number> {
-    if (!event?.workspaceId) {
-      this.logger.warn(`Ignoring ${trigger}: event missing workspaceId`);
-      return 0;
-    }
+    this.requireWorkspaceId(event?.workspaceId);
 
     // Depth from ALS (in-process async chain) OR the stamped payload marker,
     // whichever is higher — see AutomationContext.
@@ -199,7 +204,7 @@ export class AutomationsService {
         event.actorId ?? null,
         (tx) =>
           tx.automationRule.findMany({
-            where: { trigger, enabled: true },
+            where: { workspaceId: event.workspaceId, trigger, enabled: true },
             orderBy: { createdAt: 'asc' },
           }),
       );
@@ -267,7 +272,7 @@ export class AutomationsService {
     try {
       await this.workspaceContext.runInWorkspace(rule.workspaceId, event.actorId ?? null, (tx) =>
         tx.automationRule.update({
-          where: { id: rule.id },
+          where: { id: rule.id, workspaceId: rule.workspaceId },
           data: { runCount: { increment: 1 }, lastRunAt: new Date() },
         }),
       );
@@ -352,6 +357,20 @@ export class AutomationsService {
   }
 
   // ── helpers ────────────────────────────────────────────────────────────
+
+  /** A row moved or deleted after the scoped read is still a workspace 404. */
+  private rethrowWriteError(err: unknown, id: string): never {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+      throw new NotFoundException(`Automation rule ${id} not found`);
+    }
+    throw err;
+  }
+
+  private requireWorkspaceId(workspaceId: string): void {
+    if (!workspaceId?.trim()) {
+      throw new BadRequestException('workspaceId is required');
+    }
+  }
 
   /** Parse + shape-check the stored actions JSON into valid actions only. */
   private parseActions(raw: unknown): AutomationAction[] {

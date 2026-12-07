@@ -148,7 +148,8 @@ jobs:
           PO_DISPOSABLE_DB: '1'
         # The PO-RLSONLY suites run the real services as both the owner and app roles.
         run: >-
-          node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config tests/jest-integration.json --runInBand --runTestsByPath
+          node --experimental-vm-modules ./node_modules/jest/bin/jest.js
+          --config tests/jest-integration.json --runInBand --runTestsByPath
           tests/integration/rlsonly/audit.integration.test.ts
           tests/integration/rlsonly/notifications.integration.test.ts
           tests/integration/invitations/workspace-invitations.integration.test.ts
@@ -179,6 +180,10 @@ jobs:
           tests/integration/iso2/iso2-custom-fields.integration.test.ts
           tests/integration/iso2/iso2b-mcp.integration.test.ts
           tests/integration/auth/sso-workspace-lock-set.integration.test.ts
+          tests/integration/rlsonly/automation-engine.integration.test.ts
+          tests/integration/rlsonly/automation-writes.integration.test.ts
+          tests/integration/rlsonly/custom-field-writes.integration.test.ts
+          tests/integration/rlsonly/custom-field-values.integration.test.ts
 
       # The document proof needs S3-compatible storage that enforces a POST
       # policy's content-length-range. MinIO publishes no server binary any
