@@ -60,6 +60,10 @@ export const AUDIT_READ_PAGE_CAP = 500;
 export class AuditService {
   private readonly logger = new Logger(AuditService.name);
 
+  private requireWorkspace(workspaceId: string): void {
+    if (!workspaceId?.trim()) throw new Error('Audit reads require a non-empty workspaceId');
+  }
+
   constructor(
     private prisma: PrismaService,
     private readonly workspaceContext: WorkspaceContextService,
@@ -139,6 +143,7 @@ export class AuditService {
       orderBy?: Prisma.AuditLogOrderByWithRelationInput;
     },
   ): Promise<{ logs: AuditLog[]; total: number }> {
+    this.requireWorkspace(workspaceId);
     const { skip, take, where, orderBy } = params || {};
 
     return this.workspaceContext.runForUser(
@@ -151,6 +156,12 @@ export class AuditService {
         const effectiveWhere: Prisma.AuditLogWhereInput = {
           ...(where ?? {}),
           workspaceId,
+          // Prisma cannot filter a singular relation inside `include`. Exclude
+          // malformed A logs linked to a B project before loading the relation.
+          AND: [
+            ...(Array.isArray(where?.AND) ? where.AND : where?.AND ? [where.AND] : []),
+            { OR: [{ projectId: null }, { project: { is: { workspaceId } } }] },
+          ],
         };
         const [logs, total] = await Promise.all([
           tx.auditLog.findMany({
@@ -191,11 +202,16 @@ export class AuditService {
     userId: string,
     limit: number = 50,
   ): Promise<AuditLog[]> {
+    this.requireWorkspace(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       (tx) =>
         tx.auditLog.findMany({
-          where: { userId },
+          where: {
+            userId,
+            workspaceId,
+            OR: [{ projectId: null }, { project: { is: { workspaceId } } }],
+          },
           orderBy: { timestamp: 'desc' },
           take: limit,
           include: {
@@ -213,11 +229,12 @@ export class AuditService {
   }
 
   async findByProject(workspaceId: string, user: User, projectId: string): Promise<AuditLog[]> {
+    this.requireWorkspace(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       (tx) =>
         tx.auditLog.findMany({
-          where: { projectId },
+          where: { projectId, workspaceId },
           orderBy: { timestamp: 'desc' },
           take: AUDIT_READ_PAGE_CAP,
           include: {
@@ -241,11 +258,13 @@ export class AuditService {
     resource: string,
     resourceId: string,
   ): Promise<AuditLog[]> {
+    this.requireWorkspace(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       (tx) =>
         tx.auditLog.findMany({
           where: {
+            workspaceId,
             resource,
             resourceId,
           },
@@ -272,12 +291,14 @@ export class AuditService {
     startDate?: Date,
     endDate?: Date,
   ): Promise<any> {
-    const where: any = {};
+    this.requireWorkspace(workspaceId);
+    const where: Prisma.AuditLogWhereInput = { workspaceId };
 
     if (startDate || endDate) {
-      where.timestamp = {};
-      if (startDate) where.timestamp.gte = startDate;
-      if (endDate) where.timestamp.lte = endDate;
+      where.timestamp = {
+        ...(startDate ? { gte: startDate } : {}),
+        ...(endDate ? { lte: endDate } : {}),
+      };
     }
 
     return this.workspaceContext.runForUser(
@@ -304,12 +325,14 @@ export class AuditService {
     startDate?: Date,
     endDate?: Date,
   ): Promise<any> {
-    const where: any = {};
+    this.requireWorkspace(workspaceId);
+    const where: Prisma.AuditLogWhereInput = { workspaceId };
 
     if (startDate || endDate) {
-      where.timestamp = {};
-      if (startDate) where.timestamp.gte = startDate;
-      if (endDate) where.timestamp.lte = endDate;
+      where.timestamp = {
+        ...(startDate ? { gte: startDate } : {}),
+        ...(endDate ? { lte: endDate } : {}),
+      };
     }
 
     return this.workspaceContext.runForUser(
