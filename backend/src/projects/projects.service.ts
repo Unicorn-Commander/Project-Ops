@@ -1039,6 +1039,7 @@ export class ProjectsService {
             orderBy,
             include: {
               contact: {
+                where: { workspaceId },
                 select: {
                   id: true,
                   firstName: true,
@@ -1066,8 +1067,8 @@ export class ProjectsService {
               },
               _count: {
                 select: {
-                  documents: true,
-                  comments: true,
+                  documents: { where: { workspaceId } } as any,
+                  comments: { where: { workspaceId } } as any,
                 },
               },
             },
@@ -1271,6 +1272,7 @@ export class ProjectsService {
           where: { AND: [{ id }, visibility] },
           include: {
             contact: {
+              where: { workspaceId },
               select: {
                 id: true,
                 firstName: true,
@@ -1297,10 +1299,12 @@ export class ProjectsService {
               },
             },
             documents: {
+              where: { workspaceId },
               orderBy: { uploadedAt: 'desc' },
               take: 10,
             },
             comments: {
+              where: { workspaceId },
               orderBy: { createdAt: 'desc' },
               take: 10,
               include: {
@@ -1316,8 +1320,8 @@ export class ProjectsService {
             },
             _count: {
               select: {
-                documents: true,
-                comments: true,
+                documents: { where: { workspaceId } } as any,
+                comments: { where: { workspaceId } } as any,
               },
             },
           },
