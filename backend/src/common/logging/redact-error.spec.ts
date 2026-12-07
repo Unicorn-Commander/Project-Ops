@@ -89,6 +89,33 @@ describe('redactText: secret query params', () => {
     },
   );
 
+  // PO-F215-1 NEW-1: a '?' earlier in the same text used to merge into the
+  // query name ("failed?code"), so the exact-word check failed OPEN. The
+  // value must not appear in the output; the exact surviving shape is not
+  // pinned (prose is never a query and may be left in place).
+  it.each([
+    'callback failed? https://idp.example/cb?code=SECRETVAL',
+    'is the link right? https://po.example/accept?invite=SECRETVAL',
+    'retry? GET https://cdn.example/obj?sig=SECRETVAL&x=1',
+  ])('PO-F215-1 NEW-1 strips a secret that follows a stray question mark: %s', (input) => {
+    expect(redactText(input)).not.toContain('SECRETVAL');
+  });
+
+  it('PO-F215-1 NEW-1 keeps a query name whose prose separator is CR/LF', () => {
+    expect(redactText('https://po.example/x\r\n?code=SECRETVAL&country_code=US')).toBe(
+      'https://po.example/x\r\n?country_code=US',
+    );
+  });
+
+  it('PO-F215-1 NEW-1 keeps safe names and prose that contain a question mark', () => {
+    expect(redactText('https://po.example/x?country_code=US&ticket=SECRETVAL&barcode=123')).toBe(
+      'https://po.example/x?country_code=US&barcode=123',
+    );
+    expect(redactText('What happened? The session expired for the user, retry later')).toBe(
+      'What happened? The session expired for the user, retry later',
+    );
+  });
+
   it.each([
     'accesstoken',
     'refreshtoken',

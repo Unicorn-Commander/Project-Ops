@@ -43,15 +43,23 @@ const URL_USERINFO_MARKER = '$1[REDACTED]@';
 const SECRET_NAME_CORE = 'password|passwd|pwd|secret|token|key|credential|signature';
 // Match every query name so percent escapes can be decoded before deciding
 // whether it carries a secret. Leave a trailing & for the next match.
-const QUERY_PARAM = /([?&])([^&#="'<>,;)}]+)(=[^&#\s"'<>,;)}]*)?/g;
+// Name class keeps a literal space (form-space query names) but drops a
+// stray ? so a name never spans a new query separator, and drops CR/LF
+// (all whitespace except a literal space) so prose is not over-deleted
+// (PO-F215-1 NEW-1).
+const QUERY_PARAM = /([?&])([^&#?="\t\n\v\f\r"'<>,;)}]+)(=[^&#\s"'<>,;)}]*)?/g;
 const SECRET_QUERY_CORE = new RegExp(`${SECRET_NAME_CORE}|auth|session|jwt|bearer`, 'i');
 const SECRET_QUERY_EXACT = new Set(['code', 'invite', 'ticket', 'sig']);
 
 function hasSecretQueryName(name: string): boolean {
-  // Core terms are substrings. Short ambiguous terms must be complete words;
-  // '+' represents a form-encoded space, and raw whitespace is also possible
-  // in an originalUrl. Neither may leave a credential value readable.
-  const words = name.split(/[+\s]+/);
+  // Core terms are substrings. Short ambiguous terms must be complete words.
+  // A query name can be separated from the surrounding text by a '?' or '&'
+  // that the scanner did not consume (PO-F215-1 NEW-1: "failed? ...?code=x"
+  // used to fail OPEN because the exact word was read as "failed?code"), so
+  // the name is split on ANY non-name character: '+' (a form-encoded space),
+  // whitespace (a raw space or CR/LF can appear in an originalUrl) and the
+  // punctuation that separates prose from the query.
+  const words = name.split(/[^A-Za-z0-9_-]+/).filter(Boolean);
   return (
     SECRET_QUERY_CORE.test(name) || words.some((word) => SECRET_QUERY_EXACT.has(word.toLowerCase()))
   );
@@ -80,9 +88,14 @@ function stripSecretQueryParams(input: string, includeXAmz = false): string {
   QUERY_PARAM.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = QUERY_PARAM.exec(out)) !== null) {
+    const after = out[match.index + match[0].length];
+    // A query name is only a param if it carries a value or is followed by
+    // '&'. A bare name in prose ("What happened? The session expired ...")
+    // has neither and must be left untouched (PO-F215-1 NEW-1).
+    if (match[3] === undefined && after !== '&') continue;
     if (!isSecretQueryName(match[2], includeXAmz)) continue;
 
-    const trailing = out[match.index + match[0].length] === '&';
+    const trailing = after === '&';
     const replacement = trailing ? match[1] : '';
     out =
       out.slice(0, match.index) +
