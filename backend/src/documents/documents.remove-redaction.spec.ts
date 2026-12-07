@@ -27,7 +27,7 @@ describe('DocumentsService.remove: MinIO delete failure log is redacted (PO146-R
     };
     const tx = {
       document: {
-        findUnique: jest.fn(async () => ({ ...doc, project: null, uploadedBy: null })),
+        findFirst: jest.fn(async () => ({ ...doc, project: null, uploadedBy: null })),
         delete: jest.fn(async () => doc),
       },
       project: { findFirst: jest.fn(async () => null) },
@@ -50,6 +50,16 @@ describe('DocumentsService.remove: MinIO delete failure log is redacted (PO146-R
     const deleted = await service.remove(WS, user, 'd1');
 
     expect(deleted).toBeTruthy();
+    expect(tx.document.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: [
+            { id: 'd1', workspaceId: WS },
+            { OR: [{ projectId: null }, { project: { workspaceId: WS } }] },
+          ],
+        },
+      }),
+    );
     expect(minioService.deleteObject).toHaveBeenCalledWith(KEY);
     const logged = warnSpy.mock.calls.map((c) => c.join(' ')).join('\n');
     expect(logged).toContain('Failed to delete file from MinIO');

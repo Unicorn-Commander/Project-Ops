@@ -301,47 +301,38 @@ const QUOTE_META = (id: string, number: string, withCache: boolean) => ({
  * WHERE, and the assertions on the returned rows fail.
  */
 function satisfiesDocumentWhere(where: any, row: any): boolean {
-  if (!where || !Array.isArray(where.AND)) return false;
-  const clauses = where.AND;
   const eq = (a: unknown, b: unknown) => a === b;
-  for (const clause of clauses) {
-    if (clause === null || typeof clause !== 'object') continue;
-    if ('workspaceId' in clause && !eq(row.workspaceId, clause.workspaceId)) return false;
-    if ('isClientVisible' in clause && !eq(row.isClientVisible, clause.isClientVisible))
+  const matches = (candidate: any, clause: any): boolean => {
+    if (!clause || typeof clause !== 'object') return true;
+    if (Array.isArray(clause.AND) && !clause.AND.every((c: any) => matches(candidate, c))) {
       return false;
-    if ('status' in clause && !eq(row.status, clause.status)) return false;
-    if (clause.project && !row.project) return false;
-    if (clause.project) {
-      if (
-        'workspaceId' in clause.project &&
-        !eq(row.project.workspaceId, clause.project.workspaceId)
-      )
-        return false;
-      const contact = clause.project.contact;
-      if (contact) {
-        const c = row.project.contact ?? {};
-        if ('userId' in contact && !eq(c.userId, contact.userId)) return false;
-        if ('workspaceId' in contact && !eq(c.workspaceId, contact.workspaceId)) return false;
-        if ('isActive' in contact && !eq(c.isActive, contact.isActive)) return false;
-        if (
-          'portalAccessEnabled' in contact &&
-          !eq(c.portalAccessEnabled, contact.portalAccessEnabled)
-        )
-          return false;
+    }
+    if (Array.isArray(clause.OR) && !clause.OR.some((c: any) => matches(candidate, c))) {
+      return false;
+    }
+    return Object.entries(clause).every(([key, value]) => {
+      if (key === 'AND' || key === 'OR') return true;
+      if (key === 'project') {
+        if (!candidate.project) return false;
+        const projectWhere = (value as any).is ?? value;
+        return matches(candidate.project, projectWhere);
       }
-    }
-    if (Array.isArray(clause.OR)) {
-      const hit = clause.OR.some((c: any) => {
-        if ('createdById' in c) return eq(row.createdById, c.createdById);
-        if (c.contact && 'userId' in c.contact) return eq(row.contact?.userId, c.contact.userId);
-        if (c.members && 'some' in c.members)
-          return (row.members ?? []).some((m: any) => eq(m.userKey, c.members.some.userKey));
-        return false;
-      });
-      if (!hit) return false;
-    }
-  }
-  return true;
+      if (key === 'contact') {
+        if (!candidate.contact) return false;
+        return matches(candidate.contact, value);
+      }
+      if (key === 'members' && (value as any).some) {
+        return (candidate.members ?? []).some((member: any) =>
+          matches(member, (value as any).some),
+        );
+      }
+      if (value && typeof value === 'object' && 'not' in (value as any)) {
+        return !eq(candidate[key], (value as any).not);
+      }
+      return eq(candidate[key], value);
+    });
+  };
+  return matches(row, where);
 }
 
 function projectMatches(args: any, row: any): boolean {

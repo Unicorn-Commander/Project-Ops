@@ -363,6 +363,7 @@ export class ClientPortalService {
             workspaceId,
             project: {
               contactId: contact.id,
+              workspaceId,
             },
           },
           orderBy: { uploadedAt: 'desc' },

@@ -748,12 +748,17 @@ describe('TriageService list visibility', () => {
       {
         proposedProject: {
           is: {
-            OR: [
-              { assignedToId: 'staff-1' },
-              { createdById: 'staff-1' },
-              { tasks: { some: { assignedToId: 'staff-1' } } },
-              // New with project members: a row on the project also grants it.
-              { members: { some: { userKey: 'staff-1' } } },
+            AND: [
+              {
+                OR: [
+                  { assignedToId: 'staff-1' },
+                  { createdById: 'staff-1' },
+                  { tasks: { some: { assignedToId: 'staff-1' } } },
+                  // New with project members: a row on the project also grants it.
+                  { members: { some: { userKey: 'staff-1' } } },
+                ],
+              },
+              { workspaceId: 'ws-1' },
             ],
           },
         },
@@ -761,13 +766,17 @@ describe('TriageService list visibility', () => {
       { proposedProjectId: null, createdById: 'staff-1' },
     ],
   };
+  const proposalWorkspaceFence = {
+    OR: [{ proposedProjectId: null }, { proposedProject: { workspaceId: 'ws-1' } }],
+    workspaceId: 'ws-1',
+  };
 
   it('narrows listProposals for STAFF to projects they can read', async () => {
     const { service, findMany, membership } = makeService();
     await service.listProposals('ws-1', staff, { status: 'PENDING' });
     expect(membership.hasManagementRole).toHaveBeenCalledWith(staff, 'ws-1');
     expect(findMany.mock.calls[0][0].where).toEqual({
-      AND: [{ status: 'PENDING_REVIEW' }, staffScope],
+      AND: [{ status: 'PENDING_REVIEW' }, staffScope, proposalWorkspaceFence],
     });
   });
 
@@ -778,6 +787,7 @@ describe('TriageService list visibility', () => {
       AND: [
         { status: 'PENDING_REVIEW', agentKeep: true, proposedProjectId: null, dedupeNote: null },
         staffScope,
+        proposalWorkspaceFence,
       ],
     });
   });
@@ -792,10 +802,15 @@ describe('TriageService list visibility', () => {
         {
           proposedProject: {
             is: {
-              OR: [
-                { createdById: 'client-1' },
-                { contact: { userId: 'client-1' } },
-                { members: { some: { userKey: 'client-1' } } },
+              AND: [
+                {
+                  OR: [
+                    { createdById: 'client-1' },
+                    { contact: { userId: 'client-1' } },
+                    { members: { some: { userKey: 'client-1' } } },
+                  ],
+                },
+                { workspaceId: 'ws-1' },
               ],
             },
           },
@@ -803,6 +818,7 @@ describe('TriageService list visibility', () => {
         { proposedProjectId: null, createdById: 'client-1' },
       ],
     });
+    expect(where.AND[2]).toEqual(proposalWorkspaceFence);
   });
 
   it('does not narrow for ADMIN, MANAGER, or STAFF with a workspace management role', async () => {
@@ -813,7 +829,9 @@ describe('TriageService list visibility', () => {
     ] as const) {
       const { service, findMany } = makeService(manages);
       await service.listProposals('ws-1', { id: 'u', role } as any);
-      expect(findMany.mock.calls[0][0].where).toEqual({ AND: [{}, {}] });
+      expect(findMany.mock.calls[0][0].where).toEqual({
+        AND: [{}, {}, proposalWorkspaceFence],
+      });
     }
   });
 });

@@ -28,6 +28,13 @@ import {
   storageKeyOwned,
 } from './document-keys';
 
+const PUBLIC_USER_SELECT = {
+  id: true,
+  email: true,
+  firstName: true,
+  lastName: true,
+} as const;
+
 /**
  * SUITE TENANCY (Phase 2, B4): every Document metadata read/write runs inside
  * `WorkspaceContextService.runForUser(user, tx => ..., workspaceId)` so the DB
@@ -517,7 +524,7 @@ export class DocumentsService {
           },
           include: {
             project: true,
-            uploadedBy: true,
+            uploadedBy: { select: PUBLIC_USER_SELECT },
           },
         });
       },
@@ -544,9 +551,20 @@ export class DocumentsService {
       AND: [
         requestedWhere || {},
         this.clientWhere(workspaceId, user),
+        { workspaceId },
+        // Keep project-less documents valid while excluding malformed foreign
+        // project FKs before the relation can be hydrated.
+        { OR: [{ projectId: null }, { project: { workspaceId } }] },
         // A guest sees only documents attached to one of their projects; a
         // document with no project is never theirs.
-        ...(guest ? [{ projectId: { not: null }, project: { is: guest.fence } }] : []),
+        ...(guest
+          ? [
+              {
+                projectId: { not: null },
+                project: { is: { AND: [guest.fence, { workspaceId }] } },
+              },
+            ]
+          : []),
       ],
     };
 
@@ -568,12 +586,7 @@ export class DocumentsService {
                 },
               },
               uploadedBy: {
-                select: {
-                  id: true,
-                  firstName: true,
-                  lastName: true,
-                  email: true,
-                },
+                select: PUBLIC_USER_SELECT,
               },
             },
           }),
@@ -611,11 +624,13 @@ export class DocumentsService {
     workspaceId: string,
     guest: GuestScope | null = null,
   ): Promise<Document> {
-    const document = await tx.document.findUnique({
-      where: { id, workspaceId },
+    const document = await tx.document.findFirst({
+      where: {
+        AND: [{ id, workspaceId }, { OR: [{ projectId: null }, { project: { workspaceId } }] }],
+      },
       include: {
         project: true,
-        uploadedBy: true,
+        uploadedBy: { select: PUBLIC_USER_SELECT },
       },
     });
 
@@ -625,7 +640,11 @@ export class DocumentsService {
 
     if (guest) {
       const readable = await tx.document.findFirst({
-        where: { id, projectId: { not: null }, project: { is: guest.fence } },
+        where: {
+          id,
+          projectId: { not: null },
+          project: { is: { AND: [guest.fence, { workspaceId }] } },
+        },
         select: { id: true },
       });
       if (!readable) {
@@ -681,7 +700,9 @@ export class DocumentsService {
         // A missing id and one owned by another workspace both 404; nothing is
         // written.
         const existing = await tx.document.findFirst({
-          where: { id, workspaceId },
+          where: {
+            AND: [{ id, workspaceId }, { OR: [{ projectId: null }, { project: { workspaceId } }] }],
+          },
           select: { id: true },
         });
         if (!existing) {
@@ -702,11 +723,11 @@ export class DocumentsService {
         }
 
         const document = await tx.document.update({
-          where: { id },
+          where: { id, workspaceId },
           data: DocumentsService.metadataOnly(updateDocumentDto),
           include: {
             project: true,
-            uploadedBy: true,
+            uploadedBy: { select: PUBLIC_USER_SELECT },
           },
         });
 

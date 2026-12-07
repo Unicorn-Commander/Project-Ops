@@ -1,4 +1,10 @@
-import { Injectable, Logger, NotFoundException, ForbiddenException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  ForbiddenException,
+  BadRequestException,
+} from '@nestjs/common';
 import { Approval, ClientApprovalStatus, Prisma, User } from '@prisma/client';
 import { WorkspaceContextService } from '../../common/workspace/workspace-context.service';
 import { WorkspaceTxClient } from '../../prisma/prisma.service';
@@ -57,6 +63,7 @@ export class ApprovalsService {
     requestedBy: User,
     dto: RequestApprovalDto,
   ): Promise<Approval> {
+    this.requireWorkspaceId(workspaceId);
     const approval = await this.workspaceContext.runForUser(
       requestedBy,
       async (tx) => {
@@ -64,7 +71,7 @@ export class ApprovalsService {
         // RLS scope before we hang an approval off it.
         if (dto.projectId) {
           const project = await tx.project.findUnique({
-            where: { id: dto.projectId },
+            where: { id: dto.projectId, workspaceId },
             select: { id: true },
           });
           if (!project) {
@@ -122,17 +129,22 @@ export class ApprovalsService {
     staffUser: User,
     projectId: string,
   ): Promise<{ data: any[]; total: number }> {
+    this.requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       staffUser,
       async (tx) => {
         const project = await tx.project.findUnique({
-          where: { id: projectId },
+          where: { id: projectId, workspaceId },
           select: { id: true },
         });
         if (!project) {
           throw new NotFoundException('Project not found');
         }
-        const where: Prisma.ApprovalWhereInput = { projectId };
+        const where: Prisma.ApprovalWhereInput = {
+          projectId,
+          workspaceId,
+          project: { workspaceId },
+        };
         const [rows, total] = await Promise.all([
           tx.approval.findMany({
             where,
@@ -166,12 +178,13 @@ export class ApprovalsService {
     },
   ): Promise<{ data: any[]; total: number }> {
     const { status, take, skip } = params || {};
+    this.requireWorkspaceId(workspaceId);
 
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const contact = await this.requireContact(tx, user);
-        const where = await this.ownedApprovalsWhere(tx, contact.id, status);
+        const contact = await this.requireContact(tx, user, workspaceId);
+        const where = await this.ownedApprovalsWhere(tx, workspaceId, contact.id, status);
 
         const [rows, total] = await Promise.all([
           tx.approval.findMany({
@@ -207,15 +220,18 @@ export class ApprovalsService {
     approvalId: string,
     dto: DecideApprovalDto,
   ): Promise<any> {
+    this.requireWorkspaceId(workspaceId);
     const updated = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const contact = await this.requireContact(tx, user);
+        const contact = await this.requireContact(tx, user, workspaceId);
 
         // Load + ownership-check + state-check, then update — all in ONE
         // workspace tx so the decision is atomic under a single RLS scope.
-        const approval = await tx.approval.findUnique({
-          where: { id: approvalId },
+        const approval = await tx.approval.findFirst({
+          where: {
+            AND: [{ id: approvalId, workspaceId }, this.projectWorkspaceFence(workspaceId)],
+          },
           include: { project: { select: { id: true, contactId: true } } },
         });
 
@@ -232,7 +248,7 @@ export class ApprovalsService {
         }
 
         return tx.approval.update({
-          where: { id: approvalId },
+          where: { id: approvalId, workspaceId },
           data: {
             status: dto.decision,
             decisionNote: dto.note ?? null,
@@ -271,10 +287,18 @@ export class ApprovalsService {
     title: true,
   } as const;
 
+  /** Prisma drops undefined filters, so every approval entry point validates first. */
+  private requireWorkspaceId(workspaceId: string): string {
+    if (typeof workspaceId !== 'string' || !workspaceId.trim()) {
+      throw new BadRequestException('workspaceId is required');
+    }
+    return workspaceId;
+  }
+
   /** Resolve (and require) the portal Contact for the signed-in user. */
-  private async requireContact(tx: WorkspaceTxClient, user: User) {
+  private async requireContact(tx: WorkspaceTxClient, user: User, workspaceId: string) {
     const contact = await tx.contact.findUnique({
-      where: { userId: user.id },
+      where: { userId: user.id, workspaceId },
       select: { id: true },
     });
     if (!contact) {
@@ -291,21 +315,38 @@ export class ApprovalsService {
    */
   private async ownedApprovalsWhere(
     tx: WorkspaceTxClient,
+    workspaceId: string,
     contactId: string,
     status?: ClientApprovalStatus,
   ): Promise<Prisma.ApprovalWhereInput> {
+    this.requireWorkspaceId(workspaceId);
     const projects = await tx.project.findMany({
-      where: { contactId },
+      where: { contactId, workspaceId },
       select: { id: true },
     });
     const projectIds = projects.map((p) => p.id);
 
     return {
-      ...(status ? { status } : {}),
-      OR: [
-        { approverContactId: contactId },
-        ...(projectIds.length ? [{ approverContactId: null, projectId: { in: projectIds } }] : []),
+      AND: [
+        { workspaceId },
+        this.projectWorkspaceFence(workspaceId),
+        ...(status ? [{ status }] : []),
+        {
+          OR: [
+            { approverContactId: contactId },
+            ...(projectIds.length
+              ? [{ approverContactId: null, projectId: { in: projectIds } }]
+              : []),
+          ],
+        },
       ],
+    };
+  }
+
+  /** Keep optional approval projects in-scope without dropping unassigned rows. */
+  private projectWorkspaceFence(workspaceId: string): Prisma.ApprovalWhereInput {
+    return {
+      OR: [{ projectId: null }, { project: { workspaceId } }],
     };
   }
 
