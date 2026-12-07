@@ -53,12 +53,44 @@ dbSuite('PO-RLSONLY-2D: task subtask reads', () => {
         parent.id,
         f.taskB.id,
       );
+      // Malformed nested rows hanging off the RETURNED child: one B comment
+      // and one B subtask, inserted with the owner/admin client (bypasses
+      // RLS, like the fixture above), plus one A comment and one A subtask.
+      // These make _count.comments/_count.subtasks non-zero, so the
+      // workspaceId fence on the count relation filters is what the
+      // assertions below actually exercise.
+      await h.admin.taskComment.create({
+        data: { workspaceId: f.b, taskId: childA.id, authorId: f.user.id, content: 'B comment' },
+      });
+      await h.admin.task.create({
+        data: {
+          workspaceId: f.b,
+          projectId: f.projectB.id,
+          title: 'B sub',
+          parentTaskId: childA.id,
+          createdById: f.user.id,
+        },
+      });
+      await h.admin.taskComment.create({
+        data: { workspaceId: f.a, taskId: childA.id, authorId: f.user.id, content: 'A comment' },
+      });
+      await h.admin.task.create({
+        data: {
+          workspaceId: f.a,
+          projectId: f.projectA.id,
+          title: 'A sub',
+          parentTaskId: childA.id,
+          createdById: f.user.id,
+        },
+      });
       const { service } = h.service(mode, f.a);
       const rows = await service.getSubtasks(f.a, f.user, parent.id);
       expect(rows).toHaveLength(1);
       expect(rows[0].id).toBe(childA.id);
-      expect((rows[0] as any)._count.subtasks).toBe(0);
-      expect((rows[0] as any)._count.comments).toBe(0);
+      // Only the A rows count: the B comment and B subtask are excluded by
+      // the workspaceId fence on the _count relation filters.
+      expect((rows[0] as any)._count.subtasks).toBe(1);
+      expect((rows[0] as any)._count.comments).toBe(1);
     });
   }
 });
