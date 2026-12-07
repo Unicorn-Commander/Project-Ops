@@ -13,7 +13,13 @@ import { ClientApprovalStatus } from '@prisma/client';
 
 type TxShape = {
   contact: { findUnique: jest.Mock };
-  approval: { findUnique: jest.Mock; update: jest.Mock; findMany?: jest.Mock; count?: jest.Mock };
+  approval: {
+    findUnique?: jest.Mock;
+    findFirst?: jest.Mock;
+    update: jest.Mock;
+    findMany?: jest.Mock;
+    count?: jest.Mock;
+  };
   project: { findMany?: jest.Mock; findUnique?: jest.Mock };
 };
 
@@ -31,13 +37,25 @@ function makeService(tx: Partial<TxShape>) {
 
 const clientUser = { id: 'user-A', email: 'client@a.co', keycloakId: 'kc-A' } as any;
 
+function expectDecisionFence(tx: Partial<TxShape>, approvalId: string) {
+  expect(tx.approval!.findFirst).toHaveBeenCalledWith({
+    where: {
+      AND: [
+        { id: approvalId, workspaceId: 'ws1' },
+        { OR: [{ projectId: null }, { project: { workspaceId: 'ws1' } }] },
+      ],
+    },
+    include: { project: { select: { id: true, contactId: true } } },
+  });
+}
+
 describe('ApprovalsService.decide — cross-org / ownership scoping', () => {
   it("404s when the approval belongs to ANOTHER org's project (client cannot decide it)", async () => {
     const tx: Partial<TxShape> = {
       contact: { findUnique: jest.fn(async () => ({ id: 'contact-A' })) },
       approval: {
         // Unaddressed approval, but the linked project is owned by contact-B.
-        findUnique: jest.fn(async () => ({
+        findFirst: jest.fn(async () => ({
           id: 'appr-1',
           approverContactId: null,
           status: ClientApprovalStatus.PENDING,
@@ -57,13 +75,14 @@ describe('ApprovalsService.decide — cross-org / ownership scoping', () => {
 
     // Critically: the update must NEVER run for a foreign-org approval.
     expect(tx.approval!.update).not.toHaveBeenCalled();
+    expectDecisionFence(tx, 'appr-1');
   });
 
   it('404s when the approval is addressed to a DIFFERENT contact', async () => {
     const tx: Partial<TxShape> = {
       contact: { findUnique: jest.fn(async () => ({ id: 'contact-A' })) },
       approval: {
-        findUnique: jest.fn(async () => ({
+        findFirst: jest.fn(async () => ({
           id: 'appr-2',
           approverContactId: 'contact-B', // addressed to someone else
           status: ClientApprovalStatus.PENDING,
@@ -81,6 +100,7 @@ describe('ApprovalsService.decide — cross-org / ownership scoping', () => {
       }),
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(tx.approval!.update).not.toHaveBeenCalled();
+    expectDecisionFence(tx, 'appr-2');
   });
 
   it('decides an approval the client owns (unaddressed, on their project) and stamps the decision', async () => {
@@ -93,7 +113,7 @@ describe('ApprovalsService.decide — cross-org / ownership scoping', () => {
     const tx: Partial<TxShape> = {
       contact: { findUnique: jest.fn(async () => ({ id: 'contact-A' })) },
       approval: {
-        findUnique: jest.fn(async () => ({
+        findFirst: jest.fn(async () => ({
           id: 'appr-3',
           approverContactId: null,
           status: ClientApprovalStatus.PENDING,
@@ -118,13 +138,14 @@ describe('ApprovalsService.decide — cross-org / ownership scoping', () => {
     expect(data.decidedAt).toBeInstanceOf(Date);
     expect(out.status).toBe(ClientApprovalStatus.CHANGES_REQUESTED);
     expect(audit.log).toHaveBeenCalledTimes(1);
+    expectDecisionFence(tx, 'appr-3');
   });
 
   it('403s when the approval is already decided (not PENDING)', async () => {
     const tx: Partial<TxShape> = {
       contact: { findUnique: jest.fn(async () => ({ id: 'contact-A' })) },
       approval: {
-        findUnique: jest.fn(async () => ({
+        findFirst: jest.fn(async () => ({
           id: 'appr-4',
           approverContactId: 'contact-A',
           status: ClientApprovalStatus.APPROVED, // already decided
@@ -142,12 +163,13 @@ describe('ApprovalsService.decide — cross-org / ownership scoping', () => {
       }),
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(tx.approval!.update).not.toHaveBeenCalled();
+    expectDecisionFence(tx, 'appr-4');
   });
 
   it('404s when the user has no contact profile', async () => {
     const tx: Partial<TxShape> = {
       contact: { findUnique: jest.fn(async () => null) },
-      approval: { findUnique: jest.fn(), update: jest.fn() },
+      approval: { findUnique: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
     };
     const { svc } = makeService(tx);
 
@@ -156,7 +178,7 @@ describe('ApprovalsService.decide — cross-org / ownership scoping', () => {
         decision: ClientApprovalStatus.APPROVED,
       }),
     ).rejects.toBeInstanceOf(NotFoundException);
-    expect(tx.approval!.findUnique).not.toHaveBeenCalled();
+    expect(tx.approval!.findFirst).not.toHaveBeenCalled();
   });
 });
 
@@ -174,11 +196,19 @@ describe('ApprovalsService.listForContact — owned-approvals filter', () => {
     await svc.listForContact('ws1', clientUser, { status: ClientApprovalStatus.PENDING });
 
     const where = (findMany.mock.calls[0][0] as any).where;
-    expect(where.status).toBe(ClientApprovalStatus.PENDING);
-    expect(where.OR).toEqual([
-      { approverContactId: 'contact-A' },
-      { approverContactId: null, projectId: { in: ['proj-A', 'proj-A2'] } },
-    ]);
+    expect(where).toEqual({
+      AND: [
+        { workspaceId: 'ws1' },
+        { OR: [{ projectId: null }, { project: { workspaceId: 'ws1' } }] },
+        { status: ClientApprovalStatus.PENDING },
+        {
+          OR: [
+            { approverContactId: 'contact-A' },
+            { approverContactId: null, projectId: { in: ['proj-A', 'proj-A2'] } },
+          ],
+        },
+      ],
+    });
   });
 });
 
