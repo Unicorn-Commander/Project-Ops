@@ -255,8 +255,8 @@ export class DashboardService {
         },
         _count: {
           select: {
-            documents: true,
-            comments: true,
+            documents: { where: { workspaceId } },
+            comments: { where: { workspaceId } },
           },
         },
       },
