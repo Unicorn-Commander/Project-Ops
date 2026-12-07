@@ -56,6 +56,62 @@ const baseUser = (overrides: Partial<User>): User =>
     ...overrides,
   }) as User;
 
+describe('ProjectOpsTools per-call visibility', () => {
+  it('keeps interleaved calls for one user in their own workspaces with RLS bypassed', async () => {
+    const user = baseUser({ role: UserRole.ADMIN });
+    let releaseFirst!: () => void;
+    const firstMayRead = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let firstEntered!: () => void;
+    const firstInTx = new Promise<void>((resolve) => {
+      firstEntered = resolve;
+    });
+    let call = 0;
+    const rows = [
+      { id: 'project-a', workspaceId: 'workspace-a' },
+      { id: 'project-b', workspaceId: 'workspace-b' },
+    ];
+    const tx = {
+      project: {
+        findMany: jest.fn(async ({ where }: any) =>
+          rows.filter((row) => row.workspaceId === where.workspaceId),
+        ),
+      },
+    };
+    const workspace = {
+      resolveAuthorized: jest.fn(async () => (++call === 1 ? 'workspace-a' : 'workspace-b')),
+      projectCaller: jest.fn(async () => null),
+      runForUser: jest.fn(
+        async (_user: User, fn: (tx: any) => Promise<any>, workspaceId: string) => {
+          if (workspaceId === 'workspace-a') {
+            firstEntered();
+            await firstMayRead;
+          }
+          return fn(tx);
+        },
+      ),
+    } as any;
+    const tools = new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} } as any,
+      {} as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+    const first = tools.listMyProjects(user, {});
+    await firstInTx;
+    const second = await tools.listMyProjects(user, {});
+    releaseFirst();
+    const initial = await first;
+    expect(initial.projects.map((row: any) => row.id)).toEqual(['project-a']);
+    expect(second.projects.map((row: any) => row.id)).toEqual(['project-b']);
+  });
+});
+
 describe('buildVisibilityFilter', () => {
   it('returns no scope (sees everything) for ADMIN', () => {
     const filter = buildVisibilityFilter(baseUser({ role: UserRole.ADMIN }));

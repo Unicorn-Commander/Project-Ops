@@ -15,6 +15,7 @@ import type {
  */
 
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   BadRequestException,
   ConflictException,
@@ -381,6 +382,12 @@ function sameWorkspaceOrNull<T extends { workspaceId: string }>(
 }
 
 export class ProjectOpsTools {
+  private readonly scopedCaller = new AsyncLocalStorage<{
+    userId: string;
+    caller: ProjectCaller | null;
+    workspaceId: string;
+  }>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly minio: MinioService,
@@ -501,8 +508,10 @@ export class ProjectOpsTools {
     // requested workspace". resolveAuthorized authorizes membership and
     // returns the id we pin as the RLS GUC.
     const workspaceId = await ws.resolveAuthorized(user, this.requestWorkspaceId);
-    await this.resolveCaller(user, workspaceId);
-    const result = await ws.runForUser(user, (tx) => fn(tx, workspaceId), workspaceId);
+    const caller = await this.resolveCaller(user, workspaceId);
+    const result = await this.scopedCaller.run({ userId: user.id, caller, workspaceId }, () =>
+      ws.runForUser(user, (tx) => fn(tx, workspaceId), workspaceId),
+    );
     return serializeDateOnlyFields(result);
   }
 
@@ -535,13 +544,6 @@ export class ProjectOpsTools {
   // narrows also gets their `project_members` projects, and nobody else
   // changes. It refuses to answer before the caller was resolved, so a tool
   // that builds a filter outside `runScoped` fails loudly instead of leaking.
-  private readonly callers = new Map<string, ProjectCaller | null>();
-
-  /** PO-CDX30-C2-R2-W1: the runScoped workspace of the CURRENT call, so the
-   * project filters below can AND it in even when the role filter is `{}`
-   * (ADMIN/MANAGER). Set by `resolveCaller`, same lifetime as `callers`. */
-  private readonly callerWorkspaces = new Map<string, string>();
-
   private async resolveCaller(user: User, workspaceId: string): Promise<ProjectCaller | null> {
     const ws = this.requireWorkspace() as WorkspaceContextService & {
       projectCaller?: (actingUser: User, activeWorkspaceId: string) => Promise<ProjectCaller>;
@@ -550,22 +552,22 @@ export class ProjectOpsTools {
     // the tools keep their own filter unchanged (null caller).
     const caller =
       typeof ws.projectCaller === 'function' ? await ws.projectCaller(user, workspaceId) : null;
-    this.callers.set(user.id, caller);
-    this.callerWorkspaces.set(user.id, workspaceId);
     return caller;
   }
 
   private callerOf(user: User): ProjectCaller | null {
-    if (!this.callers.has(user.id)) {
+    const state = this.scopedCaller.getStore();
+    if (!state || state.userId !== user.id) {
       throw new ToolError('Project visibility was requested before the caller was resolved');
     }
-    return this.callers.get(user.id) ?? null;
+    return state.caller;
   }
 
   /** The workspace `runScoped` resolved for this call; refuses to answer
    * before the caller was resolved, exactly like `callerOf`. */
   private workspaceOf(user: User): string {
-    const workspaceId = this.callerWorkspaces.get(user.id);
+    const state = this.scopedCaller.getStore();
+    const workspaceId = state?.userId === user.id ? state.workspaceId : undefined;
     if (!workspaceId) {
       throw new ToolError('Project visibility was requested before the caller was resolved');
     }
@@ -4221,7 +4223,8 @@ export class ProjectOpsTools {
    * global role applies.
    */
   private roleOf(user: User): UserRole {
-    const caller = this.callers.get(user.id);
+    const state = this.scopedCaller.getStore();
+    const caller = state?.userId === user.id ? state.caller : null;
     if (caller) {
       return effectiveUserRole(caller.role, caller.workspaceActive ? caller.workspaceRole : null);
     }

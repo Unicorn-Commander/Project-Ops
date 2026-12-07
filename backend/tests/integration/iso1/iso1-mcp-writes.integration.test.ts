@@ -2,6 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import { requestContext } from '../../../src/auth/web-app-session';
 import { MembershipService } from '../../../src/common/workspace/membership.service';
 import { PrismaService } from '../../../src/prisma/prisma.service';
+import { ProjectOpsTools } from '../../../src/mcp/mcp.tools';
 import {
   buildIso1App,
   createIso1Fixture,
@@ -95,6 +96,53 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
     const mine: any = await iso.toolsFor(f.wsA).listMyProjects(f.managerA, {});
     expect(mine.projects.map((p: any) => p.id)).toEqual([f.projectA.id]);
     expectNoOther(mine);
+  });
+
+  it('one user keeps interleaved workspace reads separate under a bypass role', async () => {
+    const [role] = await admin.$queryRaw<Array<{ bypass: boolean }>>`
+      SELECT (rolsuper OR rolbypassrls) AS bypass FROM pg_roles WHERE rolname = current_user
+    `;
+    expect(role.bypass).toBe(true);
+
+    let releaseA!: () => void;
+    const mayReadA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let enteredA!: () => void;
+    const inA = new Promise<void>((resolve) => {
+      enteredA = resolve;
+    });
+    let call = 0;
+    const workspace = {
+      resolveAuthorized: async () => (++call === 1 ? f.wsA : f.wsB),
+      projectCaller: async () => null,
+      runForUser: async (_user: unknown, fn: (tx: any) => Promise<any>, workspaceId: string) => {
+        if (workspaceId === f.wsA) {
+          enteredA();
+          await mayReadA;
+        }
+        return admin.$transaction((tx) => fn(tx));
+      },
+    } as any;
+    const tools = new ProjectOpsTools(
+      admin as any,
+      {} as any,
+      { log: () => {}, warn: () => {} } as any,
+      {} as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+    const first = tools.listMyProjects(f.managerA, {});
+    await inA;
+    const second = await tools.listMyProjects(f.managerA, {});
+    releaseA();
+    const initial = await first;
+    expect(initial.projects.map((project: any) => project.id)).toContain(f.projectA.id);
+    expect(initial.projects.map((project: any) => project.id)).not.toContain(f.projectB.id);
+    expect(second.projects.map((project: any) => project.id)).toContain(f.projectB.id);
+    expect(second.projects.map((project: any) => project.id)).not.toContain(f.projectA.id);
   });
 
   it('create_task: a task for B project is refused and nothing lands in B', async () => {
@@ -353,15 +401,21 @@ suite('ISO-1 MCP writes: workspace A cannot touch workspace B objects', () => {
         }),
       ),
     ).rejects.toThrow('only allowed from the Project-Ops web app');
-    expect(await admin.workspaceInvitation.count({
-      where: { workspaceId: { in: workspaceIds }, email: inviteEmail },
-    })).toBe(beforeInvitations);
-    expect(await admin.membership.count({
-      where: { workspaceId: { in: workspaceIds } },
-    })).toBe(beforeMemberships);
-    expect(await admin.membership.findUnique({
-      where: { userKey_workspaceId: { userKey: memberB!.userKey, workspaceId: f.wsB } },
-    })).toEqual(memberB);
+    expect(
+      await admin.workspaceInvitation.count({
+        where: { workspaceId: { in: workspaceIds }, email: inviteEmail },
+      }),
+    ).toBe(beforeInvitations);
+    expect(
+      await admin.membership.count({
+        where: { workspaceId: { in: workspaceIds } },
+      }),
+    ).toBe(beforeMemberships);
+    expect(
+      await admin.membership.findUnique({
+        where: { userKey_workspaceId: { userKey: memberB!.userKey, workspaceId: f.wsB } },
+      }),
+    ).toEqual(memberB);
   });
 
   it('workspace B rows are byte-identical after every refusal', async () => {
