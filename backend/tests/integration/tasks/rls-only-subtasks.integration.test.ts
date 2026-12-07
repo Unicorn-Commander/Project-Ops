@@ -23,12 +23,8 @@ dbSuite('PO-RLSONLY-2D: task subtask reads', () => {
       await expect(service.getSubtasks(f.a, f.user, f.taskB.id)).rejects.toBeInstanceOf(
         NotFoundException,
       );
-      expect(
-        await h.admin.task.findMany({ where: { parentTaskId: f.taskB.id } }),
-      ).toHaveLength(1);
-      expect(
-        (await h.admin.task.findUnique({ where: { id: childB.id } }))?.title,
-      ).toBe('B child');
+      expect(await h.admin.task.findMany({ where: { parentTaskId: f.taskB.id } })).toHaveLength(1);
+      expect((await h.admin.task.findUnique({ where: { id: childB.id } }))?.title).toBe('B child');
     });
 
     it(`${mode}: only the A child is listed and the count excludes B`, async () => {
@@ -61,8 +57,8 @@ dbSuite('PO-RLSONLY-2D: task subtask reads', () => {
       const rows = await service.getSubtasks(f.a, f.user, parent.id);
       expect(rows).toHaveLength(1);
       expect(rows[0].id).toBe(childA.id);
-      expect(rows[0]._count.subtasks).toBe(0);
-      expect(rows[0]._count.comments).toBe(0);
+      expect((rows[0] as any)._count.subtasks).toBe(0);
+      expect((rows[0] as any)._count.comments).toBe(0);
     });
   }
 });
