@@ -225,7 +225,7 @@ dbSuite('PO-RLSONLY-2F approvals and project fences', () => {
             status: DocumentStatus.UPLOADED,
           },
         });
-        const check = (row: any) => {
+        const checkStaffDocument = (row: any) => {
           expect(row.uploadedBy).toEqual({
             id: f.user.id,
             email: f.user.email,
@@ -234,13 +234,27 @@ dbSuite('PO-RLSONLY-2F approvals and project fences', () => {
           });
           expect(row.uploadedBy.tokenVersion).toBeUndefined();
         };
+        const checkPortalDocument = (row: any) => {
+          expect(row.uploadedBy).toEqual({
+            firstName: f.user.firstName,
+            lastName: f.user.lastName,
+            role: f.user.role,
+          });
+          expect(row.uploadedBy.id).toBeUndefined();
+          expect(row.uploadedBy.email).toBeUndefined();
+          expect(row.uploadedBy.tokenVersion).toBeUndefined();
+        };
 
         const page = await documents.findAll(f.a, f.user);
-        check(page.documents.find((row: any) => row.id === document.id));
-        check(await documents.findOne(f.a, f.user, document.id));
-        check(await documents.update(f.a, f.user, document.id, { description: 'updated' }));
-        check(
-          (await clientPortal.getDocuments(f.a, f.user)).find((row: any) => row.id === document.id),
+        checkStaffDocument(page.documents.find((row: any) => row.id === document.id));
+        checkStaffDocument(await documents.findOne(f.a, f.user, document.id));
+        checkStaffDocument(
+          await documents.update(f.a, f.user, document.id, { description: 'updated' }),
+        );
+        checkPortalDocument(
+          (await clientPortal.getDocuments(f.a, f.user)).find(
+            (row: any) => row.id === document.id,
+          ),
         );
       });
     }
