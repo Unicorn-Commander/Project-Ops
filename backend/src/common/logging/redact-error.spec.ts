@@ -490,14 +490,22 @@ describe('redactError: thrown values', () => {
 });
 
 describe('redactRequestUrl: client-signup invite token (PO-SSO-2)', () => {
-  it.each(['assignedToId', 'assigneeId', 'country_code'])(
-    'keeps ordinary query name %s and its value',
-    (name) => {
-      const input = `/api/v1/things?${name}=visible&token=example-value`;
-      expect(redactRequestUrl(input)).toBe(`/api/v1/things?${name}=visible`);
-      expect(redactText(input)).toBe(`/api/v1/things?${name}=visible`);
-    },
-  );
+  // PO-F215-1 NEW-4: pin the safe names that look like (but are not) secret
+  // carriers. barcode / postcode / encoder / invitee must stay KEPT even
+  // though they share substrings or neighbours with secret terms.
+  it.each([
+    'assignedToId',
+    'assigneeId',
+    'country_code',
+    'barcode',
+    'postcode',
+    'encoder',
+    'invitee',
+  ])('keeps ordinary query name %s and its value', (name) => {
+    const input = `/api/v1/things?${name}=visible&token=example-value`;
+    expect(redactRequestUrl(input)).toBe(`/api/v1/things?${name}=visible`);
+    expect(redactText(input)).toBe(`/api/v1/things?${name}=visible`);
+  });
   it.each([2, 3, 6])('redacts a secret request name encoded %i times', (depth) => {
     const name = Array.from({ length: depth - 1 }).reduce<string>(
       (encoded) => encodeURIComponent(encoded),
