@@ -87,6 +87,7 @@ export class AutomationsService {
     user: User,
     dto: CreateAutomationRuleDto,
   ): Promise<AutomationRule> {
+    this.requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {

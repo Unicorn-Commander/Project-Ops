@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { AutomationTrigger } from '@prisma/client';
 import { AutomationsService } from './automations.service';
 import { AutomationContext } from './automation-context';
@@ -355,4 +356,22 @@ describe('LOOP GUARD', () => {
     expect(fired).toBe(0);
     expect(tasks.updateStatus).not.toHaveBeenCalled();
   });
+});
+
+describe('AutomationsService.create workspace guard', () => {
+  it.each([undefined, '', '   '])(
+    'rejects workspace %p before any query or insert',
+    async (workspaceId) => {
+      const { svc, tx, workspaceContext } = makeService();
+      await expect(
+        svc.create(workspaceId as string, ACTOR as any, {
+          name: 'Example rule',
+          trigger: AutomationTrigger.TASK_CREATED,
+          actions: [],
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(workspaceContext.runForUser).not.toHaveBeenCalled();
+      expect(tx.automationRule.create).not.toHaveBeenCalled();
+    },
+  );
 });

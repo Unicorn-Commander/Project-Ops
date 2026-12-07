@@ -93,6 +93,7 @@ export class CustomFieldsService {
     user: User,
     dto: CreateCustomFieldDto,
   ): Promise<CustomFieldDefinition> {
+    this.requireWorkspaceId(workspaceId);
     const key = this.resolveKey(dto.key, dto.label);
     const options = this.normalizeOptions(dto.type, dto.options);
 

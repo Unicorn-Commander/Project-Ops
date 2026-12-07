@@ -22,7 +22,7 @@ function makeService(tx: any) {
   };
   const audit = { log: jest.fn(async () => null) };
   const svc = new CustomFieldsService({} as any, workspaceContext as any, audit as any);
-  return { svc, audit };
+  return { svc, audit, workspaceContext };
 }
 
 const def = (over: Partial<any> = {}) => ({
@@ -377,4 +377,24 @@ describe('CustomFieldsService.validateValues', () => {
       svc.validateValues(tx as any, 'ws1', CustomFieldEntity.TASK, null),
     ).resolves.toEqual({});
   });
+});
+
+describe('CustomFieldsService.create workspace guard', () => {
+  it.each([undefined, '', '   '])(
+    'rejects workspace %p before any query or insert',
+    async (workspaceId) => {
+      const create = jest.fn(async (args: any) => def(args.data));
+      const { svc, audit, workspaceContext } = makeService({ customFieldDefinition: { create } });
+      await expect(
+        svc.create(workspaceId as string, user, {
+          entity: CustomFieldEntity.TASK,
+          label: 'Example field',
+          type: CustomFieldType.TEXT,
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(workspaceContext.runForUser).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+      expect(audit.log).not.toHaveBeenCalled();
+    },
+  );
 });
