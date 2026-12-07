@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { AutomationTrigger } from '@prisma/client';
 import { AutomationsService } from './automations.service';
 import { AutomationContext } from './automation-context';
@@ -27,6 +28,7 @@ function makeService(
   const tx = {
     automationRule: {
       findMany: jest.fn(async () => opts.rules ?? []),
+      findFirst: jest.fn(async () => (opts.rules ?? [])[0] ?? null),
       update: ruleUpdate,
       findUnique: jest.fn(async () => (opts.rules ?? [])[0] ?? null),
       create: jest.fn(async (a: any) => ({ id: 'r-new', ...a.data })),
@@ -140,6 +142,26 @@ describe('runRulesForEvent — gating', () => {
     } as any);
     expect(fired).toBe(0);
   });
+});
+
+describe('AutomationsService — workspace read guards', () => {
+  it.each([undefined, ''])(
+    'rejects a missing workspace before querying (%p)',
+    async (workspaceId) => {
+      const { svc, workspaceContext, tx } = makeService();
+
+      await expect(svc.findAll(workspaceId as any, ACTOR as any)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      await expect(svc.findOne(workspaceId as any, ACTOR as any, 'rule-id')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+
+      expect(workspaceContext.runForUser).not.toHaveBeenCalled();
+      expect(tx.automationRule.findMany).not.toHaveBeenCalled();
+      expect(tx.automationRule.findFirst).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('runRulesForEvent — action dispatch', () => {
