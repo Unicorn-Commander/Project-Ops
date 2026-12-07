@@ -155,6 +155,10 @@ jobs:
           tests/integration/invitations/workspace-invitations.integration.test.ts
           tests/integration/users/public-user.integration.test.ts
           tests/integration/tasks/task-comments-rbac.integration.test.ts
+          tests/integration/tasks/rls-only-writes.integration.test.ts
+          tests/integration/tasks/rls-only-comments.integration.test.ts
+          tests/integration/tasks/rls-only-dependencies.integration.test.ts
+          tests/integration/tasks/rls-only-create.integration.test.ts
           tests/integration/access/project-and-triage-read.integration.test.ts
           tests/integration/access/project-members.integration.test.ts
           tests/integration/projects/project-number.integration.test.ts
