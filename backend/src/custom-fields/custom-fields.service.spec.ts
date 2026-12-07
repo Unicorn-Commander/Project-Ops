@@ -54,7 +54,7 @@ describe('CustomFieldsService.findAllForEntity', () => {
     await svc.findAllForEntity('ws1', user, CustomFieldEntity.TASK);
 
     const args = findMany.mock.calls[0][0];
-    expect(args.where).toEqual({ entity: CustomFieldEntity.TASK });
+    expect(args.where).toEqual({ workspaceId: 'ws1', entity: CustomFieldEntity.TASK });
     expect(args.orderBy).toEqual([{ position: 'asc' }, { label: 'asc' }]);
   });
 });

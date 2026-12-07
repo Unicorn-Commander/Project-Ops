@@ -75,7 +75,7 @@ export class CustomFieldsService {
       user,
       (tx) =>
         tx.customFieldDefinition.findMany({
-          where: { entity },
+          where: { workspaceId, entity },
           orderBy: [{ position: 'asc' }, { label: 'asc' }],
         }),
       workspaceId,
