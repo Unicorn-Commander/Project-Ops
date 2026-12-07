@@ -523,9 +523,20 @@ export class OrganizationsService {
     id: string,
     includeChildren: boolean = false,
   ): Promise<any> {
+    if (typeof workspaceId !== 'string' || workspaceId.trim() === '') {
+      throw new BadRequestException('workspaceId is required');
+    }
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        const organization = await tx.organization.findUnique({
+          where: { id, workspaceId },
+          select: { id: true },
+        });
+        if (!organization) {
+          throw new NotFoundException(`Organization with ID ${id} not found`);
+        }
+
         let organizationIds = [id];
 
         if (includeChildren) {
@@ -536,6 +547,7 @@ export class OrganizationsService {
 
         const projects = await tx.project.findMany({
           where: {
+            workspaceId,
             organizationId: { in: organizationIds },
           },
           include: {

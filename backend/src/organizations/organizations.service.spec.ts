@@ -134,7 +134,7 @@ describe('OrganizationsService — hierarchy (N+1 fix)', () => {
       const tx = {
         $queryRaw: jest.fn(async () => descendantRows),
         project: { findMany: jest.fn(async () => projectRows) },
-        organization: { findUnique: jest.fn() },
+        organization: { findUnique: jest.fn().mockResolvedValue({ id: 'root' }) },
       };
       const workspaceContext = {
         runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
@@ -157,7 +157,7 @@ describe('OrganizationsService — hierarchy (N+1 fix)', () => {
       const tx = {
         $queryRaw: jest.fn(),
         project: { findMany: jest.fn(async () => []) },
-        organization: { findUnique: jest.fn() },
+        organization: { findUnique: jest.fn().mockResolvedValue({ id: 'root' }) },
       };
       const workspaceContext = {
         runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
