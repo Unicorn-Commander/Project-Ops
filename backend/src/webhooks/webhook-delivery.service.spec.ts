@@ -80,6 +80,27 @@ afterEach(() => {
 });
 
 describe('WebhookDeliveryService.deliver', () => {
+  it('PO-SILENT-2 r3 1: hides payload markers in row error constructor names', async () => {
+    const { svc, tx } = makeService();
+    const logs = ['error', 'warn', 'log', 'debug', 'verbose', 'fatal'].map((level) =>
+      jest.spyOn(Logger.prototype, level as 'error').mockImplementation(() => undefined),
+    );
+    class PRIVATE_PAYLOAD_MARKER extends Error {}
+    const failure = new PRIVATE_PAYLOAD_MARKER('private');
+    tx.webhookDelivery.create.mockRejectedValue(failure);
+
+    await expect(svc.deliver('ws1', target, envelope)).rejects.toBe(failure);
+
+    expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toContain(
+      'PRIVATE_PAYLOAD_MARKER',
+    );
+    expect(logs[0].mock.calls).toEqual(
+      [1, 2, 3].map((attempt) => [
+        `Failed to create delivery row for endpoint wh1 (event=task.created, attempt=${attempt}/3, class=OtherError)`,
+      ]),
+    );
+  });
+
   it.each([
     [204, WebhookDeliveryStatus.SUCCESS, 1],
     [503, WebhookDeliveryStatus.FAILED, 2],

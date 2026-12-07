@@ -21,6 +21,30 @@ describe('WebhooksListener', () => {
   afterEach(() => jest.restoreAllMocks());
 
   it.each(['lookup', 'delivery'])(
+    'PO-SILENT-2 r3 1: hides payload markers in %s error constructor names',
+    async (stage) => {
+      const { listener, webhooks, delivery } = makeListener();
+      const logs = ['error', 'warn', 'log', 'debug', 'verbose', 'fatal'].map((level) =>
+        jest.spyOn(Logger.prototype, level as 'error').mockImplementation(() => undefined),
+      );
+      class PRIVATE_PAYLOAD_MARKER extends Error {}
+      const failingCall =
+        stage === 'lookup' ? webhooks.findEnabledTargetsForEvent : delivery.deliverToTargets;
+      failingCall.mockRejectedValue(new PRIVATE_PAYLOAD_MARKER('private'));
+
+      expect(() => listener.onTaskCreated({ workspaceId: 'ws1', taskId: 't1' })).not.toThrow();
+      await expect(flush()).resolves.toBeUndefined();
+
+      expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toContain(
+        'PRIVATE_PAYLOAD_MARKER',
+      );
+      expect(logs[0].mock.calls).toEqual([
+        ['Webhook fan-out crashed for task.created (ws=ws1, class=OtherError)'],
+      ]);
+    },
+  );
+
+  it.each(['lookup', 'delivery'])(
     'PO-SILENT-2 r2 2: contains %s failures without logging payload or query text',
     async (stage) => {
       const { listener, webhooks, delivery } = makeListener();
