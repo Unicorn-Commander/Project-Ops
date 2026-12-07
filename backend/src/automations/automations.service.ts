@@ -57,7 +57,7 @@ export class AutomationsService {
     user: User,
     params: { trigger?: AutomationTrigger; enabled?: boolean } = {},
   ): Promise<AutomationRule[]> {
-    const where: Prisma.AutomationRuleWhereInput = {};
+    const where: Prisma.AutomationRuleWhereInput = { workspaceId };
     if (params.trigger) where.trigger = params.trigger;
     if (typeof params.enabled === 'boolean') where.enabled = params.enabled;
 

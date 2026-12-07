@@ -4,6 +4,8 @@ import { PrismaService } from '../../../src/prisma/prisma.service';
 import { MembershipService } from '../../../src/common/workspace/membership.service';
 import { WorkspaceContextService } from '../../../src/common/workspace/workspace-context.service';
 import { OrganizationsService } from '../../../src/organizations/organizations.service';
+import { AutomationsService } from '../../../src/automations/automations.service';
+import { AutomationContext } from '../../../src/automations/automation-context';
 import { buildIso1App, createIso1Fixture, Iso1App, OTHER, RUNS, text } from '../iso1/iso1.harness';
 import {
   buildIso2App,
@@ -37,6 +39,8 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
   let ownerPrisma: PrismaService;
   let ownerOrganizations: OrganizationsService;
   let appOrganizations: OrganizationsService;
+  let ownerAutomations: AutomationsService;
+  let appAutomations: AutomationsService;
   const originalDatabaseUrl = process.env.DATABASE_URL;
 
   beforeAll(async () => {
@@ -59,7 +63,15 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
     const ownerMembership = new MembershipService(ownerPrisma, ownerConfig);
     const ownerWorkspace = new WorkspaceContextService(ownerConfig, ownerPrisma, ownerMembership);
     ownerOrganizations = new OrganizationsService(ownerPrisma, ownerWorkspace);
+    ownerAutomations = new AutomationsService(
+      ownerWorkspace,
+      ownerConfig,
+      {} as any,
+      {} as any,
+      new AutomationContext(),
+    );
     appOrganizations = iso2.app.get(OrganizationsService);
+    appAutomations = iso2.app.get(AutomationsService);
     beforeB = {
       org: await admin.organization.findUnique({ where: { id: fx.orgB.id } }),
       rule: await admin.automationRule.findUnique({ where: { id: fx.ruleB.id } }),
@@ -313,6 +325,21 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
 
     expect(owner).toEqual(expected);
     expect(app).toEqual(expected);
+  });
+
+  it('PO-RLSONLY-1c: automation list is workspace-scoped for owner and app roles', async () => {
+    const aRules = await admin.automationRule.findMany({
+      where: { workspaceId: fx.f.wsA, enabled: true },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true },
+    });
+    const [owner, app] = await Promise.all([
+      ownerAutomations.findAll(fx.f.wsA, fx.f.managerA, { enabled: true }),
+      appAutomations.findAll(fx.f.wsA, fx.f.managerA, { enabled: true }),
+    ]);
+
+    expect(owner.map((rule) => rule.id)).toEqual(aRules.map((rule) => rule.id));
+    expect(app.map((rule) => rule.id)).toEqual(aRules.map((rule) => rule.id));
   });
 
   it('workspace B rows are byte-identical after every refusal', async () => {
