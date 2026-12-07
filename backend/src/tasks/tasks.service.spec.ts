@@ -478,7 +478,8 @@ describe('TasksService.findAll — search / window / sort', () => {
       await svc.getUserTasks('ws1', user, user.id, 'org-1');
       const args = (tx.task.findMany as jest.Mock).mock.calls[0][0];
       expect(args.where.assignedToId).toBe(user.id);
-      expect(args.where.project).toEqual({ organizationId: 'org-1' });
+      // PO-RLSONLY-2E round 2: ONE merged project filter, workspace + org.
+      expect(args.where.project).toEqual({ organizationId: 'org-1', workspaceId: 'ws1' });
       const foreign = makeService({ orgFindFirst: async () => null }).svc;
       await expect(foreign.getUserTasks('ws1', user, user.id, 'org-foreign')).rejects.toMatchObject(
         { status: 404 },
@@ -489,7 +490,8 @@ describe('TasksService.findAll — search / window / sort', () => {
       const { svc, tx } = makeService({});
       await svc.getOverdueTasks('ws1', user, 'org-1');
       const args = (tx.task.findMany as jest.Mock).mock.calls[0][0];
-      expect(args.where.project).toEqual({ organizationId: 'org-1' });
+      // PO-RLSONLY-2E round 2: ONE merged project filter, workspace + org.
+      expect(args.where.project).toEqual({ organizationId: 'org-1', workspaceId: 'ws1' });
       expect(args.where.dueDate).toBeDefined();
     });
 
@@ -535,7 +537,7 @@ describe('TasksService.findAll — search / window / sort', () => {
       expect(where.project).toBeUndefined();
       expect(flattenAnd(where)).toContainEqual({ project: guestFence });
       expect(flattenAnd(where)).toContainEqual(
-        expect.objectContaining({ project: { organizationId: 'org-1' } }),
+        expect.objectContaining({ project: { organizationId: 'org-1', workspaceId: 'ws1' } }),
       );
     });
   });
