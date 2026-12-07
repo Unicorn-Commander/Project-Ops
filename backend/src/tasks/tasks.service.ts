@@ -103,6 +103,14 @@ export class TasksService {
     private readonly auditService?: AuditService,
   ) {}
 
+  /** Prisma drops undefined filter keys, so validate before any scoped query. */
+  private requireWorkspaceId(workspaceId: string): string {
+    if (typeof workspaceId !== 'string' || !workspaceId.trim()) {
+      throw new BadRequestException('workspaceId is required');
+    }
+    return workspaceId;
+  }
+
   private async loadOpenBlockers(
     tx: WorkspaceTxClient,
     taskId: string,
@@ -774,6 +782,7 @@ export class TasksService {
     updateTaskDto: UpdateTaskDto,
     userRole: UserRole,
   ) {
+    this.requireWorkspaceId(workspaceId);
     // `customFields` is derived (merged into metadata), not a Prisma column.
     const { customFields, force, overrideDependencies, ...updateData } = updateTaskDto;
     const dependencyOverrideRequested = force === true || overrideDependencies === true;
@@ -789,7 +798,7 @@ export class TasksService {
         async (tx) => {
           await assertGuestTaskWritable(tx, guest, id);
           const task = await tx.task.findUnique({
-            where: { id },
+            where: { id, workspaceId },
           });
 
           if (!task) {
@@ -910,7 +919,7 @@ export class TasksService {
             : undefined;
 
           const result = await tx.task.update({
-            where: { id },
+            where: { id, workspaceId },
             data: {
               ...updateData,
               ...(parentClear ?? {}),
@@ -1065,6 +1074,7 @@ export class TasksService {
     status: TaskStatus,
     overrideDependencies = false,
   ) {
+    this.requireWorkspaceId(workspaceId);
     const guest = await this.guestScope(user, workspaceId);
     const { updatedTask, fromStatus, dependencyOverrideBlockers } =
       await this.workspaceContext.runForUser(
@@ -1072,7 +1082,7 @@ export class TasksService {
         async (tx) => {
           await assertGuestTaskWritable(tx, guest, id);
           const task = await tx.task.findUnique({
-            where: { id },
+            where: { id, workspaceId },
           });
 
           if (!task) {
@@ -1092,7 +1102,7 @@ export class TasksService {
               : [];
 
           const result = await tx.task.update({
-            where: { id },
+            where: { id, workspaceId },
             data: {
               status,
               completedAt: status === TaskStatus.COMPLETED ? new Date() : null,
@@ -1154,12 +1164,13 @@ export class TasksService {
    * tx (a slow/failing mail send must never hold or roll back the DB write).
    */
   async assignTask(workspaceId: string, user: User, id: string, assignedToId: string) {
+    this.requireWorkspaceId(workspaceId);
     this.refuseGuest(await this.guestScope(user, workspaceId), 'reassign a task from this route');
     const { updatedTask, prevAssignedToId } = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
         const task = await tx.task.findUnique({
-          where: { id },
+          where: { id, workspaceId },
         });
 
         if (!task) {
@@ -1170,7 +1181,7 @@ export class TasksService {
         await this.assertAssigneeInWorkspace(tx, workspaceId, assignedToId);
 
         const result = await tx.task.update({
-          where: { id },
+          where: { id, workspaceId },
           data: { assignedToId },
           include: {
             project: {
@@ -1234,6 +1245,7 @@ export class TasksService {
    * `task.completed` (only when the task was not already COMPLETED).
    */
   async markComplete(workspaceId: string, user: User, id: string, overrideDependencies = false) {
+    this.requireWorkspaceId(workspaceId);
     const guest = await this.guestScope(user, workspaceId);
     const { updatedTask, fromStatus, dependencyOverrideBlockers } =
       await this.workspaceContext.runForUser(
@@ -1241,7 +1253,7 @@ export class TasksService {
         async (tx) => {
           await assertGuestTaskWritable(tx, guest, id);
           const task = await tx.task.findUnique({
-            where: { id },
+            where: { id, workspaceId },
           });
 
           if (!task) {
@@ -1261,7 +1273,7 @@ export class TasksService {
               : [];
 
           const result = await tx.task.update({
-            where: { id },
+            where: { id, workspaceId },
             data: {
               status: TaskStatus.COMPLETED,
               completedAt: new Date(),
@@ -1322,12 +1334,13 @@ export class TasksService {
    * Delete a task (admin only)
    */
   async remove(workspaceId: string, user: User, id: string) {
+    this.requireWorkspaceId(workspaceId);
     this.refuseGuest(await this.guestScope(user, workspaceId), 'delete a task');
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
         const task = await tx.task.findUnique({
-          where: { id },
+          where: { id, workspaceId },
         });
 
         if (!task) {
@@ -1335,7 +1348,7 @@ export class TasksService {
         }
 
         await tx.task.delete({
-          where: { id },
+          where: { id, workspaceId },
         });
 
         this.logger.log(`Task ${id} deleted`);
