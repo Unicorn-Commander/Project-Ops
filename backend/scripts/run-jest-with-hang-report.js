@@ -14,8 +14,11 @@
 // Jest's stdout and stderr are streamed LIVE to this process's stdout and
 // stderr (so the CI log shows every line, including a red test's FAIL name,
 // assertion and summary) and teed to the per-run log file the hang report
-// reads. The log copy is written synchronously per chunk, so it is complete
-// by the time the child exits and nothing is lost on process.exit.
+// reads. The wrapper finishes on the child's 'close' event — which fires only
+// AFTER both pipes have ended, i.e. after the last data chunks are delivered —
+// and then sets process.exitCode instead of calling process.exit(), so the
+// event loop drains the async process.stdout/process.stderr writes and no
+// line (the FAIL summary, "Tests: N failed") is ever dropped.
 //
 // The budget is `--budget-ms <milliseconds>`, a flag pair that can sit
 // anywhere in the jest arg list, and must stay comfortably below the CI job
@@ -125,18 +128,26 @@ child.stderr.on('error', () => {
 let done = false;
 let timer = null;
 
+// 'close' (not 'exit') is the safe moment: it fires after BOTH pipes have
+// ended, so every data chunk has already been delivered (and teeed to the
+// log file synchronously as it arrived). There is nothing left to flush from
+// the child's side.
 const finish = (code) => {
   if (done) return;
   done = true;
   if (timer) clearTimeout(timer);
-  // Every chunk was written to the log synchronously as it arrived, so there
-  // is nothing buffered to flush: closing the fd here guarantees the copy the
-  // hang report reads is complete before the wrapper exits.
   closeLog();
-  process.exit(code);
+  // Do NOT process.exit(code): that would drop whatever stdout/stderr writes
+  // are still queued for delivery (process.stdout is a pipe in CI, and writes
+  // to it are asynchronous). Setting process.exitCode lets the event loop
+  // drain both pipes to completion and the process exits with `code` on its
+  // own, so the LAST lines of the jest run — the FAIL summary,
+  // "Tests: N failed" — always reach the CI log.
+  process.exitCode = code;
 };
 
-child.on('exit', (code, signal) => {
+child.on('close', (code) => {
+  // code is null when jest was killed by a signal; treat that as a failure.
   finish(code === null ? 1 : code);
 });
 child.on('error', (err) => {
