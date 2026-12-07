@@ -773,7 +773,6 @@ export class TasksService {
                     email: true,
                     firstName: true,
                     lastName: true,
-                    role: true,
                   },
                 },
               },

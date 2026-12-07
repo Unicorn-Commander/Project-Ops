@@ -558,6 +558,27 @@ describe('TasksService.findAll — search / window / sort', () => {
   });
 });
 
+describe('TasksService.findOne — comment author shape', () => {
+  it('selects only the minimal global user identity fields', async () => {
+    const taskId = '11111111-1111-4111-8111-111111111111';
+    const { svc, tx } = makeService({
+      taskFindFirst: async () => ({ id: taskId, projectId: 'p1', comments: [] }),
+    });
+
+    await svc.findOne('ws1', user, taskId);
+
+    expect((tx.task.findFirst as jest.Mock).mock.calls[0][0].include.comments).toEqual(
+      expect.objectContaining({
+        include: {
+          author: {
+            select: { id: true, email: true, firstName: true, lastName: true },
+          },
+        },
+      }),
+    );
+  });
+});
+
 describe('TasksService.addDependency — cycle prevention', () => {
   it('rejects a self-dependency', async () => {
     const { svc } = makeService({
