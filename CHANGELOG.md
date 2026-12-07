@@ -14,12 +14,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   revocation, webhooks, user changes, contact portal invites and organization
   portal-access changes now require a Project-Ops web app session. This also
   covers a user's own password change, admin reset-password and
-  force-password-change. Local sessions require a distinct
-  `PO_SESSION_JWT_SECRET` configured on the host and must sign in again to make
-  fenced changes; this is not a global logout. Lookups and other writes keep
-  working with existing sessions. New PATs default to 90 days and have a
-  365-day maximum (up to one day of browser clock skew is clamped). Existing
-  PAT rows, including never-expiring ones, are unchanged.
+  force-password-change. These sessions are signed with a distinct
+  `PO_SESSION_JWT_SECRET` configured on the host, required on every ring:
+  every web sign-in, Keycloak SSO included, ends in such a local session, so
+  a ring without the key answers 403 on all fenced web changes for everyone
+  (a raw Keycloak bearer token keeps fenced rights without the key, but the
+  web app never sends one). Sessions minted before the key is set must sign
+  in again to make fenced changes; this is not a global logout. Lookups and
+  other writes keep working with existing sessions. New PATs default to 90
+  days and have a 365-day maximum (up to one day of browser clock skew is
+  clamped). Existing PAT rows, including never-expiring ones, are unchanged.
 
 - **The Next image optimizer is no longer an open proxy (PO-IMG-1).**
   `images.remotePatterns` allowed `https://**`, so anyone could make the
