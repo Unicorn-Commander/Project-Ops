@@ -32,35 +32,37 @@ jobs:
   # ---------------------------------------------------------------------------
   # BACKEND — install, lint, build, unit tests, then the RLS isolation proof
   # against a real Postgres as the NOBYPASSRLS role project_ops_app.
+  # (Split into backend-unit + backend-integration below.)
+  #
+  # PO-CI-HANG-1 (round 2): the one big backend job is split in two —
+  # backend-unit (no database at all) and backend-integration (Postgres
+  # service, migrations, RLS proof, the PO-RLSONLY suites, the document
+  # proof) — each with its own timeout-minutes sized from MEASURED CI
+  # durations, so a hung or merely slow step fails fast and NAMED, before
+  # the runner deadline, without killing a healthy-but-slow run. Measured
+  # green backend unit step (jest, from the step timings Kit supplied with
+  # this send-back):
+  #   PR #236 run 16257 (clean runner):  ~18 min (job ~12:00Z -> 194/194
+  #   suites PASS at 12:17:38Z)
+  #   PR #238 run 16280 (4 PO runs at once): ~28 min (job ~12:43:56Z ->
+  #   194/194 PASS 13:11:30Z, then the 30-min job limit killed the job at
+  #   13:13:56Z after the unit step had passed).
+  # Worst green unit time ~28 min under load => backend-unit limit 60 min
+  # (~2x). The integration steps (migrations, seeds, RLS proof, the 31-suite
+  # PO-RLSONLY step, MinIO install + document proof) ran inside the 30-min
+  # job AFTER ~18-28 min of unit tests in those two runs, i.e. they greened
+  # in the remainder; backend-integration's limit is ~2x that worst-case
+  # remainder (~10-12 min => 30 min, which also leaves room for the 4 new
+  # suites the open #241/#242 PRs add once merged).
   # ---------------------------------------------------------------------------
-  backend:
-    name: backend (build, unit, RLS-as-project_ops_app)
+  backend-unit:
+    name: backend (build, unit)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    # Job and PostgreSQL share an isolated service network; no host port or
-    # runner-specific dynamic-port metadata is needed.
+    timeout-minutes: 60
     container: node:20-bookworm
     defaults:
       run:
         working-directory: backend
-
-    # Empty Postgres 16: migrate deploy must build the complete schema, roles
-    # and RLS before any database suite runs.
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_PASSWORD: pw
-          POSTGRES_DB: project_ops
-        options: >-
-          --health-cmd "pg_isready -U postgres -d project_ops"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-
-    env:
-      DATABASE_URL: postgresql://postgres:REMOVED@postgres:5432/project_ops?schema=public
-      PROJECT_OPS_APP_DATABASE_URL: postgresql://project_ops_app:REMOVED@postgres:5432/project_ops?schema=public
 
     steps:
       - uses: actions/checkout@v4
@@ -93,18 +95,71 @@ jobs:
       - name: Unit tests
         # Shared runners already execute multiple jobs; do not multiply each
         # job into a host-CPU-sized Jest worker pool. All suites still run.
+        #
+        # PO-CI-HANG-1: --testTimeout bounds every test (30s is ~6x the slowest
+        # real unit test, which runs in under 10s) so a stuck test fails with
+        # its name instead of hanging silently. The wrapper adds a hard
+        # wall-clock budget (45 min = 4500000 ms; the worst GREEN CI run of
+        # this step was ~28 min under 4-run runner load) that kills jest and
+        # names the suite in flight if it is still alive, so a hang can never
+        # again burn the 60-min job timeout without a culprit.
         env:
           NODE_OPTIONS: --max-old-space-size=4096
-        run: npm test -- --ci --runInBand
+        run: node scripts/run-jest-with-hang-report.js --ci --runInBand --testTimeout 30000 --budget-ms 4500000
+
+  # ---------------------------------------------------------------------------
+  # BACKEND INTEGRATION — the RLS isolation proof against a real Postgres as
+  # the NOBYPASSRLS role project_ops_app (see the backend-unit comment above
+  # for the measured CI durations these limits are sized from).
+  # ---------------------------------------------------------------------------
+  backend-integration:
+    name: backend (RLS-as-project_ops_app, integrations, document proof)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Job and PostgreSQL share an isolated service network; no host port or
+    # runner-specific dynamic-port metadata is needed.
+    container: node:20-bookworm
+    defaults:
+      run:
+        working-directory: backend
+
+    # Empty Postgres 16: migrate deploy must build the complete schema, roles
+    # and RLS before any database suite runs.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: pw
+          POSTGRES_DB: project_ops
+        options: >-
+          --health-cmd "pg_isready -U postgres -d project_ops"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      DATABASE_URL: postgresql://postgres:REMOVED@postgres:5432/project_ops?schema=public
+      PROJECT_OPS_APP_DATABASE_URL: postgresql://project_ops_app:REMOVED@postgres:5432/project_ops?schema=public
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install (npm ci)
+        run: npm ci
+
+      - name: Prisma generate
+        run: npx prisma generate
 
       # Exercise the same complete migration history used by fresh installs.
       # Never substitute db push or a hand-picked SQL list for this regression.
       - name: Apply all migrations to an empty database
         run: npx prisma migrate deploy
-
-      - name: Verify migration history
-        run: npx prisma migrate status
-
       - name: Install psql client
         run: apt-get update && apt-get install -y --no-install-recommends postgresql-client
 
@@ -129,6 +184,9 @@ jobs:
           SQL
           echo "project_ops_app is NOBYPASSRLS, non-superuser ✓"
 
+      - name: Verify migration history
+        run: npx prisma migrate status
+
       - name: Seed §9 RLS fixtures
         run: npx ts-node tests/integration/rls/seed-rls-fixtures.ts
 
@@ -146,10 +204,15 @@ jobs:
           # name, so the suite accepts it ONLY with this CI-only marker (the
           # throwaway service container above). Never set this against a real host.
           PO_DISPOSABLE_DB: '1'
-        # The PO-RLSONLY suites run the real services as both the owner and app roles.
+        # The PO-RLSONLY suites run the real services as both the owner and app
+        # roles. PO-CI-HANG-1: wrapped in the hang-report budget (25 min =
+        # 1500000 ms, below the 30-min job limit, above ~1.5x the worst green
+        # CI time of this step) and --testTimeout names a stuck test (the
+        # integration config already carries a 30s testTimeout).
         run: >-
-          node --experimental-vm-modules ./node_modules/jest/bin/jest.js
-          --config tests/jest-integration.json --runInBand --runTestsByPath
+          node scripts/run-jest-with-hang-report.js
+          --config tests/jest-integration.json --runInBand --testTimeout 30000
+          --budget-ms 1500000 --runTestsByPath
           tests/integration/rlsonly/audit.integration.test.ts
           tests/integration/rlsonly/notifications.integration.test.ts
           tests/integration/invitations/workspace-invitations.integration.test.ts
@@ -222,7 +285,9 @@ jobs:
             sleep 1
           done
           curl -sf http://127.0.0.1:55520/minio/health/live || { cat /tmp/minio.log; exit 1; }
-          node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config tests/jest-integration.json --runInBand --runTestsByPath tests/integration/documents/documents.integration.test.ts
+          # PO-CI-HANG-1: same hang-report wrapper and test naming as the other
+          # integration step above, with the step-sized budget (25 min).
+          node scripts/run-jest-with-hang-report.js --config tests/jest-integration.json --runInBand --testTimeout 30000 --budget-ms 1500000 --runTestsByPath tests/integration/documents/documents.integration.test.ts
 
   # ---------------------------------------------------------------------------
   # FRONTEND — install, lint, typecheck, production build.
