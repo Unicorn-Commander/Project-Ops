@@ -1371,6 +1371,7 @@ export class TasksService {
     taskId: string,
     createCommentDto: CreateTaskCommentDto,
   ) {
+    this.requireWorkspaceId(workspaceId);
     let taskAssignedToId: string | null = null;
     let taskTitle: string | null = null;
     const guest = await this.guestScope(user, workspaceId);
@@ -1379,7 +1380,7 @@ export class TasksService {
       async (tx) => {
         await assertGuestTaskWritable(tx, guest, taskId);
         const task = await tx.task.findUnique({
-          where: { id: taskId },
+          where: { id: taskId, workspaceId },
         });
 
         if (!task) {
@@ -1445,6 +1446,7 @@ export class TasksService {
     taskId: string,
     params?: { skip?: number; take?: number },
   ) {
+    this.requireWorkspaceId(workspaceId);
     const skip = params?.skip !== undefined ? clampOffset(params.skip) : undefined;
     const take = params?.take !== undefined ? clampLimit(params.take, 50) : undefined;
     const guest = await this.guestScope(user, workspaceId);
@@ -1454,7 +1456,7 @@ export class TasksService {
       async (tx) => {
         await assertGuestTaskReadable(tx, guest, taskId);
         const task = await tx.task.findUnique({
-          where: { id: taskId },
+          where: { id: taskId, workspaceId },
         });
 
         if (!task) {
@@ -1462,7 +1464,7 @@ export class TasksService {
         }
 
         return tx.taskComment.findMany({
-          where: { taskId },
+          where: { taskId, workspaceId },
           orderBy: { createdAt: 'asc' },
           ...(skip !== undefined ? { skip } : {}),
           ...(take !== undefined ? { take } : {}),
@@ -1489,6 +1491,7 @@ export class TasksService {
    * project-comment update also does not re-emit mentions).
    */
   async updateComment(workspaceId: string, user: User, commentId: string, content: string) {
+    this.requireWorkspaceId(workspaceId);
     const trimmed = (content ?? '').trim();
     if (!trimmed) {
       throw new BadRequestException('content is required');
@@ -1499,7 +1502,7 @@ export class TasksService {
       user,
       async (tx) => {
         const comment = await tx.taskComment.findUnique({
-          where: { id: commentId },
+          where: { id: commentId, workspaceId },
           select: { id: true, authorId: true, taskId: true },
         });
 
@@ -1525,7 +1528,7 @@ export class TasksService {
         }
 
         const updated = await tx.taskComment.update({
-          where: { id: comment.id },
+          where: { id: comment.id, workspaceId },
           data: { content: trimmed },
           include: {
             author: {
@@ -1552,12 +1555,13 @@ export class TasksService {
    * author, ADMIN, or MANAGER may delete.
    */
   async removeComment(workspaceId: string, user: User, commentId: string) {
+    this.requireWorkspaceId(workspaceId);
     const guest = await this.guestScope(user, workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
         const comment = await tx.taskComment.findUnique({
-          where: { id: commentId },
+          where: { id: commentId, workspaceId },
           select: { id: true, authorId: true, taskId: true },
         });
 
@@ -1584,7 +1588,7 @@ export class TasksService {
           );
         }
 
-        await tx.taskComment.delete({ where: { id: comment.id } });
+        await tx.taskComment.delete({ where: { id: comment.id, workspaceId } });
 
         this.logger.log(`Comment ${commentId} deleted by user ${user.id} ws=${workspaceId}`);
         return { deleted: true, commentId: comment.id, taskId: comment.taskId };

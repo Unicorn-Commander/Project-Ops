@@ -711,7 +711,7 @@ describe('TasksService.updateComment / removeComment — ownership', () => {
     );
     const del = await svc.removeComment('ws1', manager, 'c1');
     expect(del).toEqual({ deleted: true, commentId: 'c1', taskId: 't1' });
-    expect(tx.taskComment.delete).toHaveBeenCalledWith({ where: { id: 'c1' } });
+    expect(tx.taskComment.delete).toHaveBeenCalledWith({ where: { id: 'c1', workspaceId: 'ws1' } });
   });
 
   it('non-author STAFF cannot delete', async () => {
