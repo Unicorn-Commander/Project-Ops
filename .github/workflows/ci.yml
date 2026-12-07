@@ -222,6 +222,7 @@ jobs:
           tests/integration/tasks/rls-only-comments.integration.test.ts
           tests/integration/tasks/rls-only-dependencies.integration.test.ts
           tests/integration/tasks/rls-only-create.integration.test.ts
+          tests/integration/tasks/rls-only-subtasks.integration.test.ts
           tests/integration/access/project-and-triage-read.integration.test.ts
           tests/integration/access/project-members.integration.test.ts
           tests/integration/projects/project-number.integration.test.ts
