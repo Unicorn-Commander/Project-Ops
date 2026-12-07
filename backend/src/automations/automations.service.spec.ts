@@ -129,18 +129,20 @@ describe('runRulesForEvent — gating', () => {
     );
     expect(ruleUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'r1' },
+        where: { id: 'r1', workspaceId: 'ws-1' },
         data: expect.objectContaining({ runCount: { increment: 1 } }),
       }),
     );
   });
 
-  it('ignores an event with no workspaceId', async () => {
-    const { svc } = makeService({ rules: [] });
-    const fired = await svc.runRulesForEvent(AutomationTrigger.TASK_CREATED, {
-      taskId: 't',
-    } as any);
-    expect(fired).toBe(0);
+  it('rejects an event with no workspaceId before querying', async () => {
+    const { svc, workspaceContext } = makeService({ rules: [] });
+    await expect(
+      svc.runRulesForEvent(AutomationTrigger.TASK_CREATED, {
+        taskId: 't',
+      } as any),
+    ).rejects.toThrow('workspaceId is required');
+    expect(workspaceContext.runInWorkspace).not.toHaveBeenCalled();
   });
 });
 
@@ -375,4 +377,22 @@ describe('LOOP GUARD', () => {
     expect(fired).toBe(0);
     expect(tasks.updateStatus).not.toHaveBeenCalled();
   });
+});
+
+describe('AutomationsService.create workspace guard', () => {
+  it.each([undefined, '', '   '])(
+    'rejects workspace %p before any query or insert',
+    async (workspaceId) => {
+      const { svc, tx, workspaceContext } = makeService();
+      await expect(
+        svc.create(workspaceId as string, ACTOR as any, {
+          name: 'Example rule',
+          trigger: AutomationTrigger.TASK_CREATED,
+          actions: [],
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(workspaceContext.runForUser).not.toHaveBeenCalled();
+      expect(tx.automationRule.create).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -103,13 +103,26 @@ export class TasksService {
     private readonly auditService?: AuditService,
   ) {}
 
+  /** Prisma drops undefined filter keys, so validate before any scoped query. */
+  private requireWorkspaceId(workspaceId: string): string {
+    if (typeof workspaceId !== 'string' || !workspaceId.trim()) {
+      throw new BadRequestException('workspaceId is required');
+    }
+    return workspaceId;
+  }
+
   private async loadOpenBlockers(
     tx: WorkspaceTxClient,
+    workspaceId: string,
     taskId: string,
   ): Promise<Array<{ id: string; title: string; status: TaskStatus }>> {
+    this.requireWorkspaceId(workspaceId);
     const dependencies = await tx.taskDependency.findMany({
       where: {
+        workspaceId,
         successorId: taskId,
+        successor: { workspaceId },
+        predecessor: { workspaceId },
         type: TaskDependencyType.FINISH_TO_START,
       },
       orderBy: { createdAt: 'asc' },
@@ -132,12 +145,20 @@ export class TasksService {
    * query per task. The dependency relation itself remains workspace-scoped
    * by the surrounding transaction/RLS boundary.
    */
-  private async loadBlockedTaskIds(tx: WorkspaceTxClient, taskIds: string[]): Promise<Set<string>> {
+  private async loadBlockedTaskIds(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    taskIds: string[],
+  ): Promise<Set<string>> {
+    this.requireWorkspaceId(workspaceId);
     if (taskIds.length === 0) return new Set();
 
     const dependencies = await tx.taskDependency.findMany({
       where: {
+        workspaceId,
         successorId: { in: taskIds },
+        successor: { workspaceId },
+        predecessor: { workspaceId },
         type: TaskDependencyType.FINISH_TO_START,
       },
       select: {
@@ -271,7 +292,7 @@ export class TasksService {
     taskId: string,
     overrideDependencies: boolean,
   ): Promise<Array<{ id: string; title: string; status: TaskStatus }>> {
-    const blockers = await this.loadOpenBlockers(tx, taskId);
+    const blockers = await this.loadOpenBlockers(tx, workspaceId, taskId);
     if (blockers.length === 0) return blockers;
 
     if (!overrideDependencies) {
@@ -361,13 +382,14 @@ export class TasksService {
     user: User,
     createTaskDto: CreateTaskDto,
   ) {
+    this.requireWorkspaceId(workspaceId);
     this.logger.log(
       `Creating task for project ${createTaskDto.projectId} by user ${user.id} ws=${workspaceId}`,
     );
 
     // Verify project exists (within the workspace tx)
     const projectExists = await tx.project.findUnique({
-      where: { id: createTaskDto.projectId },
+      where: { id: createTaskDto.projectId, workspaceId },
     });
 
     if (!projectExists) {
@@ -385,7 +407,7 @@ export class TasksService {
     // explicitly require the SAME project (subtasks don't cross projects).
     if (createTaskDto.parentTaskId) {
       const parent = await tx.task.findUnique({
-        where: { id: createTaskDto.parentTaskId },
+        where: { id: createTaskDto.parentTaskId, workspaceId },
         select: { id: true, projectId: true },
       });
 
@@ -462,6 +484,7 @@ export class TasksService {
    * created already assigned) for the automations + webhooks engines.
    */
   async create(workspaceId: string, user: User, createTaskDto: CreateTaskDto) {
+    this.requireWorkspaceId(workspaceId);
     const guest = await this.guestScope(user, workspaceId);
     const task = await this.workspaceContext.runForUser(
       user,
@@ -558,6 +581,7 @@ export class TasksService {
       take?: number;
     },
   ) {
+    this.requireWorkspaceId(workspaceId);
     const {
       projectId,
       assignedToId,
@@ -656,6 +680,7 @@ export class TasksService {
 
         const blockedTaskIds = await this.loadBlockedTaskIds(
           tx,
+          workspaceId,
           tasks.map((task) => task.id),
         );
 
@@ -677,6 +702,7 @@ export class TasksService {
    * Find one task by ID
    */
   async findOne(workspaceId: string, user: User, id: string) {
+    this.requireWorkspaceId(workspaceId);
     const guest = await this.guestScope(user, workspaceId);
     return this.workspaceContext.runForUser(
       user,
@@ -750,7 +776,7 @@ export class TasksService {
           throw new NotFoundException(`Task with ID ${id} not found`);
         }
 
-        const openBlockers = await this.loadOpenBlockers(tx, task.id);
+        const openBlockers = await this.loadOpenBlockers(tx, workspaceId, task.id);
         return {
           ...withTaskMetadataForRole(task, user),
           isBlocked: openBlockers.length > 0,
@@ -774,6 +800,7 @@ export class TasksService {
     updateTaskDto: UpdateTaskDto,
     userRole: UserRole,
   ) {
+    this.requireWorkspaceId(workspaceId);
     // `customFields` is derived (merged into metadata), not a Prisma column.
     const { customFields, force, overrideDependencies, ...updateData } = updateTaskDto;
     const dependencyOverrideRequested = force === true || overrideDependencies === true;
@@ -789,7 +816,7 @@ export class TasksService {
         async (tx) => {
           await assertGuestTaskWritable(tx, guest, id);
           const task = await tx.task.findUnique({
-            where: { id },
+            where: { id, workspaceId },
           });
 
           if (!task) {
@@ -843,7 +870,7 @@ export class TasksService {
             // leak a moved subtask to callers who cannot see its new project.
             if (task.parentTaskId) {
               const parent = await tx.task.findFirst({
-                where: { id: task.parentTaskId },
+                where: { id: task.parentTaskId, workspaceId },
                 select: { projectId: true },
               });
               if (parent?.projectId !== updateData.projectId) {
@@ -910,7 +937,7 @@ export class TasksService {
             : undefined;
 
           const result = await tx.task.update({
-            where: { id },
+            where: { id, workspaceId },
             data: {
               ...updateData,
               ...(parentClear ?? {}),
@@ -1065,6 +1092,7 @@ export class TasksService {
     status: TaskStatus,
     overrideDependencies = false,
   ) {
+    this.requireWorkspaceId(workspaceId);
     const guest = await this.guestScope(user, workspaceId);
     const { updatedTask, fromStatus, dependencyOverrideBlockers } =
       await this.workspaceContext.runForUser(
@@ -1072,7 +1100,7 @@ export class TasksService {
         async (tx) => {
           await assertGuestTaskWritable(tx, guest, id);
           const task = await tx.task.findUnique({
-            where: { id },
+            where: { id, workspaceId },
           });
 
           if (!task) {
@@ -1092,7 +1120,7 @@ export class TasksService {
               : [];
 
           const result = await tx.task.update({
-            where: { id },
+            where: { id, workspaceId },
             data: {
               status,
               completedAt: status === TaskStatus.COMPLETED ? new Date() : null,
@@ -1154,12 +1182,13 @@ export class TasksService {
    * tx (a slow/failing mail send must never hold or roll back the DB write).
    */
   async assignTask(workspaceId: string, user: User, id: string, assignedToId: string) {
+    this.requireWorkspaceId(workspaceId);
     this.refuseGuest(await this.guestScope(user, workspaceId), 'reassign a task from this route');
     const { updatedTask, prevAssignedToId } = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
         const task = await tx.task.findUnique({
-          where: { id },
+          where: { id, workspaceId },
         });
 
         if (!task) {
@@ -1170,7 +1199,7 @@ export class TasksService {
         await this.assertAssigneeInWorkspace(tx, workspaceId, assignedToId);
 
         const result = await tx.task.update({
-          where: { id },
+          where: { id, workspaceId },
           data: { assignedToId },
           include: {
             project: {
@@ -1234,6 +1263,7 @@ export class TasksService {
    * `task.completed` (only when the task was not already COMPLETED).
    */
   async markComplete(workspaceId: string, user: User, id: string, overrideDependencies = false) {
+    this.requireWorkspaceId(workspaceId);
     const guest = await this.guestScope(user, workspaceId);
     const { updatedTask, fromStatus, dependencyOverrideBlockers } =
       await this.workspaceContext.runForUser(
@@ -1241,7 +1271,7 @@ export class TasksService {
         async (tx) => {
           await assertGuestTaskWritable(tx, guest, id);
           const task = await tx.task.findUnique({
-            where: { id },
+            where: { id, workspaceId },
           });
 
           if (!task) {
@@ -1261,7 +1291,7 @@ export class TasksService {
               : [];
 
           const result = await tx.task.update({
-            where: { id },
+            where: { id, workspaceId },
             data: {
               status: TaskStatus.COMPLETED,
               completedAt: new Date(),
@@ -1322,12 +1352,13 @@ export class TasksService {
    * Delete a task (admin only)
    */
   async remove(workspaceId: string, user: User, id: string) {
+    this.requireWorkspaceId(workspaceId);
     this.refuseGuest(await this.guestScope(user, workspaceId), 'delete a task');
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
         const task = await tx.task.findUnique({
-          where: { id },
+          where: { id, workspaceId },
         });
 
         if (!task) {
@@ -1335,7 +1366,7 @@ export class TasksService {
         }
 
         await tx.task.delete({
-          where: { id },
+          where: { id, workspaceId },
         });
 
         this.logger.log(`Task ${id} deleted`);
@@ -1358,6 +1389,7 @@ export class TasksService {
     taskId: string,
     createCommentDto: CreateTaskCommentDto,
   ) {
+    this.requireWorkspaceId(workspaceId);
     let taskAssignedToId: string | null = null;
     let taskTitle: string | null = null;
     const guest = await this.guestScope(user, workspaceId);
@@ -1366,7 +1398,7 @@ export class TasksService {
       async (tx) => {
         await assertGuestTaskWritable(tx, guest, taskId);
         const task = await tx.task.findUnique({
-          where: { id: taskId },
+          where: { id: taskId, workspaceId },
         });
 
         if (!task) {
@@ -1432,6 +1464,7 @@ export class TasksService {
     taskId: string,
     params?: { skip?: number; take?: number },
   ) {
+    this.requireWorkspaceId(workspaceId);
     const skip = params?.skip !== undefined ? clampOffset(params.skip) : undefined;
     const take = params?.take !== undefined ? clampLimit(params.take, 50) : undefined;
     const guest = await this.guestScope(user, workspaceId);
@@ -1441,7 +1474,7 @@ export class TasksService {
       async (tx) => {
         await assertGuestTaskReadable(tx, guest, taskId);
         const task = await tx.task.findUnique({
-          where: { id: taskId },
+          where: { id: taskId, workspaceId },
         });
 
         if (!task) {
@@ -1449,7 +1482,7 @@ export class TasksService {
         }
 
         return tx.taskComment.findMany({
-          where: { taskId },
+          where: { taskId, workspaceId },
           orderBy: { createdAt: 'asc' },
           ...(skip !== undefined ? { skip } : {}),
           ...(take !== undefined ? { take } : {}),
@@ -1476,6 +1509,7 @@ export class TasksService {
    * project-comment update also does not re-emit mentions).
    */
   async updateComment(workspaceId: string, user: User, commentId: string, content: string) {
+    this.requireWorkspaceId(workspaceId);
     const trimmed = (content ?? '').trim();
     if (!trimmed) {
       throw new BadRequestException('content is required');
@@ -1486,7 +1520,7 @@ export class TasksService {
       user,
       async (tx) => {
         const comment = await tx.taskComment.findUnique({
-          where: { id: commentId },
+          where: { id: commentId, workspaceId },
           select: { id: true, authorId: true, taskId: true },
         });
 
@@ -1512,7 +1546,7 @@ export class TasksService {
         }
 
         const updated = await tx.taskComment.update({
-          where: { id: comment.id },
+          where: { id: comment.id, workspaceId },
           data: { content: trimmed },
           include: {
             author: {
@@ -1539,12 +1573,13 @@ export class TasksService {
    * author, ADMIN, or MANAGER may delete.
    */
   async removeComment(workspaceId: string, user: User, commentId: string) {
+    this.requireWorkspaceId(workspaceId);
     const guest = await this.guestScope(user, workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
         const comment = await tx.taskComment.findUnique({
-          where: { id: commentId },
+          where: { id: commentId, workspaceId },
           select: { id: true, authorId: true, taskId: true },
         });
 
@@ -1571,7 +1606,7 @@ export class TasksService {
           );
         }
 
-        await tx.taskComment.delete({ where: { id: comment.id } });
+        await tx.taskComment.delete({ where: { id: comment.id, workspaceId } });
 
         this.logger.log(`Comment ${commentId} deleted by user ${user.id} ws=${workspaceId}`);
         return { deleted: true, commentId: comment.id, taskId: comment.taskId };
@@ -1584,6 +1619,7 @@ export class TasksService {
    * Get all tasks for a specific project
    */
   async getProjectTasks(workspaceId: string, user: User, projectId: string) {
+    this.requireWorkspaceId(workspaceId);
     const guest = await this.guestScope(user, workspaceId);
     const tasks = await this.workspaceContext.runForUser(
       user,
@@ -1617,6 +1653,7 @@ export class TasksService {
         });
         const blockedTaskIds = await this.loadBlockedTaskIds(
           tx,
+          workspaceId,
           taskRows.map((task) => task.id),
         );
         return taskRows.map((task) => ({
@@ -1633,6 +1670,7 @@ export class TasksService {
    * Get all tasks assigned to a specific user
    */
   async getUserTasks(workspaceId: string, user: User, userId: string, organizationId?: string) {
+    this.requireWorkspaceId(workspaceId);
     // Ownership: a CLIENT may only enumerate their OWN task list. Staff roles
     // (STAFF/MANAGER/ADMIN) may query any user's list (team views, reassignment).
     if (user.role === UserRole.CLIENT && userId !== user.id) {
@@ -1679,6 +1717,7 @@ export class TasksService {
         });
         const blockedTaskIds = await this.loadBlockedTaskIds(
           tx,
+          workspaceId,
           tasks.map((task) => task.id),
         );
         return tasks.map((task) => ({
@@ -1695,6 +1734,7 @@ export class TasksService {
    * not reminded about. COMPLETED and CANCELLED stay excluded.
    */
   async getOverdueTasks(workspaceId: string, user: User, organizationId?: string) {
+    this.requireWorkspaceId(workspaceId);
     const overdueCutoff = overdueDateCutoffUtc(new Date());
 
     return this.workspaceContext.runForUser(
@@ -1744,6 +1784,7 @@ export class TasksService {
         });
         const blockedTaskIds = await this.loadBlockedTaskIds(
           tx,
+          workspaceId,
           tasks.map((task) => task.id),
         );
         return tasks.map((task) => ({
@@ -1765,6 +1806,7 @@ export class TasksService {
    * so the UI can render nested counts without an N+1 follow-up.
    */
   async getSubtasks(workspaceId: string, user: User, parentTaskId: string) {
+    this.requireWorkspaceId(workspaceId);
     const guest = await this.guestScope(user, workspaceId);
     return this.workspaceContext.runForUser(
       user,
@@ -1808,6 +1850,7 @@ export class TasksService {
         });
         const blockedTaskIds = await this.loadBlockedTaskIds(
           tx,
+          workspaceId,
           tasks.map((task) => task.id),
         );
         return tasks.map((task) => ({
@@ -1851,9 +1894,11 @@ export class TasksService {
    */
   private async wouldCreateCycle(
     tx: WorkspaceTxClient,
+    workspaceId: string,
     predecessorId: string,
     successorId: string,
   ): Promise<boolean> {
+    this.requireWorkspaceId(workspaceId);
     if (predecessorId === successorId) {
       return true;
     }
@@ -1867,7 +1912,12 @@ export class TasksService {
 
     while (frontier.length > 0) {
       const edges = await tx.taskDependency.findMany({
-        where: { successorId: { in: frontier } },
+        where: {
+          workspaceId,
+          successorId: { in: frontier },
+          successor: { workspaceId },
+          predecessor: { workspaceId },
+        },
         select: { predecessorId: true },
       });
 
@@ -1902,6 +1952,7 @@ export class TasksService {
     taskId: string,
     dto: CreateTaskDependencyDto,
   ) {
+    this.requireWorkspaceId(workspaceId);
     const { predecessorId, successorId } = this.resolveDependencyEdge(
       taskId,
       dto.taskId,
@@ -1915,11 +1966,11 @@ export class TasksService {
         // Both endpoints must exist in this workspace (RLS fences the reads).
         const [predecessor, successor] = await Promise.all([
           tx.task.findUnique({
-            where: { id: predecessorId },
+            where: { id: predecessorId, workspaceId },
             select: { id: true, workspaceId: true },
           }),
           tx.task.findUnique({
-            where: { id: successorId },
+            where: { id: successorId, workspaceId },
             select: { id: true, workspaceId: true },
           }),
         ]);
@@ -1934,7 +1985,7 @@ export class TasksService {
           throw new BadRequestException('A task cannot depend on itself');
         }
 
-        if (await this.wouldCreateCycle(tx, predecessorId, successorId)) {
+        if (await this.wouldCreateCycle(tx, workspaceId, predecessorId, successorId)) {
           throw new BadRequestException('This dependency would create a cycle in the task graph');
         }
 
@@ -1974,12 +2025,18 @@ export class TasksService {
    * additionally fences it to the active workspace.
    */
   async removeDependency(workspaceId: string, user: User, taskId: string, dependencyId: string) {
+    this.requireWorkspaceId(workspaceId);
     this.refuseGuest(await this.guestScope(user, workspaceId), 'change task dependencies');
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const dep = await tx.taskDependency.findUnique({
-          where: { id: dependencyId },
+        const dep = await tx.taskDependency.findFirst({
+          where: {
+            id: dependencyId,
+            workspaceId,
+            predecessor: { workspaceId },
+            successor: { workspaceId },
+          },
           select: { id: true, predecessorId: true, successorId: true },
         });
 
@@ -1993,7 +2050,17 @@ export class TasksService {
           );
         }
 
-        await tx.taskDependency.delete({ where: { id: dependencyId } });
+        const deleted = await tx.taskDependency.deleteMany({
+          where: {
+            id: dependencyId,
+            workspaceId,
+            predecessor: { workspaceId },
+            successor: { workspaceId },
+          },
+        });
+        if (deleted.count === 0) {
+          throw new NotFoundException(`Dependency with ID ${dependencyId} not found`);
+        }
         this.logger.log(
           `Dependency ${dependencyId} removed from task ${taskId} by user ${user.id}`,
         );
@@ -2011,13 +2078,14 @@ export class TasksService {
    *               waiting on it), with the successor task summary.
    */
   async getDependencies(workspaceId: string, user: User, taskId: string) {
+    this.requireWorkspaceId(workspaceId);
     const guest = await this.guestScope(user, workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
         await assertGuestTaskReadable(tx, guest, taskId);
         const task = await tx.task.findUnique({
-          where: { id: taskId },
+          where: { id: taskId, workspaceId },
           select: { id: true },
         });
         if (!task) {
@@ -2036,16 +2104,20 @@ export class TasksService {
           // For a guest, only edges whose other end is on one of their projects.
           tx.taskDependency.findMany({
             where: {
+              workspaceId,
               successorId: taskId,
-              ...(guest ? { predecessor: { project: guest.fence } } : {}),
+              successor: { workspaceId },
+              predecessor: { workspaceId, ...(guest ? { project: guest.fence } : {}) },
             },
             orderBy: { createdAt: 'asc' },
             include: { predecessor: { select: taskSummary } },
           }),
           tx.taskDependency.findMany({
             where: {
+              workspaceId,
               predecessorId: taskId,
-              ...(guest ? { successor: { project: guest.fence } } : {}),
+              predecessor: { workspaceId },
+              successor: { workspaceId, ...(guest ? { project: guest.fence } : {}) },
             },
             orderBy: { createdAt: 'asc' },
             include: { successor: { select: taskSummary } },

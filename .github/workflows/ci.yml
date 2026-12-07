@@ -148,10 +148,17 @@ jobs:
           PO_DISPOSABLE_DB: '1'
         # The PO-RLSONLY suites run the real services as both the owner and app roles.
         run: >-
-          node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config tests/jest-integration.json --runInBand --runTestsByPath
+          node --experimental-vm-modules ./node_modules/jest/bin/jest.js
+          --config tests/jest-integration.json --runInBand --runTestsByPath
+          tests/integration/rlsonly/audit.integration.test.ts
+          tests/integration/rlsonly/notifications.integration.test.ts
           tests/integration/invitations/workspace-invitations.integration.test.ts
           tests/integration/users/public-user.integration.test.ts
           tests/integration/tasks/task-comments-rbac.integration.test.ts
+          tests/integration/tasks/rls-only-writes.integration.test.ts
+          tests/integration/tasks/rls-only-comments.integration.test.ts
+          tests/integration/tasks/rls-only-dependencies.integration.test.ts
+          tests/integration/tasks/rls-only-create.integration.test.ts
           tests/integration/access/project-and-triage-read.integration.test.ts
           tests/integration/access/project-members.integration.test.ts
           tests/integration/projects/project-number.integration.test.ts
@@ -173,12 +180,14 @@ jobs:
           tests/integration/iso2/iso2-custom-fields.integration.test.ts
           tests/integration/iso2/iso2b-mcp.integration.test.ts
           tests/integration/auth/sso-workspace-lock-set.integration.test.ts
+          tests/integration/rlsonly/automation-engine.integration.test.ts
+          tests/integration/rlsonly/automation-writes.integration.test.ts
+          tests/integration/rlsonly/custom-field-writes.integration.test.ts
+          tests/integration/rlsonly/custom-field-values.integration.test.ts
           tests/integration/organizations/projects.integration.test.ts
           tests/integration/organizations/client-contact.integration.test.ts
           tests/integration/organizations/tree.integration.test.ts
           tests/integration/organizations/includes.integration.test.ts
-          tests/integration/rlsonly/audit.integration.test.ts
-          tests/integration/rlsonly/notifications.integration.test.ts
 
       # The document proof needs S3-compatible storage that enforces a POST
       # policy's content-length-range. MinIO publishes no server binary any
