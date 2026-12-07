@@ -1,5 +1,9 @@
 import { PrismaClient } from '@prisma/client';
+import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../../src/prisma/prisma.service';
+import { MembershipService } from '../../../src/common/workspace/membership.service';
+import { WorkspaceContextService } from '../../../src/common/workspace/workspace-context.service';
+import { OrganizationsService } from '../../../src/organizations/organizations.service';
 import { buildIso1App, createIso1Fixture, Iso1App, OTHER, RUNS, text } from '../iso1/iso1.harness';
 import {
   buildIso2App,
@@ -30,6 +34,9 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
   let iso2: Iso2App;
   let fx: Iso2Fixture;
   let beforeB: { org: any; rule: any };
+  let ownerPrisma: PrismaService;
+  let ownerOrganizations: OrganizationsService;
+  let appOrganizations: OrganizationsService;
   const originalDatabaseUrl = process.env.DATABASE_URL;
 
   beforeAll(async () => {
@@ -43,6 +50,16 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
     iso = await buildIso1App(prisma);
     iso2 = await buildIso2App(prisma, iso);
     fx = await createIso2Fixture(admin, await createIso1Fixture(admin));
+    const ownerConfig = new ConfigService({ PROJECT_OPS_TENANCY_ENABLED: 'true' });
+    const appDatabaseUrl = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = process.env.INVITATION_ADMIN_DATABASE_URL;
+    ownerPrisma = new PrismaService();
+    await ownerPrisma.$connect();
+    process.env.DATABASE_URL = appDatabaseUrl;
+    const ownerMembership = new MembershipService(ownerPrisma, ownerConfig);
+    const ownerWorkspace = new WorkspaceContextService(ownerConfig, ownerPrisma, ownerMembership);
+    ownerOrganizations = new OrganizationsService(ownerPrisma, ownerWorkspace);
+    appOrganizations = iso2.app.get(OrganizationsService);
     beforeB = {
       org: await admin.organization.findUnique({ where: { id: fx.orgB.id } }),
       rule: await admin.automationRule.findUnique({ where: { id: fx.ruleB.id } }),
@@ -54,6 +71,7 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
     await iso?.app.close();
     if (fx) await cleanupIso2Fixture(admin, fx);
     await prisma?.$disconnect();
+    await ownerPrisma?.$disconnect();
     await admin?.$disconnect();
     if (originalDatabaseUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = originalDatabaseUrl;
@@ -244,6 +262,23 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
     const res = await iso2Call(iso2, fx.f.managerA, fx.f.wsA, 'get', '/organizations?limit=100');
     expect(res.status).toBe(200);
     expectNoOther(res.body);
+  });
+
+  it('PO-RLSONLY-1a: organization list is workspace-scoped for owner and app roles', async () => {
+    const aOrgs = await admin.organization.findMany({
+      where: { workspaceId: fx.f.wsA },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true },
+    });
+    const [owner, app] = await Promise.all([
+      ownerOrganizations.findAll(fx.f.wsA, fx.f.managerA, { take: 100 }),
+      appOrganizations.findAll(fx.f.wsA, fx.f.managerA, { take: 100 }),
+    ]);
+
+    expect(owner.organizations.map((org) => org.id)).toEqual(aOrgs.map((org) => org.id));
+    expect(owner.total).toBe(aOrgs.length);
+    expect(app.organizations.map((org) => org.id)).toEqual(aOrgs.map((org) => org.id));
+    expect(app.total).toBe(aOrgs.length);
   });
 
   it('workspace B rows are byte-identical after every refusal', async () => {

@@ -139,7 +139,7 @@ export class OrganizationsService {
       user,
       async (tx) => {
         // Build where clause based on role
-        let finalWhere = { ...where };
+        let finalWhere: Prisma.OrganizationWhereInput = { ...where, workspaceId };
 
         // CLIENT role: Only see their organization tree
         if (userRole === UserRole.CLIENT) {
