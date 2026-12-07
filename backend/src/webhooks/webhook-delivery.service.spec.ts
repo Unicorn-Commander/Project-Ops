@@ -80,6 +80,30 @@ afterEach(() => {
 });
 
 describe('WebhookDeliveryService.deliver', () => {
+  it('PO-SILENT-2 r2 1: logs only metadata when row creation exposes payload or query text', async () => {
+    const { svc, tx } = makeService();
+    const logs = ['error', 'warn', 'log', 'debug', 'verbose', 'fatal'].map((level) =>
+      jest.spyOn(Logger.prototype, level as 'error').mockImplementation(() => undefined),
+    );
+    const failure = Object.assign(
+      new Error('payload=PRIVATE_PAYLOAD_MARKER https://hooks.example.com/?token=QUERY_MARKER'),
+      { code: 'P2002' },
+    );
+    tx.webhookDelivery.create.mockRejectedValue(failure);
+
+    await expect(svc.deliver('ws1', target, envelope)).rejects.toBe(failure);
+
+    const logged = JSON.stringify(logs.map((log) => log.mock.calls));
+    expect(logged).not.toContain('PRIVATE_PAYLOAD_MARKER');
+    expect(logged).not.toContain('QUERY_MARKER');
+    expect(logged).not.toContain('https://');
+    expect(logs[0].mock.calls).toEqual(
+      [1, 2, 3].map((attempt) => [
+        `Failed to create delivery row for endpoint wh1 (event=task.created, attempt=${attempt}/3, class=Error, code=P2002)`,
+      ]),
+    );
+  });
+
   it('PO-SILENT-2 a: retries a failed row create and delivers a recorded event', async () => {
     const { svc, tx, updateArgs } = makeService();
     const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);

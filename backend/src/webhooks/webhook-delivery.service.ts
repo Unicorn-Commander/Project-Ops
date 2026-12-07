@@ -4,6 +4,7 @@ import { WebhookDeliveryStatus } from '@prisma/client';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { redactError } from '../common/logging/redact-error';
 import { WebhookEventEnvelope } from './webhook-events';
+import { webhookErrorMetadata } from './webhook-error-metadata';
 import {
   DELIVERY_HEADER,
   EVENT_HEADER,
@@ -299,7 +300,7 @@ export class WebhookDeliveryService {
       } catch (err) {
         if (!deliveryId) {
           this.logger.error(
-            `Failed to create delivery row for endpoint ${target.id} (event=${envelope.event}, attempt=${attempt}/${MAX_ATTEMPTS}): ${redactError(err)}`,
+            `Failed to create delivery row for endpoint ${target.id} (event=${envelope.event}, attempt=${attempt}/${MAX_ATTEMPTS}, ${webhookErrorMetadata(err)})`,
           );
           // Without a row, returning FAILED would hide an unrecorded event.
           if (attempt === MAX_ATTEMPTS) throw err;
