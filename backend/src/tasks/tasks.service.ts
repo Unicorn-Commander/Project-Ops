@@ -382,13 +382,14 @@ export class TasksService {
     user: User,
     createTaskDto: CreateTaskDto,
   ) {
+    this.requireWorkspaceId(workspaceId);
     this.logger.log(
       `Creating task for project ${createTaskDto.projectId} by user ${user.id} ws=${workspaceId}`,
     );
 
     // Verify project exists (within the workspace tx)
     const projectExists = await tx.project.findUnique({
-      where: { id: createTaskDto.projectId },
+      where: { id: createTaskDto.projectId, workspaceId },
     });
 
     if (!projectExists) {
@@ -406,7 +407,7 @@ export class TasksService {
     // explicitly require the SAME project (subtasks don't cross projects).
     if (createTaskDto.parentTaskId) {
       const parent = await tx.task.findUnique({
-        where: { id: createTaskDto.parentTaskId },
+        where: { id: createTaskDto.parentTaskId, workspaceId },
         select: { id: true, projectId: true },
       });
 

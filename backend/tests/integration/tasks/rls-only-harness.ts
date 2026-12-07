@@ -16,6 +16,7 @@ export class TaskIsolationHarness {
   owner!: PrismaService;
   private originalUrl = process.env.DATABASE_URL;
   private workspaces: string[] = [];
+  private users: string[] = [];
   private domain = '@po-rlsonly-2c2.example.com';
 
   async start() {
@@ -51,7 +52,9 @@ export class TaskIsolationHarness {
       await this.admin.membership.deleteMany({ where });
       await this.admin.workspace.deleteMany({ where: { id: { in: this.workspaces } } });
     }
-    await this.admin?.user.deleteMany({ where: { email: { endsWith: this.domain } } });
+    if (this.users.length) {
+      await this.admin.user.deleteMany({ where: { id: { in: this.users } } });
+    }
     await this.app?.$disconnect();
     await this.owner?.$disconnect();
     await this.admin?.$disconnect();
@@ -95,6 +98,7 @@ export class TaskIsolationHarness {
         role: UserRole.ADMIN,
       },
     });
+    this.users.push(user.id);
     await this.admin.membership.create({
       data: {
         userKey: user.keycloakId!,
