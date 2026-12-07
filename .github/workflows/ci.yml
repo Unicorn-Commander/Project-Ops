@@ -93,9 +93,16 @@ jobs:
       - name: Unit tests
         # Shared runners already execute multiple jobs; do not multiply each
         # job into a host-CPU-sized Jest worker pool. All suites still run.
+        #
+        # PO-CI-HANG-1: --testTimeout bounds every test (30s is ~6x the slowest
+        # real unit test, which runs in under 10s) so a stuck test fails with
+        # its name instead of hanging silently. The wrapper adds a hard
+        # wall-clock budget (15 min; the suite is ~3 min on a green run) that
+        # kills jest and names the suite in flight if it is still alive, so a
+        # hang can never again burn the whole job timeout without a culprit.
         env:
           NODE_OPTIONS: --max-old-space-size=4096
-        run: npm test -- --ci --runInBand
+        run: node scripts/run-jest-with-hang-report.js --ci --runInBand --testTimeout 30000 900000
 
       # Exercise the same complete migration history used by fresh installs.
       # Never substitute db push or a hand-picked SQL list for this regression.
@@ -147,7 +154,10 @@ jobs:
           # throwaway service container above). Never set this against a real host.
           PO_DISPOSABLE_DB: '1'
         # The PO-RLSONLY suites run the real services as both the owner and app roles.
-        run: node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config tests/jest-integration.json --runInBand --runTestsByPath tests/integration/rlsonly/audit.integration.test.ts tests/integration/rlsonly/notifications.integration.test.ts tests/integration/invitations/workspace-invitations.integration.test.ts tests/integration/users/public-user.integration.test.ts tests/integration/tasks/task-comments-rbac.integration.test.ts tests/integration/access/project-and-triage-read.integration.test.ts tests/integration/access/project-members.integration.test.ts tests/integration/projects/project-number.integration.test.ts tests/integration/projects/project-number-high-water-rls.integration.test.ts tests/integration/projects/project-number-counter-behind.integration.test.ts tests/integration/batch-b/assignee-membership.integration.test.ts tests/integration/batch-b/clone-source-read.integration.test.ts tests/integration/batch-b/mcp-delete-document.integration.test.ts tests/integration/batch-b3/login-attempt-limiter.integration.test.ts tests/integration/batch-b3/task-move-project.integration.test.ts tests/integration/iso1/iso1-audit.integration.test.ts tests/integration/iso1/iso1-mcp-writes.integration.test.ts tests/integration/iso1/iso1-workspaces.integration.test.ts tests/integration/iso2/iso2-billing.integration.test.ts tests/integration/iso2/iso2-timesheets.integration.test.ts tests/integration/iso2/iso2-time-entries.integration.test.ts tests/integration/iso2/iso2-billing-rates.integration.test.ts tests/integration/iso2/iso2-orgs-automations.integration.test.ts tests/integration/iso2/iso2-custom-fields.integration.test.ts tests/integration/iso2/iso2b-mcp.integration.test.ts tests/integration/auth/sso-workspace-lock-set.integration.test.ts
+        # PO-CI-HANG-1: wrapped in the hang-report budget (15 min; these suites
+        # are a few minutes on a green run) and --testTimeout names a stuck test
+        # (the integration config already carries a 30s testTimeout).
+        run: node scripts/run-jest-with-hang-report.js --config tests/jest-integration.json --runInBand --testTimeout 30000 900000 --runTestsByPath tests/integration/rlsonly/audit.integration.test.ts tests/integration/rlsonly/notifications.integration.test.ts tests/integration/invitations/workspace-invitations.integration.test.ts tests/integration/users/public-user.integration.test.ts tests/integration/tasks/task-comments-rbac.integration.test.ts tests/integration/access/project-and-triage-read.integration.test.ts tests/integration/access/project-members.integration.test.ts tests/integration/projects/project-number.integration.test.ts tests/integration/projects/project-number-high-water-rls.integration.test.ts tests/integration/projects/project-number-counter-behind.integration.test.ts tests/integration/batch-b/assignee-membership.integration.test.ts tests/integration/batch-b/clone-source-read.integration.test.ts tests/integration/batch-b/mcp-delete-document.integration.test.ts tests/integration/batch-b3/login-attempt-limiter.integration.test.ts tests/integration/batch-b3/task-move-project.integration.test.ts tests/integration/iso1/iso1-audit.integration.test.ts tests/integration/iso1/iso1-mcp-writes.integration.test.ts tests/integration/iso1/iso1-workspaces.integration.test.ts tests/integration/iso2/iso2-billing.integration.test.ts tests/integration/iso2/iso2-timesheets.integration.test.ts tests/integration/iso2/iso2-time-entries.integration.test.ts tests/integration/iso2/iso2-billing-rates.integration.test.ts tests/integration/iso2/iso2-orgs-automations.integration.test.ts tests/integration/iso2/iso2-custom-fields.integration.test.ts tests/integration/iso2/iso2b-mcp.integration.test.ts tests/integration/auth/sso-workspace-lock-set.integration.test.ts
 
       # The document proof needs S3-compatible storage that enforces a POST
       # policy's content-length-range. MinIO publishes no server binary any
@@ -182,7 +192,9 @@ jobs:
             sleep 1
           done
           curl -sf http://127.0.0.1:55520/minio/health/live || { cat /tmp/minio.log; exit 1; }
-          node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config tests/jest-integration.json --runInBand --runTestsByPath tests/integration/documents/documents.integration.test.ts
+          # PO-CI-HANG-1: same hang-report budget and test naming as the other
+          # integration step above.
+          node scripts/run-jest-with-hang-report.js --config tests/jest-integration.json --runInBand --testTimeout 30000 900000 --runTestsByPath tests/integration/documents/documents.integration.test.ts
 
   # ---------------------------------------------------------------------------
   # FRONTEND — install, lint, typecheck, production build.
