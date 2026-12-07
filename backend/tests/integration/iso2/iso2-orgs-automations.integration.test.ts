@@ -287,9 +287,13 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
       appOrganizations.findAll(fx.f.wsA, fx.f.managerA, { take: 100 }),
     ]);
 
-    expect(owner.organizations.map((org) => org.id)).toEqual(aOrgs.map((org) => org.id));
+    expect(owner.organizations.map((org) => org.id).sort()).toEqual(
+      aOrgs.map((org) => org.id).sort(),
+    );
     expect(owner.total).toBe(aOrgs.length);
-    expect(app.organizations.map((org) => org.id)).toEqual(aOrgs.map((org) => org.id));
+    expect(app.organizations.map((org) => org.id).sort()).toEqual(
+      aOrgs.map((org) => org.id).sort(),
+    );
     expect(app.total).toBe(aOrgs.length);
   });
 
@@ -338,8 +342,8 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
       appAutomations.findAll(fx.f.wsA, fx.f.managerA, { enabled: true }),
     ]);
 
-    expect(owner.map((rule) => rule.id)).toEqual(aRules.map((rule) => rule.id));
-    expect(app.map((rule) => rule.id)).toEqual(aRules.map((rule) => rule.id));
+    expect(owner.map((rule) => rule.id).sort()).toEqual(aRules.map((rule) => rule.id).sort());
+    expect(app.map((rule) => rule.id).sort()).toEqual(aRules.map((rule) => rule.id).sort());
   });
 
   it('PO-RLSONLY-1d: automation read is workspace-scoped for owner and app roles', async () => {
