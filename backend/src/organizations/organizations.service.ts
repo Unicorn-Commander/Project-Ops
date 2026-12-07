@@ -181,6 +181,7 @@ export class OrganizationsService {
             orderBy,
             include: {
               parentOrg: {
+                where: { workspaceId },
                 select: {
                   id: true,
                   name: true,
@@ -189,9 +190,9 @@ export class OrganizationsService {
               },
               _count: {
                 select: {
-                  childOrgs: true,
-                  contacts: true,
-                  projects: true,
+                  childOrgs: { where: { workspaceId } },
+                  contacts: { where: { workspaceId } },
+                  projects: { where: { workspaceId } },
                 },
               },
               createdBy: {
@@ -214,6 +215,7 @@ export class OrganizationsService {
   }
 
   async findOne(workspaceId: string, user: User, id: string): Promise<Organization> {
+    requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       (tx) => this.findOneInTx(tx, id, workspaceId),
@@ -232,10 +234,12 @@ export class OrganizationsService {
     id: string,
     workspaceId: string,
   ): Promise<Organization> {
+    requireWorkspaceId(workspaceId);
     const organization = await tx.organization.findUnique({
       where: { id, workspaceId },
       include: {
         parentOrg: {
+          where: { workspaceId },
           select: {
             id: true,
             name: true,
@@ -243,6 +247,7 @@ export class OrganizationsService {
           },
         },
         childOrgs: {
+          where: { workspaceId },
           select: {
             id: true,
             name: true,
@@ -259,10 +264,11 @@ export class OrganizationsService {
             phone: true,
             isActive: true,
           },
-          where: { isActive: true },
+          where: { workspaceId, isActive: true },
           orderBy: { lastName: 'asc' },
         },
         primaryContact: {
+          where: { workspaceId },
           select: {
             id: true,
             firstName: true,
@@ -272,9 +278,9 @@ export class OrganizationsService {
         },
         _count: {
           select: {
-            contacts: true,
-            projects: true,
-            childOrgs: true,
+            contacts: { where: { workspaceId } },
+            projects: { where: { workspaceId } },
+            childOrgs: { where: { workspaceId } },
           },
         },
         createdBy: {
@@ -390,6 +396,7 @@ export class OrganizationsService {
   }
 
   async getHierarchy(workspaceId: string, user: User, id: string): Promise<any> {
+    requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
@@ -426,6 +433,7 @@ export class OrganizationsService {
     parentId: string,
     workspaceId: string,
   ): Promise<any[]> {
+    requireWorkspaceId(workspaceId);
     const rows = await tx.$queryRaw<OrgTreeRow[]>(Prisma.sql`
       WITH RECURSIVE subtree AS (
         SELECT o.*, 1 AS depth
@@ -442,9 +450,9 @@ export class OrganizationsService {
            AND s.depth < ${MAX_HIERARCHY_DEPTH}
       )
       SELECT s.*,
-             (SELECT COUNT(*)::int FROM "organizations" c WHERE c."parentOrgId" = s."id") AS "childOrgsCount",
-             (SELECT COUNT(*)::int FROM "contacts"      c WHERE c."organizationId" = s."id") AS "contactsCount",
-             (SELECT COUNT(*)::int FROM "projects"      p WHERE p."organizationId" = s."id") AS "projectsCount"
+             (SELECT COUNT(*)::int FROM "organizations" c WHERE c."parentOrgId" = s."id" AND c."workspaceId" = ${workspaceId}) AS "childOrgsCount",
+             (SELECT COUNT(*)::int FROM "contacts"      c WHERE c."organizationId" = s."id" AND c."workspaceId" = ${workspaceId}) AS "contactsCount",
+             (SELECT COUNT(*)::int FROM "projects"      p WHERE p."organizationId" = s."id" AND p."workspaceId" = ${workspaceId}) AS "projectsCount"
         FROM subtree s
        ORDER BY s.depth ASC
     `);
@@ -489,6 +497,7 @@ export class OrganizationsService {
   }
 
   async getContacts(workspaceId: string, user: User, id: string): Promise<any> {
+    requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
@@ -496,6 +505,7 @@ export class OrganizationsService {
           where: { id, workspaceId },
           include: {
             contacts: {
+              where: { workspaceId },
               // PO153-R2-3: GET /organizations/:id/contacts is a Contact read
               // for any workspace member: whitelist scalar select excludes
               // invitationToken.
@@ -560,6 +570,7 @@ export class OrganizationsService {
           },
           include: {
             organization: {
+              where: { workspaceId },
               select: {
                 id: true,
                 name: true,
@@ -584,9 +595,9 @@ export class OrganizationsService {
             },
             _count: {
               select: {
-                documents: true,
-                comments: true,
-                tasks: true,
+                documents: { where: { workspaceId } },
+                comments: { where: { workspaceId } },
+                tasks: { where: { workspaceId } },
               },
             },
           },

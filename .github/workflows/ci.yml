@@ -151,6 +151,7 @@ jobs:
           tests/integration/organizations/projects.integration.test.ts
           tests/integration/organizations/client-contact.integration.test.ts
           tests/integration/organizations/tree.integration.test.ts
+          tests/integration/organizations/includes.integration.test.ts
 
       # The document proof needs S3-compatible storage that enforces a POST
       # policy's content-length-range. MinIO publishes no server binary any
