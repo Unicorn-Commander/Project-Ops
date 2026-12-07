@@ -41,6 +41,8 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
   let appOrganizations: OrganizationsService;
   let ownerAutomations: AutomationsService;
   let appAutomations: AutomationsService;
+  let originalContactOrganizations:
+    { contactA: string | null; contactB: string | null } | undefined;
   const originalDatabaseUrl = process.env.DATABASE_URL;
 
   beforeAll(async () => {
@@ -80,6 +82,28 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
       org: await admin.organization.findUnique({ where: { id: fx.orgB.id } }),
       rule: await admin.automationRule.findUnique({ where: { id: fx.ruleB.id } }),
     };
+    const [contactA, contactB] = await Promise.all([
+      admin.contact.findUnique({ where: { id: fx.contactA.id }, select: { organizationId: true } }),
+      admin.contact.findUnique({ where: { id: fx.contactB.id }, select: { organizationId: true } }),
+    ]);
+    originalContactOrganizations = {
+      contactA: contactA?.organizationId ?? null,
+      contactB: contactB?.organizationId ?? null,
+    };
+  });
+
+  afterEach(async () => {
+    if (!fx || !originalContactOrganizations) return;
+    await Promise.all([
+      admin.contact.update({
+        where: { id: fx.contactA.id },
+        data: { organizationId: originalContactOrganizations.contactA },
+      }),
+      admin.contact.update({
+        where: { id: fx.contactB.id },
+        data: { organizationId: originalContactOrganizations.contactB },
+      }),
+    ]);
   });
 
   afterAll(async () => {
@@ -357,12 +381,12 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
   });
 
   it('PO-RLSONLY-1d: automation read is workspace-scoped for owner and app roles', async () => {
-    await expect(
-      ownerAutomations.findOne(fx.f.wsA, fx.f.managerA, fx.ruleB.id),
-    ).rejects.toThrow(`Automation rule ${fx.ruleB.id} not found`);
-    await expect(
-      appAutomations.findOne(fx.f.wsA, fx.f.managerA, fx.ruleB.id),
-    ).rejects.toThrow(`Automation rule ${fx.ruleB.id} not found`);
+    await expect(ownerAutomations.findOne(fx.f.wsA, fx.f.managerA, fx.ruleB.id)).rejects.toThrow(
+      `Automation rule ${fx.ruleB.id} not found`,
+    );
+    await expect(appAutomations.findOne(fx.f.wsA, fx.f.managerA, fx.ruleB.id)).rejects.toThrow(
+      `Automation rule ${fx.ruleB.id} not found`,
+    );
   });
 
   it('workspace B rows are byte-identical after every refusal', async () => {

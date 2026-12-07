@@ -47,16 +47,19 @@ function txWithDefs(defs: any[]) {
 }
 
 describe('CustomFieldsService.findAllForEntity', () => {
-  it.each([undefined, ''])('rejects a missing workspace before querying (%p)', async (workspaceId) => {
-    const findMany = jest.fn();
-    const { svc } = makeService({ customFieldDefinition: { findMany } });
+  it.each([undefined, ''])(
+    'rejects a missing workspace before querying (%p)',
+    async (workspaceId) => {
+      const findMany = jest.fn();
+      const { svc } = makeService({ customFieldDefinition: { findMany } });
 
-    await expect(
-      svc.findAllForEntity(workspaceId as any, user, CustomFieldEntity.TASK),
-    ).rejects.toBeInstanceOf(BadRequestException);
+      await expect(
+        svc.findAllForEntity(workspaceId as any, user, CustomFieldEntity.TASK),
+      ).rejects.toBeInstanceOf(BadRequestException);
 
-    expect(findMany).not.toHaveBeenCalled();
-  });
+      expect(findMany).not.toHaveBeenCalled();
+    },
+  );
 
   it('orders by position then label, filtered by entity, inside the workspace tx', async () => {
     const findMany = jest.fn(async (_args: any) => [def()]);

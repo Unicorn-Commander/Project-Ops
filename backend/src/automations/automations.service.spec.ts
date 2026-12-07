@@ -145,20 +145,23 @@ describe('runRulesForEvent — gating', () => {
 });
 
 describe('AutomationsService — workspace read guards', () => {
-  it.each([undefined, ''])('rejects a missing workspace before querying (%p)', async (workspaceId) => {
-    const { svc, workspaceContext, tx } = makeService();
+  it.each([undefined, ''])(
+    'rejects a missing workspace before querying (%p)',
+    async (workspaceId) => {
+      const { svc, workspaceContext, tx } = makeService();
 
-    await expect(svc.findAll(workspaceId as any, ACTOR as any)).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
-    await expect(svc.findOne(workspaceId as any, ACTOR as any, 'rule-id')).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
+      await expect(svc.findAll(workspaceId as any, ACTOR as any)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      await expect(svc.findOne(workspaceId as any, ACTOR as any, 'rule-id')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
 
-    expect(workspaceContext.runForUser).not.toHaveBeenCalled();
-    expect(tx.automationRule.findMany).not.toHaveBeenCalled();
-    expect(tx.automationRule.findFirst).not.toHaveBeenCalled();
-  });
+      expect(workspaceContext.runForUser).not.toHaveBeenCalled();
+      expect(tx.automationRule.findMany).not.toHaveBeenCalled();
+      expect(tx.automationRule.findFirst).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('runRulesForEvent — action dispatch', () => {

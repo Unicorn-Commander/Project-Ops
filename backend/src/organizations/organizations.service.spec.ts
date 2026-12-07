@@ -219,28 +219,31 @@ describe('OrganizationsService — hierarchy (N+1 fix)', () => {
 });
 
 describe('OrganizationsService — workspace read guards', () => {
-  it.each([undefined, ''])('rejects a missing workspace before querying (%p)', async (workspaceId) => {
-    const findMany = jest.fn();
-    const count = jest.fn();
-    const groupBy = jest.fn();
-    const tx = { organization: { findMany, count, groupBy } };
-    const workspaceContext = {
-      runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
-    };
-    const svc = new OrganizationsService({} as any, workspaceContext as any);
+  it.each([undefined, ''])(
+    'rejects a missing workspace before querying (%p)',
+    async (workspaceId) => {
+      const findMany = jest.fn();
+      const count = jest.fn();
+      const groupBy = jest.fn();
+      const tx = { organization: { findMany, count, groupBy } };
+      const workspaceContext = {
+        runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
+      };
+      const svc = new OrganizationsService({} as any, workspaceContext as any);
 
-    await expect(svc.findAll(workspaceId as any, user)).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
-    await expect(svc.getStats(workspaceId as any, user)).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
+      await expect(svc.findAll(workspaceId as any, user)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      await expect(svc.getStats(workspaceId as any, user)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
 
-    expect(workspaceContext.runForUser).not.toHaveBeenCalled();
-    expect(findMany).not.toHaveBeenCalled();
-    expect(count).not.toHaveBeenCalled();
-    expect(groupBy).not.toHaveBeenCalled();
-  });
+      expect(workspaceContext.runForUser).not.toHaveBeenCalled();
+      expect(findMany).not.toHaveBeenCalled();
+      expect(count).not.toHaveBeenCalled();
+      expect(groupBy).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('PO-IDOR-B OrganizationsService parentOrgId must be in-workspace', () => {
