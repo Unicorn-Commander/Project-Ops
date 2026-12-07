@@ -870,7 +870,7 @@ export class TasksService {
             // leak a moved subtask to callers who cannot see its new project.
             if (task.parentTaskId) {
               const parent = await tx.task.findFirst({
-                where: { id: task.parentTaskId },
+                where: { id: task.parentTaskId, workspaceId },
                 select: { projectId: true },
               });
               if (parent?.projectId !== updateData.projectId) {

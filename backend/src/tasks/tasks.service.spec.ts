@@ -1101,6 +1101,10 @@ describe('TasksService.update — PO-FENCE-1b cross-project move clears parentTa
       projectFindFirst: async (args: any) => (args.where?.id === 'p2' ? { id: 'p2' } : null),
     });
     await svc.update('ws1', user, 't1', { projectId: 'p2' } as any, 'ADMIN' as any);
+    expect(tx.task.findFirst).toHaveBeenCalledWith({
+      where: { id: 'parent-1', workspaceId: 'ws1' },
+      select: { projectId: true },
+    });
     expect((tx.task.update as jest.Mock).mock.calls[0][0].data.parentTaskId).toBeNull();
   });
 
