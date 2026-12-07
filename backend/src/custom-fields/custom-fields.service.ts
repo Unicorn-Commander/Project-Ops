@@ -146,8 +146,13 @@ export class CustomFieldsService {
    * absent / not in this workspace. Shared by update + remove so the read +
    * write run in ONE workspace transaction (no TOCTOU across two txns).
    */
-  private async loadInTx(tx: WorkspaceTxClient, id: string): Promise<CustomFieldDefinition> {
-    const def = await tx.customFieldDefinition.findUnique({ where: { id } });
+  private async loadInTx(
+    tx: WorkspaceTxClient,
+    id: string,
+    workspaceId: string,
+  ): Promise<CustomFieldDefinition> {
+    this.requireWorkspaceId(workspaceId);
+    const def = await tx.customFieldDefinition.findUnique({ where: { id, workspaceId } });
     if (!def) {
       throw new NotFoundException(`Custom field with ID ${id} not found`);
     }
@@ -166,10 +171,11 @@ export class CustomFieldsService {
     id: string,
     dto: UpdateCustomFieldDto,
   ): Promise<CustomFieldDefinition> {
+    this.requireWorkspaceId(workspaceId);
     const updated = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const existing = await this.loadInTx(tx, id);
+        const existing = await this.loadInTx(tx, id, workspaceId);
 
         const data: Prisma.CustomFieldDefinitionUpdateInput = {};
         if (dto.label !== undefined) data.label = dto.label;
@@ -189,7 +195,7 @@ export class CustomFieldsService {
           data.options = nextOptions ?? Prisma.DbNull;
         }
 
-        return tx.customFieldDefinition.update({ where: { id }, data });
+        return tx.customFieldDefinition.update({ where: { id, workspaceId }, data });
       },
       workspaceId,
     );
@@ -209,11 +215,12 @@ export class CustomFieldsService {
 
   /** Delete a definition. (Existing values in entity metadata are left as-is.) */
   async remove(workspaceId: string, user: User, id: string): Promise<CustomFieldDefinition> {
+    this.requireWorkspaceId(workspaceId);
     const deleted = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        await this.loadInTx(tx, id);
-        return tx.customFieldDefinition.delete({ where: { id } });
+        await this.loadInTx(tx, id, workspaceId);
+        return tx.customFieldDefinition.delete({ where: { id, workspaceId } });
       },
       workspaceId,
     );
@@ -316,6 +323,12 @@ export class CustomFieldsService {
   // ---------------------------------------------------------------------------
   // Internals
   // ---------------------------------------------------------------------------
+
+  private requireWorkspaceId(workspaceId: string): void {
+    if (!workspaceId?.trim()) {
+      throw new BadRequestException('workspaceId is required');
+    }
+  }
 
   /** Coerce + validate a single non-empty value against its definition. */
   private coerceValue(def: CustomFieldDefinition, raw: any): any {

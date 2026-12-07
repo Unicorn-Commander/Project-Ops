@@ -232,7 +232,7 @@ describe('CustomFieldsService.remove', () => {
 
     await svc.remove('ws1', user, 'd1');
 
-    expect(del).toHaveBeenCalledWith({ where: { id: 'd1' } });
+    expect(del).toHaveBeenCalledWith({ where: { id: 'd1', workspaceId: 'ws1' } });
     expect(audit.log).toHaveBeenCalledTimes(1);
   });
 
