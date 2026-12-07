@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { BadRequestException } from '@nestjs/common';
 import { TaskStatus } from '@prisma/client';
 import { TasksService } from '../../../src/tasks/tasks.service';
@@ -88,6 +89,110 @@ dbSuite('PO-RLSONLY-2E: user task lists + overdue reads', () => {
       expect((await h.admin.task.findUnique({ where: { id: bOverdue.id } }))?.dueDate).toEqual(
         past,
       );
+    });
+
+    it(`${mode}: an A task whose project sits in workspace B is not returned`, async () => {
+      const f = await h.fixture();
+      const past = new Date('2026-01-05T00:00:00.000Z');
+      const cleanA = await h.admin.task.create({
+        data: {
+          workspaceId: f.a,
+          projectId: f.projectA.id,
+          title: 'A clean',
+          status: TaskStatus.PENDING,
+          dueDate: past,
+          assignedToId: f.user.id,
+          createdById: f.user.id,
+        },
+      });
+      // Malformed row (Luna's probe): an A task whose projectId points at a
+      // workspace-B project. RLS never fences to-one includes, so in owner
+      // mode the B project used to ride back on the row; with the relation
+      // filter the task itself is not returned at all. Forced by raw SQL
+      // because Prisma would reject the cross-workspace project reference.
+      const crossProject = await h.admin.task.create({
+        data: {
+          workspaceId: f.a,
+          projectId: f.projectA.id,
+          title: 'A task on B project',
+          status: TaskStatus.PENDING,
+          dueDate: past,
+          assignedToId: f.user.id,
+          createdById: f.user.id,
+        },
+      });
+      await h.admin.$executeRaw`UPDATE "tasks" SET "projectId" = ${f.projectB.id} WHERE "id" = ${crossProject.id}`;
+      const { service } = h.service(mode, f.a);
+      const userRows = await service.getUserTasks(f.a, f.user, f.user.id);
+      expect(userRows.map((r) => r.id)).toEqual([cleanA.id]);
+      const overdueRows = await service.getOverdueTasks(f.a, f.user);
+      expect(overdueRows.map((r) => r.id)).toEqual([cleanA.id]);
+      // The malformed row is untouched in the database.
+      expect(
+        (await h.admin.task.findUnique({ where: { id: crossProject.id } }))?.projectId,
+      ).toBe(f.projectB.id);
+    });
+
+    it(`${mode}: getUserTasks with organizationId keeps the org clause AND the workspace clause`, async () => {
+      const f = await h.fixture();
+      const org1 = await h.admin.organization.create({
+        data: { workspaceId: f.a, name: 'A org 1', type: 'BUSINESS', createdById: f.user.id },
+      });
+      const org2 = await h.admin.organization.create({
+        data: { workspaceId: f.a, name: 'A org 2', type: 'BUSINESS', createdById: f.user.id },
+      });
+      const projectOrg1 = await h.admin.project.create({
+        data: {
+          workspaceId: f.a,
+          organizationId: org1.id,
+          projectNumber: randomUUID(),
+          title: 'A org1 project',
+          clientName: 'Synthetic',
+          createdById: f.user.id,
+        },
+      });
+      const projectOrg2 = await h.admin.project.create({
+        data: {
+          workspaceId: f.a,
+          organizationId: org2.id,
+          projectNumber: randomUUID(),
+          title: 'A org2 project',
+          clientName: 'Synthetic',
+          createdById: f.user.id,
+        },
+      });
+      const inOrg1 = await h.admin.task.create({
+        data: {
+          workspaceId: f.a,
+          projectId: projectOrg1.id,
+          title: 'A org1 task',
+          status: TaskStatus.PENDING,
+          assignedToId: f.user.id,
+          createdById: f.user.id,
+        },
+      });
+      // Same workspace, different org: the merged project filter must still
+      // exclude it (proves the workspace clause did not drop organizationId).
+      await h.admin.task.create({
+        data: {
+          workspaceId: f.a,
+          projectId: projectOrg2.id,
+          title: 'A org2 task',
+          status: TaskStatus.PENDING,
+          assignedToId: f.user.id,
+          createdById: f.user.id,
+        },
+      });
+      const { service } = h.service(mode, f.a);
+      const rows = await service.getUserTasks(f.a, f.user, f.user.id, org1.id);
+      expect(rows.map((r) => r.id)).toEqual([inOrg1.id]);
+      // Org rows outlive the harness workspace purge (no FK from Organization
+      // to Workspace, but Organization.createdBy restricts user deletion), so
+      // drop them here; Task -> Project cascades.
+      await h.admin.project.deleteMany({
+        where: { id: { in: [projectOrg1.id, projectOrg2.id] } },
+      });
+      await h.admin.organization.deleteMany({ where: { id: { in: [org1.id, org2.id] } } });
     });
 
     it(`${mode}: an absent workspace id is refused before any query`, async () => {

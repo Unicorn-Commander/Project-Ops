@@ -1687,7 +1687,15 @@ export class TasksService {
             {
               workspaceId,
               assignedToId: userId,
-              ...(organizationId ? { project: { organizationId } } : {}),
+              // Relation filter: a task whose project lives in another
+              // workspace is not returned at all (RLS does not fence to-one
+              // includes for the BYPASSRLS owner role). ONE project object so
+              // the org clause and the workspace clause cannot overwrite
+              // each other.
+              project: {
+                workspaceId,
+                ...(organizationId ? { organizationId } : {}),
+              },
             },
             guest,
           ),
@@ -1756,7 +1764,12 @@ export class TasksService {
               status: {
                 notIn: EXCLUDED_FROM_OPEN_WORK,
               },
-              ...(organizationId ? { project: { organizationId } } : {}),
+              // Same relation filter as getUserTasks: an A task whose project
+              // sits in another workspace is not returned at all.
+              project: {
+                workspaceId,
+                ...(organizationId ? { organizationId } : {}),
+              },
             },
             guest,
           ),
