@@ -365,6 +365,37 @@ five files.
 Migration: none. Env: none. Views and reports: none in the product.
 Smoke: read `docs/user/capacity.md:20-23` next to a Backlog task on the capacity screen. The screen's number follows `capacity.service.ts:313`, not the guide.
 
+## Session signing key (FENCE-0, #232)
+
+PR #232 accepts web-app-only changes (PAT create and revoke, invitations,
+member changes, webhooks, user and password changes, portal access) only from
+a session signed with `PO_SESSION_JWT_SECRET`
+(`backend/src/auth/guards/pat-management.guard.ts:20`,
+`backend/src/auth/guards/invitation-session.guard.ts:17`,
+`backend/src/auth/strategies/jwt.strategy.ts:73`). Every web sign-in ends in
+that local session type, Keycloak SSO included, so a ring without the key
+answers 403 on all of those for everyone. A raw Keycloak bearer token keeps
+fenced rights without the key, but the web app never sends one.
+
+The key must exist BEFORE the release:
+
+- Minting it is Aaron's one line, tier 2: generated on the host straight into
+  the stack `.env` at mode 600, never printed; stored in Vaultwarden with an
+  owner and an expiry; rotation task filed.
+- Pass it to the backend through the container's own compose `-f` chain, for
+  example a one-line overlay, because older base compose files do not pass it.
+  The current base file does (`docker-compose.selfhost.yml:55`).
+- The env-names gate then shows exactly +1 name.
+
+Post-release check: an old session gets 403 on a protected change, and a
+fresh sign-in can create and revoke a test PAT (201 then 204). Sessions
+minted before the key is set get 403 on a protected change until that user
+signs in again. This is not a global logout.
+
+`GET /api/v1/health/integrations` now requires sign-in; anonymous probes get
+401 (`backend/src/health/integrations.auth.spec.ts:68-102`). Container
+healthchecks use `/health/live`, unchanged.
+
 ## Deploy order for the dogfood delta
 
 1. Confirm `PROVISIONING_ENABLED` and the three agent-actor variables are what you intend. This release does not change their defaults.
