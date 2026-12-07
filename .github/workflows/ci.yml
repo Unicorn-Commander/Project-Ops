@@ -225,6 +225,9 @@ jobs:
           tests/integration/tasks/rls-only-portal-project-fences.integration.test.ts
           tests/integration/tasks/rls-only-subtasks.integration.test.ts
           tests/integration/tasks/rls-only-user-overdue.integration.test.ts
+          tests/integration/tasks/rls-only-relation-fences-tasks.integration.test.ts
+          tests/integration/tasks/rls-only-relation-fences-projects.integration.test.ts
+          tests/integration/tasks/rls-only-relation-fences-contacts.integration.test.ts
           tests/integration/access/project-and-triage-read.integration.test.ts
           tests/integration/access/project-members.integration.test.ts
           tests/integration/projects/project-number.integration.test.ts

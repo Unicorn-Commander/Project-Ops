@@ -88,7 +88,7 @@ export class ContactsService {
       // PO-INVTOK-1: whitelist scalar select excludes invitationToken.
       select: {
         ...CONTACT_READ_SCALAR_SELECT,
-        organization: true,
+        organization: { where: { workspaceId } },
         createdBy: {
           select: {
             id: true,
@@ -100,7 +100,7 @@ export class ContactsService {
         },
         _count: {
           select: {
-            projects: true,
+            projects: { where: { workspaceId } } as any,
           },
         },
       },
@@ -226,6 +226,7 @@ export class ContactsService {
             select: {
               ...CONTACT_READ_SCALAR_SELECT,
               organization: {
+                where: { workspaceId },
                 select: {
                   id: true,
                   name: true,
@@ -243,7 +244,7 @@ export class ContactsService {
               },
               _count: {
                 select: {
-                  projects: true,
+                  projects: { where: { workspaceId } } as any,
                 },
               },
             },
@@ -403,7 +404,7 @@ export class ContactsService {
 
         const [projects, total] = await Promise.all([
           tx.project.findMany({
-            where: { contactId: id },
+            where: { AND: [{ contactId: id }, { workspaceId }] },
             skip,
             take,
             include: {
@@ -427,8 +428,8 @@ export class ContactsService {
               },
               _count: {
                 select: {
-                  documents: true,
-                  comments: true,
+                  documents: { where: { workspaceId } } as any,
+                  comments: { where: { workspaceId } } as any,
                 },
               },
             },
@@ -436,7 +437,7 @@ export class ContactsService {
               createdAt: 'desc',
             },
           }),
-          tx.project.count({ where: { contactId: id } }),
+          tx.project.count({ where: { AND: [{ contactId: id }, { workspaceId }] } }),
         ]);
 
         return {
@@ -459,7 +460,7 @@ export class ContactsService {
         await this.findOneInTx(tx, id, workspaceId);
 
         const projects = await tx.project.findMany({
-          where: { contactId: id },
+          where: { AND: [{ contactId: id }, { workspaceId }] },
           select: {
             id: true,
             projectNumber: true,
@@ -521,6 +522,7 @@ export class ContactsService {
           select: {
             ...CONTACT_READ_SCALAR_SELECT,
             projects: {
+              where: { workspaceId },
               select: {
                 billingAmount: true,
                 amountPaid: true,

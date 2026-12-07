@@ -51,16 +51,28 @@ dbSuite('PO-RLSONLY-3B-1: project relation fences', () => {
         },
       });
       const commentA = await h.admin.comment.create({
-        data: { workspaceId: f.a, projectId: f.projectA.id, authorId: f.user.id, content: 'A comment' },
+        data: {
+          workspaceId: f.a,
+          projectId: f.projectA.id,
+          authorId: f.user.id,
+          content: 'A comment',
+        },
       });
       await h.admin.comment.create({
-        data: { workspaceId: f.b, projectId: f.projectA.id, authorId: f.user.id, content: 'B comment' },
+        data: {
+          workspaceId: f.b,
+          projectId: f.projectA.id,
+          authorId: f.user.id,
+          content: 'B comment',
+        },
       });
       const { projects } = h.service(mode, f.a);
 
       const detail = (await projects.findOne(f.a, f.user, f.projectA.id)) as any;
       expect(detail.contact).toBeNull();
-      expect(detail.documents.map((document: { id: string }) => document.id)).toEqual([documentA.id]);
+      expect(detail.documents.map((document: { id: string }) => document.id)).toEqual([
+        documentA.id,
+      ]);
       expect(detail.comments.map((comment: { id: string }) => comment.id)).toEqual([commentA.id]);
       expect(detail._count).toMatchObject({ documents: 1, comments: 1 });
 
