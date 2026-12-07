@@ -13,7 +13,10 @@ import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { AuditService } from '../audit/audit.service';
 import { EntryFinancialsService } from './entry-financials.service';
-import { buildTimeEntryVisibilityFilter } from '../common/workspace/time-entry-visibility';
+import {
+  buildTimeEntryVisibilityFilter,
+  timeEntryRelationFence,
+} from '../common/workspace/time-entry-visibility';
 import { assertOrganizationInWorkspace } from '../common/workspace/organization-scope';
 import { buildVisibilityFilter } from '../mcp/mcp.tools';
 import { serializeTimeEntry, serializeTimeEntries } from './serialize';
@@ -77,7 +80,7 @@ export class TimeEntryService {
         }
         if (dto.taskId) {
           const targetTask = await tx.task.findFirst({
-            where: { id: dto.taskId, workspaceId },
+            where: { id: dto.taskId, workspaceId, project: { workspaceId } },
             select: { id: true },
           });
           if (!targetTask) {
@@ -85,7 +88,7 @@ export class TimeEntryService {
           }
         }
         const policy = await this.financials.resolveBillablePolicy(tx, dto.projectId, dto.taskId);
-        await this.assertProjectAccess(tx, user, policy.projectId);
+        await this.assertProjectAccess(tx, workspaceId, user, policy.projectId);
 
         const { startedAt, endedAt } = this.resolveInterval(dto);
         if (endedAt < startedAt) {
@@ -189,7 +192,7 @@ export class TimeEntryService {
         // nothing is written.
         if (dto.taskId) {
           const target = await tx.task.findFirst({
-            where: { id: dto.taskId, workspaceId },
+            where: { id: dto.taskId, workspaceId, project: { workspaceId } },
             select: { id: true },
           });
           if (!target) {
@@ -296,12 +299,12 @@ export class TimeEntryService {
     // The client (organization) filter is ANDed into the where — it must never
     // assign `where.project`, which would REPLACE the CLIENT contact fence, and
     // the AND array is built once (the billed filter ANDs into it, never over it).
-    const and: Prisma.TimeEntryWhereInput[] = [visibility];
+    const and: Prisma.TimeEntryWhereInput[] = [visibility, timeEntryRelationFence(workspaceId)];
     if (query.organizationId) and.push({ project: { organizationId: query.organizationId } });
     if (query.billed === true) and.push(INVOICED_WHERE);
     else if (query.billed === false) and.push(NOT_INVOICED_WHERE);
     const where: Prisma.TimeEntryWhereInput = {
-      ...(and.length === 1 ? visibility : { AND: and }),
+      AND: and,
     };
     if (query.userId) where.userId = query.userId;
     if (query.projectId) where.projectId = query.projectId;
@@ -347,7 +350,13 @@ export class TimeEntryService {
       user,
       (tx) =>
         tx.timeEntry.findFirst({
-          where: { id, ...buildTimeEntryVisibilityFilter(user, workspaceId) },
+          where: {
+            AND: [
+              { id },
+              buildTimeEntryVisibilityFilter(user, workspaceId),
+              timeEntryRelationFence(workspaceId),
+            ],
+          },
           include: ENTRY_INCLUDE,
         }),
       workspaceId,
@@ -365,7 +374,9 @@ export class TimeEntryService {
     user: User,
     id: string,
   ): Promise<TimeEntry> {
-    const entry = await tx.timeEntry.findFirst({ where: { id, workspaceId } });
+    const entry = await tx.timeEntry.findFirst({
+      where: { AND: [{ id, workspaceId }, timeEntryRelationFence(workspaceId)] },
+    });
     if (!entry) throw new NotFoundException(`Time entry ${id} not found`);
     const elevated = isEffectiveManagerOrAdmin(user);
     if (entry.userId !== user.id && !elevated) {
@@ -442,9 +453,14 @@ export class TimeEntryService {
     }
   }
 
-  private async assertProjectAccess(tx: WorkspaceTxClient, user: User, projectId: string) {
+  private async assertProjectAccess(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    user: User,
+    projectId: string,
+  ) {
     const project = await tx.project.findFirst({
-      where: { id: projectId, ...buildVisibilityFilter(user) },
+      where: { AND: [{ id: projectId, workspaceId }, buildVisibilityFilter(user)] },
       select: { id: true },
     });
     if (!project) throw new NotFoundException('Project not found or no access');

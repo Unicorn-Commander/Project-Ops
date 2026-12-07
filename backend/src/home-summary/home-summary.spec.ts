@@ -101,6 +101,10 @@ function projectMatches(
 ): boolean {
   if (!project) return false;
   if (Object.keys(where).length === 0) return true;
+  if (where.workspaceId !== undefined) {
+    if (project.workspaceId !== where.workspaceId) return false;
+    if (Object.keys(where).length === 1) return true;
+  }
   if (where.OR)
     return (where.OR as Record<string, any>[]).some((clause) =>
       projectMatches(clause, project, tasks),
@@ -121,6 +125,13 @@ function taskMatches(
   projects: Map<string, ProjectRow>,
   tasks: TaskRow[],
 ): boolean {
+  if (
+    where.AND &&
+    !(where.AND as Record<string, any>[]).every((clause) =>
+      taskMatches(task, clause, projects, tasks),
+    )
+  )
+    return false;
   for (const key of Object.keys(where)) {
     const clause = where[key];
     if (key === 'workspaceId' && task.workspaceId !== clause) return false;

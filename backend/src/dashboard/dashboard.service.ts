@@ -255,8 +255,8 @@ export class DashboardService {
         },
         _count: {
           select: {
-            documents: true,
-            comments: true,
+            documents: { where: { workspaceId } },
+            comments: { where: { workspaceId } },
           },
         },
       },
@@ -342,7 +342,9 @@ export class DashboardService {
         tx.auditLog.findMany({
           // PO-B93-3: pin workspaceId in the where clause (RLS already fences
           // the query, but the explicit filter keeps the intent obvious).
-          where: { workspaceId },
+          where: {
+            AND: [{ workspaceId }, { OR: [{ projectId: null }, { project: { workspaceId } }] }],
+          },
           take: limit,
           orderBy: { timestamp: 'desc' },
           include: {

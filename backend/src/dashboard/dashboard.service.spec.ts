@@ -321,7 +321,14 @@ describe('PO-B93-3: dashboard services pin workspaceId in every where clause', (
     await svc.getRecentActivity('ws1', admin, 20);
 
     expect(findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { workspaceId: 'ws1' } }),
+      expect.objectContaining({
+        where: {
+          AND: [
+            { workspaceId: 'ws1' },
+            { OR: [{ projectId: null }, { project: { workspaceId: 'ws1' } }] },
+          ],
+        },
+      }),
     );
   });
 

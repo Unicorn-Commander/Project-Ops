@@ -166,9 +166,9 @@ export class UsersService {
       include: {
         _count: {
           select: {
-            createdProjects: true,
-            assignedProjects: true,
-            comments: true,
+            createdProjects: { where: { workspaceId } },
+            assignedProjects: { where: { workspaceId } },
+            comments: { where: { workspaceId } },
           },
         },
       },

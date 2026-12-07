@@ -2,7 +2,10 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma, User, UserRole } from '@prisma/client';
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
-import { buildTimeEntryVisibilityFilter } from '../common/workspace/time-entry-visibility';
+import {
+  buildTimeEntryVisibilityFilter,
+  timeEntryRelationFence,
+} from '../common/workspace/time-entry-visibility';
 import { assertOrganizationInWorkspace } from '../common/workspace/organization-scope';
 import { decToNum } from './serialize';
 import { INVOICED_WHERE, NOT_INVOICED_WHERE, billedState, isClaimRef } from './billing/claim-ref';
@@ -33,10 +36,13 @@ export class ReportsService {
   ): Prisma.TimeEntryWhereInput {
     // The client filter ANDs into the where; it must never assign `where.project`,
     // which would replace the CLIENT contact fence from the visibility filter.
-    const and: Prisma.TimeEntryWhereInput[] = [buildTimeEntryVisibilityFilter(user, workspaceId)];
+    const and: Prisma.TimeEntryWhereInput[] = [
+      buildTimeEntryVisibilityFilter(user, workspaceId),
+      timeEntryRelationFence(workspaceId),
+    ];
     if (period.organizationId) and.push({ project: { organizationId: period.organizationId } });
     const where: Prisma.TimeEntryWhereInput = {
-      ...(and.length === 1 ? and[0] : { AND: and }),
+      AND: and,
       endedAt: { not: null },
     };
     if (period.from || period.to) {
@@ -150,6 +156,7 @@ export class ReportsService {
     // must never replace the visibility filter's `project` fence.
     const and: Prisma.TimeEntryWhereInput[] = [
       buildTimeEntryVisibilityFilter(user, workspaceId),
+      timeEntryRelationFence(workspaceId),
       NOT_INVOICED_WHERE,
     ];
     if (organizationId) and.push({ project: { organizationId } });
@@ -170,7 +177,7 @@ export class ReportsService {
         });
 
         const projects = await tx.project.findMany({
-          where: { id: { in: groupedRows.map((g) => g.projectId) } },
+          where: { workspaceId, id: { in: groupedRows.map((g) => g.projectId) } },
           select: { id: true, projectNumber: true, title: true, clientName: true },
         });
         return { grouped: groupedRows, byId: new Map(projects.map((p) => [p.id, p])) };

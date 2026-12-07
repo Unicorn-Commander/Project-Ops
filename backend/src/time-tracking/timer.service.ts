@@ -13,6 +13,7 @@ import { WorkspaceContextService } from '../common/workspace/workspace-context.s
 import { AuditService } from '../audit/audit.service';
 import { EntryFinancialsService } from './entry-financials.service';
 import { buildVisibilityFilter } from '../mcp/mcp.tools';
+import { timeEntryRelationFence } from '../common/workspace/time-entry-visibility';
 import { serializeTimeEntry } from './serialize';
 import { StartTimerDto } from './dto/start-timer.dto';
 
@@ -53,7 +54,12 @@ export class TimerService {
       user as User,
       async (tx) => {
         const entry = await tx.timeEntry.findFirst({
-          where: { workspaceId, userId: user.id, endedAt: null },
+          where: {
+            AND: [
+              { workspaceId, userId: user.id, endedAt: null },
+              timeEntryRelationFence(workspaceId),
+            ],
+          },
           include: ENTRY_INCLUDE,
         });
         return entry ? serializeTimeEntry(entry, (user as User).role) : null;
@@ -85,7 +91,7 @@ export class TimerService {
         }
         if (dto.taskId) {
           const targetTask = await tx.task.findFirst({
-            where: { id: dto.taskId, workspaceId },
+            where: { id: dto.taskId, workspaceId, project: { workspaceId } },
             select: { id: true },
           });
           if (!targetTask) {
@@ -93,7 +99,7 @@ export class TimerService {
           }
         }
         const policy = await this.financials.resolveBillablePolicy(tx, dto.projectId, dto.taskId);
-        await this.assertProjectAccess(tx, user, policy.projectId);
+        await this.assertProjectAccess(tx, workspaceId, user, policy.projectId);
 
         // PO-TWICE-F2: the DB invariant is the partial unique index
         // uq_time_entry_one_running (created at boot by
@@ -110,6 +116,17 @@ export class TimerService {
         });
         if (running) {
           if (this.startStopsRunning) {
+            // Keep the one-running-timer invariant even if the existing row
+            // has a malformed foreign relation. It must not be hydrated.
+            const safe = await tx.timeEntry.findFirst({
+              where: { AND: [{ id: running.id }, timeEntryRelationFence(workspaceId)] },
+              select: { id: true },
+            });
+            if (!safe) {
+              throw new BadRequestException(
+                'A timer is already running. Stop it before starting a new one.',
+              );
+            }
             await this.finishEntry(tx, running, new Date(), user);
           } else {
             throw new BadRequestException(
@@ -170,7 +187,12 @@ export class TimerService {
       user,
       async (tx) => {
         const running = await tx.timeEntry.findFirst({
-          where: { workspaceId, userId: user.id, endedAt: null },
+          where: {
+            AND: [
+              { workspaceId, userId: user.id, endedAt: null },
+              timeEntryRelationFence(workspaceId),
+            ],
+          },
         });
         if (!running) {
           throw new NotFoundException('No running timer to stop');
@@ -235,9 +257,14 @@ export class TimerService {
     return updated;
   }
 
-  private async assertProjectAccess(tx: WorkspaceTxClient, user: User, projectId: string) {
+  private async assertProjectAccess(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    user: User,
+    projectId: string,
+  ) {
     const project = await tx.project.findFirst({
-      where: { id: projectId, ...buildVisibilityFilter(user) },
+      where: { AND: [{ id: projectId, workspaceId }, buildVisibilityFilter(user)] },
       select: { id: true },
     });
     if (!project) {
