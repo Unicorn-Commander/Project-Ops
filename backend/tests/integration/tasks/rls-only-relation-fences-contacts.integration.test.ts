@@ -71,11 +71,13 @@ dbSuite('PO-RLSONLY-3B-1: contact relation fences', () => {
 
       const detail = (await contacts.findOne(f.a, f.user, f.contactA.id)) as any;
       expect(detail.organization).toBeNull();
+      expect(detail.organizationId).toBeNull();
       expect(detail._count.projects).toBe(1);
 
       const page = await contacts.findAll(f.a, f.user);
       const listed = page.data.find((contact) => contact.id === f.contactA.id) as any;
       expect(listed.organization).toBeNull();
+      expect(listed.organizationId).toBeNull();
       expect(listed._count.projects).toBe(1);
 
       const projectPage = await contacts.findContactProjects(f.a, f.user, f.contactA.id);
@@ -91,6 +93,12 @@ dbSuite('PO-RLSONLY-3B-1: contact relation fences', () => {
       ]);
       expect(commentA.id).toBeDefined();
       expect(documentA.id).toBeDefined();
+      for (const foreignId of [organizationB.id, f.projectB.id]) {
+        expect(JSON.stringify(detail)).not.toContain(foreignId);
+        expect(JSON.stringify(page)).not.toContain(foreignId);
+        expect(JSON.stringify(projectPage)).not.toContain(foreignId);
+        expect(JSON.stringify(stats)).not.toContain(foreignId);
+      }
     });
   }
 });

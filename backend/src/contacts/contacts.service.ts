@@ -53,6 +53,16 @@ export class ContactsService {
     private auditService: AuditService,
   ) {}
 
+  /** Hide a foreign organization scalar when the fenced to-one relation is null. */
+  private nullForeignOrganizationId<T extends {
+    organizationId: string | null;
+    organization?: unknown;
+  }>(contact: T): T {
+    return contact.organization === null && contact.organizationId !== null
+      ? { ...contact, organizationId: null }
+      : contact;
+  }
+
   /**
    * PO-MASS-2: a body organizationId must name an organization of THIS
    * workspace. Missing is allowed (contact with no parent org); a foreign id
@@ -110,7 +120,7 @@ export class ContactsService {
       throw new NotFoundException(`Contact with ID ${id} not found`);
     }
 
-    return contact;
+    return this.nullForeignOrganizationId(contact);
   }
 
   async create(workspaceId: string, user: User, createContactDto: CreateContactDto) {
@@ -256,7 +266,7 @@ export class ContactsService {
         ]);
 
         return {
-          data: contacts,
+          data: contacts.map((contact) => this.nullForeignOrganizationId(contact)),
           total,
           skip,
           take,

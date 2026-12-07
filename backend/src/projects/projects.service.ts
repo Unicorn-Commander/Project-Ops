@@ -310,6 +310,15 @@ export class ProjectsService {
     @Optional() private readonly membership?: MembershipService,
   ) {}
 
+  /** Hide a foreign contact scalar when the fenced to-one relation is null. */
+  private nullForeignContactId<T extends { contactId: string | null; contact?: unknown }>(
+    project: T,
+  ): T {
+    return project.contact === null && project.contactId !== null
+      ? { ...project, contactId: null }
+      : project;
+  }
+
   /**
    * Validate + normalize a project's `customFields` against the workspace's
    * PROJECT field definitions (inside the active workspace tx so RLS scopes the
@@ -1077,7 +1086,7 @@ export class ProjectsService {
         ]);
 
         const [statsByProject, loggedSecondsByProject] = await Promise.all([
-          this.buildTaskStats(tx, projects),
+          this.buildTaskStats(tx, workspaceId, projects),
           this.buildLoggedSeconds(tx, projects),
         ]);
 
@@ -1090,7 +1099,10 @@ export class ProjectsService {
         // CLIENT-role mask on the LIST surface (same serializer as get_project):
         // strips the commercial columns, the quote foreign ids, and the
         // `budgetSummary` rollup. Staff/admin rows pass through untouched.
-        return { projects: enriched.map((p) => withProjectQuote(p, user)), total };
+        return {
+          projects: enriched.map((p) => withProjectQuote(this.nullForeignContactId(p), user)),
+          total,
+        };
       },
       workspaceId,
     );
@@ -1104,6 +1116,7 @@ export class ProjectsService {
    */
   private async buildTaskStats(
     tx: WorkspaceTxClient,
+    workspaceId: string,
     projects: { id: string }[],
   ): Promise<Map<string, TaskStats>> {
     const statsByProject = new Map<string, TaskStats>();
@@ -1114,7 +1127,7 @@ export class ProjectsService {
     const projectIds = projects.map((p) => p.id);
     const grouped = await tx.task.groupBy({
       by: ['projectId', 'status'],
-      where: { projectId: { in: projectIds } },
+      where: { AND: [{ projectId: { in: projectIds } }, { workspaceId }] },
       _count: { _all: true },
     });
 
@@ -1331,7 +1344,7 @@ export class ProjectsService {
           throw new NotFoundException(`Project with ID ${id} not found`);
         }
 
-        return withProjectQuote(projectData, user);
+        return withProjectQuote(this.nullForeignContactId(projectData), user);
       },
       workspaceId,
     );
