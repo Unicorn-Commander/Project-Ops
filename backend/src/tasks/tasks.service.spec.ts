@@ -101,8 +101,10 @@ function makeService(opts: {
     taskDependency: {
       findMany: jest.fn(opts.depFindMany ?? (async () => [])),
       findUnique: jest.fn(opts.depFindUnique ?? (async () => null)),
+      findFirst: jest.fn(opts.depFindUnique ?? (async () => null)),
       create: jest.fn(opts.depCreate ?? (async (a: any) => ({ id: 'd1', ...a.data }))),
       delete: jest.fn(opts.depDelete ?? (async () => ({}))),
+      deleteMany: jest.fn(opts.depDelete ?? (async () => ({ count: 1 }))),
     },
   };
 
@@ -623,7 +625,14 @@ describe('TasksService.removeDependency', () => {
       }),
     });
     await svc.removeDependency('ws1', user, 'taskX', 'd1');
-    expect(tx.taskDependency.delete).toHaveBeenCalledWith({ where: { id: 'd1' } });
+    expect(tx.taskDependency.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: 'd1',
+        workspaceId: 'ws1',
+        predecessor: { workspaceId: 'ws1' },
+        successor: { workspaceId: 'ws1' },
+      },
+    });
   });
 });
 
