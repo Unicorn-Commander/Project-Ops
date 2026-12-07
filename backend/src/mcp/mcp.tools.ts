@@ -15,6 +15,7 @@ import type {
  */
 
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   BadRequestException,
   ConflictException,
@@ -381,6 +382,12 @@ function sameWorkspaceOrNull<T extends { workspaceId: string }>(
 }
 
 export class ProjectOpsTools {
+  private readonly scopedCaller = new AsyncLocalStorage<{
+    userId: string;
+    caller: ProjectCaller | null;
+    workspaceId: string;
+  }>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly minio: MinioService,
@@ -501,8 +508,10 @@ export class ProjectOpsTools {
     // requested workspace". resolveAuthorized authorizes membership and
     // returns the id we pin as the RLS GUC.
     const workspaceId = await ws.resolveAuthorized(user, this.requestWorkspaceId);
-    await this.resolveCaller(user, workspaceId);
-    const result = await ws.runForUser(user, (tx) => fn(tx, workspaceId), workspaceId);
+    const caller = await this.resolveCaller(user, workspaceId);
+    const result = await this.scopedCaller.run({ userId: user.id, caller, workspaceId }, () =>
+      ws.runForUser(user, (tx) => fn(tx, workspaceId), workspaceId),
+    );
     return serializeDateOnlyFields(result);
   }
 
@@ -535,13 +544,6 @@ export class ProjectOpsTools {
   // narrows also gets their `project_members` projects, and nobody else
   // changes. It refuses to answer before the caller was resolved, so a tool
   // that builds a filter outside `runScoped` fails loudly instead of leaking.
-  private readonly callers = new Map<string, ProjectCaller | null>();
-
-  /** PO-CDX30-C2-R2-W1: the runScoped workspace of the CURRENT call, so the
-   * project filters below can AND it in even when the role filter is `{}`
-   * (ADMIN/MANAGER). Set by `resolveCaller`, same lifetime as `callers`. */
-  private readonly callerWorkspaces = new Map<string, string>();
-
   private async resolveCaller(user: User, workspaceId: string): Promise<ProjectCaller | null> {
     const ws = this.requireWorkspace() as WorkspaceContextService & {
       projectCaller?: (actingUser: User, activeWorkspaceId: string) => Promise<ProjectCaller>;
@@ -550,22 +552,22 @@ export class ProjectOpsTools {
     // the tools keep their own filter unchanged (null caller).
     const caller =
       typeof ws.projectCaller === 'function' ? await ws.projectCaller(user, workspaceId) : null;
-    this.callers.set(user.id, caller);
-    this.callerWorkspaces.set(user.id, workspaceId);
     return caller;
   }
 
   private callerOf(user: User): ProjectCaller | null {
-    if (!this.callers.has(user.id)) {
+    const state = this.scopedCaller.getStore();
+    if (!state || state.userId !== user.id) {
       throw new ToolError('Project visibility was requested before the caller was resolved');
     }
-    return this.callers.get(user.id) ?? null;
+    return state.caller;
   }
 
   /** The workspace `runScoped` resolved for this call; refuses to answer
    * before the caller was resolved, exactly like `callerOf`. */
   private workspaceOf(user: User): string {
-    const workspaceId = this.callerWorkspaces.get(user.id);
+    const state = this.scopedCaller.getStore();
+    const workspaceId = state?.userId === user.id ? state.workspaceId : undefined;
     if (!workspaceId) {
       throw new ToolError('Project visibility was requested before the caller was resolved');
     }
@@ -1267,13 +1269,12 @@ export class ProjectOpsTools {
   /** PO-CLIENT-PICK-1 B5: an MCP caller narrowing by client must name an
    * organization of the ACTIVE workspace; a foreign id fails the call. */
   private async assertMcpClientScope(
-    user: User,
+    tx: WorkspaceTxClient,
+    workspaceId: string,
     organizationId: string | undefined,
   ): Promise<void> {
     if (!organizationId) return;
-    await this.runScoped(user, async (tx, workspaceId) => {
-      await assertOrganizationInWorkspace(tx, workspaceId, organizationId);
-    });
+    await assertOrganizationInWorkspace(tx, workspaceId, organizationId);
   }
 
   async listMyProjects(
@@ -1287,7 +1288,6 @@ export class ProjectOpsTools {
     },
   ) {
     const status = normalizeProjectStatus(args.status);
-    await this.assertMcpClientScope(user, args.organizationId);
     // The visibility filter is built inside the scoped call, after the caller
     // was re-read from the membership row.
     const buildWhere = (): Prisma.ProjectWhereInput => ({
@@ -1302,6 +1302,7 @@ export class ProjectOpsTools {
         : {}),
     });
     const projects = await this.runScoped(user, async (tx, workspaceId) => {
+      await this.assertMcpClientScope(tx, workspaceId, args.organizationId);
       const rows = await tx.project.findMany({
         where: buildWhere(),
         take: Math.min(args.limit ?? 25, 100),
@@ -1442,8 +1443,8 @@ export class ProjectOpsTools {
     const excludeClosed = status === undefined;
     const limit = Math.min(Math.max(1, Math.floor(args.limit ?? 25)), 100);
     const offset = Math.max(0, Math.floor(args.offset ?? 0));
-    await this.assertMcpClientScope(user, args.organizationId);
     const result = await this.runScoped(user, async (tx, workspaceId) => {
+      await this.assertMcpClientScope(tx, workspaceId, args.organizationId);
       // No project filter for members here today (their own assignments on
       // any project). A guest sees only assignments on their projects.
       const guest = this.guestOf(user);
@@ -1852,7 +1853,6 @@ export class ProjectOpsTools {
         'query is required unless customerOpsCustomerId, contactOpsContactId, or organizationId is given',
       );
     }
-    await this.assertMcpClientScope(user, args.organizationId);
     // SECURITY: AND-nest the text-search OR under the visibility filter —
     // never spread them into the same object. For STAFF/CLIENT the
     // visibility filter is itself `{ OR: [...] }` (see buildVisibilityFilter),
@@ -1860,6 +1860,7 @@ export class ProjectOpsTools {
     // the search terms and matches every project in the database. Same
     // AND-nesting pattern getProject uses for the id/projectNumber OR.
     const projects = await this.runScoped(user, async (tx, workspaceId) => {
+      await this.assertMcpClientScope(tx, workspaceId, args.organizationId);
       const rows = await tx.project.findMany({
         where: {
           AND: [
@@ -4221,7 +4222,8 @@ export class ProjectOpsTools {
    * global role applies.
    */
   private roleOf(user: User): UserRole {
-    const caller = this.callers.get(user.id);
+    const state = this.scopedCaller.getStore();
+    const caller = state?.userId === user.id ? state.caller : null;
     if (caller) {
       return effectiveUserRole(caller.role, caller.workspaceActive ? caller.workspaceRole : null);
     }
@@ -4300,7 +4302,6 @@ export class ProjectOpsTools {
   /** Portfolio health roll-up + workspace totals. Read-only (any member). */
   async getPortfolioReport(user: User, args: { organizationId?: string }) {
     const w2 = this.requireWave2();
-    await this.assertMcpClientScope(user, args?.organizationId);
     const res = await w2.reporting.getPortfolio(
       await this.resolveWorkspace(user),
       user,
@@ -4321,7 +4322,6 @@ export class ProjectOpsTools {
   ) {
     this.assertManagerOrAdmin(user, 'view the profitability report');
     const w2 = this.requireWave2();
-    await this.assertMcpClientScope(user, args?.organizationId);
     const res = await w2.reporting.getProfitability(await this.resolveWorkspace(user), user, {
       from: args?.from,
       to: args?.to,
@@ -4337,7 +4337,6 @@ export class ProjectOpsTools {
     args: { from?: string; to?: string; organizationId?: string },
   ) {
     const w2 = this.requireWave2();
-    await this.assertMcpClientScope(user, args?.organizationId);
     const res = await w2.reporting.getThroughput(await this.resolveWorkspace(user), user, {
       from: args?.from,
       to: args?.to,
