@@ -54,10 +54,12 @@ export class ContactsService {
   ) {}
 
   /** Hide a foreign organization scalar when the fenced to-one relation is null. */
-  private nullForeignOrganizationId<T extends {
-    organizationId: string | null;
-    organization?: unknown;
-  }>(contact: T): T {
+  private nullForeignOrganizationId<
+    T extends {
+      organizationId: string | null;
+      organization?: unknown;
+    },
+  >(contact: T): T {
     return contact.organization === null && contact.organizationId !== null
       ? { ...contact, organizationId: null }
       : contact;
