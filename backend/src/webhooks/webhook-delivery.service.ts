@@ -116,6 +116,7 @@ export interface DeliveryOutcome {
   deliveryId: string;
   status: WebhookDeliveryStatus;
   responseCode: number | null;
+  /** HTTP POSTs issued; row creation and pre-send validation do not count. */
   attempts: number;
 }
 
@@ -236,6 +237,7 @@ export class WebhookDeliveryService {
 
     let lastCode: number | null = null;
     let lastError: DeliveryErrorClass | null = null;
+    let postAttempts = 0;
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
@@ -264,6 +266,7 @@ export class WebhookDeliveryService {
           lookup: this.lookup,
           allowLoopback: process.env.NODE_ENV === 'test',
         });
+        postAttempts++;
         const res = await axios.post(target.url, rawBody, {
           ...pinnedAgents(vetted.address),
           // An env proxy would connect for us and skip the pin.
@@ -289,7 +292,7 @@ export class WebhookDeliveryService {
             deliveryId,
             status: WebhookDeliveryStatus.SUCCESS,
             responseCode: res.status,
-            attempts: attempt,
+            attempts: postAttempts,
             error: null,
           };
         }
@@ -317,7 +320,7 @@ export class WebhookDeliveryService {
               deliveryId,
               status: WebhookDeliveryStatus.FAILED,
               responseCode: null,
-              attempts: attempt,
+              attempts: postAttempts,
               error: errorClass,
             };
           }
@@ -338,7 +341,7 @@ export class WebhookDeliveryService {
       deliveryId: deliveryId!,
       status: WebhookDeliveryStatus.FAILED,
       responseCode: lastCode,
-      attempts: MAX_ATTEMPTS,
+      attempts: postAttempts,
       error: lastError,
     };
   }

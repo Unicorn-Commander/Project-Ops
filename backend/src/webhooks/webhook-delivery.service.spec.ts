@@ -80,6 +80,26 @@ afterEach(() => {
 });
 
 describe('WebhookDeliveryService.deliver', () => {
+  it.each([
+    [204, WebhookDeliveryStatus.SUCCESS, 1],
+    [503, WebhookDeliveryStatus.FAILED, 2],
+  ])(
+    'PO-SILENT-2 r2 3: counts POSTs after a create failure (HTTP %i)',
+    async (status, result, posts) => {
+      const { svc, tx, updateArgs } = makeService();
+      tx.webhookDelivery.create.mockRejectedValueOnce(new Error('database unavailable'));
+      mockedPost.mockResolvedValue({ status });
+
+      const outcome = await svc.deliver('ws1', target, envelope);
+
+      expect(tx.webhookDelivery.create).toHaveBeenCalledTimes(2);
+      expect(mockedPost).toHaveBeenCalledTimes(posts);
+      expect(outcome.status).toBe(result);
+      expect(outcome.attempts).toBe(posts);
+      expect(updateArgs[0].data.attempts).toBe(posts);
+    },
+  );
+
   it('PO-SILENT-2 r2 1: logs only metadata when row creation exposes payload or query text', async () => {
     const { svc, tx } = makeService();
     const logs = ['error', 'warn', 'log', 'debug', 'verbose', 'fatal'].map((level) =>
@@ -262,14 +282,14 @@ describe('WebhookDeliveryService send-time SSRF guard (PO-SSRF-1)', () => {
     // Saved while it resolved publicly, private by the time it is sent.
     'https://rebound.example.com/hook',
     'https://mixed.example.com/hook',
-  ])('never POSTs to %s: one attempt, FAILED, no retry', async (url) => {
+  ])('never POSTs to %s: zero POST attempts, FAILED, no retry', async (url) => {
     const { svc, updateArgs } = makeService();
 
     const outcome = await svc.deliver('ws1', { ...target, url }, envelope);
 
     expect(mockedPost).not.toHaveBeenCalled();
     expect(outcome.status).toBe(WebhookDeliveryStatus.FAILED);
-    expect(outcome.attempts).toBe(1);
+    expect(outcome.attempts).toBe(0);
     expect(updateArgs[0].data).toMatchObject({
       status: WebhookDeliveryStatus.FAILED,
       responseCode: null,
@@ -324,7 +344,7 @@ describe('WebhookDeliveryService send-time SSRF guard (PO-SSRF-1)', () => {
     const outcome = await svc.deliver('ws1', target, envelope);
 
     expect(mockedPost).toHaveBeenCalledTimes(1);
-    expect(outcome.attempts).toBe(2);
+    expect(outcome.attempts).toBe(1);
     expect(updateArgs[0].data.error).toBe('blocked');
   });
 });
