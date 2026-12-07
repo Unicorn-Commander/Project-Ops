@@ -158,9 +158,19 @@ describe('TasksService BACKLOG create, patch, and list filter', () => {
     await svc.findAll('ws1', user, {});
 
     const findMany = tx.task.findMany as jest.Mock;
-    expect(findMany.mock.calls[0][0].where.status).toBe(TaskStatus.BACKLOG);
-    expect(findMany.mock.calls[1][0].where.status).toBe(TaskStatus.PENDING);
-    expect(findMany.mock.calls[2][0].where.status).toBeUndefined();
+    const whereFor = (index: number) => findMany.mock.calls[index][0].where;
+    for (const where of [whereFor(0), whereFor(1), whereFor(2)]) {
+      expect(where.AND).toEqual(
+        expect.arrayContaining([{ workspaceId: 'ws1' }, { project: { workspaceId: 'ws1' } }]),
+      );
+    }
+    expect(whereFor(0).AND).toEqual(
+      expect.arrayContaining([expect.objectContaining({ status: TaskStatus.BACKLOG })]),
+    );
+    expect(whereFor(1).AND).toEqual(
+      expect.arrayContaining([expect.objectContaining({ status: TaskStatus.PENDING })]),
+    );
+    expect(whereFor(2).AND.some((clause: any) => clause.status !== undefined)).toBe(false);
   });
 });
 

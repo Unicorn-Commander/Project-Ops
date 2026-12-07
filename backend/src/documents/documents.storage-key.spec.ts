@@ -37,8 +37,33 @@ function makeWorld() {
     { id: 'pb', workspaceId: WS_B },
   ];
   let seq = 0;
-  const matches = (row: Row, where: Row = {}) =>
-    Object.entries(where).every(([k, v]) => row[k] === v);
+  const matches = (row: Row, where: Row = {}): boolean => {
+    if (!where || typeof where !== 'object') return true;
+    if (Array.isArray(where.AND) && !where.AND.every((clause: Row) => matches(row, clause))) {
+      return false;
+    }
+    if (Array.isArray(where.OR) && !where.OR.some((clause: Row) => matches(row, clause))) {
+      return false;
+    }
+    return Object.entries(where).every(([key, value]) => {
+      if (key === 'AND' || key === 'OR') return true;
+      if (key === 'project') {
+        const project = projects.find((candidate) => candidate.id === row.projectId);
+        return project !== undefined && matches(project, value);
+      }
+      if (value && typeof value === 'object') {
+        if ('is' in value) return matches(row[key], value.is);
+        if ('not' in value) return row[key] !== value.not;
+      }
+      return value === null ? row[key] == null : row[key] === value;
+    });
+  };
+  const withRequestedRelations = (row: Row, args: any) => ({
+    ...row,
+    ...(args?.include?.project || args?.select?.project
+      ? { project: projects.find((project) => project.id === row.projectId) ?? null }
+      : {}),
+  });
   const tx = {
     document: {
       create: jest.fn(async ({ data }: any) => {
@@ -46,7 +71,10 @@ function makeWorld() {
         docs.push(row);
         return row;
       }),
-      findFirst: jest.fn(async ({ where }: any) => docs.find((d) => matches(d, where)) ?? null),
+      findFirst: jest.fn(async (args: any) => {
+        const d = docs.find((candidate) => matches(candidate, args.where));
+        return d ? withRequestedRelations(d, args) : null;
+      }),
       findUnique: jest.fn(async ({ where }: any) => {
         const d = docs.find((r) => matches(r, where));
         if (!d) return null;
@@ -596,6 +624,16 @@ describe('DocumentsService: server-owned storage keys (D1)', () => {
     const w = makeWorld();
     w.docs.push(foreignRow(`projects/pb/${UUID}.pdf`));
     await w.service.remove(WS_A, admin, 'd-x');
+    expect(w.tx.document.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: expect.arrayContaining([
+            { id: 'd-x', workspaceId: WS_A },
+            { OR: [{ projectId: null }, { project: { workspaceId: WS_A } }] },
+          ]),
+        },
+      }),
+    );
     expect(w.tx.project.findFirst).toHaveBeenCalledWith({
       where: { id: 'pb', workspaceId: WS_A },
       select: { id: true },
