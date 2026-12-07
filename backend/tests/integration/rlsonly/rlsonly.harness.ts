@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import { ConfigService } from '@nestjs/config';
-import { PrismaClient, User } from '@prisma/client';
+import { Prisma, PrismaClient, User } from '@prisma/client';
 import { PrismaService } from '../../../src/prisma/prisma.service';
 import { MembershipService } from '../../../src/common/workspace/membership.service';
 import { WorkspaceContextService } from '../../../src/common/workspace/workspace-context.service';
@@ -21,6 +21,7 @@ export function workspaceFixture(role: (typeof roles)[number]) {
     wsA: string;
     wsB: string;
     queries: string[];
+    beforeWrite?: (params: Prisma.MiddlewareParams) => Promise<void>;
   };
   const originalUrl = process.env.DATABASE_URL;
 
@@ -28,6 +29,10 @@ export function workspaceFixture(role: (typeof roles)[number]) {
     fx.admin = new PrismaClient({ datasources: { db: { url: adminUrl! } } });
     process.env.DATABASE_URL = role === 'owner' ? adminUrl! : appUrl!;
     fx.prisma = new PrismaService();
+    fx.prisma.$use(async (params, next) => {
+      if (params.action === 'update' || params.action === 'delete') await fx.beforeWrite?.(params);
+      return next(params);
+    });
     await fx.prisma.$connect();
     fx.queries = [];
     fx.prisma.$on('query' as never, (event: { query: string }) => fx.queries.push(event.query));
@@ -81,6 +86,7 @@ export function workspaceFixture(role: (typeof roles)[number]) {
   });
 
   afterEach(async () => {
+    fx.beforeWrite = undefined;
     jest.restoreAllMocks();
     const where = { workspaceId: { in: [fx.wsA, fx.wsB] } };
     await fx.admin.automationRule.deleteMany({ where });

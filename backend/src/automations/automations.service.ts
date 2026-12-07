@@ -116,10 +116,11 @@ export class AutomationsService {
     id: string,
     dto: UpdateAutomationRuleDto,
   ): Promise<AutomationRule> {
+    this.requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const existing = await tx.automationRule.findUnique({ where: { id } });
+        const existing = await tx.automationRule.findUnique({ where: { id, workspaceId } });
         if (!existing) throw new NotFoundException(`Automation rule ${id} not found`);
 
         const data: Prisma.AutomationRuleUpdateInput = {};
@@ -131,7 +132,7 @@ export class AutomationsService {
         if (dto.actions !== undefined)
           data.actions = dto.actions as unknown as Prisma.InputJsonValue;
 
-        const rule = await tx.automationRule.update({ where: { id }, data });
+        const rule = await tx.automationRule.update({ where: { id, workspaceId }, data });
         this.logger.log(`Automation rule ${id} updated ws=${workspaceId}`);
         return rule;
       },
@@ -141,12 +142,13 @@ export class AutomationsService {
 
   /** Delete a rule. 404 when not in workspace. */
   async remove(workspaceId: string, user: User, id: string): Promise<{ message: string }> {
+    this.requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const existing = await tx.automationRule.findUnique({ where: { id } });
+        const existing = await tx.automationRule.findUnique({ where: { id, workspaceId } });
         if (!existing) throw new NotFoundException(`Automation rule ${id} not found`);
-        await tx.automationRule.delete({ where: { id } });
+        await tx.automationRule.delete({ where: { id, workspaceId } });
         this.logger.log(`Automation rule ${id} deleted ws=${workspaceId}`);
         return { message: 'Automation rule deleted successfully' };
       },
