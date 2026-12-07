@@ -434,7 +434,7 @@ describe('TasksService.findAll — search / window / sort', () => {
     const args = (tx.task.findMany as jest.Mock).mock.calls[0][0];
     expect(args.take).toBe(100);
     expect(flattenAnd(args.where)).toContainEqual({ parentTaskId: 'parent-1' });
-    expect(args.include._count.select.subtasks).toBe(true);
+    expect(args.include._count.select.subtasks).toEqual({ where: { workspaceId: 'ws1' } });
   });
 
   it('computes isBlocked for a page with one batched dependency query', async () => {
