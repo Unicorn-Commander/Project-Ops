@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import {
   Membership,
   MembershipStatus,
+  Prisma,
   TaskStatus,
   User,
   Workspace,
@@ -113,18 +114,26 @@ export class HomeSummaryService {
       status: TaskStatus.COMPLETED,
       completedAt: { gte: new Date(dayStart), lt: new Date(dayStart + DAY_MS) },
     };
+    const fencedOpenWhere: Prisma.TaskWhereInput = {
+      AND: [openWhere, { project: { workspaceId: workspace.id } }],
+    };
+    const fencedCompletedTodayWhere: Prisma.TaskWhereInput = {
+      AND: [completedTodayWhere, { project: { workspaceId: workspace.id } }],
+    };
 
     const [open, dueThisWeek, overdue, completedToday, rows] = await this.prisma.withWorkspace(
       workspace.id,
       userKey,
       (tx: WorkspaceTxClient) =>
         Promise.all([
-          tx.task.count({ where: openWhere }),
-          tx.task.count({ where: { ...openWhere, dueDate: { gte: computedAt, lt: weekEnd } } }),
-          tx.task.count({ where: { ...openWhere, dueDate: { lt: computedAt } } }),
-          tx.task.count({ where: completedTodayWhere }),
+          tx.task.count({ where: fencedOpenWhere }),
+          tx.task.count({
+            where: { AND: [fencedOpenWhere, { dueDate: { gte: computedAt, lt: weekEnd } }] },
+          }),
+          tx.task.count({ where: { AND: [fencedOpenWhere, { dueDate: { lt: computedAt } }] } }),
+          tx.task.count({ where: fencedCompletedTodayWhere }),
           tx.task.findMany({
-            where: openWhere,
+            where: fencedOpenWhere,
             orderBy: { dueDate: { sort: 'asc', nulls: 'last' } },
             take: 5,
             select: {

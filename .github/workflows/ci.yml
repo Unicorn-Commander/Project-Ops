@@ -229,6 +229,7 @@ jobs:
           tests/integration/tasks/rls-only-billing-relations.integration.test.ts
           tests/integration/tasks/rls-only-dashboard-counts.integration.test.ts
           tests/integration/tasks/rls-only-dashboard-activity.integration.test.ts
+          tests/integration/tasks/rls-only-home-users.integration.test.ts
           tests/integration/access/project-and-triage-read.integration.test.ts
           tests/integration/access/project-members.integration.test.ts
           tests/integration/projects/project-number.integration.test.ts
