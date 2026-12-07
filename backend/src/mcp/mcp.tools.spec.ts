@@ -36,6 +36,7 @@ import {
   CLIENT_MASKED_PROJECT_FIELDS,
 } from './mcp.tools';
 import { ProjectCaller } from '../common/workspace/project-visibility';
+import { ReportingService } from '../reporting/reporting.service';
 import { ToolError } from './tool-error';
 
 const baseUser = (overrides: Partial<User>): User =>
@@ -143,6 +144,88 @@ describe('ProjectOpsTools client scope transaction', () => {
     expect(transactions).toHaveLength(1);
     expect(transactions[0].organization.findFirst).toHaveBeenCalledTimes(1);
     expect(transactions[0].project.findMany).toHaveBeenCalledTimes(1);
+  });
+});
+
+// PO-MCPSCOPE-FU-1: list_my_projects and search_projects pin the picked client
+// with assertMcpClientScope inside the read tx (mcp.tools.ts:1305, :1863);
+// nothing tested the foreign-id miss. Pattern copied from the list_my_tasks
+// foreign-id test below ("narrows by organizationId and 404s on a foreign id").
+describe('ProjectOpsTools — PO-MCPSCOPE-FU-1 foreign organizationId 404s project list/search', () => {
+  const WS_ID = 'ws-1';
+  const LOCAL = '550e8400-e29b-41d4-a716-446655440000';
+  const FOREIGN = '6ba7b810-9dad-41d1-80b4-00c04fd430c8';
+
+  function makeTools(orgRow: any) {
+    const projectFindMany = jest.fn(async () => []);
+    const orgFindFirst = jest.fn(async () => orgRow);
+    const tx = {
+      project: { findMany: projectFindMany },
+      organization: { findFirst: orgFindFirst },
+    };
+    const workspace = {
+      resolveAuthorized: async () => WS_ID,
+      runForUser: async (_u: User, fn: (t: any, ws: string) => Promise<any>) => fn(tx, WS_ID),
+    } as any;
+    const tools = new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} },
+      { nextProjectNumber: async () => 'P-00001' } as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+    return { tools, projectFindMany, orgFindFirst };
+  }
+
+  it('list_my_projects narrows by a local organizationId and 404s on a foreign id', async () => {
+    const local = makeTools({ id: LOCAL, workspaceId: WS_ID });
+    await local.tools.listMyProjects(baseUser({ role: UserRole.ADMIN, id: 'admin-1' }), {
+      organizationId: LOCAL,
+    });
+    expect((local.projectFindMany.mock.calls[0] as any[])[0].where).toMatchObject({
+      workspaceId: WS_ID,
+      organizationId: LOCAL,
+    });
+
+    const foreign = makeTools(null);
+    await expect(
+      foreign.tools.listMyProjects(baseUser({ role: UserRole.ADMIN, id: 'admin-1' }), {
+        organizationId: FOREIGN,
+      }),
+    ).rejects.toMatchObject({ status: 404, message: 'Organization not found' });
+    // The miss 404s before any project row is read, on a lookup that names
+    // the active workspace.
+    expect(foreign.projectFindMany).not.toHaveBeenCalled();
+    expect(foreign.orgFindFirst).toHaveBeenCalledWith({
+      where: { id: FOREIGN, workspaceId: WS_ID },
+      select: { id: true },
+    });
+  });
+
+  it('search_projects narrows by a local organizationId and 404s on a foreign id', async () => {
+    const local = makeTools({ id: LOCAL, workspaceId: WS_ID });
+    await local.tools.searchProjects(baseUser({ role: UserRole.ADMIN, id: 'admin-1' }), {
+      query: 'acme',
+      organizationId: LOCAL,
+    });
+    const where = (local.projectFindMany.mock.calls[0] as any[])[0].where;
+    expect(where.AND[1]).toMatchObject({ organizationId: LOCAL });
+
+    const foreign = makeTools(null);
+    await expect(
+      foreign.tools.searchProjects(baseUser({ role: UserRole.ADMIN, id: 'admin-1' }), {
+        query: 'acme',
+        organizationId: FOREIGN,
+      }),
+    ).rejects.toMatchObject({ status: 404, message: 'Organization not found' });
+    expect(foreign.projectFindMany).not.toHaveBeenCalled();
+    expect(foreign.orgFindFirst).toHaveBeenCalledWith({
+      where: { id: FOREIGN, workspaceId: WS_ID },
+      select: { id: true },
+    });
   });
 });
 
@@ -654,8 +737,12 @@ describe('ProjectOpsTools — Wave 2 role gates', () => {
   });
 
   // ReportingService checks the picked client inside its read transaction.
-  it('reporting tools pass organizationId to the service that owns the read', async () => {
-    const orgTx = (orgRow: any) => {
+  // PO-MCPSCOPE-FU-1: the foreign-id 404 assertion dropped by PO-MCPSCOPE-1 b
+  // is restored here — at the MCP boundary, through the REAL ReportingService
+  // (the check now lives there), and the MCP layer still never runs its own
+  // organization lookup.
+  it('reporting tools pass organizationId to the service that owns the read, a foreign id 404s', async () => {
+    const orgTx = (orgRow: any, reportingDep: any = reporting) => {
       const tx = { organization: { findFirst: jest.fn(async () => orgRow) } };
       const ws = {
         resolveAuthorized: jest.fn(async () => WS_ID),
@@ -671,7 +758,7 @@ describe('ProjectOpsTools — Wave 2 role gates', () => {
         null,
         ws,
         undefined,
-        { reporting } as any,
+        { reporting: reportingDep } as any,
       );
       return { tools, tx };
     };
@@ -691,6 +778,44 @@ describe('ProjectOpsTools — Wave 2 role gates', () => {
       organizationId: org,
     });
     expect(tx.organization.findFirst).not.toHaveBeenCalled();
+
+    // Foreign pick: every reporting tool 404s at the MCP boundary because the
+    // real ReportingService checks the pick on its own read tx (miss row =
+    // null organization) before aggregating anything.
+    const foreignOrg = '6ba7b810-9dad-41d1-80b4-00c04fd430c8';
+    const foreignOrgTx = {
+      organization: { findFirst: jest.fn(async () => null) },
+      project: { findMany: jest.fn(async () => []) },
+      timeEntry: {
+        groupBy: jest.fn(async () => []),
+        findMany: jest.fn(async () => []),
+        aggregate: jest.fn(async () => ({ _sum: { billableAmount: '0' } })),
+      },
+      task: {
+        findMany: jest.fn(async () => []),
+        groupBy: jest.fn(async () => []),
+        count: jest.fn(async () => 0),
+      },
+    };
+    const realReporting = new ReportingService(
+      {} as any,
+      {
+        runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(foreignOrgTx)),
+        hasManagementRole: jest.fn(async () => false),
+      } as any,
+    );
+    const foreign = orgTx({ id: org }, realReporting);
+    await expect(
+      foreign.tools.getPortfolioReport(staff, { organizationId: foreignOrg }),
+    ).rejects.toMatchObject({ status: 404, message: 'Organization not found' });
+    await expect(
+      foreign.tools.getProfitabilityReport(manager, { organizationId: foreignOrg }),
+    ).rejects.toMatchObject({ status: 404, message: 'Organization not found' });
+    await expect(
+      foreign.tools.getThroughputReport(manager, { organizationId: foreignOrg }),
+    ).rejects.toMatchObject({ status: 404, message: 'Organization not found' });
+    // The MCP layer never checks the pick itself — the service owns the read.
+    expect(foreign.tx.organization.findFirst).not.toHaveBeenCalled();
   });
 
   it('get_portfolio_report + get_throughput_report are readable by any member', async () => {
