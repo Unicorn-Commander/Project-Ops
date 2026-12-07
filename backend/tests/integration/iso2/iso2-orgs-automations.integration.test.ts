@@ -72,6 +72,10 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
     );
     appOrganizations = iso2.app.get(OrganizationsService);
     appAutomations = iso2.app.get(AutomationsService);
+    await admin.organization.update({
+      where: { id: fx.orgB.id },
+      data: { portalAccessEnabled: true },
+    });
     beforeB = {
       org: await admin.organization.findUnique({ where: { id: fx.orgB.id } }),
       rule: await admin.automationRule.findUnique({ where: { id: fx.ruleB.id } }),
@@ -321,6 +325,12 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
       withPortalAccess: aOrgs.filter((org) => org.isActive && org.portalAccessEnabled).length,
       totalContacts: aContacts,
     };
+
+    expect(
+      await admin.organization.count({
+        where: { workspaceId: fx.f.wsB, isActive: true, portalAccessEnabled: true },
+      }),
+    ).toBe(1);
 
     const [owner, app] = await Promise.all([
       ownerOrganizations.getStats(fx.f.wsA, fx.f.managerA),
