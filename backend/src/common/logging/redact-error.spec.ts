@@ -107,6 +107,24 @@ describe('redactText: secret query params', () => {
     );
   });
 
+  // PO-F215-1 NEW-1b: a tab (like a space) may sit between the '?'/'&' and the
+  // name and must not stop the scan; the exact-word check splits '\tcode'
+  // down to the word 'code', so its value is stripped. CR/LF stay boundaries.
+  it.each(['x? \tcode=SECRETVAL', 'x?\tcode=SECRETVAL', 'retry?\tsig=SECRETVAL&y=1'])(
+    'PO-F215-1 NEW-1b strips a tab-separated exact-word secret: %s',
+    (input) => {
+      const out = redactText(input);
+      expect(out).not.toContain('SECRETVAL');
+    },
+  );
+
+  it('PO-F215-1 NEW-1b keeps safe names and prose that contain a tab', () => {
+    expect(redactText('x?\tcountry_code=US&barcode=123')).toBe('x?\tcountry_code=US&barcode=123');
+    expect(redactText('What\thappened? The session expired for the user, retry later')).toBe(
+      'What\thappened? The session expired for the user, retry later',
+    );
+  });
+
   it('PO-F215-1 NEW-1 keeps safe names and prose that contain a question mark', () => {
     expect(redactText('https://po.example/x?country_code=US&ticket=SECRETVAL&barcode=123')).toBe(
       'https://po.example/x?country_code=US&barcode=123',

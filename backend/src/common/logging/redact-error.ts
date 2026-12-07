@@ -43,11 +43,12 @@ const URL_USERINFO_MARKER = '$1[REDACTED]@';
 const SECRET_NAME_CORE = 'password|passwd|pwd|secret|token|key|credential|signature';
 // Match every query name so percent escapes can be decoded before deciding
 // whether it carries a secret. Leave a trailing & for the next match.
-// Name class keeps a literal space (form-space query names) but drops a
-// stray ? so a name never spans a new query separator, and drops CR/LF
-// (all whitespace except a literal space) so prose is not over-deleted
-// (PO-F215-1 NEW-1).
-const QUERY_PARAM = /([?&])([^&#?="\t\n\v\f\r"'<>,;)}]+)(=[^&#\s"'<>,;)}]*)?/g;
+// Name class keeps a literal space and a literal tab (a tab, like a space, may
+// sit between the '?'/'&' and the name) but drops a stray ? so a name never
+// spans a new query separator, and drops CR/LF (the only whitespace that is a
+// boundary a name may not cross) so prose is not over-deleted (PO-F215-1
+// NEW-1 / NEW-1b).
+const QUERY_PARAM = /([?&])([^&#?="\n\v\f\r"'<>,;)}]+)(=[^&#\s"'<>,;)}]*)?/g;
 const SECRET_QUERY_CORE = new RegExp(`${SECRET_NAME_CORE}|auth|session|jwt|bearer|cookie`, 'i');
 const SECRET_QUERY_EXACT = new Set(['code', 'invite', 'ticket', 'sig']);
 
@@ -55,10 +56,12 @@ function hasSecretQueryName(name: string): boolean {
   // Core terms are substrings. Short ambiguous terms must be complete words.
   // A query name can be separated from the surrounding text by a '?' or '&'
   // that the scanner did not consume (PO-F215-1 NEW-1: "failed? ...?code=x"
-  // used to fail OPEN because the exact word was read as "failed?code"), so
-  // the name is split on ANY non-name character: '+' (a form-encoded space),
-  // whitespace (a raw space or CR/LF can appear in an originalUrl) and the
-  // punctuation that separates prose from the query.
+  // used to fail OPEN because the exact word was read as "failed?code"), or by
+  // a space or tab between the separator and the name (PO-F215-1 NEW-1b:
+  // "x?\tcode=x" used to fail OPEN), so the name is split on ANY non-name
+  // character: '+' (a form-encoded space), a raw space or tab, and the
+  // punctuation that separates prose from the query; '\tcode' resolves to the
+  // word 'code'.
   const words = name.split(/[^A-Za-z0-9_-]+/).filter(Boolean);
   return (
     SECRET_QUERY_CORE.test(name) || words.some((word) => SECRET_QUERY_EXACT.has(word.toLowerCase()))
