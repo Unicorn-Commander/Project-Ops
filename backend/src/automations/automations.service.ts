@@ -73,7 +73,7 @@ export class AutomationsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const rule = await tx.automationRule.findUnique({ where: { id } });
+        const rule = await tx.automationRule.findFirst({ where: { id, workspaceId } });
         if (!rule) throw new NotFoundException(`Automation rule ${id} not found`);
         return rule;
       },

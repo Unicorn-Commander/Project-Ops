@@ -342,6 +342,15 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
     expect(app.map((rule) => rule.id)).toEqual(aRules.map((rule) => rule.id));
   });
 
+  it('PO-RLSONLY-1d: automation read is workspace-scoped for owner and app roles', async () => {
+    await expect(
+      ownerAutomations.findOne(fx.f.wsA, fx.f.managerA, fx.ruleB.id),
+    ).rejects.toThrow(`Automation rule ${fx.ruleB.id} not found`);
+    await expect(
+      appAutomations.findOne(fx.f.wsA, fx.f.managerA, fx.ruleB.id),
+    ).rejects.toThrow(`Automation rule ${fx.ruleB.id} not found`);
+  });
+
   it('workspace B rows are byte-identical after every refusal', async () => {
     expect(await admin.organization.findUnique({ where: { id: fx.orgB.id } })).toEqual(beforeB.org);
     expect(await admin.automationRule.findUnique({ where: { id: fx.ruleB.id } })).toEqual(
