@@ -45,6 +45,14 @@ export function buildTimeEntryVisibilityFilter(
   };
 }
 
+/** A malformed entry must not load a project or task from another workspace. */
+export function timeEntryRelationFence(workspaceId: string): Prisma.TimeEntryWhereInput {
+  return {
+    project: { workspaceId },
+    OR: [{ taskId: null }, { task: { workspaceId } }],
+  };
+}
+
 // Fields that reveal internal cost / margin. CLIENT users must NEVER see them.
 const COST_FIELDS = ['costRateApplied'] as const;
 

@@ -438,12 +438,15 @@ describe('TimeEntryService.list organizationId (PO-CLIENT-PICK-1 r2 F1)', () => 
     expect(JSON.stringify(where.AND)).toContain('"billed":false');
   });
 
-  it('an ADMIN without a client filter keeps the bare visibility where', async () => {
+  it('an ADMIN without a client filter retains workspace and relation fences', async () => {
     const { svc, user, findMany } = listAs(UserRole.ADMIN, { id: ORG });
     await svc.list('ws', user, {} as any);
     const where = (findMany.mock.calls[0] as any[])[0].where;
-    expect(where.AND).toBeUndefined();
-    expect(where.workspaceId).toBe('ws');
+    expect(where.AND).toContainEqual({ workspaceId: 'ws' });
+    expect(where.AND).toContainEqual({
+      project: { workspaceId: 'ws' },
+      OR: [{ taskId: null }, { task: { workspaceId: 'ws' } }],
+    });
   });
 
   it('a foreign organizationId 404s before any entry row is read', async () => {

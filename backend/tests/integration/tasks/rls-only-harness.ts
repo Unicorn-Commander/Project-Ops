@@ -51,6 +51,7 @@ export class TaskIsolationHarness {
     if (this.workspaces.length) {
       const where = { workspaceId: { in: this.workspaces } };
       await this.admin.auditLog.deleteMany({ where });
+      await this.admin.timeEntry.deleteMany({ where });
       await this.admin.approval.deleteMany({ where });
       await this.admin.document.deleteMany({ where });
       await this.admin.triageProposal.deleteMany({ where });

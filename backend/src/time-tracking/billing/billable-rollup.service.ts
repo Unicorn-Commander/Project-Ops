@@ -1125,6 +1125,17 @@ export class BillableRollupService {
   ) {
     const where: Prisma.TimeEntryWhereInput = {
       workspaceId,
+      // A malformed link must not supply another workspace's task or contact
+      // to an invoice draft. Keep the client filter in its own AND clause.
+      AND: [
+        { OR: [{ taskId: null }, { task: { workspaceId } }] },
+        {
+          project: {
+            workspaceId,
+            OR: [{ contactId: null }, { contact: { workspaceId } }],
+          },
+        },
+      ],
       approvalStatus: 'APPROVED',
       billable: true,
       billed: false,
@@ -1133,7 +1144,7 @@ export class BillableRollupService {
     if (dto.projectId) {
       where.projectId = dto.projectId;
     } else if (dto.clientId) {
-      where.project = { contactId: dto.clientId };
+      (where.AND as Prisma.TimeEntryWhereInput[]).push({ project: { contactId: dto.clientId } });
     }
     if (dto.periodStart || dto.periodEnd) {
       const range: Prisma.DateTimeFilter = {};
@@ -1170,7 +1181,10 @@ export class BillableRollupService {
     workspaceId: string,
     dto: CreateBillableDraftDto,
   ) {
-    const where: Prisma.ProjectWhereInput = { workspaceId };
+    const where: Prisma.ProjectWhereInput = {
+      workspaceId,
+      OR: [{ contactId: null }, { contact: { workspaceId } }],
+    };
     if (dto.projectId) where.id = dto.projectId;
     else if (dto.clientId) where.contactId = dto.clientId;
     const projects = await tx.project.findMany({
