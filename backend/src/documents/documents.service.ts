@@ -28,6 +28,13 @@ import {
   storageKeyOwned,
 } from './document-keys';
 
+const PUBLIC_USER_SELECT = {
+  id: true,
+  email: true,
+  firstName: true,
+  lastName: true,
+} as const;
+
 /**
  * SUITE TENANCY (Phase 2, B4): every Document metadata read/write runs inside
  * `WorkspaceContextService.runForUser(user, tx => ..., workspaceId)` so the DB
@@ -517,7 +524,7 @@ export class DocumentsService {
           },
           include: {
             project: true,
-            uploadedBy: true,
+            uploadedBy: { select: PUBLIC_USER_SELECT },
           },
         });
       },
@@ -544,6 +551,7 @@ export class DocumentsService {
       AND: [
         requestedWhere || {},
         this.clientWhere(workspaceId, user),
+        { workspaceId },
         // Keep project-less documents valid while excluding malformed foreign
         // project FKs before the relation can be hydrated.
         { OR: [{ projectId: null }, { project: { workspaceId } }] },
@@ -578,12 +586,7 @@ export class DocumentsService {
                 },
               },
               uploadedBy: {
-                select: {
-                  id: true,
-                  firstName: true,
-                  lastName: true,
-                  email: true,
-                },
+                select: PUBLIC_USER_SELECT,
               },
             },
           }),
@@ -627,7 +630,7 @@ export class DocumentsService {
       },
       include: {
         project: true,
-        uploadedBy: true,
+        uploadedBy: { select: PUBLIC_USER_SELECT },
       },
     });
 
@@ -698,10 +701,7 @@ export class DocumentsService {
         // written.
         const existing = await tx.document.findFirst({
           where: {
-            AND: [
-              { id, workspaceId },
-              { OR: [{ projectId: null }, { project: { workspaceId } }] },
-            ],
+            AND: [{ id, workspaceId }, { OR: [{ projectId: null }, { project: { workspaceId } }] }],
           },
           select: { id: true },
         });
@@ -727,7 +727,7 @@ export class DocumentsService {
           data: DocumentsService.metadataOnly(updateDocumentDto),
           include: {
             project: true,
-            uploadedBy: true,
+            uploadedBy: { select: PUBLIC_USER_SELECT },
           },
         });
 

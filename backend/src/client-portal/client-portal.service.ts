@@ -131,7 +131,6 @@ export class ClientPortalService {
             workspaceId,
             project: {
               contactId: contact.id,
-              workspaceId,
             },
           },
         });
@@ -364,6 +363,7 @@ export class ClientPortalService {
             workspaceId,
             project: {
               contactId: contact.id,
+              workspaceId,
             },
           },
           orderBy: { uploadedAt: 'desc' },
@@ -377,9 +377,10 @@ export class ClientPortalService {
             },
             uploadedBy: {
               select: {
+                id: true,
+                email: true,
                 firstName: true,
                 lastName: true,
-                role: true,
               },
             },
           },

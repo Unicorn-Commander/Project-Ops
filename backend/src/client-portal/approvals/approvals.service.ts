@@ -183,7 +183,7 @@ export class ApprovalsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const contact = await this.requireContact(tx, user);
+        const contact = await this.requireContact(tx, user, workspaceId);
         const where = await this.ownedApprovalsWhere(tx, workspaceId, contact.id, status);
 
         const [rows, total] = await Promise.all([
@@ -224,7 +224,7 @@ export class ApprovalsService {
     const updated = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const contact = await this.requireContact(tx, user);
+        const contact = await this.requireContact(tx, user, workspaceId);
 
         // Load + ownership-check + state-check, then update — all in ONE
         // workspace tx so the decision is atomic under a single RLS scope.
@@ -296,9 +296,9 @@ export class ApprovalsService {
   }
 
   /** Resolve (and require) the portal Contact for the signed-in user. */
-  private async requireContact(tx: WorkspaceTxClient, user: User) {
+  private async requireContact(tx: WorkspaceTxClient, user: User, workspaceId: string) {
     const contact = await tx.contact.findUnique({
-      where: { userId: user.id },
+      where: { userId: user.id, workspaceId },
       select: { id: true },
     });
     if (!contact) {
