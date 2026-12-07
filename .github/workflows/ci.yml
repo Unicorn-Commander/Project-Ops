@@ -32,6 +32,7 @@ jobs:
   # ---------------------------------------------------------------------------
   # BACKEND — install, lint, build, unit tests, then the RLS isolation proof
   # against a real Postgres as the NOBYPASSRLS role project_ops_app.
+  # (Split into backend-unit + backend-integration below.)
   #
   # PO-CI-HANG-1 (round 2): the one big backend job is split in two —
   # backend-unit (no database at all) and backend-integration (Postgres
@@ -47,7 +48,7 @@ jobs:
   #   194/194 PASS 13:11:30Z, then the 30-min job limit killed the job at
   #   13:13:56Z after the unit step had passed).
   # Worst green unit time ~28 min under load => backend-unit limit 60 min
-  # (~2x). The integration steps (migrations, seeds, RLS proof, the 32-suite
+  # (~2x). The integration steps (migrations, seeds, RLS proof, the 31-suite
   # PO-RLSONLY step, MinIO install + document proof) ran inside the 30-min
   # job AFTER ~18-28 min of unit tests in those two runs, i.e. they greened
   # in the remainder; backend-integration's limit is ~2x that worst-case
