@@ -10,6 +10,57 @@ suite('PO-RLSONLY-2B d: organization relation reads', () => {
     await fx?.close();
   });
 
+  describe.each([0, 1])('r2-2 organization foreign keys under role %s', (role) => {
+    it.each(['detail', 'list', 'hierarchy', 'descendant'] as const)(
+      '%s nulls foreign references and preserves local references',
+      async (path) => {
+        const root = await fx.org(fx.wsA, fx.orgB.id);
+        // A descendant's parent is necessarily local: the public hierarchy
+        // first checks its root and the recursive join stays in the workspace.
+        const target = path === 'descendant' ? await fx.org(fx.wsA, root.id) : root;
+        const foreignContact = await fx.contact(fx.wsB, fx.orgB.id);
+        await fx.owner.organization.update({
+          where: { id: target.id },
+          data: { primaryContactId: foreignContact.id },
+        });
+        const service = fx.services[role].service;
+        const read = async () => {
+          if (path === 'detail') return service.findOne(fx.wsA, fx.user, target.id);
+          if (path === 'list') {
+            const result = await service.findAll(fx.wsA, fx.user, { where: { id: target.id } });
+            expect(result.total).toBe(1);
+            return result.organizations[0];
+          }
+          const result = await service.getHierarchy(fx.wsA, fx.user, root.id);
+          return path === 'descendant' ? result.hierarchy[0] : result;
+        };
+        let expectedParent: string | null = path === 'descendant' ? root.id : null;
+        const foreign = await read();
+        expect(foreign).toMatchObject({
+          id: target.id,
+          parentOrgId: expectedParent,
+          primaryContactId: null,
+          createdById: fx.user.id,
+        });
+        expect(JSON.stringify(foreign)).not.toContain(fx.orgB.id);
+        expect(JSON.stringify(foreign)).not.toContain(foreignContact.id);
+
+        const localContact = await fx.contact(fx.wsA, target.id);
+        expectedParent = path === 'descendant' ? root.id : fx.orgA.id;
+        await fx.owner.organization.update({
+          where: { id: target.id },
+          data: { parentOrgId: expectedParent, primaryContactId: localContact.id },
+        });
+        expect(await read()).toMatchObject({
+          id: target.id,
+          parentOrgId: expectedParent,
+          primaryContactId: localContact.id,
+          createdById: fx.user.id,
+        });
+      },
+    );
+  });
+
   async function corruptRelations() {
     const root = await fx.org(fx.wsA, fx.orgB.id);
     await fx.org(fx.wsB, root.id);

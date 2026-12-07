@@ -188,6 +188,7 @@ export class OrganizationsService {
                   type: true,
                 },
               },
+              primaryContact: { where: { workspaceId }, select: { id: true } },
               _count: {
                 select: {
                   childOrgs: { where: { workspaceId } },
@@ -208,7 +209,14 @@ export class OrganizationsService {
           tx.organization.count({ where: finalWhere }),
         ]);
 
-        return { organizations, total };
+        return {
+          organizations: organizations.map(({ primaryContact, ...organization }) => ({
+            ...organization,
+            parentOrgId: organization.parentOrg?.id ?? null,
+            primaryContactId: primaryContact?.id ?? null,
+          })),
+          total,
+        };
       },
       workspaceId,
     );
@@ -298,7 +306,13 @@ export class OrganizationsService {
       throw new NotFoundException(`Organization with ID ${id} not found`);
     }
 
-    return organization;
+    // Do not expose the raw FK when a workspace-scoped relation is absent.
+    // createdById references a global User, not a workspace-owned row.
+    return {
+      ...organization,
+      parentOrgId: organization.parentOrg?.id ?? null,
+      primaryContactId: organization.primaryContact?.id ?? null,
+    };
   }
 
   async update(
@@ -436,24 +450,33 @@ export class OrganizationsService {
     requireWorkspaceId(workspaceId);
     const rows = await tx.$queryRaw<OrgTreeRow[]>(Prisma.sql`
       WITH RECURSIVE subtree AS (
-        SELECT o.*, 1 AS depth
+        SELECT o."id", 1 AS depth
           FROM "organizations" o
          WHERE o."parentOrgId" = ${parentId}
            AND o."workspaceId" = ${workspaceId}
            AND o."isActive" = true
         UNION ALL
-        SELECT o.*, s.depth + 1 AS depth
+        SELECT o."id", s.depth + 1 AS depth
           FROM "organizations" o
           JOIN subtree s ON o."parentOrgId" = s."id"
          WHERE o."isActive" = true
            AND o."workspaceId" = ${workspaceId}
            AND s.depth < ${MAX_HIERARCHY_DEPTH}
       )
-      SELECT s.*,
+      SELECT o."id", o."workspaceId", o."name", o."type", o."taxId",
+             o."industry", o."website", o."annualRevenue", o."employeeCount",
+             o."address", o."city", o."state", o."zipCode", o."country",
+             (SELECT p."id" FROM "organizations" p
+               WHERE p."id" = o."parentOrgId" AND p."workspaceId" = ${workspaceId}) AS "parentOrgId",
+             (SELECT c."id" FROM "contacts" c
+               WHERE c."id" = o."primaryContactId" AND c."workspaceId" = ${workspaceId}) AS "primaryContactId",
+             o."portalAccessEnabled", o."isActive", o."notes", o."metadata",
+             o."createdAt", o."updatedAt", o."createdById", s.depth,
              (SELECT COUNT(*)::int FROM "organizations" c WHERE c."parentOrgId" = s."id" AND c."workspaceId" = ${workspaceId}) AS "childOrgsCount",
              (SELECT COUNT(*)::int FROM "contacts"      c WHERE c."organizationId" = s."id" AND c."workspaceId" = ${workspaceId}) AS "contactsCount",
              (SELECT COUNT(*)::int FROM "projects"      p WHERE p."organizationId" = s."id" AND p."workspaceId" = ${workspaceId}) AS "projectsCount"
         FROM subtree s
+        JOIN "organizations" o ON o."id" = s."id" AND o."workspaceId" = ${workspaceId}
        ORDER BY s.depth ASC
     `);
 
