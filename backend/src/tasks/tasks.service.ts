@@ -1685,6 +1685,7 @@ export class TasksService {
         const tasks = await tx.task.findMany({
           where: this.fenced(
             {
+              workspaceId,
               assignedToId: userId,
               ...(organizationId ? { project: { organizationId } } : {}),
             },
@@ -1710,7 +1711,10 @@ export class TasksService {
             },
             _count: {
               select: {
-                comments: true,
+                // Nested counts are relation-only, so they need the workspace
+                // fence on their own (the `as any` rides out the generated
+                // Prisma types, which predate per-relation count filters).
+                comments: { where: { workspaceId } } as any,
               },
             },
           },
@@ -1745,6 +1749,7 @@ export class TasksService {
         const tasks = await tx.task.findMany({
           where: this.fenced(
             {
+              workspaceId,
               dueDate: {
                 lt: overdueCutoff,
               },
