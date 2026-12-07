@@ -89,6 +89,51 @@ describe('redactText: secret query params', () => {
     },
   );
 
+  // PO-F215-1 NEW-1: a '?' earlier in the same text used to merge into the
+  // query name ("failed?code"), so the exact-word check failed OPEN. The
+  // value must not appear in the output; the exact surviving shape is not
+  // pinned (prose is never a query and may be left in place).
+  it.each([
+    'callback failed? https://idp.example/cb?code=SECRETVAL',
+    'is the link right? https://po.example/accept?invite=SECRETVAL',
+    'retry? GET https://cdn.example/obj?sig=SECRETVAL&x=1',
+  ])('PO-F215-1 NEW-1 strips a secret that follows a stray question mark: %s', (input) => {
+    expect(redactText(input)).not.toContain('SECRETVAL');
+  });
+
+  it('PO-F215-1 NEW-1 keeps a query name whose prose separator is CR/LF', () => {
+    expect(redactText('https://po.example/x\r\n?code=SECRETVAL&country_code=US')).toBe(
+      'https://po.example/x\r\n?country_code=US',
+    );
+  });
+
+  // PO-F215-1 NEW-1b: a tab (like a space) may sit between the '?'/'&' and the
+  // name and must not stop the scan; the exact-word check splits '\tcode'
+  // down to the word 'code', so its value is stripped. CR/LF stay boundaries.
+  it.each(['x? \tcode=SECRETVAL', 'x?\tcode=SECRETVAL', 'retry?\tsig=SECRETVAL&y=1'])(
+    'PO-F215-1 NEW-1b strips a tab-separated exact-word secret: %s',
+    (input) => {
+      const out = redactText(input);
+      expect(out).not.toContain('SECRETVAL');
+    },
+  );
+
+  it('PO-F215-1 NEW-1b keeps safe names and prose that contain a tab', () => {
+    expect(redactText('x?\tcountry_code=US&barcode=123')).toBe('x?\tcountry_code=US&barcode=123');
+    expect(redactText('What\thappened? The session expired for the user, retry later')).toBe(
+      'What\thappened? The session expired for the user, retry later',
+    );
+  });
+
+  it('PO-F215-1 NEW-1 keeps safe names and prose that contain a question mark', () => {
+    expect(redactText('https://po.example/x?country_code=US&ticket=SECRETVAL&barcode=123')).toBe(
+      'https://po.example/x?country_code=US&barcode=123',
+    );
+    expect(redactText('What happened? The session expired for the user, retry later')).toBe(
+      'What happened? The session expired for the user, retry later',
+    );
+  });
+
   it.each([
     'accesstoken',
     'refreshtoken',
@@ -175,6 +220,22 @@ describe('redactText: secret query params', () => {
 
   it('collapses consecutive secret params', () => {
     expect(redactText('https://h/b?a=1&signature=x&secretKey=y&b=2')).toBe('https://h/b?a=1&b=2');
+  });
+
+  // PO-F215-1 NEW-2: redactText used to re-slice the string on every removal
+  // (quadratic; 640 KB took ~18 s). The one-pass rewrite must redact 640 KB of
+  // '&token=x' repeats well under 100 ms. A generous <500 ms bound is used for
+  // busy CI runners (measured ~50 ms locally on the runner host).
+  it('PO-F215-1 NEW-2 redacts 640 KB of repeated secret params in one pass', () => {
+    const unit = '&token=x';
+    const count = Math.ceil((640 * 1024) / unit.length);
+    const input = `https://h/b?a=1${unit.repeat(count)}`;
+    const start = performance.now();
+    const out = redactText(input);
+    const elapsed = performance.now() - start;
+    expect(out).not.toContain('token=x');
+    expect(out).toContain('a=1');
+    expect(elapsed).toBeLessThan(500);
   });
 
   it('scans a long query with repeated secret and safe names', () => {
@@ -447,14 +508,22 @@ describe('redactError: thrown values', () => {
 });
 
 describe('redactRequestUrl: client-signup invite token (PO-SSO-2)', () => {
-  it.each(['assignedToId', 'assigneeId', 'country_code'])(
-    'keeps ordinary query name %s and its value',
-    (name) => {
-      const input = `/api/v1/things?${name}=visible&token=example-value`;
-      expect(redactRequestUrl(input)).toBe(`/api/v1/things?${name}=visible`);
-      expect(redactText(input)).toBe(`/api/v1/things?${name}=visible`);
-    },
-  );
+  // PO-F215-1 NEW-4: pin the safe names that look like (but are not) secret
+  // carriers. barcode / postcode / encoder / invitee must stay KEPT even
+  // though they share substrings or neighbours with secret terms.
+  it.each([
+    'assignedToId',
+    'assigneeId',
+    'country_code',
+    'barcode',
+    'postcode',
+    'encoder',
+    'invitee',
+  ])('keeps ordinary query name %s and its value', (name) => {
+    const input = `/api/v1/things?${name}=visible&token=example-value`;
+    expect(redactRequestUrl(input)).toBe(`/api/v1/things?${name}=visible`);
+    expect(redactText(input)).toBe(`/api/v1/things?${name}=visible`);
+  });
   it.each([2, 3, 6])('redacts a secret request name encoded %i times', (depth) => {
     const name = Array.from({ length: depth - 1 }).reduce<string>(
       (encoded) => encodeURIComponent(encoded),
@@ -489,6 +558,12 @@ describe('redactRequestUrl: client-signup invite token (PO-SSO-2)', () => {
       expect(redacted).toContain('a=1');
     },
   );
+  // PO-F215-1 NEW-3: '?cookie=VALUE' was logged verbatim; cookie is a
+  // credential carrier and must be stripped by name.
+  it('PO-F215-1 NEW-3 strips a ?cookie= query param', () => {
+    expect(redactText('/api/v1/things?cookie=SECRETVAL&a=1')).toBe('/api/v1/things?a=1');
+    expect(redactRequestUrl('/api/v1/things?cookie=SECRETVAL&a=1')).toBe('/api/v1/things?a=1');
+  });
   it('replaces the invite token in the path with the marker, keeping the route', () => {
     expect(redactRequestUrl('/auth/client-signup/inv_abc123')).toBe(
       '/auth/client-signup/[REDACTED]',

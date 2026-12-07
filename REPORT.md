@@ -1,37 +1,39 @@
-# PO-CONFIG-2: warn once on an unrecognised ENTITLEMENTS_FAIL_OPEN value
+# PO-F215-1 send-back r2: tab before a secret name (NEW-1b)
 
-Branch agent/corporal-qwen/cb31aefa, base main head 30e094d. One commit,
-subject starts "PO-CONFIG-2:". Config only: no decision changes, fail-closed
-stays the default, no migration, no network.
+Branch agent/corporal-qwen/70b8e6f1 (PR #235, send-back r2). Base cb8a9d18
+(r1 head, which holds NEW-1..NEW-4). One new commit: 43b74b8
+"PO-F215-1 NEW-1b: a tab before a secret name is still stripped"
+(54 chars). Files: backend/src/common/logging/redact-error.ts, redact-error.spec.ts.
 
-entitlements.client.ts: entitlementsFailOpen(getEnv, logger?) now logs ONE
-warning per process (module-level flag; __resetFailOpenWarningForTests
-re-arms it in specs) when PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN is set (non-
-empty after trim) and is neither a truthy() true word nor a clear false word
-("0"/"false"/"no"/"off", case-insensitive). The warning names the variable,
-says it is treated as false, and echoes at most the first 16 characters of
-the value. truthy() is reused unchanged; the returned boolean is unchanged.
+Finding (codex-luna 3719, high, new fail-open): QUERY_PARAM excluded TAB
+from the query-name class (redact-error.ts:50 r1), so "x? \tcode=X" and
+"x?\tcode=X" left code=X in the output (the parent branch stripped it).
+Caused by my r1 brief wording ("keep all whitespace except a literal space
+out of the name class"); the r2 corrected rule: ONLY CR and LF are
+boundaries a name may not cross; a tab, like a space, may sit between the
+'?'/'&' and the name.
 
-Callers: auth.service.ts resolveSsoAccess builds one entLogger shim (same
-shape the resolveEntitlement call already used) and passes it to
-entitlementsFailOpen, so the warning lands in the app logger.
-boot-controls.ts buildProjectOpsControls passes a silent logger to stay a
-pure builder; its own boot WARN for unrecognized values is untouched.
+Fix: QUERY_PARAM name class now admits a literal tab (drops \t; keeps the
+\n\v\f\r exclusions), so the scanner reaches the name; the exact-word
+check still splits the name on any non-name character, so "\tcode"
+resolves to the word "code" and its value is stripped. Comments updated.
 
-Tests (entitlements.client.spec.ts, new describe): (a) "ture" -> false AND
-one warning naming PROJECT_OPS_ENTITLEMENTS_FAIL_OPEN; (b) true/1/yes/on ->
-true, no warning; (c) false/0/no/off/blank/unset -> false, no warning;
-(d) two reads of "ture" -> still one warning; (e) at most 16 value chars
-echoed.
+Tests (spec, same commit): it.each "PO-F215-1 NEW-1b strips a tab-
+separated exact-word secret" over 'x? \tcode=SECRETVAL',
+'x?\tcode=SECRETVAL', 'retry?\tsig=SECRETVAL&y=1' (SECRETVAL absent);
+plus "PO-F215-1 NEW-1b keeps safe names and prose that contain a tab"
+(x?\tcountry_code=US&barcode=123 unchanged; tabbed prose sentence
+unchanged). CR/LF keep test, all r1 keep cases (country_code, barcode,
+postcode, encoder, invitee, the r1 prose sentence) and the 640 KB
+one-pass test (<500 ms) are unchanged and pass.
 
-Verification (host, node 22.22.1; npm ci + npx prisma generate):
-- FAIL proof (entitlements.client.ts restored to main, console.warn spy):
-  "ture" gives 0 warnings (Expected 1, Received 0).
-- The three entitlements/boot-controls specs in ONE jest process: 3/3
-  suites, 65/65 tests pass.
-- FULL unit suite (npm test -- --ci --runInBand, 6 GB heap): 183/183
-  suites, 3385/3385 tests pass.
-- npx tsc --noEmit -p tsconfig.json (backend): OK. npx eslint over the
-  four touched files --max-warnings 0: OK. npm run build: OK.
+Verification (host, node 22.23.3, npm ci, backend/):
+- FAIL-on-cb8a9d18 proof: fix stashed (spec only, on cb8a9d18) ->
+  npm test -- --runInBand --testNamePattern 'NEW-1b' src/common/logging:
+  3 failed, 114 skipped, 1 passed (all three strip cases leak SECRETVAL,
+  e.g. "retry?\tsig=SECRETVAL&y=1" received verbatim).
+- With fix: npm test -- --runInBand src/common/logging -> 118 passed,
+  118 total (114 + 4 new), 3.1 s; 640 KB one-pass test passes <500 ms.
+- npx eslint both touched files --max-warnings 0: OK.
 
-Left / for Aaron: nothing.
+Left / for Aaron: nothing; dispatcher pushes 43b74b8 to the same branch.

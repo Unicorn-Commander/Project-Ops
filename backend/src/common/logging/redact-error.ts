@@ -43,15 +43,26 @@ const URL_USERINFO_MARKER = '$1[REDACTED]@';
 const SECRET_NAME_CORE = 'password|passwd|pwd|secret|token|key|credential|signature';
 // Match every query name so percent escapes can be decoded before deciding
 // whether it carries a secret. Leave a trailing & for the next match.
-const QUERY_PARAM = /([?&])([^&#="'<>,;)}]+)(=[^&#\s"'<>,;)}]*)?/g;
-const SECRET_QUERY_CORE = new RegExp(`${SECRET_NAME_CORE}|auth|session|jwt|bearer`, 'i');
+// Name class keeps a literal space and a literal tab (a tab, like a space, may
+// sit between the '?'/'&' and the name) but drops a stray ? so a name never
+// spans a new query separator, and drops CR/LF (the only whitespace that is a
+// boundary a name may not cross) so prose is not over-deleted (PO-F215-1
+// NEW-1 / NEW-1b).
+const QUERY_PARAM = /([?&])([^&#?="\n\v\f\r"'<>,;)}]+)(=[^&#\s"'<>,;)}]*)?/g;
+const SECRET_QUERY_CORE = new RegExp(`${SECRET_NAME_CORE}|auth|session|jwt|bearer|cookie`, 'i');
 const SECRET_QUERY_EXACT = new Set(['code', 'invite', 'ticket', 'sig']);
 
 function hasSecretQueryName(name: string): boolean {
-  // Core terms are substrings. Short ambiguous terms must be complete words;
-  // '+' represents a form-encoded space, and raw whitespace is also possible
-  // in an originalUrl. Neither may leave a credential value readable.
-  const words = name.split(/[+\s]+/);
+  // Core terms are substrings. Short ambiguous terms must be complete words.
+  // A query name can be separated from the surrounding text by a '?' or '&'
+  // that the scanner did not consume (PO-F215-1 NEW-1: "failed? ...?code=x"
+  // used to fail OPEN because the exact word was read as "failed?code"), or by
+  // a space or tab between the separator and the name (PO-F215-1 NEW-1b:
+  // "x?\tcode=x" used to fail OPEN), so the name is split on ANY non-name
+  // character: '+' (a form-encoded space), a raw space or tab, and the
+  // punctuation that separates prose from the query; '\tcode' resolves to the
+  // word 'code'.
+  const words = name.split(/[^A-Za-z0-9_-]+/).filter(Boolean);
   return (
     SECRET_QUERY_CORE.test(name) || words.some((word) => SECRET_QUERY_EXACT.has(word.toLowerCase()))
   );
@@ -76,23 +87,40 @@ function isSecretQueryName(rawName: string, includeXAmz: boolean): boolean {
 }
 
 function stripSecretQueryParams(input: string, includeXAmz = false): string {
-  let out = input;
+  // Build the output in ONE pass (PO-F215-1 NEW-2): the previous version
+  // re-sliced the whole string on every removal, which is quadratic (640 KB
+  // took ~18 s; redactText runs on exception.message/stack from sentry.filter).
+  // Here we scan the ORIGINAL string once, record the [start, end) range of
+  // each secret param to drop, then emit the kept gaps and join once. The
+  // output is byte-identical to the re-slicing version: a trailing param
+  // keeps its leading separator (? or &) and drops name + value + the
+  // following '&'; a non-trailing (last) param drops its separator too.
+  const parts: string[] = [];
+  let cursor = 0;
   QUERY_PARAM.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = QUERY_PARAM.exec(out)) !== null) {
+  while ((match = QUERY_PARAM.exec(input)) !== null) {
+    const end = match.index + match[0].length;
+    const after = input[end];
+    // A query name is only a param if it carries a value or is followed by
+    // '&'. A bare name in prose ("What happened? The session expired ...")
+    // has neither and must be left untouched (PO-F215-1 NEW-1).
+    if (match[3] === undefined && after !== '&') continue;
     if (!isSecretQueryName(match[2], includeXAmz)) continue;
 
-    const trailing = out[match.index + match[0].length] === '&';
-    const replacement = trailing ? match[1] : '';
-    out =
-      out.slice(0, match.index) +
-      replacement +
-      out.slice(match.index + match[0].length + (trailing ? 1 : 0));
-    // The next parameter shifts into the removed span. Restart there, not at
-    // the start of the URL, so a long query is scanned only once.
-    QUERY_PARAM.lastIndex = match.index;
+    // Drop the param. A trailing param keeps its separator (it opens the next
+    // kept param) and also consumes the '&' that followed it; a last param
+    // drops its separator as well.
+    const dropStart = after === '&' ? match.index + 1 : match.index;
+    const dropEnd = after === '&' ? end + 1 : end;
+    if (dropStart > cursor) parts.push(input.slice(cursor, dropStart));
+    cursor = dropEnd;
+    // Continue scanning after the removed span, not from the start, so a long
+    // query is scanned only once.
+    QUERY_PARAM.lastIndex = end;
   }
-  return out;
+  parts.push(input.slice(cursor));
+  return parts.join('');
 }
 // Quoted-value keyword forms: password="a b", password: "a b", "password":"a b",
 // the single-quoted forms password='a b', and the backslash-escaped forms that
