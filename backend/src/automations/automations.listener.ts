@@ -17,10 +17,10 @@ import {
  * tasks / projects / comment modules and runs matching enabled automation rules
  * (via AutomationsService.runRulesForEvent).
  *
- * RESILIENCE: every handler validates the payload and delegates to the service,
- * which itself never throws (a failing rule is logged + skipped). A handler that
- * received a malformed payload logs + returns rather than throwing — an uncaught
- * listener rejection would otherwise surface as an unhandled promise rejection.
+ * RESILIENCE: every handler validates the payload and delegates through safeRun.
+ * The service rejects missing/blank workspace ids and logs + skips failing rules.
+ * Malformed payloads and service rejections are logged without escaping the
+ * listener as unhandled promise rejections.
  *
  * INTEGRATOR NOTE: as of this writing the tasks/projects modules emit only
  * `task.comment.created`. The other events below (`task.created`,
@@ -134,13 +134,13 @@ export class AutomationsListener {
     return true;
   }
 
-  /** Delegate to the engine; the engine never throws, but guard anyway. */
+  /** Contain engine rejections, including workspace validation failures. */
   private async safeRun(trigger: AutomationTrigger, payload: any): Promise<void> {
     try {
       await this.automations.runRulesForEvent(trigger, payload);
     } catch (err) {
-      // Defensive: runRulesForEvent is designed not to throw, but a listener
-      // must never let a rejection escape.
+      // Workspace validation can reject before the engine loads rules; the
+      // listener must contain that rejection along with unexpected failures.
       this.logger.error(`Automation engine error for ${trigger}: ${(err as Error).message}`);
     }
   }

@@ -56,6 +56,7 @@ function makeService(opts: {
   taskFindFirst?: (args: any) => Promise<any>;
   auditLog?: (args: any) => Promise<any>;
   orgFindFirst?: (args: any) => Promise<any>;
+  prisma?: any;
 }) {
   const tx: any = {
     // The MCP prefix resolver runs a parameterized LIKE through $queryRaw on
@@ -101,8 +102,10 @@ function makeService(opts: {
     taskDependency: {
       findMany: jest.fn(opts.depFindMany ?? (async () => [])),
       findUnique: jest.fn(opts.depFindUnique ?? (async () => null)),
+      findFirst: jest.fn(opts.depFindUnique ?? (async () => null)),
       create: jest.fn(opts.depCreate ?? (async (a: any) => ({ id: 'd1', ...a.data }))),
       delete: jest.fn(opts.depDelete ?? (async () => ({}))),
+      deleteMany: jest.fn(opts.depDelete ?? (async () => ({ count: 1 }))),
     },
   };
 
@@ -122,7 +125,7 @@ function makeService(opts: {
     : undefined;
 
   const svc = new TasksService(
-    {} as any, // prisma
+    (opts.prisma ?? {}) as any,
     workspaceContext as any,
     {} as any, // emailService
     { get: (k: string, d: any) => opts.env?.[k] ?? d } as any, // configService
@@ -133,6 +136,29 @@ function makeService(opts: {
 
   return { svc, tx, emit, customFields, audit, workspaceContext };
 }
+
+describe('TasksService.create — workspace guard', () => {
+  it.each([undefined, '', '   '])(
+    'rejects workspace %p before membership or Prisma access',
+    async (workspaceId) => {
+      const prismaCall = jest.fn();
+      const prisma = { $transaction: prismaCall, membership: { findFirst: prismaCall } };
+      const { svc, workspaceContext } = makeService({
+        prisma,
+        projectCaller: async () => {
+          throw new Error('membership lookup reached');
+        },
+      });
+
+      await expect(
+        svc.create(workspaceId as string, user, { projectId: 'p1', title: 'Task' } as any),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(workspaceContext.projectCaller).not.toHaveBeenCalled();
+      expect(workspaceContext.runForUser).not.toHaveBeenCalled();
+      expect(prismaCall).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe('TasksService.createInTx — subtask parent validation', () => {
   it('rejects a parent task that does not exist', async () => {
@@ -623,7 +649,14 @@ describe('TasksService.removeDependency', () => {
       }),
     });
     await svc.removeDependency('ws1', user, 'taskX', 'd1');
-    expect(tx.taskDependency.delete).toHaveBeenCalledWith({ where: { id: 'd1' } });
+    expect(tx.taskDependency.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: 'd1',
+        workspaceId: 'ws1',
+        predecessor: { workspaceId: 'ws1' },
+        successor: { workspaceId: 'ws1' },
+      },
+    });
   });
 });
 
@@ -711,7 +744,7 @@ describe('TasksService.updateComment / removeComment — ownership', () => {
     );
     const del = await svc.removeComment('ws1', manager, 'c1');
     expect(del).toEqual({ deleted: true, commentId: 'c1', taskId: 't1' });
-    expect(tx.taskComment.delete).toHaveBeenCalledWith({ where: { id: 'c1' } });
+    expect(tx.taskComment.delete).toHaveBeenCalledWith({ where: { id: 'c1', workspaceId: 'ws1' } });
   });
 
   it('non-author STAFF cannot delete', async () => {
@@ -1068,6 +1101,10 @@ describe('TasksService.update — PO-FENCE-1b cross-project move clears parentTa
       projectFindFirst: async (args: any) => (args.where?.id === 'p2' ? { id: 'p2' } : null),
     });
     await svc.update('ws1', user, 't1', { projectId: 'p2' } as any, 'ADMIN' as any);
+    expect(tx.task.findFirst).toHaveBeenCalledWith({
+      where: { id: 'parent-1', workspaceId: 'ws1' },
+      select: { projectId: true },
+    });
     expect((tx.task.update as jest.Mock).mock.calls[0][0].data.parentTaskId).toBeNull();
   });
 
