@@ -869,7 +869,9 @@ export class TriageService {
     );
     if (canReadAllProjects(caller)) return {};
     const routed: Prisma.TriageProposalWhereInput = {
-      proposedProject: { is: projectReadWhere(caller) },
+      proposedProject: {
+        is: { AND: [projectReadWhere(caller), { workspaceId }] },
+      },
     };
     if (isGuest(caller)) return routed;
     return {
@@ -879,6 +881,7 @@ export class TriageService {
 
   /** The "Unassigned / needs a project" inbox: kept, no project, not a dup, still pending. */
   async listInbox(workspaceId: string, user: User) {
+    this.requireWorkspaceId(workspaceId);
     const readable = await this.proposalReadWhere(workspaceId, user);
     return this.workspaceContext.runForUser(
       user,
@@ -893,6 +896,7 @@ export class TriageService {
                 dedupeNote: null,
               },
               readable,
+              this.proposalWorkspaceFence(workspaceId),
             ],
           },
           orderBy: { createdAt: 'desc' },
@@ -906,13 +910,16 @@ export class TriageService {
   }
 
   async listProposals(workspaceId: string, user: User, options: TriageListOptions = {}) {
+    this.requireWorkspaceId(workspaceId);
     const status = this.resolveListStatus(options.status);
     const readable = await this.proposalReadWhere(workspaceId, user);
     return this.workspaceContext.runForUser(
       user,
       (tx) =>
         tx.triageProposal.findMany({
-          where: { AND: [status ? { status } : {}, readable] },
+          where: {
+            AND: [status ? { status } : {}, readable, this.proposalWorkspaceFence(workspaceId)],
+          },
           orderBy: { createdAt: 'desc' },
           ...(options.offset !== undefined ? { skip: options.offset } : {}),
           ...(options.limit !== undefined ? { take: options.limit } : {}),
@@ -933,6 +940,22 @@ export class TriageService {
     throw new BadRequestException(
       `invalid triage status. Valid values: ${TRIAGE_LIST_STATUS_VALUES.join(', ')}`,
     );
+  }
+
+  /** Prisma drops undefined filters, so proposal reads fail closed without a workspace. */
+  private requireWorkspaceId(workspaceId: string): string {
+    if (typeof workspaceId !== 'string' || !workspaceId.trim()) {
+      throw new BadRequestException('workspaceId is required');
+    }
+    return workspaceId;
+  }
+
+  /** Keep unassigned proposals visible while rejecting a foreign project FK. */
+  private proposalWorkspaceFence(workspaceId: string): Prisma.TriageProposalWhereInput {
+    return {
+      workspaceId,
+      OR: [{ proposedProjectId: null }, { proposedProject: { workspaceId } }],
+    };
   }
 
   async approve(
