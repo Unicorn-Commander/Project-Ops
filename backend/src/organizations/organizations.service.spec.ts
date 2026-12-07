@@ -134,7 +134,7 @@ describe('OrganizationsService — hierarchy (N+1 fix)', () => {
       const tx = {
         $queryRaw: jest.fn(async () => descendantRows),
         project: { findMany: jest.fn(async () => projectRows) },
-        organization: { findUnique: jest.fn() },
+        organization: { findUnique: jest.fn().mockResolvedValue({ id: 'root' }) },
       };
       const workspaceContext = {
         runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
@@ -143,7 +143,7 @@ describe('OrganizationsService — hierarchy (N+1 fix)', () => {
 
       const result = await svc.getProjects('ws1', user, 'root', true);
 
-      expect(result).toBe(projectRows);
+      expect(result).toEqual([expect.objectContaining({ id: 'p1' })]);
       // exactly one descendant query (no per-level N+1)
       expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
       // FIXED (Push B): includeChildren now returns the org's OWN projects PLUS
@@ -157,7 +157,7 @@ describe('OrganizationsService — hierarchy (N+1 fix)', () => {
       const tx = {
         $queryRaw: jest.fn(),
         project: { findMany: jest.fn(async () => []) },
-        organization: { findUnique: jest.fn() },
+        organization: { findUnique: jest.fn().mockResolvedValue({ id: 'root' }) },
       };
       const workspaceContext = {
         runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
@@ -245,6 +245,27 @@ describe('OrganizationsService — workspace read guards', () => {
     },
   );
 });
+
+describe.each(['remove', 'togglePortalAccess'] as const)(
+  'PO-RLSONLY-2B r2-3 %s workspace guard',
+  (method) => {
+    it.each([undefined, '', '   '])('rejects %p before any Prisma call', async (workspaceId) => {
+      const update = jest.fn().mockResolvedValue({ id: 'org-a', name: 'Example' });
+      const tx = { organization: { update } };
+      const context = {
+        runForUser: jest.fn(async (_user: any, callback: (tx: any) => any) => callback(tx)),
+      };
+      const svc = new OrganizationsService(tx as any, context as any);
+      const call =
+        method === 'remove'
+          ? svc.remove(workspaceId as string, user, 'org-a')
+          : svc.togglePortalAccess(workspaceId as string, user, 'org-a', true);
+      await expect(call).rejects.toEqual(new BadRequestException('workspaceId is required'));
+      expect(context.runForUser).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+    });
+  },
+);
 
 describe('PO-IDOR-B OrganizationsService parentOrgId must be in-workspace', () => {
   // F3: the mock models a REAL table. A foreign parent (in ws-b) is returned

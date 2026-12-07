@@ -16,6 +16,12 @@ import { CONTACT_READ_SCALAR_SELECT } from '../common/contacts/contact-read-sele
  */
 const MAX_HIERARCHY_DEPTH = 50;
 
+function requireWorkspaceId(workspaceId: string): void {
+  if (typeof workspaceId !== 'string' || workspaceId.trim() === '') {
+    throw new BadRequestException('workspaceId is required');
+  }
+}
+
 /**
  * A flat row from the descendant-subtree `WITH RECURSIVE` query: every
  * Organization scalar column, plus the per-node aggregate counts (aliased so
@@ -62,6 +68,7 @@ export class OrganizationsService {
     user: User,
     createOrganizationDto: CreateOrganizationDto,
   ): Promise<Organization> {
+    requireWorkspaceId(workspaceId);
     if (createOrganizationDto.portalAccessEnabled !== undefined) assertWebAppChange();
     const { parentOrgId, ...data } = createOrganizationDto;
 
@@ -80,7 +87,7 @@ export class OrganizationsService {
           }
 
           // Prevent circular references by checking if parentOrgId is in the ancestry
-          await this.validateNoCircularReference(tx, parentOrgId, null);
+          await this.validateNoCircularReference(tx, parentOrgId, null, workspaceId);
         }
 
         try {
@@ -133,9 +140,7 @@ export class OrganizationsService {
       userId?: string;
     },
   ): Promise<{ organizations: Organization[]; total: number }> {
-    if (typeof workspaceId !== 'string' || workspaceId.trim() === '') {
-      throw new BadRequestException('workspaceId is required');
-    }
+    requireWorkspaceId(workspaceId);
     const { skip, take, where = {}, orderBy, userRole, userId } = params || {};
 
     return this.workspaceContext.runForUser(
@@ -147,13 +152,17 @@ export class OrganizationsService {
         // CLIENT role: Only see their organization tree
         if (userRole === UserRole.CLIENT) {
           const userContact = await tx.contact.findFirst({
-            where: { userId },
+            where: { userId, workspaceId },
             select: { organizationId: true },
           });
 
           if (userContact?.organizationId) {
             // Get all organizations in the tree (parent and children)
-            const orgTree = await this.getOrganizationTreeIds(tx, userContact.organizationId);
+            const orgTree = await this.getOrganizationTreeIds(
+              tx,
+              userContact.organizationId,
+              workspaceId,
+            );
             finalWhere = {
               ...finalWhere,
               id: { in: orgTree },
@@ -172,17 +181,19 @@ export class OrganizationsService {
             orderBy,
             include: {
               parentOrg: {
+                where: { workspaceId },
                 select: {
                   id: true,
                   name: true,
                   type: true,
                 },
               },
+              primaryContact: { where: { workspaceId }, select: { id: true } },
               _count: {
                 select: {
-                  childOrgs: true,
-                  contacts: true,
-                  projects: true,
+                  childOrgs: { where: { workspaceId } },
+                  contacts: { where: { workspaceId } },
+                  projects: { where: { workspaceId } },
                 },
               },
               createdBy: {
@@ -198,13 +209,21 @@ export class OrganizationsService {
           tx.organization.count({ where: finalWhere }),
         ]);
 
-        return { organizations, total };
+        return {
+          organizations: organizations.map(({ primaryContact, ...organization }) => ({
+            ...organization,
+            parentOrgId: organization.parentOrg?.id ?? null,
+            primaryContactId: primaryContact?.id ?? null,
+          })),
+          total,
+        };
       },
       workspaceId,
     );
   }
 
   async findOne(workspaceId: string, user: User, id: string): Promise<Organization> {
+    requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       (tx) => this.findOneInTx(tx, id, workspaceId),
@@ -223,10 +242,12 @@ export class OrganizationsService {
     id: string,
     workspaceId: string,
   ): Promise<Organization> {
+    requireWorkspaceId(workspaceId);
     const organization = await tx.organization.findUnique({
       where: { id, workspaceId },
       include: {
         parentOrg: {
+          where: { workspaceId },
           select: {
             id: true,
             name: true,
@@ -234,6 +255,7 @@ export class OrganizationsService {
           },
         },
         childOrgs: {
+          where: { workspaceId },
           select: {
             id: true,
             name: true,
@@ -250,10 +272,11 @@ export class OrganizationsService {
             phone: true,
             isActive: true,
           },
-          where: { isActive: true },
+          where: { workspaceId, isActive: true },
           orderBy: { lastName: 'asc' },
         },
         primaryContact: {
+          where: { workspaceId },
           select: {
             id: true,
             firstName: true,
@@ -263,9 +286,9 @@ export class OrganizationsService {
         },
         _count: {
           select: {
-            contacts: true,
-            projects: true,
-            childOrgs: true,
+            contacts: { where: { workspaceId } },
+            projects: { where: { workspaceId } },
+            childOrgs: { where: { workspaceId } },
           },
         },
         createdBy: {
@@ -283,7 +306,13 @@ export class OrganizationsService {
       throw new NotFoundException(`Organization with ID ${id} not found`);
     }
 
-    return organization;
+    // Do not expose the raw FK when a workspace-scoped relation is absent.
+    // createdById references a global User, not a workspace-owned row.
+    return {
+      ...organization,
+      parentOrgId: organization.parentOrg?.id ?? null,
+      primaryContactId: organization.primaryContact?.id ?? null,
+    };
   }
 
   async update(
@@ -292,6 +321,7 @@ export class OrganizationsService {
     id: string,
     updateOrganizationDto: UpdateOrganizationDto,
   ): Promise<Organization> {
+    requireWorkspaceId(workspaceId);
     if (updateOrganizationDto.portalAccessEnabled !== undefined) assertWebAppChange();
     const { parentOrgId, ...data } = updateOrganizationDto;
 
@@ -310,7 +340,7 @@ export class OrganizationsService {
             }
 
             // Prevent circular references
-            await this.validateNoCircularReference(tx, parentOrgId, id);
+            await this.validateNoCircularReference(tx, parentOrgId, id, workspaceId);
           }
         }
 
@@ -352,6 +382,7 @@ export class OrganizationsService {
   }
 
   async remove(workspaceId: string, user: User, id: string): Promise<Organization> {
+    requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
@@ -380,6 +411,7 @@ export class OrganizationsService {
   }
 
   async getHierarchy(workspaceId: string, user: User, id: string): Promise<any> {
+    requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
@@ -416,26 +448,36 @@ export class OrganizationsService {
     parentId: string,
     workspaceId: string,
   ): Promise<any[]> {
+    requireWorkspaceId(workspaceId);
     const rows = await tx.$queryRaw<OrgTreeRow[]>(Prisma.sql`
       WITH RECURSIVE subtree AS (
-        SELECT o.*, 1 AS depth
+        SELECT o."id", 1 AS depth
           FROM "organizations" o
          WHERE o."parentOrgId" = ${parentId}
            AND o."workspaceId" = ${workspaceId}
            AND o."isActive" = true
         UNION ALL
-        SELECT o.*, s.depth + 1 AS depth
+        SELECT o."id", s.depth + 1 AS depth
           FROM "organizations" o
           JOIN subtree s ON o."parentOrgId" = s."id"
          WHERE o."isActive" = true
            AND o."workspaceId" = ${workspaceId}
            AND s.depth < ${MAX_HIERARCHY_DEPTH}
       )
-      SELECT s.*,
-             (SELECT COUNT(*)::int FROM "organizations" c WHERE c."parentOrgId" = s."id") AS "childOrgsCount",
-             (SELECT COUNT(*)::int FROM "contacts"      c WHERE c."organizationId" = s."id") AS "contactsCount",
-             (SELECT COUNT(*)::int FROM "projects"      p WHERE p."organizationId" = s."id") AS "projectsCount"
+      SELECT o."id", o."workspaceId", o."name", o."type", o."taxId",
+             o."industry", o."website", o."annualRevenue", o."employeeCount",
+             o."address", o."city", o."state", o."zipCode", o."country",
+             (SELECT p."id" FROM "organizations" p
+               WHERE p."id" = o."parentOrgId" AND p."workspaceId" = ${workspaceId}) AS "parentOrgId",
+             (SELECT c."id" FROM "contacts" c
+               WHERE c."id" = o."primaryContactId" AND c."workspaceId" = ${workspaceId}) AS "primaryContactId",
+             o."portalAccessEnabled", o."isActive", o."notes", o."metadata",
+             o."createdAt", o."updatedAt", o."createdById", s.depth,
+             (SELECT COUNT(*)::int FROM "organizations" c WHERE c."parentOrgId" = s."id" AND c."workspaceId" = ${workspaceId}) AS "childOrgsCount",
+             (SELECT COUNT(*)::int FROM "contacts"      c WHERE c."organizationId" = s."id" AND c."workspaceId" = ${workspaceId}) AS "contactsCount",
+             (SELECT COUNT(*)::int FROM "projects"      p WHERE p."organizationId" = s."id" AND p."workspaceId" = ${workspaceId}) AS "projectsCount"
         FROM subtree s
+        JOIN "organizations" o ON o."id" = s."id" AND o."workspaceId" = ${workspaceId}
        ORDER BY s.depth ASC
     `);
 
@@ -479,6 +521,7 @@ export class OrganizationsService {
   }
 
   async getContacts(workspaceId: string, user: User, id: string): Promise<any> {
+    requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
@@ -486,6 +529,7 @@ export class OrganizationsService {
           where: { id, workspaceId },
           include: {
             contacts: {
+              where: { workspaceId },
               // PO153-R2-3: GET /organizations/:id/contacts is a Contact read
               // for any workspace member: whitelist scalar select excludes
               // invitationToken.
@@ -523,23 +567,36 @@ export class OrganizationsService {
     id: string,
     includeChildren: boolean = false,
   ): Promise<any> {
+    requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
+        const organization = await tx.organization.findUnique({
+          where: { id, workspaceId },
+          select: { id: true },
+        });
+        if (!organization) {
+          throw new NotFoundException(`Organization with ID ${id} not found`);
+        }
+
         let organizationIds = [id];
 
         if (includeChildren) {
           // The org's OWN projects PLUS all descendant orgs' projects.
           // (getDescendantIds returns descendants only, so include `id`.)
-          organizationIds = [id, ...(await this.getDescendantIds(tx, id))];
+          organizationIds = [id, ...(await this.getDescendantIds(tx, id, workspaceId))];
         }
 
         const projects = await tx.project.findMany({
           where: {
+            workspaceId,
             organizationId: { in: organizationIds },
           },
           include: {
+            contact: { where: { workspaceId }, select: { id: true } },
+            recurrenceParent: { where: { workspaceId }, select: { id: true } },
             organization: {
+              where: { workspaceId },
               select: {
                 id: true,
                 name: true,
@@ -564,25 +621,31 @@ export class OrganizationsService {
             },
             _count: {
               select: {
-                documents: true,
-                comments: true,
-                tasks: true,
+                documents: { where: { workspaceId } },
+                comments: { where: { workspaceId } },
+                tasks: { where: { workspaceId } },
               },
             },
           },
           orderBy: { createdAt: 'desc' },
         });
 
-        return projects;
+        // FK scalars survive RLS even when their targets are invisible. Resolve
+        // every workspace-owned reference through the scoped relations above.
+        // createdBy/assignedTo reference global User rows (no workspaceId).
+        return projects.map(({ contact, recurrenceParent, ...project }) => ({
+          ...project,
+          contactId: contact?.id ?? null,
+          recurrenceParentId: recurrenceParent?.id ?? null,
+          organizationId: project.organization?.id ?? null,
+        }));
       },
       workspaceId,
     );
   }
 
   async getStats(workspaceId: string, user: User): Promise<any> {
-    if (typeof workspaceId !== 'string' || workspaceId.trim() === '') {
-      throw new BadRequestException('workspaceId is required');
-    }
+    requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
@@ -634,6 +697,7 @@ export class OrganizationsService {
     id: string,
     enabled: boolean,
   ): Promise<Organization> {
+    requireWorkspaceId(workspaceId);
     assertWebAppChange();
     return this.workspaceContext.runForUser(
       user,
@@ -671,13 +735,18 @@ export class OrganizationsService {
   // ONE ancestor CTE and pull the whole subtree via ONE descendant CTE — two
   // queries total (was O(nodes)), both through the caller's workspace `tx`
   // (RLS-scoped). Returns `[]` for a non-existent org, as before.
-  private async getOrganizationTreeIds(tx: WorkspaceTxClient, orgId: string): Promise<string[]> {
+  private async getOrganizationTreeIds(
+    tx: WorkspaceTxClient,
+    orgId: string,
+    workspaceId: string,
+  ): Promise<string[]> {
+    requireWorkspaceId(workspaceId);
     // ancestors = [orgId, parent, ..., root]; the root is the last element.
-    const ancestors = await this.getAncestorIds(tx, orgId);
+    const ancestors = await this.getAncestorIds(tx, orgId, workspaceId);
     if (ancestors.length === 0) return [];
 
     const rootId = ancestors[ancestors.length - 1];
-    const descendantsOfRoot = await this.getDescendantIds(tx, rootId);
+    const descendantsOfRoot = await this.getDescendantIds(tx, rootId, workspaceId);
 
     return [...new Set([rootId, ...descendantsOfRoot])];
   }
@@ -688,17 +757,24 @@ export class OrganizationsService {
   // caller's workspace `tx` (same transaction + GUC => RLS-scoped). Returns the
   // descendant ids only (the start node is excluded, as before). The root is
   // NOT seeded into the CTE so its own id never appears. Depth-capped.
-  private async getDescendantIds(tx: WorkspaceTxClient, parentId: string): Promise<string[]> {
+  private async getDescendantIds(
+    tx: WorkspaceTxClient,
+    parentId: string,
+    workspaceId: string,
+  ): Promise<string[]> {
+    requireWorkspaceId(workspaceId);
     const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       WITH RECURSIVE descendants AS (
         SELECT o."id", o."parentOrgId", 1 AS depth
           FROM "organizations" o
          WHERE o."parentOrgId" = ${parentId}
+           AND o."workspaceId" = ${workspaceId}
         UNION ALL
         SELECT o."id", o."parentOrgId", d.depth + 1 AS depth
           FROM "organizations" o
           JOIN descendants d ON o."parentOrgId" = d."id"
-         WHERE d.depth < ${MAX_HIERARCHY_DEPTH}
+         WHERE o."workspaceId" = ${workspaceId}
+           AND d.depth < ${MAX_HIERARCHY_DEPTH}
       )
       SELECT "id" FROM descendants
     `);
@@ -711,8 +787,9 @@ export class OrganizationsService {
     tx: WorkspaceTxClient,
     parentId: string,
     currentId: string | null,
+    workspaceId: string,
   ): Promise<void> {
-    const ancestors = await this.getAncestorIds(tx, parentId);
+    const ancestors = await this.getAncestorIds(tx, parentId, workspaceId);
 
     if (currentId && ancestors.includes(currentId)) {
       throw new BadRequestException('Circular reference detected: Cannot set parent organization');
@@ -725,17 +802,24 @@ export class OrganizationsService {
   // N+1 FIX: single `WITH RECURSIVE` walk up the `parentOrgId` chain (was one
   // query per level) through the caller's workspace `tx` (RLS-scoped). Returns
   // `[]` when the start org does not exist, exactly as before. Depth-capped.
-  private async getAncestorIds(tx: WorkspaceTxClient, orgId: string): Promise<string[]> {
+  private async getAncestorIds(
+    tx: WorkspaceTxClient,
+    orgId: string,
+    workspaceId: string,
+  ): Promise<string[]> {
+    requireWorkspaceId(workspaceId);
     const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       WITH RECURSIVE ancestors AS (
         SELECT o."id", o."parentOrgId", 0 AS depth
           FROM "organizations" o
          WHERE o."id" = ${orgId}
+           AND o."workspaceId" = ${workspaceId}
         UNION ALL
         SELECT o."id", o."parentOrgId", a.depth + 1 AS depth
           FROM "organizations" o
           JOIN ancestors a ON o."id" = a."parentOrgId"
-         WHERE a.depth < ${MAX_HIERARCHY_DEPTH}
+         WHERE o."workspaceId" = ${workspaceId}
+           AND a.depth < ${MAX_HIERARCHY_DEPTH}
       )
       SELECT "id" FROM ancestors ORDER BY depth ASC
     `);
