@@ -11,6 +11,12 @@
 //    the last one that did not print a final line). The full jest log is
 //    kept for inspection.
 //
+// Jest's stdout and stderr are streamed LIVE to this process's stdout and
+// stderr (so the CI log shows every line, including a red test's FAIL name,
+// assertion and summary) and teed to the per-run log file the hang report
+// reads. The log copy is written synchronously per chunk, so it is complete
+// by the time the child exits and nothing is lost on process.exit.
+//
 // The budget is `--budget-ms <milliseconds>`, a flag pair that can sit
 // anywhere in the jest arg list, and must stay comfortably below the CI job
 // timeout that wraps this script.
@@ -44,7 +50,11 @@ if (budgetMs === null || budgetMs <= 0) {
 
 const backendDir = path.join(__dirname, '..');
 const jestBin = path.join(backendDir, 'node_modules', 'jest', 'bin', 'jest.js');
-const logFile = path.join(process.env.TMPDIR || '/tmp', 'jest-hang-report.log');
+// One log file per wrapper invocation: several wrapped steps (Unit tests,
+// PO-RLSONLY, document proof) run one after another in the same CI job, and a
+// shared path would let a later step's hang report read an earlier step's
+// lines. The wrapper's pid (a child of the step shell) is unique per step.
+const logFile = path.join(process.env.TMPDIR || '/tmp', `jest-hang-report.${process.pid}.log`);
 
 // The suites jest would run, in order. Used only if the budget expires.
 const list = spawnSync(
@@ -57,21 +67,60 @@ const suiteOrder = (list.stdout || '')
   .map((l) => l.trim())
   .filter((l) => l.length > 0);
 
-let logStream;
+const child = spawn(process.execPath, ['--experimental-vm-modules', jestBin, ...args], {
+  cwd: backendDir,
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+
+// One log copy per run, written synchronously so the child's pipes are never
+// paused (pausing them is what lets the pipes' ECONNRESET surface unhandled).
+// Both streams share one fd, so the interleaving of stdout and stderr in the
+// log matches the order jest emitted them.
+let logFd = null;
 try {
-  // Keep this fd open for the lifetime of the wrapper: the child inherits it
-  // as its stdout/stderr, and closing it here would truncate the log.
-  logStream = fs.openSync(logFile, 'w');
+  logFd = fs.openSync(logFile, 'w');
 } catch {
   console.error(`run-jest-with-hang-report: cannot write log ${logFile}`);
   process.exit(2);
 }
+const closeLog = () => {
+  if (logFd === null) return;
+  const fd = logFd;
+  logFd = null;
+  try {
+    fs.closeSync(fd);
+  } catch {
+    // best effort; the fd closes with the process anyway
+  }
+};
+const writeLog = (chunk) => {
+  if (logFd === null) return;
+  try {
+    fs.writeSync(logFd, chunk);
+  } catch {
+    // a broken log must never crash a run: the live stream already carries it
+  }
+};
 
-const child = spawn(
-  process.execPath,
-  ['--experimental-vm-modules', jestBin, ...args],
-  { cwd: backendDir, stdio: ['ignore', logStream, logStream] },
-);
+// Live stream: each chunk goes straight to the CI log (process stdout/stderr)
+// and is teed to the per-run log file the hang report reads. The log copy is
+// written first (synchronously), so a live-emit failure can never lose the
+// copy the hang report needs.
+child.stdout.on('data', (chunk) => {
+  writeLog(chunk);
+  process.stdout.write(chunk);
+});
+child.stderr.on('data', (chunk) => {
+  writeLog(chunk);
+  process.stderr.write(chunk);
+});
+child.stdout.on('error', () => {
+  // A dead CI pipe (e.g. the runner gave up) must not crash the wrapper; the
+  // budget still fires, names the suite and exits 1.
+});
+child.stderr.on('error', () => {
+  // Same as above.
+});
 
 let done = false;
 let timer = null;
@@ -80,6 +129,10 @@ const finish = (code) => {
   if (done) return;
   done = true;
   if (timer) clearTimeout(timer);
+  // Every chunk was written to the log synchronously as it arrived, so there
+  // is nothing buffered to flush: closing the fd here guarantees the copy the
+  // hang report reads is complete before the wrapper exits.
+  closeLog();
   process.exit(code);
 };
 
@@ -114,7 +167,8 @@ const killAndName = () => {
     }
   }
   if (inFlight === null) {
-    inFlight = '(all listed suites had a final line - hang is in teardown/open handles after the last suite)';
+    inFlight =
+      '(all listed suites had a final line - hang is in teardown/open handles after the last suite)';
   }
 
   process.stderr.write('\n=== jest still running after budget; killed it (SIGKILL) ===\n');
