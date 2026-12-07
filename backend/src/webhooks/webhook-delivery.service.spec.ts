@@ -80,6 +80,40 @@ afterEach(() => {
 });
 
 describe('WebhookDeliveryService.deliver', () => {
+  it('PO-SILENT-2 a: retries a failed row create and delivers a recorded event', async () => {
+    const { svc, tx, updateArgs } = makeService();
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    tx.webhookDelivery.create.mockRejectedValueOnce(new Error('database unavailable'));
+    mockedPost.mockResolvedValue({ status: 204 });
+
+    const outcome = await svc.deliver('ws1', target, envelope);
+
+    expect(outcome.status).toBe(WebhookDeliveryStatus.SUCCESS);
+    expect(tx.webhookDelivery.create).toHaveBeenCalledTimes(2);
+    expect(mockedPost).toHaveBeenCalledTimes(1);
+    expect(mockedPost.mock.calls[0][1]).toBe(serializeEnvelope(envelope));
+    expect(mockedPost.mock.calls[0][2].headers[DELIVERY_HEADER]).toBe(outcome.deliveryId);
+    expect(updateArgs[0].data.status).toBe(WebhookDeliveryStatus.SUCCESS);
+    expect(error).toHaveBeenCalledWith(
+      expect.stringMatching(/Failed to create delivery row.*wh1.*task.created/),
+    );
+    expect(setTimeout).toHaveBeenCalledWith(expect.any(Function), 500);
+  });
+
+  it('PO-SILENT-2 a: surfaces persistent row failure after bounded retries', async () => {
+    const { svc, tx } = makeService();
+    const failure = new Error('database unavailable');
+    tx.webhookDelivery.create.mockRejectedValue(failure);
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+    await expect(svc.deliver('ws1', target, envelope)).rejects.toBe(failure);
+
+    expect(tx.webhookDelivery.create).toHaveBeenCalledTimes(3);
+    expect(error).toHaveBeenCalledTimes(3);
+    expect(mockedPost).not.toHaveBeenCalled();
+    expect(tx.webhookDelivery.update).not.toHaveBeenCalled();
+  });
+
   it('records SUCCESS on a 2xx after one attempt and signs the exact body sent', async () => {
     mockedPost.mockResolvedValue({ status: 200 });
     const { svc, createArgs, updateArgs } = makeService();

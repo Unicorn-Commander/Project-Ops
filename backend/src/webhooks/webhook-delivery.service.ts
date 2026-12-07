@@ -23,7 +23,7 @@ import {
 const DELIVERY_TIMEOUT_MS = 5_000;
 /** Most response bytes read from a receiver; a webhook reply body is never used. */
 const MAX_RESPONSE_BYTES = 64 * 1024;
-/** Total POST attempts (1 initial + retries) before a delivery is marked FAILED. */
+/** Total delivery attempts (row creation + POST), including retries. */
 const MAX_ATTEMPTS = 3;
 /** Base for exponential backoff between attempts (ms): 500, 1000, 2000, … */
 const BACKOFF_BASE_MS = 500;
@@ -130,9 +130,8 @@ export interface DeliveryOutcome {
  *    request user → `runInWorkspace`).
  *  - Retry transient failures with exponential backoff up to {@link MAX_ATTEMPTS};
  *    2xx ⇒ SUCCESS, otherwise FAILED after the last attempt.
- *  - Be TOTALLY resilient: a network error, a non-2xx, or even a DB write hiccup
- *    is caught and logged — `deliver*` never rejects, so a listener fan-out is
- *    never destabilized by one bad endpoint.
+ *  - Record transport failures; retry row creation failures and surface them
+ *    if no durable record can be created. The listener catches fan-out errors.
  *
  * Delivery is in-process and best-effort (no new infra/deps): the listener fires
  * deliveries on the event loop and they settle on their own microtasks. The DB
@@ -150,7 +149,7 @@ export class WebhookDeliveryService {
   /**
    * Deliver `envelope` to every `target` for `workspaceId`, in parallel. Each
    * delivery is independently recorded + retried; the returned array reports each
-   * outcome. Never rejects.
+   * outcome. Rejects if a delivery cannot create its durable record after retries.
    */
   async deliverToTargets(
     workspaceId: string,
@@ -163,7 +162,7 @@ export class WebhookDeliveryService {
   /**
    * Deliver one envelope to one endpoint: create a PENDING row, attempt the POST
    * with retries, then finalize the row to SUCCESS/FAILED. Returns the outcome;
-   * NEVER throws (a failure to even record is swallowed + logged).
+   * throws if row creation still fails after the retry budget is exhausted.
    */
   async deliver(
     workspaceId: string,
@@ -172,38 +171,8 @@ export class WebhookDeliveryService {
   ): Promise<DeliveryOutcome> {
     const rawBody = serializeEnvelope(envelope);
 
-    let deliveryId: string;
-    try {
-      const row = await this.workspaceContext.runInWorkspace(workspaceId, null, (tx) =>
-        tx.webhookDelivery.create({
-          data: {
-            workspaceId,
-            endpointId: target.id,
-            event: envelope.event,
-            // Persist the EXACT body we sign+send so the stored payload matches
-            // the bytes the receiver verified against.
-            payload: JSON.parse(rawBody),
-            status: WebhookDeliveryStatus.PENDING,
-            attempts: 0,
-          },
-          select: { id: true },
-        }),
-      );
-      deliveryId = row.id;
-    } catch (err) {
-      // Could not even create the record — log and bail (never throw out).
-      this.logger.error(
-        `Failed to create delivery row for endpoint ${target.id} (event=${envelope.event}, ws=${workspaceId}): ${this.msg(err)}`,
-      );
-      return {
-        deliveryId: '',
-        status: WebhookDeliveryStatus.FAILED,
-        responseCode: null,
-        attempts: 0,
-      };
-    }
-
-    const result = await this.attemptWithRetries(target, envelope, rawBody, deliveryId);
+    const result = await this.attemptWithRetries(workspaceId, target, envelope, rawBody);
+    const { deliveryId } = result;
 
     try {
       await this.workspaceContext.runInWorkspace(workspaceId, null, (tx) =>
@@ -241,26 +210,27 @@ export class WebhookDeliveryService {
   }
 
   /**
-   * POST the body, retrying on network error or non-2xx with exponential
-   * backoff, up to MAX_ATTEMPTS. Resolves with the terminal status + attempt
-   * count + last response code/error. Never throws.
+   * Create the record and POST the body using the same bounded backoff loop.
+   * Once created, reuse the delivery id across transport retries. A persistent
+   * create failure rejects because there is no durable row to report it in.
    */
   private async attemptWithRetries(
+    workspaceId: string,
     target: DeliveryTarget,
     envelope: WebhookEventEnvelope,
     rawBody: string,
-    deliveryId: string,
   ): Promise<{
+    deliveryId: string;
     status: WebhookDeliveryStatus;
     responseCode: number | null;
     attempts: number;
     error: DeliveryErrorClass | null;
   }> {
+    let deliveryId: string | undefined;
     const headers = {
       'Content-Type': 'application/json',
       [SIGNATURE_HEADER]: signatureHeaderValue(target.secret, rawBody),
       [EVENT_HEADER]: envelope.event,
-      [DELIVERY_HEADER]: deliveryId,
     };
 
     let lastCode: number | null = null;
@@ -268,6 +238,23 @@ export class WebhookDeliveryService {
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
+        if (!deliveryId) {
+          const row = await this.workspaceContext.runInWorkspace(workspaceId, null, (tx) =>
+            tx.webhookDelivery.create({
+              data: {
+                workspaceId,
+                endpointId: target.id,
+                event: envelope.event,
+                // Persist the exact body signed and sent to the receiver.
+                payload: JSON.parse(rawBody),
+                status: WebhookDeliveryStatus.PENDING,
+                attempts: 0,
+              },
+              select: { id: true },
+            }),
+          );
+          deliveryId = row.id;
+        }
         // Re-vet at EVERY send (the stored url was only checked when it was
         // saved): resolve once, refuse a private/loopback/link-local answer,
         // then pin the socket to the vetted address so a second DNS answer
@@ -281,7 +268,7 @@ export class WebhookDeliveryService {
           // An env proxy would connect for us and skip the pin.
           proxy: false,
           maxContentLength: MAX_RESPONSE_BYTES,
-          headers,
+          headers: { ...headers, [DELIVERY_HEADER]: deliveryId },
           timeout: DELIVERY_TIMEOUT_MS,
           // We classify status ourselves (don't let axios throw on non-2xx),
           // so 4xx/5xx is a normal value we can record + retry.
@@ -298,6 +285,7 @@ export class WebhookDeliveryService {
         lastCode = res.status;
         if (res.status >= 200 && res.status < 300) {
           return {
+            deliveryId,
             status: WebhookDeliveryStatus.SUCCESS,
             responseCode: res.status,
             attempts: attempt,
@@ -309,24 +297,33 @@ export class WebhookDeliveryService {
           `Delivery attempt ${attempt}/${MAX_ATTEMPTS} failed (ref=${deliveryId}, class=${lastError}): HTTP ${res.status}`,
         );
       } catch (err) {
-        const errorClass = transportErrorClass(err);
-        // The detail (errno, address, port) stays in the log, keyed by the
-        // delivery id; the row and the API only ever get the class word.
-        this.logger.warn(
-          `Delivery attempt ${attempt}/${MAX_ATTEMPTS} failed (ref=${deliveryId}, class=${errorClass}): ${redactError(err)}`,
-        );
-        if (errorClass === 'blocked') {
-          // A refused target is not transient: do not retry, never POST.
-          return {
-            status: WebhookDeliveryStatus.FAILED,
-            responseCode: null,
-            attempts: attempt,
-            error: errorClass,
-          };
+        if (!deliveryId) {
+          this.logger.error(
+            `Failed to create delivery row for endpoint ${target.id} (event=${envelope.event}, attempt=${attempt}/${MAX_ATTEMPTS}): ${redactError(err)}`,
+          );
+          // Without a row, returning FAILED would hide an unrecorded event.
+          if (attempt === MAX_ATTEMPTS) throw err;
+        } else {
+          const errorClass = transportErrorClass(err);
+          // The detail (errno, address, port) stays in the log, keyed by the
+          // delivery id; the row and the API only ever get the class word.
+          this.logger.warn(
+            `Delivery attempt ${attempt}/${MAX_ATTEMPTS} failed (ref=${deliveryId}, class=${errorClass}): ${redactError(err)}`,
+          );
+          if (errorClass === 'blocked') {
+            // A refused target is not transient: do not retry, never POST.
+            return {
+              deliveryId,
+              status: WebhookDeliveryStatus.FAILED,
+              responseCode: null,
+              attempts: attempt,
+              error: errorClass,
+            };
+          }
+          // Network/timeout/DNS error: no HTTP status.
+          lastCode = null;
+          lastError = errorClass;
         }
-        // Network/timeout/DNS error: no HTTP status.
-        lastCode = null;
-        lastError = errorClass;
       }
 
       // Backoff before the next attempt (skip after the final attempt).
@@ -336,6 +333,8 @@ export class WebhookDeliveryService {
     }
 
     return {
+      // Exhausting row creation throws above, so transport failures have an id.
+      deliveryId: deliveryId!,
       status: WebhookDeliveryStatus.FAILED,
       responseCode: lastCode,
       attempts: MAX_ATTEMPTS,
