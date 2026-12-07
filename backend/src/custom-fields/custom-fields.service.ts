@@ -96,6 +96,7 @@ export class CustomFieldsService {
     user: User,
     dto: CreateCustomFieldDto,
   ): Promise<CustomFieldDefinition> {
+    this.requireWorkspaceId(workspaceId);
     const key = this.resolveKey(dto.key, dto.label);
     const options = this.normalizeOptions(dto.type, dto.options);
 
@@ -149,8 +150,13 @@ export class CustomFieldsService {
    * absent / not in this workspace. Shared by update + remove so the read +
    * write run in ONE workspace transaction (no TOCTOU across two txns).
    */
-  private async loadInTx(tx: WorkspaceTxClient, id: string): Promise<CustomFieldDefinition> {
-    const def = await tx.customFieldDefinition.findUnique({ where: { id } });
+  private async loadInTx(
+    tx: WorkspaceTxClient,
+    id: string,
+    workspaceId: string,
+  ): Promise<CustomFieldDefinition> {
+    this.requireWorkspaceId(workspaceId);
+    const def = await tx.customFieldDefinition.findUnique({ where: { id, workspaceId } });
     if (!def) {
       throw new NotFoundException(`Custom field with ID ${id} not found`);
     }
@@ -169,10 +175,11 @@ export class CustomFieldsService {
     id: string,
     dto: UpdateCustomFieldDto,
   ): Promise<CustomFieldDefinition> {
+    this.requireWorkspaceId(workspaceId);
     const updated = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const existing = await this.loadInTx(tx, id);
+        const existing = await this.loadInTx(tx, id, workspaceId);
 
         const data: Prisma.CustomFieldDefinitionUpdateInput = {};
         if (dto.label !== undefined) data.label = dto.label;
@@ -192,7 +199,9 @@ export class CustomFieldsService {
           data.options = nextOptions ?? Prisma.DbNull;
         }
 
-        return tx.customFieldDefinition.update({ where: { id }, data });
+        return tx.customFieldDefinition
+          .update({ where: { id, workspaceId }, data })
+          .catch((err: unknown) => this.rethrowWriteError(err, id));
       },
       workspaceId,
     );
@@ -212,11 +221,14 @@ export class CustomFieldsService {
 
   /** Delete a definition. (Existing values in entity metadata are left as-is.) */
   async remove(workspaceId: string, user: User, id: string): Promise<CustomFieldDefinition> {
+    this.requireWorkspaceId(workspaceId);
     const deleted = await this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        await this.loadInTx(tx, id);
-        return tx.customFieldDefinition.delete({ where: { id } });
+        await this.loadInTx(tx, id, workspaceId);
+        return tx.customFieldDefinition
+          .delete({ where: { id, workspaceId } })
+          .catch((err: unknown) => this.rethrowWriteError(err, id));
       },
       workspaceId,
     );
@@ -261,8 +273,8 @@ export class CustomFieldsService {
    * omitted), so callers can persist it as the authoritative customFields map.
    *
    * @param tx        the caller's workspace transaction client (RLS-scoped)
-   * @param workspaceId the active workspace (definitions are already fenced by RLS;
-   *                    passed for clarity/logging — the tx is what scopes the read)
+   * @param workspaceId the active workspace, explicitly filtering definitions
+   *                    even when the database role bypasses RLS
    * @param entity    TASK | PROJECT
    * @param incoming  raw values keyed by field key
    */
@@ -272,8 +284,9 @@ export class CustomFieldsService {
     entity: CustomFieldEntity,
     incoming: Record<string, any> | null | undefined,
   ): Promise<Record<string, any>> {
+    this.requireWorkspaceId(workspaceId);
     const definitions = await tx.customFieldDefinition.findMany({
-      where: { entity },
+      where: { entity, workspaceId },
     });
 
     const values = incoming ?? {};
@@ -309,6 +322,7 @@ export class CustomFieldsService {
     entity: CustomFieldEntity,
     incoming: Record<string, any> | null | undefined,
   ): Promise<Record<string, any>> {
+    this.requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       (tx) => this.validateValues(tx, workspaceId, entity, incoming),
@@ -319,6 +333,20 @@ export class CustomFieldsService {
   // ---------------------------------------------------------------------------
   // Internals
   // ---------------------------------------------------------------------------
+
+  /** A row moved or deleted after the scoped read is still a workspace 404. */
+  private rethrowWriteError(err: unknown, id: string): never {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+      throw new NotFoundException(`Custom field with ID ${id} not found`);
+    }
+    throw err;
+  }
+
+  private requireWorkspaceId(workspaceId: string): void {
+    if (!workspaceId?.trim()) {
+      throw new BadRequestException('workspaceId is required');
+    }
+  }
 
   /** Coerce + validate a single non-empty value against its definition. */
   private coerceValue(def: CustomFieldDefinition, raw: any): any {
