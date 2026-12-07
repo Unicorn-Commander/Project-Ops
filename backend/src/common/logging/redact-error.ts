@@ -84,28 +84,40 @@ function isSecretQueryName(rawName: string, includeXAmz: boolean): boolean {
 }
 
 function stripSecretQueryParams(input: string, includeXAmz = false): string {
-  let out = input;
+  // Build the output in ONE pass (PO-F215-1 NEW-2): the previous version
+  // re-sliced the whole string on every removal, which is quadratic (640 KB
+  // took ~18 s; redactText runs on exception.message/stack from sentry.filter).
+  // Here we scan the ORIGINAL string once, record the [start, end) range of
+  // each secret param to drop, then emit the kept gaps and join once. The
+  // output is byte-identical to the re-slicing version: a trailing param
+  // keeps its leading separator (? or &) and drops name + value + the
+  // following '&'; a non-trailing (last) param drops its separator too.
+  const parts: string[] = [];
+  let cursor = 0;
   QUERY_PARAM.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = QUERY_PARAM.exec(out)) !== null) {
-    const after = out[match.index + match[0].length];
+  while ((match = QUERY_PARAM.exec(input)) !== null) {
+    const end = match.index + match[0].length;
+    const after = input[end];
     // A query name is only a param if it carries a value or is followed by
     // '&'. A bare name in prose ("What happened? The session expired ...")
     // has neither and must be left untouched (PO-F215-1 NEW-1).
     if (match[3] === undefined && after !== '&') continue;
     if (!isSecretQueryName(match[2], includeXAmz)) continue;
 
-    const trailing = after === '&';
-    const replacement = trailing ? match[1] : '';
-    out =
-      out.slice(0, match.index) +
-      replacement +
-      out.slice(match.index + match[0].length + (trailing ? 1 : 0));
-    // The next parameter shifts into the removed span. Restart there, not at
-    // the start of the URL, so a long query is scanned only once.
-    QUERY_PARAM.lastIndex = match.index;
+    // Drop the param. A trailing param keeps its separator (it opens the next
+    // kept param) and also consumes the '&' that followed it; a last param
+    // drops its separator as well.
+    const dropStart = after === '&' ? match.index + 1 : match.index;
+    const dropEnd = after === '&' ? end + 1 : end;
+    if (dropStart > cursor) parts.push(input.slice(cursor, dropStart));
+    cursor = dropEnd;
+    // Continue scanning after the removed span, not from the start, so a long
+    // query is scanned only once.
+    QUERY_PARAM.lastIndex = end;
   }
-  return out;
+  parts.push(input.slice(cursor));
+  return parts.join('');
 }
 // Quoted-value keyword forms: password="a b", password: "a b", "password":"a b",
 // the single-quoted forms password='a b', and the backslash-escaped forms that

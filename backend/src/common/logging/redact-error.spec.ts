@@ -204,6 +204,22 @@ describe('redactText: secret query params', () => {
     expect(redactText('https://h/b?a=1&signature=x&secretKey=y&b=2')).toBe('https://h/b?a=1&b=2');
   });
 
+  // PO-F215-1 NEW-2: redactText used to re-slice the string on every removal
+  // (quadratic; 640 KB took ~18 s). The one-pass rewrite must redact 640 KB of
+  // '&token=x' repeats well under 100 ms. A generous <500 ms bound is used for
+  // busy CI runners (measured ~50 ms locally on the runner host).
+  it('PO-F215-1 NEW-2 redacts 640 KB of repeated secret params in one pass', () => {
+    const unit = '&token=x';
+    const count = Math.ceil((640 * 1024) / unit.length);
+    const input = `https://h/b?a=1${unit.repeat(count)}`;
+    const start = performance.now();
+    const out = redactText(input);
+    const elapsed = performance.now() - start;
+    expect(out).not.toContain('token=x');
+    expect(out).toContain('a=1');
+    expect(elapsed).toBeLessThan(500);
+  });
+
   it('scans a long query with repeated secret and safe names', () => {
     const pairs = Array.from({ length: 1000 }, (_, i) => `keep${i}=v${i}&token=hidden${i}`);
     const input = `/api/v1/things?${pairs.join('&')}`;
