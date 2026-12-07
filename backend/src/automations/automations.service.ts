@@ -261,7 +261,7 @@ export class AutomationsService {
     try {
       await this.workspaceContext.runInWorkspace(rule.workspaceId, event.actorId ?? null, (tx) =>
         tx.automationRule.update({
-          where: { id: rule.id },
+          where: { id: rule.id, workspaceId: rule.workspaceId },
           data: { runCount: { increment: 1 }, lastRunAt: new Date() },
         }),
       );

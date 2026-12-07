@@ -127,7 +127,7 @@ describe('runRulesForEvent — gating', () => {
     );
     expect(ruleUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'r1' },
+        where: { id: 'r1', workspaceId: 'ws-1' },
         data: expect.objectContaining({ runCount: { increment: 1 } }),
       }),
     );

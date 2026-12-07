@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { AutomationRule } from '@prisma/client';
 import { AutomationsService } from '../../../src/automations/automations.service';
 import { AutomationContext } from '../../../src/automations/automation-context';
 import { roles, suite, workspaceFixture } from './rlsonly.harness';
@@ -58,6 +59,37 @@ suite.each(roles)('PO-RLSONLY-2A a: engine as %s', (role) => {
         runCount: 0,
       });
     }
+  });
+
+  it('leaves counters unchanged if a rule moves to B before the counter write', async () => {
+    const rule = await fx.admin.automationRule.create({
+      data: {
+        workspaceId: fx.wsA,
+        name: 'Moving rule',
+        trigger: 'TASK_CREATED',
+        actions: [{ type: 'notify', params: { userId: fx.user.id, message: 'Example' } }],
+        createdById: fx.user.id,
+      },
+    });
+    let moved: AutomationRule | undefined;
+    fx.beforeWrite = async (params) => {
+      if (params.model !== 'AutomationRule' || params.args.where.id !== rule.id) return;
+      moved = await fx.admin.automationRule.update({
+        where: { id: rule.id },
+        data: { workspaceId: fx.wsB },
+      });
+    };
+
+    await expect(
+      service.runRulesForEvent('TASK_CREATED', {
+        workspaceId: fx.wsA,
+        taskId: 'example-task',
+        actorId: fx.user.id,
+      }),
+    ).resolves.toBe(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(moved).toBeDefined();
+    expect(await fx.admin.automationRule.findUnique({ where: { id: rule.id } })).toEqual(moved);
   });
 
   it.each([undefined, '', '   '])('rejects workspace %p before any query', async (workspaceId) => {
