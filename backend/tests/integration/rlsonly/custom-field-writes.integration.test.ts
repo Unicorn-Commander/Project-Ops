@@ -87,7 +87,18 @@ suite.each(roles)('PO-RLSONLY-2A c: custom-field reads/writes as %s', (role) => 
           data: { workspaceId: fx.wsB },
         });
       };
-      await expect(call(operation, fx.wsA, a.id)).rejects.toMatchObject({ code: 'P2025' });
+      // Match the response for the same id when it was already outside A.
+      const missing = new NotFoundException(`Custom field with ID ${a.id} not found`);
+      await expect(call(operation, fx.wsA, a.id)).rejects.toMatchObject({
+        message: missing.message,
+        response: missing.getResponse(),
+        status: missing.getStatus(),
+      });
+      await expect(call(operation, fx.wsA, a.id)).rejects.toMatchObject({
+        message: missing.message,
+        response: missing.getResponse(),
+        status: missing.getStatus(),
+      });
       expect(moved).toBeDefined();
       expect(await fx.admin.customFieldDefinition.findUnique({ where: { id: a.id } })).toEqual(
         moved,

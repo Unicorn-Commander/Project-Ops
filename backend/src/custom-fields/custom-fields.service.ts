@@ -196,7 +196,9 @@ export class CustomFieldsService {
           data.options = nextOptions ?? Prisma.DbNull;
         }
 
-        return tx.customFieldDefinition.update({ where: { id, workspaceId }, data });
+        return tx.customFieldDefinition
+          .update({ where: { id, workspaceId }, data })
+          .catch((err: unknown) => this.rethrowWriteError(err, id));
       },
       workspaceId,
     );
@@ -221,7 +223,9 @@ export class CustomFieldsService {
       user,
       async (tx) => {
         await this.loadInTx(tx, id, workspaceId);
-        return tx.customFieldDefinition.delete({ where: { id, workspaceId } });
+        return tx.customFieldDefinition
+          .delete({ where: { id, workspaceId } })
+          .catch((err: unknown) => this.rethrowWriteError(err, id));
       },
       workspaceId,
     );
@@ -326,6 +330,14 @@ export class CustomFieldsService {
   // ---------------------------------------------------------------------------
   // Internals
   // ---------------------------------------------------------------------------
+
+  /** A row moved or deleted after the scoped read is still a workspace 404. */
+  private rethrowWriteError(err: unknown, id: string): never {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+      throw new NotFoundException(`Custom field with ID ${id} not found`);
+    }
+    throw err;
+  }
 
   private requireWorkspaceId(workspaceId: string): void {
     if (!workspaceId?.trim()) {

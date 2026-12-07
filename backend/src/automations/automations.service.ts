@@ -133,7 +133,9 @@ export class AutomationsService {
         if (dto.actions !== undefined)
           data.actions = dto.actions as unknown as Prisma.InputJsonValue;
 
-        const rule = await tx.automationRule.update({ where: { id, workspaceId }, data });
+        const rule = await tx.automationRule
+          .update({ where: { id, workspaceId }, data })
+          .catch((err: unknown) => this.rethrowWriteError(err, id));
         this.logger.log(`Automation rule ${id} updated ws=${workspaceId}`);
         return rule;
       },
@@ -149,7 +151,9 @@ export class AutomationsService {
       async (tx) => {
         const existing = await tx.automationRule.findUnique({ where: { id, workspaceId } });
         if (!existing) throw new NotFoundException(`Automation rule ${id} not found`);
-        await tx.automationRule.delete({ where: { id, workspaceId } });
+        await tx.automationRule
+          .delete({ where: { id, workspaceId } })
+          .catch((err: unknown) => this.rethrowWriteError(err, id));
         this.logger.log(`Automation rule ${id} deleted ws=${workspaceId}`);
         return { message: 'Automation rule deleted successfully' };
       },
@@ -347,6 +351,14 @@ export class AutomationsService {
   }
 
   // ── helpers ────────────────────────────────────────────────────────────
+
+  /** A row moved or deleted after the scoped read is still a workspace 404. */
+  private rethrowWriteError(err: unknown, id: string): never {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+      throw new NotFoundException(`Automation rule ${id} not found`);
+    }
+    throw err;
+  }
 
   private requireWorkspaceId(workspaceId: string): void {
     if (!workspaceId?.trim()) {
