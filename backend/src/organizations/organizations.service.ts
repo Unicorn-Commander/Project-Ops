@@ -382,6 +382,7 @@ export class OrganizationsService {
   }
 
   async remove(workspaceId: string, user: User, id: string): Promise<Organization> {
+    requireWorkspaceId(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
@@ -696,6 +697,7 @@ export class OrganizationsService {
     id: string,
     enabled: boolean,
   ): Promise<Organization> {
+    requireWorkspaceId(workspaceId);
     assertWebAppChange();
     return this.workspaceContext.runForUser(
       user,

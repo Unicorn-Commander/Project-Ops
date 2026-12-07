@@ -246,6 +246,27 @@ describe('OrganizationsService — workspace read guards', () => {
   );
 });
 
+describe.each(['remove', 'togglePortalAccess'] as const)(
+  'PO-RLSONLY-2B r2-3 %s workspace guard',
+  (method) => {
+    it.each([undefined, '', '   '])('rejects %p before any Prisma call', async (workspaceId) => {
+      const update = jest.fn().mockResolvedValue({ id: 'org-a', name: 'Example' });
+      const tx = { organization: { update } };
+      const context = {
+        runForUser: jest.fn(async (_user: any, callback: (tx: any) => any) => callback(tx)),
+      };
+      const svc = new OrganizationsService(tx as any, context as any);
+      const call =
+        method === 'remove'
+          ? svc.remove(workspaceId as string, user, 'org-a')
+          : svc.togglePortalAccess(workspaceId as string, user, 'org-a', true);
+      await expect(call).rejects.toEqual(new BadRequestException('workspaceId is required'));
+      expect(context.runForUser).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+    });
+  },
+);
+
 describe('PO-IDOR-B OrganizationsService parentOrgId must be in-workspace', () => {
   // F3: the mock models a REAL table. A foreign parent (in ws-b) is returned
   // when queried by id ALONE (the vulnerable main behaviour) but NOT when the
