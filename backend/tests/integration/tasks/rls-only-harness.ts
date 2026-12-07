@@ -9,6 +9,8 @@ import { ApprovalsService } from '../../../src/client-portal/approvals/approvals
 import { ClientPortalService } from '../../../src/client-portal/client-portal.service';
 import { DocumentsService } from '../../../src/documents/documents.service';
 import { TriageService } from '../../../src/triage/triage.service';
+import { ProjectsService } from '../../../src/projects/projects.service';
+import { ContactsService } from '../../../src/contacts/contacts.service';
 
 export const adminUrl = process.env.INVITATION_ADMIN_DATABASE_URL;
 export const appUrl = process.env.INVITATION_APP_DATABASE_URL;
@@ -58,6 +60,7 @@ export class TaskIsolationHarness {
       await this.admin.task.deleteMany({ where });
       await this.admin.project.deleteMany({ where });
       await this.admin.contact.deleteMany({ where });
+      await this.admin.organization.deleteMany({ where });
       await this.admin.membership.deleteMany({ where });
       await this.admin.workspace.deleteMany({ where: { id: { in: this.workspaces } } });
     }
@@ -81,8 +84,19 @@ export class TaskIsolationHarness {
     const membership = new MembershipService(prisma, config);
     const context = new WorkspaceContextService(config, prisma, membership);
     const tasks = new TasksService(prisma, context, {} as any, config, { emit: jest.fn() } as any);
+    const projects = new ProjectsService(
+      prisma,
+      {} as any,
+      context,
+      { emit: jest.fn() } as any,
+      undefined,
+      membership,
+    );
+    const contacts = new ContactsService(prisma, context, {} as any, {} as any);
     return {
       service: tasks,
+      projects,
+      contacts,
       approvals: new ApprovalsService(context, { log: jest.fn() } as any),
       clientPortal: new ClientPortalService(
         context,

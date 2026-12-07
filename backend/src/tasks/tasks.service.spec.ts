@@ -434,7 +434,7 @@ describe('TasksService.findAll — search / window / sort', () => {
     const args = (tx.task.findMany as jest.Mock).mock.calls[0][0];
     expect(args.take).toBe(100);
     expect(flattenAnd(args.where)).toContainEqual({ parentTaskId: 'parent-1' });
-    expect(args.include._count.select.subtasks).toBe(true);
+    expect(args.include._count.select.subtasks).toEqual({ where: { workspaceId: 'ws1' } });
   });
 
   it('computes isBlocked for a page with one batched dependency query', async () => {
@@ -555,6 +555,27 @@ describe('TasksService.findAll — search / window / sort', () => {
       isBlocked: true,
       openBlockers: [{ id: 'p1', title: 'Predecessor', status: TaskStatus.IN_PROGRESS }],
     });
+  });
+});
+
+describe('TasksService.findOne — comment author shape', () => {
+  it('selects only the minimal global user identity fields', async () => {
+    const taskId = '11111111-1111-4111-8111-111111111111';
+    const { svc, tx } = makeService({
+      taskFindFirst: async () => ({ id: taskId, projectId: 'p1', comments: [] }),
+    });
+
+    await svc.findOne('ws1', user, taskId);
+
+    expect((tx.task.findFirst as jest.Mock).mock.calls[0][0].include.comments).toEqual(
+      expect.objectContaining({
+        include: {
+          author: {
+            select: { id: true, email: true, firstName: true, lastName: true },
+          },
+        },
+      }),
+    );
   });
 });
 

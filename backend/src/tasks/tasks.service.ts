@@ -676,8 +676,8 @@ export class TasksService {
               },
               _count: {
                 select: {
-                  comments: true,
-                  subtasks: true,
+                  comments: { where: { workspaceId } } as any,
+                  subtasks: { where: { workspaceId } } as any,
                 },
               },
             },
@@ -764,6 +764,7 @@ export class TasksService {
               },
             },
             comments: {
+              where: { workspaceId },
               orderBy: { createdAt: 'asc' },
               include: {
                 author: {
@@ -772,7 +773,6 @@ export class TasksService {
                     email: true,
                     firstName: true,
                     lastName: true,
-                    role: true,
                   },
                 },
               },
@@ -1633,7 +1633,7 @@ export class TasksService {
       user,
       async (tx) => {
         const taskRows = await tx.task.findMany({
-          where: this.fenced({ projectId }, guest),
+          where: this.fenced({ projectId, workspaceId }, guest),
           orderBy: [{ priority: 'desc' }, { dueDate: 'asc' }, { createdAt: 'desc' }],
           include: {
             createdBy: {
@@ -1654,7 +1654,7 @@ export class TasksService {
             },
             _count: {
               select: {
-                comments: true,
+                comments: { where: { workspaceId } } as any,
               },
             },
           },

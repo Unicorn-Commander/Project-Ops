@@ -53,6 +53,18 @@ export class ContactsService {
     private auditService: AuditService,
   ) {}
 
+  /** Hide a foreign organization scalar when the fenced to-one relation is null. */
+  private nullForeignOrganizationId<
+    T extends {
+      organizationId: string | null;
+      organization?: unknown;
+    },
+  >(contact: T): T {
+    return contact.organization === null && contact.organizationId !== null
+      ? { ...contact, organizationId: null }
+      : contact;
+  }
+
   /**
    * PO-MASS-2: a body organizationId must name an organization of THIS
    * workspace. Missing is allowed (contact with no parent org); a foreign id
@@ -88,7 +100,7 @@ export class ContactsService {
       // PO-INVTOK-1: whitelist scalar select excludes invitationToken.
       select: {
         ...CONTACT_READ_SCALAR_SELECT,
-        organization: true,
+        organization: { where: { workspaceId } },
         createdBy: {
           select: {
             id: true,
@@ -100,7 +112,7 @@ export class ContactsService {
         },
         _count: {
           select: {
-            projects: true,
+            projects: { where: { workspaceId } } as any,
           },
         },
       },
@@ -110,7 +122,7 @@ export class ContactsService {
       throw new NotFoundException(`Contact with ID ${id} not found`);
     }
 
-    return contact;
+    return this.nullForeignOrganizationId(contact);
   }
 
   async create(workspaceId: string, user: User, createContactDto: CreateContactDto) {
@@ -226,6 +238,7 @@ export class ContactsService {
             select: {
               ...CONTACT_READ_SCALAR_SELECT,
               organization: {
+                where: { workspaceId },
                 select: {
                   id: true,
                   name: true,
@@ -243,7 +256,7 @@ export class ContactsService {
               },
               _count: {
                 select: {
-                  projects: true,
+                  projects: { where: { workspaceId } } as any,
                 },
               },
             },
@@ -255,7 +268,7 @@ export class ContactsService {
         ]);
 
         return {
-          data: contacts,
+          data: contacts.map((contact) => this.nullForeignOrganizationId(contact)),
           total,
           skip,
           take,
@@ -403,7 +416,7 @@ export class ContactsService {
 
         const [projects, total] = await Promise.all([
           tx.project.findMany({
-            where: { contactId: id },
+            where: { AND: [{ contactId: id }, { workspaceId }] },
             skip,
             take,
             include: {
@@ -427,8 +440,8 @@ export class ContactsService {
               },
               _count: {
                 select: {
-                  documents: true,
-                  comments: true,
+                  documents: { where: { workspaceId } } as any,
+                  comments: { where: { workspaceId } } as any,
                 },
               },
             },
@@ -436,7 +449,7 @@ export class ContactsService {
               createdAt: 'desc',
             },
           }),
-          tx.project.count({ where: { contactId: id } }),
+          tx.project.count({ where: { AND: [{ contactId: id }, { workspaceId }] } }),
         ]);
 
         return {
@@ -459,7 +472,7 @@ export class ContactsService {
         await this.findOneInTx(tx, id, workspaceId);
 
         const projects = await tx.project.findMany({
-          where: { contactId: id },
+          where: { AND: [{ contactId: id }, { workspaceId }] },
           select: {
             id: true,
             projectNumber: true,
@@ -521,6 +534,7 @@ export class ContactsService {
           select: {
             ...CONTACT_READ_SCALAR_SELECT,
             projects: {
+              where: { workspaceId },
               select: {
                 billingAmount: true,
                 amountPaid: true,
