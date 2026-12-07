@@ -1269,13 +1269,12 @@ export class ProjectOpsTools {
   /** PO-CLIENT-PICK-1 B5: an MCP caller narrowing by client must name an
    * organization of the ACTIVE workspace; a foreign id fails the call. */
   private async assertMcpClientScope(
-    user: User,
+    tx: WorkspaceTxClient,
+    workspaceId: string,
     organizationId: string | undefined,
   ): Promise<void> {
     if (!organizationId) return;
-    await this.runScoped(user, async (tx, workspaceId) => {
-      await assertOrganizationInWorkspace(tx, workspaceId, organizationId);
-    });
+    await assertOrganizationInWorkspace(tx, workspaceId, organizationId);
   }
 
   async listMyProjects(
@@ -1289,7 +1288,6 @@ export class ProjectOpsTools {
     },
   ) {
     const status = normalizeProjectStatus(args.status);
-    await this.assertMcpClientScope(user, args.organizationId);
     // The visibility filter is built inside the scoped call, after the caller
     // was re-read from the membership row.
     const buildWhere = (): Prisma.ProjectWhereInput => ({
@@ -1304,6 +1302,7 @@ export class ProjectOpsTools {
         : {}),
     });
     const projects = await this.runScoped(user, async (tx, workspaceId) => {
+      await this.assertMcpClientScope(tx, workspaceId, args.organizationId);
       const rows = await tx.project.findMany({
         where: buildWhere(),
         take: Math.min(args.limit ?? 25, 100),
@@ -1444,8 +1443,8 @@ export class ProjectOpsTools {
     const excludeClosed = status === undefined;
     const limit = Math.min(Math.max(1, Math.floor(args.limit ?? 25)), 100);
     const offset = Math.max(0, Math.floor(args.offset ?? 0));
-    await this.assertMcpClientScope(user, args.organizationId);
     const result = await this.runScoped(user, async (tx, workspaceId) => {
+      await this.assertMcpClientScope(tx, workspaceId, args.organizationId);
       // No project filter for members here today (their own assignments on
       // any project). A guest sees only assignments on their projects.
       const guest = this.guestOf(user);
@@ -1854,7 +1853,6 @@ export class ProjectOpsTools {
         'query is required unless customerOpsCustomerId, contactOpsContactId, or organizationId is given',
       );
     }
-    await this.assertMcpClientScope(user, args.organizationId);
     // SECURITY: AND-nest the text-search OR under the visibility filter —
     // never spread them into the same object. For STAFF/CLIENT the
     // visibility filter is itself `{ OR: [...] }` (see buildVisibilityFilter),
@@ -1862,6 +1860,7 @@ export class ProjectOpsTools {
     // the search terms and matches every project in the database. Same
     // AND-nesting pattern getProject uses for the id/projectNumber OR.
     const projects = await this.runScoped(user, async (tx, workspaceId) => {
+      await this.assertMcpClientScope(tx, workspaceId, args.organizationId);
       const rows = await tx.project.findMany({
         where: {
           AND: [
@@ -4303,7 +4302,6 @@ export class ProjectOpsTools {
   /** Portfolio health roll-up + workspace totals. Read-only (any member). */
   async getPortfolioReport(user: User, args: { organizationId?: string }) {
     const w2 = this.requireWave2();
-    await this.assertMcpClientScope(user, args?.organizationId);
     const res = await w2.reporting.getPortfolio(
       await this.resolveWorkspace(user),
       user,
@@ -4324,7 +4322,6 @@ export class ProjectOpsTools {
   ) {
     this.assertManagerOrAdmin(user, 'view the profitability report');
     const w2 = this.requireWave2();
-    await this.assertMcpClientScope(user, args?.organizationId);
     const res = await w2.reporting.getProfitability(await this.resolveWorkspace(user), user, {
       from: args?.from,
       to: args?.to,
@@ -4340,7 +4337,6 @@ export class ProjectOpsTools {
     args: { from?: string; to?: string; organizationId?: string },
   ) {
     const w2 = this.requireWave2();
-    await this.assertMcpClientScope(user, args?.organizationId);
     const res = await w2.reporting.getThroughput(await this.resolveWorkspace(user), user, {
       from: args?.from,
       to: args?.to,

@@ -112,6 +112,40 @@ describe('ProjectOpsTools per-call visibility', () => {
   });
 });
 
+describe('ProjectOpsTools client scope transaction', () => {
+  it('checks the picked client on the same transaction that reads projects', async () => {
+    const transactions: Array<{
+      organization: { findFirst: jest.Mock };
+      project: { findMany: jest.Mock };
+    }> = [];
+    const workspace = {
+      resolveAuthorized: jest.fn(async () => 'workspace-a'),
+      runForUser: jest.fn(async (_user: User, fn: (tx: any) => Promise<any>) => {
+        const tx = {
+          organization: { findFirst: jest.fn(async () => ({ id: 'org-a' })) },
+          project: { findMany: jest.fn(async () => []) },
+        };
+        transactions.push(tx);
+        return fn(tx);
+      }),
+    } as any;
+    const tools = new ProjectOpsTools(
+      {} as any,
+      {} as any,
+      { log: () => {}, warn: () => {} } as any,
+      {} as any,
+      undefined,
+      undefined,
+      null,
+      workspace,
+    );
+    await tools.listMyProjects(baseUser({ role: UserRole.ADMIN }), { organizationId: 'org-a' });
+    expect(transactions).toHaveLength(1);
+    expect(transactions[0].organization.findFirst).toHaveBeenCalledTimes(1);
+    expect(transactions[0].project.findMany).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('buildVisibilityFilter', () => {
   it('returns no scope (sees everything) for ADMIN', () => {
     const filter = buildVisibilityFilter(baseUser({ role: UserRole.ADMIN }));
@@ -619,10 +653,8 @@ describe('ProjectOpsTools — Wave 2 role gates', () => {
     });
   });
 
-  // PO-CLIENT-PICK-1 B5: narrowing a report to a client must name an
-  // organization of the ACTIVE workspace; a foreign id fails the call before
-  // any reporting service runs.
-  it('reporting tools pass organizationId through, a foreign id 404s', async () => {
+  // ReportingService checks the picked client inside its read transaction.
+  it('reporting tools pass organizationId to the service that owns the read', async () => {
     const orgTx = (orgRow: any) => {
       const tx = { organization: { findFirst: jest.fn(async () => orgRow) } };
       const ws = {
@@ -658,17 +690,7 @@ describe('ProjectOpsTools — Wave 2 role gates', () => {
       to: undefined,
       organizationId: org,
     });
-    expect(tx.organization.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: org, workspaceId: WS_ID } }),
-    );
-
-    const foreign = orgTx(null);
-    await expect(
-      foreign.tools.getPortfolioReport(staff, {
-        organizationId: '6ba7b810-9dad-41d1-80b4-00c04fd430c8',
-      }),
-    ).rejects.toMatchObject({ status: 404, message: 'Organization not found' });
-    expect(reporting.getPortfolio).toHaveBeenCalledTimes(1);
+    expect(tx.organization.findFirst).not.toHaveBeenCalled();
   });
 
   it('get_portfolio_report + get_throughput_report are readable by any member', async () => {
