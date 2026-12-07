@@ -582,15 +582,15 @@ export class OrganizationsService {
       async (tx) => {
         const [totalOrganizations, activeOrganizations, organizationsByType, withPortalAccess] =
           await Promise.all([
-            tx.organization.count(),
-            tx.organization.count({ where: { isActive: true } }),
+            tx.organization.count({ where: { workspaceId } }),
+            tx.organization.count({ where: { workspaceId, isActive: true } }),
             tx.organization.groupBy({
               by: ['type'],
               _count: true,
-              where: { isActive: true },
+              where: { workspaceId, isActive: true },
             }),
             tx.organization.count({
-              where: { portalAccessEnabled: true, isActive: true },
+              where: { workspaceId, portalAccessEnabled: true, isActive: true },
             }),
           ]);
 
@@ -607,7 +607,7 @@ export class OrganizationsService {
         );
 
         const totalContacts = await tx.contact.count({
-          where: { organizationId: { not: null } },
+          where: { workspaceId, organizationId: { not: null } },
         });
 
         return {

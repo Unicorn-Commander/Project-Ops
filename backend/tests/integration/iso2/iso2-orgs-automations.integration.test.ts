@@ -281,6 +281,40 @@ suite('ISO-2 orgs & automations: workspace A cannot touch workspace B orgs or ru
     expect(app.total).toBe(aOrgs.length);
   });
 
+  it('PO-RLSONLY-1b: organization stats are workspace-scoped for owner and app roles', async () => {
+    await Promise.all([
+      admin.contact.update({ where: { id: fx.contactA.id }, data: { organizationId: fx.orgA.id } }),
+      admin.contact.update({ where: { id: fx.contactB.id }, data: { organizationId: fx.orgB.id } }),
+    ]);
+    const aOrgs = await admin.organization.findMany({
+      where: { workspaceId: fx.f.wsA },
+      select: { isActive: true, portalAccessEnabled: true, type: true },
+    });
+    const aContacts = await admin.contact.count({
+      where: { workspaceId: fx.f.wsA, organizationId: { not: null } },
+    });
+    const expected = {
+      total: aOrgs.length,
+      active: aOrgs.filter((org) => org.isActive).length,
+      byType: {
+        agency: aOrgs.filter((org) => org.isActive && org.type === 'AGENCY').length,
+        business: aOrgs.filter((org) => org.isActive && org.type === 'BUSINESS').length,
+        individual: aOrgs.filter((org) => org.isActive && org.type === 'INDIVIDUAL').length,
+        partner: aOrgs.filter((org) => org.isActive && org.type === 'PARTNER').length,
+      },
+      withPortalAccess: aOrgs.filter((org) => org.isActive && org.portalAccessEnabled).length,
+      totalContacts: aContacts,
+    };
+
+    const [owner, app] = await Promise.all([
+      ownerOrganizations.getStats(fx.f.wsA, fx.f.managerA),
+      appOrganizations.getStats(fx.f.wsA, fx.f.managerA),
+    ]);
+
+    expect(owner).toEqual(expected);
+    expect(app).toEqual(expected);
+  });
+
   it('workspace B rows are byte-identical after every refusal', async () => {
     expect(await admin.organization.findUnique({ where: { id: fx.orgB.id } })).toEqual(beforeB.org);
     expect(await admin.automationRule.findUnique({ where: { id: fx.ruleB.id } })).toEqual(
