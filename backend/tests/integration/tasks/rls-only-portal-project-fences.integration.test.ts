@@ -205,6 +205,43 @@ dbSuite('PO-RLSONLY-2F approvals and project fences', () => {
     }
   });
 
+  describe('task guest fence composition', () => {
+    for (const mode of ['owner', 'app'] as const) {
+      it(`${mode}: retains the main guest-visible task set and workspace fence`, async () => {
+        const f = await h.fixture();
+        const hiddenProject = await h.admin.project.create({
+          data: {
+            workspaceId: f.a,
+            projectNumber: randomUUID(),
+            title: 'Hidden from guest',
+            clientName: 'Synthetic',
+            createdById: f.user.id,
+          },
+        });
+        const hiddenTask = await h.admin.task.create({
+          data: {
+            workspaceId: f.a,
+            projectId: hiddenProject.id,
+            title: 'Hidden from guest',
+            createdById: f.user.id,
+          },
+        });
+        const { service: tasks } = h.service(mode, f.a);
+
+        await expect(tasks.findAll(f.a, f.guestUser, {})).resolves.toMatchObject({
+          data: [{ id: f.taskA.id }],
+          total: 1,
+        });
+        await expect(tasks.findOne(f.a, f.guestUser, hiddenTask.id)).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+        await expect(tasks.findOne(f.a, f.guestUser, f.taskB.id)).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+      });
+    }
+  });
+
   describe('public document user fields', () => {
     for (const mode of ['owner', 'app'] as const) {
       it(`${mode}: never returns tokenVersion or other private user fields`, async () => {
@@ -252,9 +289,7 @@ dbSuite('PO-RLSONLY-2F approvals and project fences', () => {
           await documents.update(f.a, f.user, document.id, { description: 'updated' }),
         );
         checkPortalDocument(
-          (await clientPortal.getDocuments(f.a, f.user)).find(
-            (row: any) => row.id === document.id,
-          ),
+          (await clientPortal.getDocuments(f.a, f.user)).find((row: any) => row.id === document.id),
         );
       });
     }

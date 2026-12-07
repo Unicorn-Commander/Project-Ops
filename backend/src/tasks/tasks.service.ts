@@ -633,12 +633,16 @@ export class TasksService {
       async (tx) => {
         await this.assertClientScope(tx, workspaceId, organizationId);
         const guest = await this.guestScope(user, workspaceId);
-        const projectWhere: Prisma.ProjectWhereInput = {
-          workspaceId,
-          ...(organizationId ? { organizationId } : {}),
-          ...(guest ? guest.fence : {}),
+        const orgClause: Prisma.TaskWhereInput = organizationId
+          ? { project: { organizationId } }
+          : {};
+        const where: Prisma.TaskWhereInput = {
+          AND: [
+            this.fenced({ ...filters, ...orgClause }, guest),
+            { workspaceId },
+            { project: { workspaceId } },
+          ],
         };
-        const where: Prisma.TaskWhereInput = { ...filters, project: projectWhere };
         const [tasks, total] = await Promise.all([
           tx.task.findMany({
             where,
@@ -715,11 +719,10 @@ export class TasksService {
         // task this caller can already see — the workspace RLS tx plus the
         // guest fence, never wider than the exact-id path. Zero matches keep
         // the existing 404; an ambiguous prefix is refused, never picked.
+        const taskScope = this.fenced({ workspaceId, project: { workspaceId } }, guest);
         let resolvedId: string | null;
         try {
-          resolvedId = await resolveTaskIdByPrefix(tx, id, {
-            project: { workspaceId, ...(guest ? guest.fence : {}) },
-          });
+          resolvedId = await resolveTaskIdByPrefix(tx, id, taskScope);
         } catch (error) {
           if (error instanceof AmbiguousIdPrefixError) {
             throw new ConflictException(error.message);
@@ -731,11 +734,7 @@ export class TasksService {
         }
         await assertGuestTaskReadable(tx, guest, resolvedId);
         const task = await tx.task.findFirst({
-          where: {
-            id: resolvedId,
-            workspaceId,
-            project: { workspaceId, ...(guest ? guest.fence : {}) },
-          },
+          where: { AND: [{ id: resolvedId }, taskScope] },
           include: {
             project: {
               select: {

@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import { ConfigService } from '@nestjs/config';
-import { PrismaClient, UserRole, WorkspaceRole } from '@prisma/client';
+import { PrismaClient, ProjectRole, UserRole, WorkspaceRole } from '@prisma/client';
 import { MembershipService } from '../../../src/common/workspace/membership.service';
 import { WorkspaceContextService } from '../../../src/common/workspace/workspace-context.service';
 import { PrismaService } from '../../../src/prisma/prisma.service';
@@ -117,11 +117,30 @@ export class TaskIsolationHarness {
       },
     });
     this.users.push(user.id);
+    const guestUser = await this.admin.user.create({
+      data: {
+        email: `guest-${randomUUID()}${this.domain}`,
+        username: `guest-${randomUUID()}${this.domain}`,
+        firstName: 'Synthetic',
+        lastName: 'Guest',
+        keycloakId: randomUUID(),
+        role: UserRole.STAFF,
+      },
+    });
+    this.users.push(guestUser.id);
     await this.admin.membership.create({
       data: {
         userKey: user.keycloakId!,
         workspaceId: a,
         role: WorkspaceRole.ADMIN,
+        status: 'ACTIVE',
+      },
+    });
+    await this.admin.membership.create({
+      data: {
+        userKey: guestUser.keycloakId!,
+        workspaceId: a,
+        role: WorkspaceRole.GUEST,
         status: 'ACTIVE',
       },
     });
@@ -155,12 +174,21 @@ export class TaskIsolationHarness {
         createdById: user.id,
       },
     });
+    await this.admin.projectMember.create({
+      data: {
+        projectId: projectA.id,
+        userKey: guestUser.keycloakId!,
+        workspaceId: a,
+        role: ProjectRole.PROJECT_VIEWER,
+        addedByKey: user.keycloakId!,
+      },
+    });
     const taskA = await this.admin.task.create({
       data: { workspaceId: a, projectId: projectA.id, title: 'A task', createdById: user.id },
     });
     const taskB = await this.admin.task.create({
       data: { workspaceId: b, projectId: projectB.id, title: 'B task', createdById: user.id },
     });
-    return { a, b, user, contactA, projectA, projectB, taskA, taskB };
+    return { a, b, user, guestUser, contactA, projectA, projectB, taskA, taskB };
   }
 }

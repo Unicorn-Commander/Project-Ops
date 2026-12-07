@@ -23,6 +23,10 @@ import { createHash } from 'crypto';
 
 const user = { id: 'u1', email: 'a@x.co', role: 'ADMIN' } as any;
 
+function flattenAnd(where: any): any[] {
+  return where?.AND ? where.AND.flatMap(flattenAnd) : [where];
+}
+
 /**
  * Build a service whose fake tx is backed by the supplied stubs.
  * `taskFindUnique` resolves task-existence reads; `depFindMany` drives the
@@ -81,7 +85,9 @@ function makeService(opts: {
     task: {
       findUnique: jest.fn(opts.taskFindUnique ?? (async () => ({ id: 't' }))),
       findMany: jest.fn(opts.taskFindMany ?? (async () => [])),
-      findFirst: jest.fn(opts.taskFindFirst ?? (async () => ({ projectId: 'p1' }))),
+      findFirst: jest.fn(
+        opts.taskFindFirst ?? opts.taskFindUnique ?? (async () => ({ projectId: 'p1' })),
+      ),
       count: jest.fn(opts.taskCount ?? (async () => 0)),
       create: jest.fn(opts.taskCreate ?? (async (a: any) => ({ id: 'new', ...a.data }))),
       update: jest.fn(opts.taskUpdate ?? (async (a: any) => ({ id: a.where.id, ...a.data }))),
@@ -392,12 +398,17 @@ describe('TasksService.findAll — search / window / sort', () => {
       dueBefore: '2026-12-31T00:00:00Z',
     });
     const args = (tx.task.findMany as jest.Mock).mock.calls[0][0];
-    expect(args.where.OR).toEqual([
+    const parts = flattenAnd(args.where);
+    expect(parts.find((part) => part.OR)?.OR).toEqual([
       { title: { contains: 'design', mode: 'insensitive' } },
       { description: { contains: 'design', mode: 'insensitive' } },
     ]);
-    expect(args.where.dueDate.gte).toEqual(new Date('2026-01-01T00:00:00Z'));
-    expect(args.where.dueDate.lt).toEqual(new Date('2026-12-31T00:00:00Z'));
+    expect(parts.find((part) => part.dueDate)?.dueDate.gte).toEqual(
+      new Date('2026-01-01T00:00:00Z'),
+    );
+    expect(parts.find((part) => part.dueDate)?.dueDate.lt).toEqual(
+      new Date('2026-12-31T00:00:00Z'),
+    );
   });
 
   it('honors explicit sortBy/sortDir with a stable id tiebreaker', async () => {
@@ -422,7 +433,7 @@ describe('TasksService.findAll — search / window / sort', () => {
     await svc.findAll('ws1', user, { take: 100000, parentTaskId: 'parent-1' });
     const args = (tx.task.findMany as jest.Mock).mock.calls[0][0];
     expect(args.take).toBe(100);
-    expect(args.where.parentTaskId).toBe('parent-1');
+    expect(flattenAnd(args.where)).toContainEqual({ parentTaskId: 'parent-1' });
     expect(args.include._count.select.subtasks).toBe(true);
   });
 
@@ -446,7 +457,9 @@ describe('TasksService.findAll — search / window / sort', () => {
       const { svc, tx } = makeService({});
       await svc.findAll('ws1', user, { organizationId: 'org-1' });
       const args = (tx.task.findMany as jest.Mock).mock.calls[0][0];
-      expect(args.where.project).toEqual({ organizationId: 'org-1' });
+      expect(flattenAnd(args.where)).toContainEqual({ project: { organizationId: 'org-1' } });
+      expect(flattenAnd(args.where)).toContainEqual({ workspaceId: 'ws1' });
+      expect(flattenAnd(args.where)).toContainEqual({ project: { workspaceId: 'ws1' } });
       expect((tx.organization.findFirst as jest.Mock).mock.calls[0][0]).toEqual({
         where: { id: 'org-1', workspaceId: 'ws1' },
         select: { id: true },
@@ -500,8 +513,8 @@ describe('TasksService.findAll — search / window / sort', () => {
       // element. A regression to `where.project = { organizationId }` (dropping
       // the fence) fails this test.
       expect(where.project).toBeUndefined();
-      expect(where.AND).toContainEqual({ project: guestFence });
-      expect(JSON.stringify(where.AND)).toContain('"organizationId":"org-1"');
+      expect(flattenAnd(where)).toContainEqual({ project: guestFence });
+      expect(flattenAnd(where)).toContainEqual({ project: { organizationId: 'org-1' } });
     });
 
     it('r2 F6: my-tasks keeps a guest fence ANDed with the client filter', async () => {
@@ -520,8 +533,10 @@ describe('TasksService.findAll — search / window / sort', () => {
       await svc.getUserTasks('ws1', guest, guest.id, 'org-1');
       const where = (tx.task.findMany as jest.Mock).mock.calls[0][0].where;
       expect(where.project).toBeUndefined();
-      expect(where.AND).toContainEqual({ project: guestFence });
-      expect(JSON.stringify(where.AND)).toContain('"organizationId":"org-1"');
+      expect(flattenAnd(where)).toContainEqual({ project: guestFence });
+      expect(flattenAnd(where)).toContainEqual(
+        expect.objectContaining({ project: { organizationId: 'org-1' } }),
+      );
     });
   });
 
@@ -1315,11 +1330,11 @@ describe('TasksService.findAll — business-date filters', () => {
     await svc.findAll('ws1', user, { dueBefore: '2026-10-16' });
 
     const findMany = tx.task.findMany as jest.Mock;
-    expect(findMany.mock.calls[0][0].where.dueDate).toEqual({
-      gte: new Date('2026-10-16T00:00:00.000Z'),
+    expect(flattenAnd(findMany.mock.calls[0][0].where).find((part) => part.dueDate)).toEqual({
+      dueDate: { gte: new Date('2026-10-16T00:00:00.000Z') },
     });
-    expect(findMany.mock.calls[1][0].where.dueDate).toEqual({
-      lt: new Date('2026-10-16T00:00:00.000Z'),
+    expect(flattenAnd(findMany.mock.calls[1][0].where).find((part) => part.dueDate)).toEqual({
+      dueDate: { lt: new Date('2026-10-16T00:00:00.000Z') },
     });
   });
 });
@@ -1466,7 +1481,10 @@ describe('TasksService.findOne — 8-char id prefix (REST parity with MCP get_ta
     metadata: {},
   });
 
-  const findUniqueByFullId = async (args: any) => (args.where.id === FULL ? row(FULL) : null);
+  const findUniqueByFullId = async (args: any) => {
+    const id = args.where.id ?? args.where.AND?.find((part: any) => part.id)?.id;
+    return id === FULL ? row(FULL) : null;
+  };
 
   it('unique 8-char prefix returns the same body as the full id', async () => {
     const { svc, tx } = makeService({
@@ -1484,10 +1502,10 @@ describe('TasksService.findOne — 8-char id prefix (REST parity with MCP get_ta
     expect(queryRaw).toHaveBeenCalled();
     expect(queryRaw.mock.calls[0][1]).toBe(`${PREFIX}%`);
     // The row lookup uses the RESOLVED full id, never the raw prefix.
-    const findUnique = tx.task.findUnique as jest.Mock;
-    const prefixCall = findUnique.mock.calls.find((c) => c[0].where.id === PREFIX);
+    const findFirst = tx.task.findFirst as jest.Mock;
+    const prefixCall = findFirst.mock.calls.find((c) => c[0].where.AND?.[0]?.id === PREFIX);
     expect(prefixCall).toBeUndefined();
-    expect(findUnique.mock.calls.some((c) => c[0].where.id === FULL)).toBe(true);
+    expect(findFirst.mock.calls.some((c) => c[0].where.AND?.[0]?.id === FULL)).toBe(true);
   });
 
   it('prefix of a task in ANOTHER workspace is 404 with no existence leak', async () => {
@@ -1501,7 +1519,7 @@ describe('TasksService.findOne — 8-char id prefix (REST parity with MCP get_ta
     });
 
     await expect(svc.findOne('ws1', user, PREFIX)).rejects.toThrow(NotFoundException);
-    expect(tx.task.findUnique as jest.Mock).not.toHaveBeenCalled();
+    expect(tx.task.findFirst as jest.Mock).not.toHaveBeenCalled();
   });
 
   it('ambiguous prefix is refused with the MCP ambiguity message', async () => {
@@ -1515,7 +1533,7 @@ describe('TasksService.findOne — 8-char id prefix (REST parity with MCP get_ta
     await expect(svc.findOne('ws1', user, PREFIX)).rejects.toThrow(
       /ambiguous id prefix "10d4736f": 2 matches, give more characters/,
     );
-    expect(tx.task.findUnique as jest.Mock).not.toHaveBeenCalled();
+    expect(tx.task.findFirst as jest.Mock).not.toHaveBeenCalled();
   });
 
   it('7-char hex is not a prefix: unchanged exact-id 404, no prefix query', async () => {
@@ -1524,7 +1542,7 @@ describe('TasksService.findOne — 8-char id prefix (REST parity with MCP get_ta
       `Task with ID abcdef0 not found`,
     );
     expect(tx.$queryRaw as jest.Mock).not.toHaveBeenCalled();
-    expect((tx.task.findUnique as jest.Mock).mock.calls[0][0].where.id).toBe('abcdef0');
+    expect((tx.task.findFirst as jest.Mock).mock.calls[0][0].where.AND[0].id).toBe('abcdef0');
   });
 
   it('full UUID behaves exactly as today: no prefix query', async () => {
@@ -1532,7 +1550,7 @@ describe('TasksService.findOne — 8-char id prefix (REST parity with MCP get_ta
     const out: any = await svc.findOne('ws1', user, FULL);
     expect(out.id).toBe(FULL);
     expect(tx.$queryRaw as jest.Mock).not.toHaveBeenCalled();
-    expect((tx.task.findUnique as jest.Mock).mock.calls[0][0].where.id).toBe(FULL);
+    expect((tx.task.findFirst as jest.Mock).mock.calls[0][0].where.AND[0].id).toBe(FULL);
   });
 
   it('prefix matches only tasks the caller can see (guest fence applied)', async () => {
@@ -1556,7 +1574,12 @@ describe('TasksService.findOne — 8-char id prefix (REST parity with MCP get_ta
     const findMany = tx.task.findMany as jest.Mock;
     const where = findMany.mock.calls[0][0].where;
     expect(where.id).toEqual({ in: [FULL, OTHER_FULL] });
-    expect(where.project).toEqual({ members: { some: { userKey: 'g1' } } });
+    expect(flattenAnd(where)).toContainEqual(
+      expect.objectContaining({ project: { workspaceId: 'ws1' } }),
+    );
+    expect(flattenAnd(where)).toContainEqual({
+      project: { members: { some: { userKey: 'g1' } } },
+    });
   });
 });
 
