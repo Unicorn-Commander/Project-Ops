@@ -36,6 +36,20 @@ dbSuite('PO-RLSONLY-2E: user task lists + overdue reads', () => {
           createdById: f.user.id,
         },
       });
+      // Second malformed row (Luna round 3): a workspace-B task sitting on a
+      // workspace-A project. The project.workspaceId relation filter matches
+      // it, so ONLY the top-level workspaceId predicate keeps it out of an
+      // A caller's list.
+      await h.admin.task.create({
+        data: {
+          workspaceId: f.b,
+          projectId: f.projectA.id,
+          title: 'B task on A project',
+          status: TaskStatus.PENDING,
+          assignedToId: f.user.id,
+          createdById: f.user.id,
+        },
+      });
       // Both comments hang off the RETURNED row, one per workspace, so the
       // _count.comments fence is what the assertion below exercises.
       await h.admin.taskComment.create({
@@ -49,10 +63,10 @@ dbSuite('PO-RLSONLY-2E: user task lists + overdue reads', () => {
       expect(rows).toHaveLength(1);
       expect(rows[0].id).toBe(mineA.id);
       expect((rows[0] as any)._count.comments).toBe(1);
-      // The leak row still exists in B, untouched by this call.
+      // Both leak rows still exist in B, untouched by this call.
       expect(
         await h.admin.task.findMany({ where: { workspaceId: f.b, assignedToId: f.user.id } }),
-      ).toHaveLength(1);
+      ).toHaveLength(2);
     });
 
     it(`${mode}: getOverdueTasks lists only A overdue rows`, async () => {
@@ -81,14 +95,28 @@ dbSuite('PO-RLSONLY-2E: user task lists + overdue reads', () => {
           createdById: f.user.id,
         },
       });
+      // Malformed B row on an A project (Luna round 3): the project filter
+      // matches it, so ONLY the top-level workspaceId predicate keeps it out
+      // of the A caller's overdue list.
+      const bOverdueOnAProject = await h.admin.task.create({
+        data: {
+          workspaceId: f.b,
+          projectId: f.projectA.id,
+          title: 'B overdue on A project',
+          status: TaskStatus.PENDING,
+          dueDate: past,
+          assignedToId: f.user.id,
+          createdById: f.user.id,
+        },
+      });
       const { service } = h.service(mode, f.a);
       const rows = await service.getOverdueTasks(f.a, f.user);
       expect(rows).toHaveLength(1);
       expect(rows[0].id).toBe(mineOverdueA.id);
-      // The B row is untouched and still overdue.
-      expect((await h.admin.task.findUnique({ where: { id: bOverdue.id } }))?.dueDate).toEqual(
-        past,
-      );
+      // The B rows are untouched and still overdue.
+      for (const bRow of [bOverdue, bOverdueOnAProject]) {
+        expect((await h.admin.task.findUnique({ where: { id: bRow.id } }))?.dueDate).toEqual(past);
+      }
     });
 
     it(`${mode}: an A task whose project sits in workspace B is not returned`, async () => {
@@ -121,16 +149,17 @@ dbSuite('PO-RLSONLY-2E: user task lists + overdue reads', () => {
           createdById: f.user.id,
         },
       });
-      await h.admin.$executeRaw`UPDATE "tasks" SET "projectId" = ${f.projectB.id} WHERE "id" = ${crossProject.id}`;
+      await h.admin
+        .$executeRaw`UPDATE "tasks" SET "projectId" = ${f.projectB.id} WHERE "id" = ${crossProject.id}`;
       const { service } = h.service(mode, f.a);
       const userRows = await service.getUserTasks(f.a, f.user, f.user.id);
       expect(userRows.map((r) => r.id)).toEqual([cleanA.id]);
       const overdueRows = await service.getOverdueTasks(f.a, f.user);
       expect(overdueRows.map((r) => r.id)).toEqual([cleanA.id]);
       // The malformed row is untouched in the database.
-      expect(
-        (await h.admin.task.findUnique({ where: { id: crossProject.id } }))?.projectId,
-      ).toBe(f.projectB.id);
+      expect((await h.admin.task.findUnique({ where: { id: crossProject.id } }))?.projectId).toBe(
+        f.projectB.id,
+      );
     });
 
     it(`${mode}: getUserTasks with organizationId keeps the org clause AND the workspace clause`, async () => {
