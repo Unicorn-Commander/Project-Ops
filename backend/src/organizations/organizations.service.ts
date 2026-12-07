@@ -147,7 +147,7 @@ export class OrganizationsService {
         // CLIENT role: Only see their organization tree
         if (userRole === UserRole.CLIENT) {
           const userContact = await tx.contact.findFirst({
-            where: { userId },
+            where: { userId, workspaceId },
             select: { organizationId: true },
           });
 
