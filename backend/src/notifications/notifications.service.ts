@@ -63,6 +63,10 @@ export const NotificationEntityType = {
 export class NotificationsService {
   private readonly logger = new Logger(NotificationsService.name);
 
+  private requireWorkspace(workspaceId: string): void {
+    if (!workspaceId?.trim()) throw new Error('Notifications require a non-empty workspaceId');
+  }
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly workspaceContext: WorkspaceContextService,
@@ -163,13 +167,14 @@ export class NotificationsService {
    * by workspace; the explicit `userId` filter scopes to the owner).
    */
   async markRead(workspaceId: string, user: User, id: string): Promise<Notification> {
+    this.requireWorkspace(workspaceId);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
         // Scope the update by BOTH id and userId so a member can never flip
         // someone else's notification (RLS already fences the workspace).
         const result = await tx.notification.updateMany({
-          where: { id, userId: user.id, readAt: null },
+          where: { id, userId: user.id, workspaceId, readAt: null },
           data: { readAt: new Date() },
         });
 
@@ -178,7 +183,7 @@ export class NotificationsService {
           // scoped read so an already-read row returns 200 (idempotent) and a
           // truly-missing one returns 404.
           const existing = await tx.notification.findFirst({
-            where: { id, userId: user.id },
+            where: { id, userId: user.id, workspaceId },
           });
           if (!existing) {
             throw new NotFoundException(`Notification ${id} not found`);
@@ -188,7 +193,7 @@ export class NotificationsService {
 
         // Return the freshly-updated row.
         return tx.notification.findFirstOrThrow({
-          where: { id, userId: user.id },
+          where: { id, userId: user.id, workspaceId },
         });
       },
       workspaceId,
@@ -200,11 +205,12 @@ export class NotificationsService {
    * workspace. Returns the number updated.
    */
   async markAllRead(workspaceId: string, user: User): Promise<{ updated: number }> {
+    this.requireWorkspace(workspaceId);
     const { count } = await this.workspaceContext.runForUser(
       user,
       (tx) =>
         tx.notification.updateMany({
-          where: { userId: user.id, readAt: null },
+          where: { userId: user.id, workspaceId, readAt: null },
           data: { readAt: new Date() },
         }),
       workspaceId,
@@ -302,10 +308,11 @@ export class NotificationsService {
     user: User,
     params: { skip?: number; take?: number; unreadOnly?: boolean },
   ): Promise<{ notifications: Notification[]; total: number; unreadCount: number }> {
+    this.requireWorkspace(workspaceId);
     const take = clampLimit(params.take);
     const skip = clampOffset(params.skip);
 
-    const where: Prisma.NotificationWhereInput = { userId: user.id };
+    const where: Prisma.NotificationWhereInput = { userId: user.id, workspaceId };
     if (params.unreadOnly) where.readAt = null;
 
     return this.workspaceContext.runForUser(
@@ -321,7 +328,7 @@ export class NotificationsService {
           tx.notification.count({ where }),
           // Always surface the unread badge count alongside the page, regardless
           // of the unreadOnly filter, so the client never needs a second call.
-          tx.notification.count({ where: { userId: user.id, readAt: null } }),
+          tx.notification.count({ where: { userId: user.id, workspaceId, readAt: null } }),
         ]);
         return { notifications, total, unreadCount };
       },
@@ -331,9 +338,10 @@ export class NotificationsService {
 
   /** The current user's unread notification count in the active workspace. */
   async unreadCount(workspaceId: string, user: User): Promise<number> {
+    this.requireWorkspace(workspaceId);
     return this.workspaceContext.runForUser(
       user,
-      (tx) => tx.notification.count({ where: { userId: user.id, readAt: null } }),
+      (tx) => tx.notification.count({ where: { userId: user.id, workspaceId, readAt: null } }),
       workspaceId,
     );
   }

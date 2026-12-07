@@ -65,7 +65,7 @@ describe('NotificationsService.findForUser', () => {
     });
 
     const findArgs = fullTx.notification.findMany.mock.calls[0][0];
-    expect(findArgs.where).toEqual({ userId: 'u-self', readAt: null });
+    expect(findArgs.where).toEqual({ userId: 'u-self', workspaceId: 'ws1', readAt: null });
     expect(findArgs.orderBy).toEqual({ createdAt: 'desc' });
     expect(out).toMatchObject({ total: 1, unreadCount: 1 });
     expect(out.notifications).toHaveLength(1);
@@ -83,6 +83,7 @@ describe('NotificationsService.findForUser', () => {
 
     expect(fullTx.notification.findMany.mock.calls[0][0].where).toEqual({
       userId: 'u-self',
+      workspaceId: 'ws1',
     });
   });
 });
@@ -97,7 +98,7 @@ describe('NotificationsService.unreadCount', () => {
 
     expect(n).toBe(3);
     expect(fullTx.notification.count).toHaveBeenCalledWith({
-      where: { userId: 'u-self', readAt: null },
+      where: { userId: 'u-self', workspaceId: 'ws1', readAt: null },
     });
   });
 });
@@ -112,7 +113,7 @@ describe('NotificationsService.markAllRead', () => {
 
     expect(r).toEqual({ updated: 4 });
     const args = fullTx.notification.updateMany.mock.calls[0][0];
-    expect(args.where).toEqual({ userId: 'u-self', readAt: null });
+    expect(args.where).toEqual({ userId: 'u-self', workspaceId: 'ws1', readAt: null });
     expect(args.data.readAt).toBeInstanceOf(Date);
   });
 });
@@ -133,6 +134,7 @@ describe('NotificationsService.markRead', () => {
     expect(fullTx.notification.updateMany.mock.calls[0][0].where).toEqual({
       id: 'n1',
       userId: 'u-self',
+      workspaceId: 'ws1',
       readAt: null,
     });
   });
