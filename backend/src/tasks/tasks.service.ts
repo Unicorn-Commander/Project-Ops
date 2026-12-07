@@ -484,6 +484,7 @@ export class TasksService {
    * created already assigned) for the automations + webhooks engines.
    */
   async create(workspaceId: string, user: User, createTaskDto: CreateTaskDto) {
+    this.requireWorkspaceId(workspaceId);
     const guest = await this.guestScope(user, workspaceId);
     const task = await this.workspaceContext.runForUser(
       user,

@@ -56,6 +56,7 @@ function makeService(opts: {
   taskFindFirst?: (args: any) => Promise<any>;
   auditLog?: (args: any) => Promise<any>;
   orgFindFirst?: (args: any) => Promise<any>;
+  prisma?: any;
 }) {
   const tx: any = {
     // The MCP prefix resolver runs a parameterized LIKE through $queryRaw on
@@ -124,7 +125,7 @@ function makeService(opts: {
     : undefined;
 
   const svc = new TasksService(
-    {} as any, // prisma
+    (opts.prisma ?? {}) as any,
     workspaceContext as any,
     {} as any, // emailService
     { get: (k: string, d: any) => opts.env?.[k] ?? d } as any, // configService
@@ -135,6 +136,29 @@ function makeService(opts: {
 
   return { svc, tx, emit, customFields, audit, workspaceContext };
 }
+
+describe('TasksService.create — workspace guard', () => {
+  it.each([undefined, '', '   '])(
+    'rejects workspace %p before membership or Prisma access',
+    async (workspaceId) => {
+      const prismaCall = jest.fn();
+      const prisma = { $transaction: prismaCall, membership: { findFirst: prismaCall } };
+      const { svc, workspaceContext } = makeService({
+        prisma,
+        projectCaller: async () => {
+          throw new Error('membership lookup reached');
+        },
+      });
+
+      await expect(
+        svc.create(workspaceId as string, user, { projectId: 'p1', title: 'Task' } as any),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(workspaceContext.projectCaller).not.toHaveBeenCalled();
+      expect(workspaceContext.runForUser).not.toHaveBeenCalled();
+      expect(prismaCall).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe('TasksService.createInTx — subtask parent validation', () => {
   it('rejects a parent task that does not exist', async () => {
