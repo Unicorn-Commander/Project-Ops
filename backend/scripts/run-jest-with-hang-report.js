@@ -11,10 +11,11 @@
 //    the last one that did not print a final line). The full jest log is
 //    kept for inspection.
 //
-// The budget is the LAST CLI argument, in milliseconds, and must stay
-// comfortably below the CI step timeout that wraps this script.
+// The budget is `--budget-ms <milliseconds>`, a flag pair that can sit
+// anywhere in the jest arg list, and must stay comfortably below the CI job
+// timeout that wraps this script.
 //
-// Usage: node scripts/run-jest-with-hang-report.js [jest args...] <budget-ms>
+// Usage: node scripts/run-jest-with-hang-report.js [jest args...] --budget-ms <ms> [more jest args]
 'use strict';
 
 const { spawnSync, spawn } = require('node:child_process');
@@ -22,14 +23,22 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const args = process.argv.slice(2);
+// The budget is passed as `--budget-ms <milliseconds>` (a pair), so it can
+// sit anywhere in the jest arg list; it must stay comfortably below the CI
+// job timeout that wraps this script.
 let budgetMs = null;
-const last = args[args.length - 1];
-if (last !== undefined && /^\d+$/.test(last)) {
-  budgetMs = Number.parseInt(last, 10);
-  args.pop();
+for (let i = 0; i < args.length - 1; i++) {
+  if (args[i] === '--budget-ms') {
+    const v = args[i + 1];
+    if (/^\d+$/.test(v)) {
+      budgetMs = Number.parseInt(v, 10);
+    }
+    args.splice(i, 2);
+    break;
+  }
 }
 if (budgetMs === null || budgetMs <= 0) {
-  console.error('run-jest-with-hang-report: missing <budget-ms> as last argument');
+  console.error('run-jest-with-hang-report: missing --budget-ms <ms> argument');
   process.exit(2);
 }
 

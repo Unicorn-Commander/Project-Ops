@@ -105,7 +105,7 @@ jobs:
         # again burn the 60-min job timeout without a culprit.
         env:
           NODE_OPTIONS: --max-old-space-size=4096
-        run: node scripts/run-jest-with-hang-report.js --ci --runInBand --testTimeout 30000 4500000
+        run: node scripts/run-jest-with-hang-report.js --ci --runInBand --testTimeout 30000 --budget-ms 4500000
 
   # ---------------------------------------------------------------------------
   # BACKEND INTEGRATION — the RLS isolation proof against a real Postgres as
@@ -212,7 +212,7 @@ jobs:
         run: >-
           node scripts/run-jest-with-hang-report.js
           --config tests/jest-integration.json --runInBand --testTimeout 30000
-          1500000 --runTestsByPath
+          --budget-ms 1500000 --runTestsByPath
           tests/integration/rlsonly/audit.integration.test.ts
           tests/integration/rlsonly/notifications.integration.test.ts
           tests/integration/invitations/workspace-invitations.integration.test.ts
@@ -283,7 +283,7 @@ jobs:
           curl -sf http://127.0.0.1:55520/minio/health/live || { cat /tmp/minio.log; exit 1; }
           # PO-CI-HANG-1: same hang-report wrapper and test naming as the other
           # integration step above, with the step-sized budget (25 min).
-          node scripts/run-jest-with-hang-report.js --config tests/jest-integration.json --runInBand --testTimeout 30000 1500000 --runTestsByPath tests/integration/documents/documents.integration.test.ts
+          node scripts/run-jest-with-hang-report.js --config tests/jest-integration.json --runInBand --testTimeout 30000 --budget-ms 1500000 --runTestsByPath tests/integration/documents/documents.integration.test.ts
 
   # ---------------------------------------------------------------------------
   # FRONTEND — install, lint, typecheck, production build.
