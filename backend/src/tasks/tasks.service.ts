@@ -1820,8 +1820,11 @@ export class TasksService {
 
   /**
    * Get the direct subtasks of a task. 404s if the parent task isn't visible in
-   * the active workspace. Each subtask carries `_count.subtasks`/`_count.comments`
-   * so the UI can render nested counts without an N+1 follow-up.
+   * the active workspace. Every query below carries an explicit workspaceId
+   * predicate because the self-host owner role BYPASSES RLS (PO-RLSONLY, #241
+   * pattern); under live RLS the predicate is a harmless duplicate of the
+   * policy. Each subtask carries `_count.subtasks`/`_count.comments` so the UI
+   * can render nested counts without an N+1 follow-up.
    */
   async getSubtasks(workspaceId: string, user: User, parentTaskId: string) {
     this.requireWorkspaceId(workspaceId);
@@ -1831,7 +1834,7 @@ export class TasksService {
       async (tx) => {
         await assertGuestTaskReadable(tx, guest, parentTaskId);
         const parent = await tx.task.findUnique({
-          where: { id: parentTaskId },
+          where: { id: parentTaskId, workspaceId },
           select: { id: true },
         });
         if (!parent) {
@@ -1839,7 +1842,7 @@ export class TasksService {
         }
 
         const tasks = await tx.task.findMany({
-          where: this.fenced({ parentTaskId }, guest),
+          where: this.fenced({ parentTaskId, workspaceId }, guest),
           orderBy: [{ priority: 'desc' }, { dueDate: 'asc' }, { createdAt: 'desc' }],
           include: {
             assignedTo: {
@@ -1860,8 +1863,11 @@ export class TasksService {
             },
             _count: {
               select: {
-                comments: true,
-                subtasks: true,
+                // Nested counts are relation-only, so they need the workspace
+                // fence on their own (the `as any` rides out the generated
+                // Prisma types, which predate per-relation count filters).
+                comments: { where: { workspaceId } } as any,
+                subtasks: { where: { workspaceId } } as any,
               },
             },
           },
