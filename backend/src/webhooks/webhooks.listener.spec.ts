@@ -1,4 +1,5 @@
 import { WebhooksListener } from './webhooks.listener';
+import { Logger } from '@nestjs/common';
 
 /** Let detached fan-out microtasks settle. */
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -17,6 +18,59 @@ function makeListener(
 }
 
 describe('WebhooksListener', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each(['lookup', 'delivery'])(
+    'PO-SILENT-2 r3 1: hides payload markers in %s error constructor names',
+    async (stage) => {
+      const { listener, webhooks, delivery } = makeListener();
+      const logs = ['error', 'warn', 'log', 'debug', 'verbose', 'fatal'].map((level) =>
+        jest.spyOn(Logger.prototype, level as 'error').mockImplementation(() => undefined),
+      );
+      class PRIVATE_PAYLOAD_MARKER extends Error {}
+      const failingCall =
+        stage === 'lookup' ? webhooks.findEnabledTargetsForEvent : delivery.deliverToTargets;
+      failingCall.mockRejectedValue(new PRIVATE_PAYLOAD_MARKER('private'));
+
+      expect(() => listener.onTaskCreated({ workspaceId: 'ws1', taskId: 't1' })).not.toThrow();
+      await expect(flush()).resolves.toBeUndefined();
+
+      expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toContain(
+        'PRIVATE_PAYLOAD_MARKER',
+      );
+      expect(logs[0].mock.calls).toEqual([
+        ['Webhook fan-out crashed for task.created (ws=ws1, class=OtherError)'],
+      ]);
+    },
+  );
+
+  it.each(['lookup', 'delivery'])(
+    'PO-SILENT-2 r2 2: contains %s failures without logging payload or query text',
+    async (stage) => {
+      const { listener, webhooks, delivery } = makeListener();
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      const failure = Object.assign(
+        new Error('payload=PRIVATE_PAYLOAD_MARKER https://hooks.example.com/?token=QUERY_MARKER'),
+        { code: 'P2002' },
+      );
+      const failingCall =
+        stage === 'lookup' ? webhooks.findEnabledTargetsForEvent : delivery.deliverToTargets;
+      failingCall.mockRejectedValue(failure);
+
+      expect(() => listener.onTaskCreated({ workspaceId: 'ws1', taskId: 't1' })).not.toThrow();
+      await expect(flush()).resolves.toBeUndefined();
+
+      const logged = JSON.stringify(error.mock.calls);
+      expect(logged).not.toContain('PRIVATE_PAYLOAD_MARKER');
+      expect(logged).not.toContain('QUERY_MARKER');
+      expect(logged).not.toContain('https://');
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith(
+        'Webhook fan-out crashed for task.created (ws=ws1, class=Error, code=P2002)',
+      );
+    },
+  );
+
   it('resolves subscribers for the workspace and dispatches a correctly-shaped envelope', async () => {
     const { listener, webhooks, delivery } = makeListener();
 

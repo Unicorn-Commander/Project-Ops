@@ -133,13 +133,16 @@ export class OrganizationsService {
       userId?: string;
     },
   ): Promise<{ organizations: Organization[]; total: number }> {
+    if (typeof workspaceId !== 'string' || workspaceId.trim() === '') {
+      throw new BadRequestException('workspaceId is required');
+    }
     const { skip, take, where = {}, orderBy, userRole, userId } = params || {};
 
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
         // Build where clause based on role
-        let finalWhere = { ...where };
+        let finalWhere: Prisma.OrganizationWhereInput = { ...where, workspaceId };
 
         // CLIENT role: Only see their organization tree
         if (userRole === UserRole.CLIENT) {
@@ -577,20 +580,23 @@ export class OrganizationsService {
   }
 
   async getStats(workspaceId: string, user: User): Promise<any> {
+    if (typeof workspaceId !== 'string' || workspaceId.trim() === '') {
+      throw new BadRequestException('workspaceId is required');
+    }
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
         const [totalOrganizations, activeOrganizations, organizationsByType, withPortalAccess] =
           await Promise.all([
-            tx.organization.count(),
-            tx.organization.count({ where: { isActive: true } }),
+            tx.organization.count({ where: { workspaceId } }),
+            tx.organization.count({ where: { workspaceId, isActive: true } }),
             tx.organization.groupBy({
               by: ['type'],
               _count: true,
-              where: { isActive: true },
+              where: { workspaceId, isActive: true },
             }),
             tx.organization.count({
-              where: { portalAccessEnabled: true, isActive: true },
+              where: { workspaceId, portalAccessEnabled: true, isActive: true },
             }),
           ]);
 
@@ -607,7 +613,7 @@ export class OrganizationsService {
         );
 
         const totalContacts = await tx.contact.count({
-          where: { organizationId: { not: null } },
+          where: { workspaceId, organizationId: { not: null } },
         });
 
         return {

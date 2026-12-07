@@ -3,6 +3,7 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { WebhooksService } from './webhooks.service';
 import { WebhookDeliveryService } from './webhook-delivery.service';
 import { WEBHOOK_EVENTS, WebhookEventEnvelope, WebhookEventName } from './webhook-events';
+import { webhookErrorMetadata } from './webhook-error-metadata';
 
 /**
  * Minimal contract the webhooks fan-out needs from ANY domain event: a
@@ -95,9 +96,7 @@ export class WebhooksListener {
     // never become an unhandled rejection.
     void this.fanOut(event, workspaceId, payload).catch((err) => {
       this.logger.error(
-        `Webhook fan-out crashed for ${event} (ws=${workspaceId}): ${
-          err instanceof Error ? err.message : String(err)
-        }`,
+        `Webhook fan-out crashed for ${event} (ws=${workspaceId}, ${webhookErrorMetadata(err)})`,
       );
     });
   }

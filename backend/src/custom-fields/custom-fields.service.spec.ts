@@ -47,6 +47,20 @@ function txWithDefs(defs: any[]) {
 }
 
 describe('CustomFieldsService.findAllForEntity', () => {
+  it.each([undefined, ''])(
+    'rejects a missing workspace before querying (%p)',
+    async (workspaceId) => {
+      const findMany = jest.fn();
+      const { svc } = makeService({ customFieldDefinition: { findMany } });
+
+      await expect(
+        svc.findAllForEntity(workspaceId as any, user, CustomFieldEntity.TASK),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(findMany).not.toHaveBeenCalled();
+    },
+  );
+
   it('orders by position then label, filtered by entity, inside the workspace tx', async () => {
     const findMany = jest.fn(async (_args: any) => [def()]);
     const { svc } = makeService({ customFieldDefinition: { findMany } });
@@ -54,7 +68,7 @@ describe('CustomFieldsService.findAllForEntity', () => {
     await svc.findAllForEntity('ws1', user, CustomFieldEntity.TASK);
 
     const args = findMany.mock.calls[0][0];
-    expect(args.where).toEqual({ entity: CustomFieldEntity.TASK });
+    expect(args.where).toEqual({ workspaceId: 'ws1', entity: CustomFieldEntity.TASK });
     expect(args.orderBy).toEqual([{ position: 'asc' }, { label: 'asc' }]);
   });
 });

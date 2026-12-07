@@ -71,11 +71,14 @@ export class CustomFieldsService {
     user: User,
     entity: CustomFieldEntity,
   ): Promise<CustomFieldDefinition[]> {
+    if (typeof workspaceId !== 'string' || workspaceId.trim() === '') {
+      throw new BadRequestException('workspaceId is required');
+    }
     return this.workspaceContext.runForUser(
       user,
       (tx) =>
         tx.customFieldDefinition.findMany({
-          where: { entity },
+          where: { workspaceId, entity },
           orderBy: [{ position: 'asc' }, { label: 'asc' }],
         }),
       workspaceId,

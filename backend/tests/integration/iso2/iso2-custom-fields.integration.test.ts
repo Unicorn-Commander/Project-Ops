@@ -1,5 +1,10 @@
-import { PrismaClient } from '@prisma/client';
+import { CustomFieldEntity, PrismaClient } from '@prisma/client';
+import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../../src/prisma/prisma.service';
+import { MembershipService } from '../../../src/common/workspace/membership.service';
+import { WorkspaceContextService } from '../../../src/common/workspace/workspace-context.service';
+import { AuditService } from '../../../src/audit/audit.service';
+import { CustomFieldsService } from '../../../src/custom-fields/custom-fields.service';
 import { buildIso1App, createIso1Fixture, Iso1App, OTHER, RUNS, text } from '../iso1/iso1.harness';
 import {
   buildIso2App,
@@ -29,6 +34,9 @@ suite('ISO-2 custom fields: workspace A cannot touch workspace B field definitio
   let iso2: Iso2App;
   let fx: Iso2Fixture;
   let beforeB: { field: any };
+  let ownerPrisma: PrismaService;
+  let ownerCustomFields: CustomFieldsService;
+  let appCustomFields: CustomFieldsService;
   const originalDatabaseUrl = process.env.DATABASE_URL;
 
   beforeAll(async () => {
@@ -42,6 +50,20 @@ suite('ISO-2 custom fields: workspace A cannot touch workspace B field definitio
     iso = await buildIso1App(prisma);
     iso2 = await buildIso2App(prisma, iso);
     fx = await createIso2Fixture(admin, await createIso1Fixture(admin));
+    const ownerConfig = new ConfigService({ PROJECT_OPS_TENANCY_ENABLED: 'true' });
+    const appDatabaseUrl = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = process.env.INVITATION_ADMIN_DATABASE_URL;
+    ownerPrisma = new PrismaService();
+    await ownerPrisma.$connect();
+    process.env.DATABASE_URL = appDatabaseUrl;
+    const ownerMembership = new MembershipService(ownerPrisma, ownerConfig);
+    const ownerWorkspace = new WorkspaceContextService(ownerConfig, ownerPrisma, ownerMembership);
+    ownerCustomFields = new CustomFieldsService(
+      ownerPrisma,
+      ownerWorkspace,
+      new AuditService(ownerPrisma, ownerWorkspace),
+    );
+    appCustomFields = iso2.app.get(CustomFieldsService);
     beforeB = {
       field: await admin.customFieldDefinition.findUnique({ where: { id: fx.cfB.id } }),
     };
@@ -52,6 +74,7 @@ suite('ISO-2 custom fields: workspace A cannot touch workspace B field definitio
     await iso?.app.close();
     if (fx) await cleanupIso2Fixture(admin, fx);
     await prisma?.$disconnect();
+    await ownerPrisma?.$disconnect();
     await admin?.$disconnect();
     if (originalDatabaseUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = originalDatabaseUrl;
@@ -98,6 +121,16 @@ suite('ISO-2 custom fields: workspace A cannot touch workspace B field definitio
     const ids = (res.body as Array<{ id: string }>).map((f) => f.id);
     expect(ids).not.toContain(fx.cfB.id);
     expect(ids).toContain(fx.cfA.id);
+  });
+
+  it('PO-RLSONLY-1e: custom-field list is workspace-scoped for owner and app roles', async () => {
+    const [owner, app] = await Promise.all([
+      ownerCustomFields.findAllForEntity(fx.f.wsA, fx.f.managerA, CustomFieldEntity.TASK),
+      appCustomFields.findAllForEntity(fx.f.wsA, fx.f.managerA, CustomFieldEntity.TASK),
+    ]);
+
+    expect(owner.map((field) => field.id)).toEqual([fx.cfA.id]);
+    expect(app.map((field) => field.id)).toEqual([fx.cfA.id]);
   });
 
   it('POST /custom-fields: A creates its own definition; B count unchanged', async () => {

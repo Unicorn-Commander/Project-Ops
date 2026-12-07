@@ -57,7 +57,10 @@ export class AutomationsService {
     user: User,
     params: { trigger?: AutomationTrigger; enabled?: boolean } = {},
   ): Promise<AutomationRule[]> {
-    const where: Prisma.AutomationRuleWhereInput = {};
+    if (typeof workspaceId !== 'string' || workspaceId.trim() === '') {
+      throw new BadRequestException('workspaceId is required');
+    }
+    const where: Prisma.AutomationRuleWhereInput = { workspaceId };
     if (params.trigger) where.trigger = params.trigger;
     if (typeof params.enabled === 'boolean') where.enabled = params.enabled;
 
@@ -70,10 +73,13 @@ export class AutomationsService {
 
   /** One rule by id (404 when not visible in the active workspace). */
   async findOne(workspaceId: string, user: User, id: string): Promise<AutomationRule> {
+    if (typeof workspaceId !== 'string' || workspaceId.trim() === '') {
+      throw new BadRequestException('workspaceId is required');
+    }
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const rule = await tx.automationRule.findUnique({ where: { id } });
+        const rule = await tx.automationRule.findFirst({ where: { id, workspaceId } });
         if (!rule) throw new NotFoundException(`Automation rule ${id} not found`);
         return rule;
       },
