@@ -30,29 +30,9 @@ Project-Ops is an open-source workspace where a small company runs its projects,
 - **Built for agents.** A stateless Streamable HTTP MCP server at `/api/v1/mcp` with workspace-bound, scope-limited personal access tokens; every tool call is checked against the calling user's role and permissions.
 - **Self-hostable today.** Docker Compose brings up the app with local email/password sign-in; your own Keycloak adds optional OIDC sign-in.
 
-## Part of Unicorn Commander
-
-Project-Ops is one app of Unicorn Commander, a suite of open-source business apps that share one sign-in through Keycloak (optional OIDC) and expose their work to AI agents over MCP. The other apps cover accounting, contacts, customers, email and meetings; Project-Ops talks to them through explicit, individually configured integrations, and every one of them works standalone.
-
-### Agents and MCP
-
-Authenticate with `Authorization: Bearer <personal-access-token>`. A personal access token (prefix `po_pat_`) is bound to one workspace and grants selected scopes; tool execution also checks the user's role, so discovery of a tool does not mean the token may invoke it. Ask a running server for `tools/list` to see its available tools; time and billing tools disappear when `TIME_TRACKING_ENABLED` is off. For clients accepting an `mcpServers` configuration:
-
-```json
-{
-  "mcpServers": {
-    "project-ops": {
-      "type": "http",
-      "url": "http://127.0.0.1:3201/api/v1/mcp",
-      "headers": { "Authorization": "Bearer <personal-access-token>" }
-    }
-  }
-}
-```
-
-The [MCP guide](docs/MCP_FOR_CODING_AGENTS.md) covers token creation, scopes and revocation.
-
 ## Run it yourself
+
+### Quick start
 
 **Prerequisites:** Docker with Compose v2 and an interactive terminal. From the repository root:
 
@@ -80,6 +60,28 @@ Configuration is names only here; the [`.env.example`](.env.example) template ex
 
 Attachments need a reachable S3-compatible service; core projects, tasks and time tracking work without it. Secrets (database passwords, `JWT_SECRET`, an encryption key) are generated once into a named Docker volume: back that volume up together with the database. To work on the code, see [CONTRIBUTING.md](CONTRIBUTING.md) and the [docs index](docs/README.md).
 
+## Part of Unicorn Commander
+
+Project-Ops runs standalone. It is part of the Unicorn Commander suite: in the hosted suite the apps share one sign-in (Keycloak), and optional integrations connect Project-Ops to the accounting, customer, meeting and email apps. Self-hosted, it supports optional OIDC sign-in. Project-Ops exposes its work to AI agents over MCP.
+
+### Agents and MCP
+
+Authenticate with `Authorization: Bearer <personal-access-token>`. A personal access token (prefix `po_pat_`) is bound to one workspace and grants selected scopes; tool execution also checks the user's role, so discovery of a tool does not mean the token may invoke it. Ask a running server for `tools/list` to see its available tools; time and billing tools disappear when `TIME_TRACKING_ENABLED` is off. For clients accepting an `mcpServers` configuration:
+
+```json
+{
+  "mcpServers": {
+    "project-ops": {
+      "type": "http",
+      "url": "http://127.0.0.1:3201/api/v1/mcp",
+      "headers": { "Authorization": "Bearer <personal-access-token>" }
+    }
+  }
+}
+```
+
+The [MCP guide](docs/MCP_FOR_CODING_AGENTS.md) covers token creation, scopes and revocation.
+
 ## Multi-user and multi-tenant
 
 Work is scoped to a workspace. People join through invitations and hold one of the roles `GUEST`, `VIEWER`, `MEMBER`, `MANAGER`, `ADMIN` or `OWNER`, with a separate per-project role (`PROJECT_VIEWER`, `PROJECT_CONTRIBUTOR`, `PROJECT_MANAGER`); the last owner of a workspace is protected from removal. Data rows carry a `workspace_id`, and the migrations include row-level security policies keyed to a per-request workspace setting, with a `NOBYPASSRLS` runtime role intended for the application.
@@ -88,11 +90,11 @@ Being plain about the current state: the self-host Compose profile is a single-w
 
 ## Hosted version
 
-Hosted by Magic Unicorn at [https://unicorncommander.ai](https://unicorncommander.ai) (a Free account is open now).
+Hosted by Magic Unicorn at [https://unicorncommander.ai](https://unicorncommander.ai), where a Free account is open.
 
 ## Contributing and security
 
-Contributions are welcome: read [CONTRIBUTING.md](CONTRIBUTING.md), keep pull requests focused and run the backend lint, build and unit tests plus the frontend lint and build that CI exercises. Report suspected vulnerabilities privately through [SECURITY.md](SECURITY.md) or by email to support@unicorncommander.ai. Keep credentials, client records and production data out of issues.
+Contributions are welcome: read [CONTRIBUTING.md](CONTRIBUTING.md), keep pull requests focused and run the backend lint, build and unit tests plus the frontend lint and build that CI exercises. Report suspected vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Keep credentials, client records and production data out of issues.
 
 ## Licence
 
