@@ -30,6 +30,11 @@ interface SaveViewDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /**
+   * R4 (PO-ROUTES-1): plain failure sentence shown while the dialog stays
+   * open after a save failure, so the miss is visible and not silent.
+   */
+  message?: string | null;
+  /**
    * "create" → naming the current filter/sort snapshot as a new view.
    * "rename" → editing an existing owned view's name + shared flag.
    */
@@ -64,6 +69,7 @@ export function SaveViewDialog({
   mode,
   initialName = "",
   initialShared = false,
+  message = null,
   onSubmit,
 }: SaveViewDialogProps) {
   const [name, setName] = React.useState(initialName);
@@ -79,6 +85,9 @@ export function SaveViewDialog({
       setBusy(false);
     }
   }, [open, initialName, initialShared]);
+
+  // The failure line is parent-owned and lives only while the dialog is open
+  // (it is cleared when the parent closes it), so no effect is needed.
 
   const trimmed = name.trim();
   const canSubmit = trimmed.length > 0 && !busy;
@@ -120,6 +129,12 @@ export function SaveViewDialog({
           </DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
+
+        {message && (
+          <p className="text-sm text-destructive" role="alert">
+            {message}
+          </p>
+        )}
 
         <form
           onSubmit={(e) => {
