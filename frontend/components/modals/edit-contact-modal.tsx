@@ -67,6 +67,9 @@ export function EditContactModal({
 }: EditContactModalProps) {
   const [loading, setLoading] = useState(false);
   const [organizations, setOrganizations] = useState<Organization[]>([]);
+  // PO-SILENT-1 (S5): optional picker read — submit still works, but the
+  // picker must hint a failure instead of looking empty.
+  const [organizationsFailed, setOrganizationsFailed] = useState(false);
   const [selectedOrgId, setSelectedOrgId] = useState<string>("");
   const { toast } = useToast();
 
@@ -77,13 +80,18 @@ export function EditContactModal({
       try {
         const orgs = await getOrganizations({ isActive: true });
         setOrganizations(orgs);
+        setOrganizationsFailed(false);
       } catch (error) {
         console.error("Failed to fetch organizations:", logSafeError(error));
+        setOrganizationsFailed(true);
       }
     };
     if (open) {
       fetchOrganizations();
     }
+    // The org list is refetched when the modal opens; `contact` is only read
+    // as an "is anything selected" guard here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   const {
@@ -127,6 +135,8 @@ export function EditContactModal({
       // Set organization if client has one
       setSelectedOrgId(contact.organization?.id || "");
     }
+    // Re-seed the form when the contact changes; `open` only gates the work.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contact, reset]);
 
   const onSubmit = async (data: EditContactFormData) => {
@@ -281,6 +291,11 @@ export function EditContactModal({
                   ))}
                 </SelectContent>
               </Select>
+              {organizationsFailed && (
+                <p className="text-xs text-muted-foreground">
+                  Could not load organizations
+                </p>
+              )}
               <p className="text-xs text-muted-foreground">
                 Link this contact to an organization for better management
               </p>

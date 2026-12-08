@@ -25,6 +25,7 @@ import {
 import { useToast } from "@/components/ui/use-toast";
 import api from "@/lib/api";
 import { getContacts, type Contact } from "@/lib/contacts-api";
+import { logSafeError } from "@/lib/log-safe-error";
 import { X, Loader2, Plus, Search } from "lucide-react";
 import { CustomFieldInputs } from "@/components/custom-fields/custom-field-inputs";
 import { RecurrencePicker } from "@/components/custom-fields/recurrence-picker";
@@ -166,6 +167,9 @@ export function CreateProjectModal({
 }: CreateProjectModalProps) {
   const [loading, setLoading] = useState(false);
   const [clients, setClients] = useState<Contact[]>([]);
+  // PO-SILENT-1 (S5): the client picker is optional (the form submits without
+  // it), but a failed read must say so instead of showing "No clients found".
+  const [clientsFailed, setClientsFailed] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [showClientSelector, setShowClientSelector] = useState(false);
   const [customFields, setCustomFields] = useState<CustomFieldValueMap>({});
@@ -241,8 +245,12 @@ export function CreateProjectModal({
       try {
         const response = await getContacts({ take: 100, isActive: true });
         setClients(response.data);
+        setClientsFailed(false);
       } catch (error) {
-        // Silent error - clients optional
+        // Optional read: the form still submits, but the picker must not
+        // present the empty list as "no clients exist" (PO-SILENT-1 S5).
+        console.error("Error fetching clients:", logSafeError(error));
+        setClientsFailed(true);
       }
     };
     if (isOpen) {
@@ -258,6 +266,9 @@ export function CreateProjectModal({
     if (preselectedClientId && clients.length > 0 && isOpen) {
       handleClientSelect(preselectedClientId);
     }
+    // handleClientSelect is recreated each render and only reads `clients`,
+    // which is already a dependency.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preselectedClientId, clients, isOpen]);
 
   // Populate fields when a client is selected
@@ -419,7 +430,11 @@ export function CreateProjectModal({
                       />
                     </div>
                     <div className="max-h-48 overflow-y-auto space-y-2">
-                      {filteredClients.length === 0 ? (
+                      {clientsFailed ? (
+                        <p className="text-sm text-muted-foreground text-center py-4">
+                          Could not load clients
+                        </p>
+                      ) : filteredClients.length === 0 ? (
                         <p className="text-sm text-muted-foreground text-center py-4">
                           No clients found
                         </p>

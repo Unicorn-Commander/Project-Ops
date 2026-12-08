@@ -35,6 +35,9 @@ export function EditOrganizationModal({ isOpen, organization, onClose, onSuccess
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [parentOrganizations, setParentOrganizations] = useState<Organization[]>([]);
+  // PO-SILENT-1 (S5): optional picker read — submit still works, but a failed
+  // load must hint instead of hiding the picker with no explanation.
+  const [parentOrgsFailed, setParentOrgsFailed] = useState(false);
   const [formData, setFormData] = useState<UpdateOrganizationDto>({
     name: organization.name,
     type: organization.type,
@@ -71,6 +74,9 @@ export function EditOrganizationModal({ isOpen, organization, onClose, onSuccess
         notes: organization.notes || '',
       });
     }
+    // loadParentOrganizations is recreated each render; the read is keyed by
+    // (isOpen, organization) on purpose.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, organization]);
 
   async function loadParentOrganizations() {
@@ -79,8 +85,10 @@ export function EditOrganizationModal({ isOpen, organization, onClose, onSuccess
       // Filter out the current organization and its descendants
       const filtered = orgs.filter(org => org.id !== organization.id);
       setParentOrganizations(filtered);
+      setParentOrgsFailed(false);
     } catch (error) {
       console.error('Failed to load parent organizations:', logSafeError(error));
+      setParentOrgsFailed(true);
     }
   }
 
@@ -295,7 +303,7 @@ export function EditOrganizationModal({ isOpen, organization, onClose, onSuccess
           </div>
 
           {/* Hierarchy */}
-          {organization.type !== 'AGENCY' && parentOrganizations.length > 0 && (
+          {organization.type !== 'AGENCY' && (parentOrganizations.length > 0 || parentOrgsFailed) && (
             <div>
               <label className="block text-sm font-medium text-foreground mb-2">
                 Parent Organization
@@ -312,6 +320,11 @@ export function EditOrganizationModal({ isOpen, organization, onClose, onSuccess
                   </option>
                 ))}
               </select>
+              {parentOrgsFailed && (
+                <p className="text-xs text-muted-foreground mt-1">
+                  Could not load parent organizations
+                </p>
+              )}
               <p className="text-xs text-muted-foreground mt-1">
                 Link this organization to a parent CPA firm
               </p>

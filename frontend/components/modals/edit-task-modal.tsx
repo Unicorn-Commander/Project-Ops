@@ -86,6 +86,9 @@ export function EditTaskModal({
 }: EditTaskModalProps) {
   const [loading, setLoading] = useState(false);
   const [users, setUsers] = useState<User[]>([]);
+  // PO-SILENT-1 (S5): optional picker read — submit still works, but the
+  // picker must hint a failure instead of looking empty.
+  const [usersFailed, setUsersFailed] = useState(false);
   const [customFields, setCustomFields] = useState<CustomFieldValueMap>({});
   // Hide the custom-fields heading (and hint) when no TASK fields are defined.
   const [hasCustomFields, setHasCustomFields] = useState(false);
@@ -143,8 +146,10 @@ export function EditTaskModal({
         params: { role: "ADMIN,MANAGER,STAFF" },
       });
       setUsers(response.data.data || response.data);
+      setUsersFailed(false);
     } catch (error) {
       console.error("Error fetching users:", logSafeError(error));
+      setUsersFailed(true);
     }
   };
 
@@ -387,6 +392,11 @@ export function EditTaskModal({
                       ))}
                     </SelectContent>
                   </Select>
+                  {usersFailed && (
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Could not load users
+                    </p>
+                  )}
                 </div>
               </div>
             </div>

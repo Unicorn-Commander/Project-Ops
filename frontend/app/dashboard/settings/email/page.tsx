@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Card } from "@/components/ui/card";
@@ -27,7 +27,6 @@ import {
   CheckCircle,
   XCircle,
   AlertCircle,
-  Copy,
   ChevronDown,
   ChevronUp,
   ExternalLink,
@@ -55,6 +54,12 @@ export default function EmailSettingsPage() {
   const [testingEmail, setTestingEmail] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [config, setConfig] = useState<EmailConfigResponse | null>(null);
+  // PO-SILENT-1 (S4): a failed admin email-config load used to leave the form
+  // on its defaults with no hint, and Save would then overwrite the real
+  // config with those defaults. Save stays disabled until a load succeeds.
+  const [configLoadState, setConfigLoadState] = useState<
+    "LOADING" | "LOADED" | "FAILED"
+  >("LOADING");
   const [showInstructions, setShowInstructions] = useState(false);
   const [testRecipient, setTestRecipient] = useState("");
 
@@ -95,31 +100,35 @@ export default function EmailSettingsPage() {
   }, [user, router, toast]);
 
   // Load existing configuration
-  useEffect(() => {
-    const loadConfig = async () => {
-      try {
-        const data = await getEmailConfig();
-        if (data) {
-          setConfig(data);
-          setValue("provider", data.provider as any);
-          setValue("smtpHost", data.smtpHost);
-          setValue("smtpPort", data.smtpPort);
-          setValue("useTLS", data.useTLS);
-          setValue("email", data.email);
-          setValue("fromName", data.fromName);
-          setValue("enabled", data.enabled);
-          setTestRecipient(user?.email || "");
-        } else {
-          setTestRecipient(user?.email || "");
-        }
-      } catch (error) {
-        console.error("Failed to load email config:", logSafeError(error));
+  const loadConfig = useCallback(async () => {
+    setConfigLoadState("LOADING");
+    try {
+      const data = await getEmailConfig();
+      if (data) {
+        setConfig(data);
+        setValue("provider", data.provider as any);
+        setValue("smtpHost", data.smtpHost);
+        setValue("smtpPort", data.smtpPort);
+        setValue("useTLS", data.useTLS);
+        setValue("email", data.email);
+        setValue("fromName", data.fromName);
+        setValue("enabled", data.enabled);
+        setTestRecipient(user?.email || "");
+      } else {
+        setTestRecipient(user?.email || "");
       }
-    };
+      setConfigLoadState("LOADED");
+    } catch (error) {
+      console.error("Failed to load email config:", logSafeError(error));
+      setConfigLoadState("FAILED");
+    }
+  }, [user, setValue]);
+
+  useEffect(() => {
     if (user?.role === "ADMIN") {
       loadConfig();
     }
-  }, [user, setValue]);
+  }, [user, loadConfig]);
 
   // Update SMTP settings when provider changes
   useEffect(() => {
@@ -161,9 +170,9 @@ export default function EmailSettingsPage() {
       return;
     }
 
-    setTestingEmail(true);
-    try {
-      const result = await sendTestEmail(testRecipient);
+      setTestingEmail(true);
+      try {
+        await sendTestEmail(testRecipient);
       toast({
         title: "Success",
         description: `Test email sent successfully to ${testRecipient}`,
@@ -206,14 +215,6 @@ export default function EmailSettingsPage() {
     }
   };
 
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    toast({
-      title: "Copied",
-      description: "Text copied to clipboard",
-    });
-  };
-
   const maskPassword = (password: string) => {
     if (!password || password.length < 4) return "****";
     return password.substring(0, 4) + "*".repeat(password.length - 4);
@@ -232,6 +233,26 @@ export default function EmailSettingsPage() {
           Configure SMTP settings for sending emails from Project Ops
         </p>
       </div>
+
+      {/* Load failure (PO-SILENT-1 S4): never present the defaults as saved */}
+      {configLoadState === "FAILED" && (
+        <Card className="p-4 border-red-500/40 bg-red-500/5">
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-sm text-red-600 dark:text-red-400">
+              Could not load the saved email configuration. The form shows
+              defaults, not your saved settings.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void loadConfig()}
+            >
+              Retry
+            </Button>
+          </div>
+        </Card>
+      )}
 
       {/* Current Status */}
       {config && (
@@ -589,7 +610,7 @@ export default function EmailSettingsPage() {
             <Button
               type="submit"
               className="w-full bg-primary hover:bg-primary/90"
-              disabled={loading}
+              disabled={loading || configLoadState !== "LOADED"}
             >
               {loading ? "Saving..." : "Save Configuration"}
             </Button>

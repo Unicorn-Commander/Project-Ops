@@ -69,8 +69,6 @@ import {
   User,
   Mail,
   Phone,
-  FileText,
-  MessageSquare,
   Edit,
   DollarSign,
   CheckSquare,
@@ -174,6 +172,9 @@ export default function ProjectDetailPage() {
     fetchProjectTasks();
     fetchBudget();
     fetchProjectApprovals();
+    // The fetchers are plain functions recreated each render; the read is
+    // keyed by projectId on purpose (repo pattern).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
   const fetchProjectDetails = async () => {
@@ -291,6 +292,13 @@ export default function ProjectDetailPage() {
       .catch((error) => {
         if (!cancelled) {
           console.error("Error fetching deep-linked task:", logSafeError(error));
+          // PO-SILENT-1 (S3): a failed deep-link fetch must say so; the board
+          // stays usable, but silence read as "the task does not exist".
+          toast({
+            title: "Error",
+            description: "Could not open that task",
+            variant: "destructive",
+          });
         }
       })
       .finally(() => {
@@ -302,7 +310,7 @@ export default function ProjectDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [handleTaskClick, loadedTasksProjectId, loadingTasks, projectId, taskId, tasks]);
+  }, [handleTaskClick, loadedTasksProjectId, loadingTasks, projectId, taskId, tasks, toast]);
 
   const handleEditTaskClick = () => {
     setIsTaskDetailsModalOpen(false);

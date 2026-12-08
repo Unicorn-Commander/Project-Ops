@@ -46,7 +46,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
-import { Trash2 as TrashIcon, ChevronDown as ChevronDownIcon, CheckSquare as CheckSquareIcon, Square as SquareIcon } from "lucide-react";
+import { Trash2 as TrashIcon, ChevronDown as ChevronDownIcon } from "lucide-react";
 import api from "@/lib/api";
 import { ExportCsvButton } from "@/components/ui/export-csv-button";
 import { useStarred } from "@/lib/starred";
@@ -95,6 +95,9 @@ export default function MyTasksPage() {
   const currentUser = useAuthStore((s) => s.user);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [overdueTasks, setOverdueTasks] = useState<Task[]>([]);
+  // PO-SILENT-1 (S1): a failed overdue-tasks read must not render as "0
+  // overdue". The flag lets the Overdue card say "could not load" instead.
+  const [overdueLoadFailed, setOverdueLoadFailed] = useState(false);
   // True only until the first list read resolves. Refetches driven by search /
   // sort / status update the list in place and must NOT re-show the full-page
   // skeleton (which would otherwise flash on every keystroke). `refetching`
@@ -193,9 +196,11 @@ export default function MyTasksPage() {
       // Handle both response formats: array directly or { data: [...] }
       const tasksData = Array.isArray(response) ? response : (response.data || []);
       setOverdueTasks(tasksData);
+      setOverdueLoadFailed(false);
     } catch (error) {
       console.error("Error fetching overdue tasks:", logSafeError(error));
       setOverdueTasks([]);
+      setOverdueLoadFailed(true);
     }
   }, [activeClientId]);
 
@@ -540,9 +545,15 @@ export default function MyTasksPage() {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm font-medium text-muted-foreground">Overdue</p>
-                <p className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">
-                  {taskCounts.overdue}
-                </p>
+                {overdueLoadFailed ? (
+                  <p className="text-sm font-medium text-rose-600 dark:text-rose-400 mt-1">
+                    Could not load overdue tasks
+                  </p>
+                ) : (
+                  <p className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1">
+                    {taskCounts.overdue}
+                  </p>
+                )}
               </div>
               <div className={`h-10 w-10 rounded-lg flex items-center justify-center ${iconWellClass("rose")}`}>
                 <AlertTriangle className="h-5 w-5" />
