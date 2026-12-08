@@ -5,7 +5,9 @@ import {
   clientSignupFragmentHref,
   clientSignupHeaders,
   clientSignupRequest,
+  isSignupClosedError,
   readFragmentToken,
+  SIGNUP_CLOSED_MESSAGE,
   takeFragmentToken,
 } from "./client-signup-token.ts";
 
@@ -58,6 +60,32 @@ test("old contact-signup links redirect to the fragment form", () => {
   const url = new URL(href, "https://portal.example.com");
   ok(!url.pathname.includes(TOKEN));
   equal(url.search, "");
+});
+
+test("R2-1: closed is 404 whose message is exactly the disabled-flag answer", () => {
+  const err = (status: number, message?: string) => ({
+    response: { status, ...(message !== undefined ? { data: { message } } : {}) },
+  });
+  // The SELF_SIGNUP_DISABLED check throws a bare NotFoundException: body
+  // message "Not Found".
+  equal(isSignupClosedError(err(404, "Not Found")), true, "disabled flag 404 is closed");
+  // A bad or reused invitation token 404s with its own message: NOT closed,
+  // the page keeps the error toast with the server's message.
+  equal(
+    isSignupClosedError(err(404, "Invalid invitation token")),
+    false,
+    "invalid token 404 is not the closed state",
+  );
+  // No 403 is returned by this route; any 403 is a normal error.
+  equal(isSignupClosedError(err(403, "Not Found")), false, "403 is not closed");
+  equal(isSignupClosedError(err(403)), false, "bare 403 is not closed");
+  equal(isSignupClosedError(err(410, "Invitation has expired")), false, "expired invitation is not closed");
+  equal(isSignupClosedError(err(400, "Not Found")), false, "400 is not closed");
+  equal(isSignupClosedError(err(500, "Not Found")), false, "500 is not closed");
+  equal(isSignupClosedError(new Error("network down")), false, "no response at all");
+  equal(isSignupClosedError(undefined), false);
+  ok(SIGNUP_CLOSED_MESSAGE.includes("Sign-up is closed"));
+  ok(SIGNUP_CLOSED_MESSAGE.includes("ask your contact for an invitation"));
 });
 
 test("every signup route sends Referrer-Policy: no-referrer", () => {

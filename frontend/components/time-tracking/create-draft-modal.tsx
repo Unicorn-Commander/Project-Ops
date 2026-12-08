@@ -58,6 +58,7 @@ import {
   type BillableDraftResult,
   type ProjectOption,
 } from "@/lib/time-tracking-api";
+import { isTimeTrackingOffError } from "@/lib/time-tracking-off";
 
 interface Props {
   isOpen: boolean;
@@ -155,6 +156,17 @@ export function CreateDraftModal({
         });
       }
     } catch (e: any) {
+      // R3 (PO-ROUTES-1): with TIME_TRACKING_ENABLED=false the drafts route
+      // 404s; say the feature is off instead of a generic failure.
+      if (isTimeTrackingOffError(e)) {
+        toast({
+          title: "Time tracking is off",
+          description: "Time tracking is turned off for this workspace.",
+          variant: "destructive",
+        });
+        onClose();
+        return;
+      }
       toast({
         title: "Couldn't create draft",
         description:

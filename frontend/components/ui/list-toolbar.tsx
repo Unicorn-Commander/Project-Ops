@@ -40,6 +40,7 @@ import {
   deleteUserView,
 } from "@/lib/saved-views";
 import { useState, useEffect, useCallback, useRef } from "react";
+import { useToast } from "@/components/ui/use-toast";
 
 /**
  * One entry in a filter dropdown. `tone` (optional) drives a coloured
@@ -418,6 +419,11 @@ function ViewsDropdown({ views }: { views: ListViewsControl }) {
     | null
   >(null);
   const uid = currentUserId();
+  // R4 (PO-ROUTES-1): the saved-view writes were the app's only silent
+  // failures; every one of them now toasts a plain sentence.
+  const { toast } = useToast();
+  // The plain failure line shown while the save dialog stays open.
+  const [dialogMessage, setDialogMessage] = useState<string | null>(null);
 
   // Built-ins + the authoritative user views. Keep the synchronous cache for
   // the first paint, then overlay the freshly-synced user portion.
@@ -459,20 +465,30 @@ function ViewsDropdown({ views }: { views: ListViewsControl }) {
         // Optimistic append, then reconcile with the server's full list.
         setAllViews((prev) => [...prev, created]);
         applyUserViews(await syncUserViews(views.scope, uid));
+        setDialogMessage(null);
+      } else {
+        toast({
+          title: "Could not save the view",
+          description: "The save was not stored. Try again.",
+          variant: "destructive",
+        });
+        setDialogMessage("Could not save the view");
       }
       setBusy(false);
       return Boolean(created);
     },
     // `views` is read for its live `.current` snapshot at call time, so depend
     // on the object itself (not the mutable `.current` field).
-    [views, uid, applyUserViews],
+    [views, uid, applyUserViews, toast],
   );
 
   // Rename / re-share an owned view. Optimistically patches the row, then
-  // reconciles; reverts to the server's truth on failure.
+  // reconciles; on failure the row rolls back immediately (no sync round-trip)
+  // and the miss is toasted so it is never silent.
   const handleRename = useCallback(
     async (view: SavedView, { name, shared }: SaveViewResult) => {
       setBusy(true);
+      const before = view;
       setAllViews((prev) =>
         prev.map((v) => (v.id === view.id ? { ...v, name, shared } : v)),
       );
@@ -482,38 +498,79 @@ function ViewsDropdown({ views }: { views: ListViewsControl }) {
         { name, shared },
         uid,
       );
-      applyUserViews(await syncUserViews(views.scope, uid));
+      if (updated) {
+        applyUserViews(await syncUserViews(views.scope, uid));
+        setDialogMessage(null);
+      } else {
+        setAllViews((prev) =>
+          prev.map((v) => (v.id === view.id ? before : v)),
+        );
+        toast({
+          title: "Could not save the view",
+          description: "The change was not stored. Try again.",
+          variant: "destructive",
+        });
+        setDialogMessage("Could not save the view");
+      }
       setBusy(false);
       return Boolean(updated);
     },
-    [views.scope, uid, applyUserViews],
+    [views.scope, uid, applyUserViews, toast],
   );
 
-  // Toggle just the shared flag (no dialog) for an owned view.
+  // Toggle just the shared flag (no dialog) for an owned view. Rolls the row
+  // back immediately and toasts on failure.
   const handleToggleShare = useCallback(
     async (view: SavedView) => {
       const nextShared = !view.shared;
       setBusy(true);
+      const before = view;
       setAllViews((prev) =>
         prev.map((v) => (v.id === view.id ? { ...v, shared: nextShared } : v)),
       );
-      await updateUserView(views.scope, view.id, { shared: nextShared }, uid);
-      applyUserViews(await syncUserViews(views.scope, uid));
+      const updated = await updateUserView(views.scope, view.id, { shared: nextShared }, uid);
+      if (updated) {
+        applyUserViews(await syncUserViews(views.scope, uid));
+      } else {
+        setAllViews((prev) =>
+          prev.map((v) => (v.id === view.id ? before : v)),
+        );
+        toast({
+          title: "Could not update the view",
+          description:
+            view.shared
+              ? "Unsharing was not stored. Try again."
+              : "Sharing was not stored. Try again.",
+          variant: "destructive",
+        });
+      }
       setBusy(false);
     },
-    [views.scope, uid, applyUserViews],
+    [views.scope, uid, applyUserViews, toast],
   );
 
   const handleDelete = useCallback(
     async (id: string) => {
       setBusy(true);
-      // Optimistically drop it; reconcile (restores it if the delete failed).
+      // Snapshot the list before the optimistic drop so a failed delete rolls
+      // it back immediately (the failed write never reached the server, so a
+      // sync would restore the same stale truth one round-trip later).
+      const before = allViews;
       setAllViews((prev) => prev.filter((v) => v.id !== id));
-      await deleteUserView(views.scope, id);
-      applyUserViews(await syncUserViews(views.scope, uid));
+      const deleted = await deleteUserView(views.scope, id);
+      if (deleted) {
+        applyUserViews(await syncUserViews(views.scope, uid));
+      } else {
+        setAllViews(before);
+        toast({
+          title: "Could not delete the view",
+          description: "The view is still there. Try again.",
+          variant: "destructive",
+        });
+      }
       setBusy(false);
     },
-    [views.scope, uid, applyUserViews],
+    [allViews, views.scope, uid, applyUserViews, toast],
   );
 
   return (
@@ -592,11 +649,15 @@ function ViewsDropdown({ views }: { views: ListViewsControl }) {
       <SaveViewDialog
         open={dialog !== null}
         onOpenChange={(next) => {
-          if (!next) setDialog(null);
+          if (!next) {
+            setDialog(null);
+            setDialogMessage(null);
+          }
         }}
         mode={dialog?.mode ?? "create"}
         initialName={dialog?.mode === "rename" ? dialog.view.name : ""}
         initialShared={dialog?.mode === "rename" ? Boolean(dialog.view.shared) : false}
+        message={dialogMessage}
         onSubmit={(result) =>
           dialog?.mode === "rename"
             ? handleRename(dialog.view, result)

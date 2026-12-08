@@ -40,6 +40,7 @@ import {
   type TimeEntry,
   type ApprovalStatus,
 } from "@/lib/time-tracking-api";
+import { isTimeTrackingOffError, TimeTrackingOffState } from "@/lib/time-tracking-off";
 import {
   Plus,
   Clock,
@@ -92,6 +93,8 @@ export default function TimeEntriesPage() {
   const [entries, setEntries] = useState<TimeEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // R3 (PO-ROUTES-1): a 404 here is TIME_TRACKING_ENABLED=false. Default ON.
+  const [trackingOff, setTrackingOff] = useState(false);
 
   const [scope, setScope] = useState<"mine" | "all">("mine");
   const [filterApproval, setFilterApproval] = useState<ApprovalStatus | "ALL">("ALL");
@@ -108,6 +111,7 @@ export default function TimeEntriesPage() {
   const fetchEntries = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setTrackingOff(false);
     try {
       const params = clientRequestParams(
         "",
@@ -121,10 +125,15 @@ export default function TimeEntriesPage() {
       const res = await getTimeEntries(Object.fromEntries(params));
       setEntries(res.data ?? []);
     } catch (e: any) {
-      setError(
-        e?.response?.data?.message || "Failed to load time entries. Please try again.",
-      );
-      setEntries([]);
+      if (isTimeTrackingOffError(e)) {
+        setTrackingOff(true);
+        setEntries([]);
+      } else {
+        setError(
+          e?.response?.data?.message || "Failed to load time entries. Please try again.",
+        );
+        setEntries([]);
+      }
     } finally {
       setLoading(false);
     }
@@ -258,6 +267,20 @@ export default function TimeEntriesPage() {
             <Skeleton key={i} className="h-10 w-full" />
           ))}
         </Card>
+      </div>
+    );
+  }
+
+  if (trackingOff) {
+    return (
+      <div className="po-page-enter space-y-6">
+        <TimeTrackingOffState
+          retry={
+            <Button variant="outline" onClick={() => void fetchEntries()}>
+              Try again
+            </Button>
+          }
+        />
       </div>
     );
   }

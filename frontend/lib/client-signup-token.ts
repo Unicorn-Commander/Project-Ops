@@ -67,3 +67,29 @@ export function clientSignupRequest(
     body: { token, password: data.password, confirmPassword: data.confirmPassword },
   };
 }
+
+/**
+ * R2-1 (PO-ROUTES-1): the signup POST answers 404 for TWO reasons. The
+ * SELF_SIGNUP_DISABLED check (auth.controller.ts) throws a bare
+ * NotFoundException whose body message is "Not Found"; an invalid or reused
+ * invitation token (auth.service.ts) throws a 404 with the message "Invalid
+ * invitation token". A customer with a bad invite link must see the server's
+ * error, not "Sign-up is closed". So closed means: status 404 AND the body
+ * message is exactly "Not Found". Nothing on that route returns 403, so a 403
+ * (or any other 404) is a normal error: the page keeps its error toast with
+ * the server's message.
+ */
+export const SIGNUP_CLOSED_404_MESSAGE = "Not Found";
+
+export function isSignupClosedError(error: unknown): boolean {
+  const response = (error as { response?: { status?: number; data?: { message?: unknown } } } | null)
+    ?.response;
+  if (response?.status !== 404) {
+    return false;
+  }
+  return response.data?.message === SIGNUP_CLOSED_404_MESSAGE;
+}
+
+/** Plain copy for the closed state: no invitation, ask the contact. */
+export const SIGNUP_CLOSED_MESSAGE =
+  "Sign-up is closed; ask your contact for an invitation";

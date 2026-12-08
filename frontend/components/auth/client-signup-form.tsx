@@ -12,7 +12,11 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/components/ui/use-toast";
 import api from "@/lib/api";
-import { clientSignupRequest } from "@/lib/client-signup-token";
+import {
+  clientSignupRequest,
+  isSignupClosedError,
+  SIGNUP_CLOSED_MESSAGE,
+} from "@/lib/client-signup-token";
 
 const signupSchema = z.object({
   password: z.string().min(8, "Password must be at least 8 characters"),
@@ -32,6 +36,10 @@ type SignupFormData = z.infer<typeof signupSchema>;
 export function ClientSignupForm({ token }: { token: string | null }) {
   const [isLoading, setIsLoading] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
+  // R2-1 (PO-ROUTES-1): SELF_SIGNUP_DISABLED answers the signup POST with a
+  // bare 404 ("Not Found"). Any other 404 (bad/reused invitation token) or a
+  // 403 is a normal error, kept as the error toast with the server's message.
+  const [signupClosed, setSignupClosed] = useState(false);
   const router = useRouter();
   const { toast } = useToast();
 
@@ -74,6 +82,10 @@ export function ClientSignupForm({ token }: { token: string | null }) {
       // Redirect to client portal dashboard
       router.push("/client-portal/dashboard");
     } catch (error: any) {
+      if (isSignupClosedError(error)) {
+        setSignupClosed(true);
+        return;
+      }
       const raw = error.response?.data?.message;
       const errorMessage =
         (Array.isArray(raw) ? raw.join(" ") : raw) ||
@@ -99,15 +111,21 @@ export function ClientSignupForm({ token }: { token: string | null }) {
           <Link href="/" className="text-2xl font-bold text-primary text-center mb-4">
             Project Ops
           </Link>
-          <CardTitle className="text-2xl">Create Your Account</CardTitle>
-          <CardDescription>
-            {inviteError
-              ? "This invitation can no longer be used."
-              : "Set up your password to complete your client account registration"}
-          </CardDescription>
+          <CardTitle className="text-2xl">
+            {signupClosed ? "Sign-up is closed" : "Create Your Account"}
+          </CardTitle>
+        <CardDescription>
+          {inviteError
+            ? "This invitation can no longer be used."
+            : "Set up your password to complete your client account registration"}
+        </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          {inviteError ? (
+          {signupClosed ? (
+            <p className="text-sm text-foreground" role="alert">
+              {SIGNUP_CLOSED_MESSAGE}
+            </p>
+          ) : inviteError ? (
             <p className="text-sm text-destructive" role="alert">
               {inviteError}
             </p>
