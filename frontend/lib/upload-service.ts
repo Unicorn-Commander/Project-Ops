@@ -125,12 +125,13 @@ export async function confirmUpload(data: ConfirmUploadData): Promise<DocumentRe
 }
 
 /**
- * Get download URL for a document
+ * Get the presigned download URL for a document. The route returns { url }
+ * (backend documents.controller.ts), same shape document-list.tsx consumes.
  */
 export async function getDownloadUrl(documentId: string): Promise<string> {
   try {
-    const response = await api.get<{ downloadUrl: string }>(`/documents/${documentId}/download-url`);
-    return response.data.downloadUrl;
+    const response = await api.get<{ url: string }>(`/documents/${documentId}/download-url`);
+    return response.data.url;
   } catch (error) {
     console.error('Error getting download URL:', logSafeError(error));
     const storageOff = storageOffError(error);
