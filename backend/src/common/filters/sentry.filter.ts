@@ -28,6 +28,7 @@ import { BaseExceptionFilter, HttpAdapterHost } from '@nestjs/core';
 import { Request, Response } from 'express';
 import { ProblemDocumentException } from '../http/problem-document';
 import { redactRequestUrl, redactText } from '../logging/redact-error';
+import { isBrowserNavigation, redirectNavigationToSignIn } from './navigation-auth-redirect';
 
 /**
  * Build the Sentry user scope for a 5xx event.
@@ -58,6 +59,8 @@ export class SentryFilter extends BaseExceptionFilter implements ExceptionFilter
     // APP_FILTER provider so DI hands us the adapter — but the manual
     // path is simpler for one filter.
     @Optional() @Inject(HttpAdapterHost) httpAdapterHost?: HttpAdapterHost,
+    // PO-AUTH-RAW401-1: where a refused browser navigation is sent to sign in.
+    private readonly frontendUrl?: string,
   ) {
     super(httpAdapterHost?.httpAdapter);
   }
@@ -71,6 +74,20 @@ export class SentryFilter extends BaseExceptionFilter implements ExceptionFilter
       response.status(exception.getStatus());
       response.setHeader('Content-Type', 'application/problem+json; charset=utf-8');
       response.send(JSON.stringify(exception.getResponse()));
+      return;
+    }
+
+    // PO-AUTH-RAW401-1: a top-level browser navigation that is refused (no,
+    // stale, wrong-key or expired session; failed SSO callback) ends on the
+    // sign-in page, never on the API's raw JSON body. fetch/XHR and any
+    // Authorization-header client keep the JSON 401.
+    if (
+      this.frontendUrl &&
+      exception instanceof HttpException &&
+      exception.getStatus() === HttpStatus.UNAUTHORIZED &&
+      isBrowserNavigation(req)
+    ) {
+      redirectNavigationToSignIn(req, ctx.getResponse<Response>(), this.frontendUrl);
       return;
     }
 

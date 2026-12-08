@@ -78,7 +78,12 @@ async function bootstrap() {
   // the response (without it, every 5xx path crashes with
   // `TypeError: Cannot read properties of undefined (reading 'isHeadersSent')`).
   const httpAdapterHost = app.get(HttpAdapterHost);
-  app.useGlobalFilters(new SentryFilter(httpAdapterHost));
+  app.useGlobalFilters(
+    new SentryFilter(
+      httpAdapterHost,
+      configService.get<string>('FRONTEND_URL', 'https://projectops.unicorncommander.ai'),
+    ),
+  );
 
   // Swagger documentation
   const config = new DocumentBuilder()
