@@ -36,8 +36,9 @@ type SignupFormData = z.infer<typeof signupSchema>;
 export function ClientSignupForm({ token }: { token: string | null }) {
   const [isLoading, setIsLoading] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
-  // R2 (PO-ROUTES-1): the server answers 404/403 for the signup POST while
-  // SELF_SIGNUP_DISABLED is on. Show a plain closed state, not a generic error.
+  // R2-1 (PO-ROUTES-1): SELF_SIGNUP_DISABLED answers the signup POST with a
+  // bare 404 ("Not Found"). Any other 404 (bad/reused invitation token) or a
+  // 403 is a normal error, kept as the error toast with the server's message.
   const [signupClosed, setSignupClosed] = useState(false);
   const router = useRouter();
   const { toast } = useToast();
