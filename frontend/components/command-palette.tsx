@@ -149,7 +149,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
       try {
         const [pRes, tRes, cRes, oRes] = await Promise.allSettled([
           api.get("/projects?page=1&limit=100"),
-          api.get("/tasks/me?take=100").catch(() => api.get("/tasks?take=100")),
+          api.get("/tasks?take=100"),
           api.get("/contacts?take=100"),
           api.get("/organizations"),
         ]);
