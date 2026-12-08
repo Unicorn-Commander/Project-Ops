@@ -5,7 +5,9 @@ import {
   clientSignupFragmentHref,
   clientSignupHeaders,
   clientSignupRequest,
+  isSignupClosedError,
   readFragmentToken,
+  SIGNUP_CLOSED_MESSAGE,
   takeFragmentToken,
 } from "./client-signup-token.ts";
 
@@ -58,6 +60,19 @@ test("old contact-signup links redirect to the fragment form", () => {
   const url = new URL(href, "https://portal.example.com");
   ok(!url.pathname.includes(TOKEN));
   equal(url.search, "");
+});
+
+test("R2: only 404/403 on the signup POST read as closed sign-up", () => {
+  const err = (status: number) => ({ response: { status } });
+  equal(isSignupClosedError(err(404)), true, "404 is the SELF_SIGNUP_DISABLED answer");
+  equal(isSignupClosedError(err(403)), true, "403 is treated as closed too");
+  equal(isSignupClosedError(err(410)), false, "expired invitation is not the closed state");
+  equal(isSignupClosedError(err(400)), false);
+  equal(isSignupClosedError(err(500)), false);
+  equal(isSignupClosedError(new Error("network down")), false, "no response at all");
+  equal(isSignupClosedError(undefined), false);
+  ok(SIGNUP_CLOSED_MESSAGE.includes("Sign-up is closed"));
+  ok(SIGNUP_CLOSED_MESSAGE.includes("ask your contact for an invitation"));
 });
 
 test("every signup route sends Referrer-Policy: no-referrer", () => {

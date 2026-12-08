@@ -67,3 +67,18 @@ export function clientSignupRequest(
     body: { token, password: data.password, confirmPassword: data.confirmPassword },
   };
 }
+
+/**
+ * R2 (PO-ROUTES-1): SELF_SIGNUP_DISABLED answers the signup POST with 404
+ * (or 403) and the page must say "Sign-up is closed" instead of a generic
+ * error. True for exactly those statuses, nothing else.
+ */
+export function isSignupClosedError(error: unknown): boolean {
+  const status = (error as { response?: { status?: number } } | null)?.response
+    ?.status;
+  return status === 404 || status === 403;
+}
+
+/** Plain copy for the closed state: no invitation, ask the contact. */
+export const SIGNUP_CLOSED_MESSAGE =
+  "Sign-up is closed; ask your contact for an invitation";
