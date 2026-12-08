@@ -126,6 +126,14 @@ export function TaskDetailsModal({
   );
   const [addingDep, setAddingDep] = useState(false);
 
+  // PO-SILENT-1 (S2): a failed read must not render as the empty state
+  // ("No comments yet", "Nothing yet", an empty pick-list). Each section
+  // branches on its own failed flag instead.
+  const [commentsFailed, setCommentsFailed] = useState(false);
+  const [subtasksFailed, setSubtasksFailed] = useState(false);
+  const [dependenciesFailed, setDependenciesFailed] = useState(false);
+  const [projectTasksFailed, setProjectTasksFailed] = useState(false);
+
   const { toast } = useToast();
 
   useEffect(() => {
@@ -151,8 +159,10 @@ export function TaskDetailsModal({
     try {
       const data = await getTaskComments(task.id);
       setComments(data);
+      setCommentsFailed(false);
     } catch (error) {
       console.error("Error fetching comments:", logSafeError(error));
+      setCommentsFailed(true);
     }
   };
 
@@ -185,9 +195,11 @@ export function TaskDetailsModal({
     if (!task) return;
     try {
       setSubtasks(await getSubtasks(task.id));
+      setSubtasksFailed(false);
     } catch (error) {
       console.error("Error fetching subtasks:", logSafeError(error));
       setSubtasks([]);
+      setSubtasksFailed(true);
     }
   };
 
@@ -228,10 +240,12 @@ export function TaskDetailsModal({
       const data = await getTaskDependencies(task.id);
       setDependsOn(data.dependsOn);
       setBlocks(data.blocks);
+      setDependenciesFailed(false);
     } catch (error) {
       console.error("Error fetching dependencies:", logSafeError(error));
       setDependsOn([]);
       setBlocks([]);
+      setDependenciesFailed(true);
     }
   };
 
@@ -246,9 +260,11 @@ export function TaskDetailsModal({
         ? response.data
         : response.data?.data || [];
       setProjectTasks(data.filter((t: Task) => t.id !== task.id));
+      setProjectTasksFailed(false);
     } catch (error) {
       console.error("Error fetching project tasks:", logSafeError(error));
       setProjectTasks([]);
+      setProjectTasksFailed(true);
     }
   };
 
@@ -719,6 +735,12 @@ export function TaskDetailsModal({
             SUBTASKS ({subtasks.length})
           </h3>
 
+          {subtasksFailed && (
+            <p className="text-sm text-muted-foreground italic mb-3">
+              Could not load subtasks
+            </p>
+          )}
+
           {subtasks.length > 0 && (
             <div className="space-y-2 mb-3">
               {subtasks.map((sub) => {
@@ -798,7 +820,11 @@ export function TaskDetailsModal({
                 <ArrowLeft className="h-3.5 w-3.5" />
                 Depends on
               </h4>
-              {dependsOn.length === 0 ? (
+              {dependenciesFailed ? (
+                <p className="text-sm text-muted-foreground italic">
+                  Could not load dependencies
+                </p>
+              ) : dependsOn.length === 0 ? (
                 <p className="text-sm text-muted-foreground italic">Nothing yet</p>
               ) : (
                 <div className="space-y-2">
@@ -822,7 +848,11 @@ export function TaskDetailsModal({
                 <ArrowRight className="h-3.5 w-3.5" />
                 Blocks
               </h4>
-              {blocks.length === 0 ? (
+              {dependenciesFailed ? (
+                <p className="text-sm text-muted-foreground italic">
+                  Could not load dependencies
+                </p>
+              ) : blocks.length === 0 ? (
                 <p className="text-sm text-muted-foreground italic">Nothing yet</p>
               ) : (
                 <div className="space-y-2">
@@ -842,7 +872,11 @@ export function TaskDetailsModal({
           </div>
 
           {/* Add dependency control */}
-          {projectTasks.length === 0 ? (
+          {projectTasksFailed ? (
+            <p className="text-xs text-muted-foreground">
+              Could not load project tasks
+            </p>
+          ) : projectTasks.length === 0 ? (
             <p className="text-xs text-muted-foreground">
               No other tasks in this project to link to yet.
             </p>
@@ -941,7 +975,11 @@ export function TaskDetailsModal({
 
           {/* Comments List */}
           <div className="space-y-4">
-            {comments.length === 0 ? (
+            {commentsFailed ? (
+              <p className="text-sm text-muted-foreground italic text-center py-4">
+                Could not load comments
+              </p>
+            ) : comments.length === 0 ? (
               <p className="text-sm text-muted-foreground italic text-center py-4">
                 No comments yet
               </p>
