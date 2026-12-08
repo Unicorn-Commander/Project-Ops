@@ -105,6 +105,10 @@ export function CreateTaskModal({
   const [loading, setLoading] = useState(false);
   const [users, setUsers] = useState<User[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  // PO-SILENT-1 (S5): optional picker reads — the form still submits when a
+  // picker failed, but the picker must hint it instead of looking empty.
+  const [usersFailed, setUsersFailed] = useState(false);
+  const [projectsFailed, setProjectsFailed] = useState(false);
   // New fields (not part of the zod schema — kept as plain state).
   const [customFields, setCustomFields] = useState<CustomFieldValueMap>({});
   // Hide the custom-fields heading (and its hint) when the workspace has no
@@ -171,8 +175,10 @@ export function CreateTaskModal({
         (user: User) => ["ADMIN", "MANAGER", "STAFF"].includes(user.role),
       );
       setUsers(filteredUsers);
+      setUsersFailed(false);
     } catch (error) {
       console.error("Error fetching users:", logSafeError(error));
+      setUsersFailed(true);
     }
   };
 
@@ -182,8 +188,10 @@ export function CreateTaskModal({
         params: { limit: 100 },
       });
       setProjects(response.data.data || response.data);
+      setProjectsFailed(false);
     } catch (error) {
       console.error("Error fetching projects:", logSafeError(error));
+      setProjectsFailed(true);
     }
   };
 
@@ -457,6 +465,11 @@ export function CreateTaskModal({
                     {errors.projectId.message}
                   </p>
                 )}
+                {projectsFailed && (
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Could not load projects
+                  </p>
+                )}
               </div>
 
               {/* Assign To */}
@@ -481,6 +494,11 @@ export function CreateTaskModal({
                     ))}
                   </SelectContent>
                 </Select>
+                {usersFailed && (
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Could not load users
+                  </p>
+                )}
               </div>
             </div>
           </div>

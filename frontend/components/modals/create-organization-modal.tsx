@@ -35,6 +35,9 @@ export function CreateOrganizationModal({ isOpen, onClose, onSuccess }: CreateOr
   const [error, setError] = useState<string | null>(null);
   const [selectedType, setSelectedType] = useState<'AGENCY' | 'BUSINESS' | 'INDIVIDUAL'>('BUSINESS');
   const [parentOrganizations, setParentOrganizations] = useState<Organization[]>([]);
+  // PO-SILENT-1 (S5): optional picker read — submit still works, but a failed
+  // load must hint instead of hiding the picker with no explanation.
+  const [parentOrgsFailed, setParentOrgsFailed] = useState(false);
   const [formData, setFormData] = useState<CreateOrganizationDto>({
     name: '',
     type: 'BUSINESS',
@@ -60,8 +63,10 @@ export function CreateOrganizationModal({ isOpen, onClose, onSuccess }: CreateOr
     try {
       const orgs = await getOrganizations({ type: 'AGENCY', isActive: true });
       setParentOrganizations(orgs);
+      setParentOrgsFailed(false);
     } catch (error) {
       console.error('Failed to load parent organizations:', logSafeError(error));
+      setParentOrgsFailed(true);
     }
   }
 
@@ -327,7 +332,7 @@ export function CreateOrganizationModal({ isOpen, onClose, onSuccess }: CreateOr
           </div>
 
           {/* Hierarchy */}
-          {selectedType !== 'AGENCY' && parentOrganizations.length > 0 && (
+          {selectedType !== 'AGENCY' && (parentOrganizations.length > 0 || parentOrgsFailed) && (
             <div>
               <label className="block text-sm font-medium text-foreground mb-2">
                 Parent Organization (Optional)
@@ -344,6 +349,11 @@ export function CreateOrganizationModal({ isOpen, onClose, onSuccess }: CreateOr
                   </option>
                 ))}
               </select>
+              {parentOrgsFailed && (
+                <p className="text-xs text-muted-foreground mt-1">
+                  Could not load parent organizations
+                </p>
+              )}
               <p className="text-xs text-muted-foreground mt-1">
                 Link this organization to a parent CPA firm
               </p>

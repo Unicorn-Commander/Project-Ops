@@ -67,6 +67,9 @@ export function EditContactModal({
 }: EditContactModalProps) {
   const [loading, setLoading] = useState(false);
   const [organizations, setOrganizations] = useState<Organization[]>([]);
+  // PO-SILENT-1 (S5): optional picker read — submit still works, but the
+  // picker must hint a failure instead of looking empty.
+  const [organizationsFailed, setOrganizationsFailed] = useState(false);
   const [selectedOrgId, setSelectedOrgId] = useState<string>("");
   const { toast } = useToast();
 
@@ -77,8 +80,10 @@ export function EditContactModal({
       try {
         const orgs = await getOrganizations({ isActive: true });
         setOrganizations(orgs);
+        setOrganizationsFailed(false);
       } catch (error) {
         console.error("Failed to fetch organizations:", logSafeError(error));
+        setOrganizationsFailed(true);
       }
     };
     if (open) {
@@ -281,6 +286,11 @@ export function EditContactModal({
                   ))}
                 </SelectContent>
               </Select>
+              {organizationsFailed && (
+                <p className="text-xs text-muted-foreground">
+                  Could not load organizations
+                </p>
+              )}
               <p className="text-xs text-muted-foreground">
                 Link this contact to an organization for better management
               </p>
