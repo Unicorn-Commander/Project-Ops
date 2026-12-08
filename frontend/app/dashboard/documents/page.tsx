@@ -31,6 +31,8 @@ import { BulkActionBar, BulkActionButton, useBulkRunner } from "@/components/ui/
 import { CheckSquare as CheckSquareIcon } from "lucide-react";
 import { ExportCsvButton } from "@/components/ui/export-csv-button";
 import { logSafeError } from '@/lib/log-safe-error';
+import { getDownloadUrl } from "@/lib/upload-service";
+import { previewUrlForDocument } from "@/lib/document-preview-url";
 
 const TYPE_OPTIONS: FilterOption[] = [
   { value: "ALL", label: "All file types" },
@@ -139,14 +141,18 @@ export default function DocumentsPage() {
 
   const handleView = async (doc: Document) => {
     try {
-      // Fetch the document as a blob with authentication
-      const response = await api.get(`/documents/${doc.id}/view`, {
-        responseType: 'blob',
+      // PO-OFFICE-PREVIEW-1: Office/Google preview needs the presigned https
+      // URL (the external viewer fetches the file itself and cannot reach a
+      // blob: URL); every other inline view keeps the authenticated blob path.
+      const url = await previewUrlForDocument(doc, {
+        presignedUrl: getDownloadUrl,
+        blobUrl: async (id) => {
+          const response = await api.get(`/documents/${id}/view`, {
+            responseType: 'blob',
+          });
+          return window.URL.createObjectURL(response.data);
+        },
       });
-
-      // Create a blob URL for the viewer modal
-      const blob = response.data;
-      const url = window.URL.createObjectURL(blob);
 
       setViewingDocument(doc);
       setViewingDocumentUrl(url);
@@ -163,8 +169,9 @@ export default function DocumentsPage() {
 
   const handleCloseViewer = () => {
     setViewerOpen(false);
-    // Clean up blob URL after modal closes
-    if (viewingDocumentUrl) {
+    // Clean up blob URL after modal closes (a presigned https URL from the
+    // Office preview path is not an object URL and must not be revoked).
+    if (viewingDocumentUrl && viewingDocumentUrl.startsWith("blob:")) {
       setTimeout(() => {
         window.URL.revokeObjectURL(viewingDocumentUrl);
         setViewingDocumentUrl(null);
