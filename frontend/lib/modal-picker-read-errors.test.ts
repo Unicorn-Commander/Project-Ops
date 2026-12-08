@@ -1,7 +1,6 @@
 import { ok } from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 // PO-SILENT-1 (S5): the create/edit modals loaded their pickers (clients,
 // users, projects, organizations, parent organizations) with catches that

@@ -46,7 +46,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
-import { Trash2 as TrashIcon, ChevronDown as ChevronDownIcon, CheckSquare as CheckSquareIcon, Square as SquareIcon } from "lucide-react";
+import { Trash2 as TrashIcon, ChevronDown as ChevronDownIcon } from "lucide-react";
 import api from "@/lib/api";
 import { ExportCsvButton } from "@/components/ui/export-csv-button";
 import { useStarred } from "@/lib/starred";

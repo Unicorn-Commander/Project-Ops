@@ -266,6 +266,9 @@ export function CreateProjectModal({
     if (preselectedClientId && clients.length > 0 && isOpen) {
       handleClientSelect(preselectedClientId);
     }
+    // handleClientSelect is recreated each render and only reads `clients`,
+    // which is already a dependency.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preselectedClientId, clients, isOpen]);
 
   // Populate fields when a client is selected

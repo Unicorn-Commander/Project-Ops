@@ -89,6 +89,9 @@ export function EditContactModal({
     if (open) {
       fetchOrganizations();
     }
+    // The org list is refetched when the modal opens; `contact` is only read
+    // as an "is anything selected" guard here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   const {
@@ -132,6 +135,8 @@ export function EditContactModal({
       // Set organization if client has one
       setSelectedOrgId(contact.organization?.id || "");
     }
+    // Re-seed the form when the contact changes; `open` only gates the work.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contact, reset]);
 
   const onSubmit = async (data: EditContactFormData) => {

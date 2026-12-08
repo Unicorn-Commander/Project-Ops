@@ -27,7 +27,6 @@ import {
   CheckCircle,
   XCircle,
   AlertCircle,
-  Copy,
   ChevronDown,
   ChevronUp,
   ExternalLink,
@@ -171,9 +170,9 @@ export default function EmailSettingsPage() {
       return;
     }
 
-    setTestingEmail(true);
-    try {
-      const result = await sendTestEmail(testRecipient);
+      setTestingEmail(true);
+      try {
+        await sendTestEmail(testRecipient);
       toast({
         title: "Success",
         description: `Test email sent successfully to ${testRecipient}`,
@@ -214,14 +213,6 @@ export default function EmailSettingsPage() {
     } finally {
       setLoading(false);
     }
-  };
-
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    toast({
-      title: "Copied",
-      description: "Text copied to clipboard",
-    });
   };
 
   const maskPassword = (password: string) => {

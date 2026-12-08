@@ -74,6 +74,9 @@ export function EditOrganizationModal({ isOpen, organization, onClose, onSuccess
         notes: organization.notes || '',
       });
     }
+    // loadParentOrganizations is recreated each render; the read is keyed by
+    // (isOpen, organization) on purpose.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, organization]);
 
   async function loadParentOrganizations() {

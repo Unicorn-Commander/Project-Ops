@@ -63,7 +63,6 @@ interface CreateContactModalProps {
 export function CreateContactModal({
   open,
   isOpen,
-  organizationId,
   onClose,
   onSuccess,
 }: CreateContactModalProps) {

@@ -69,8 +69,6 @@ import {
   User,
   Mail,
   Phone,
-  FileText,
-  MessageSquare,
   Edit,
   DollarSign,
   CheckSquare,
@@ -174,6 +172,9 @@ export default function ProjectDetailPage() {
     fetchProjectTasks();
     fetchBudget();
     fetchProjectApprovals();
+    // The fetchers are plain functions recreated each render; the read is
+    // keyed by projectId on purpose (repo pattern).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
   const fetchProjectDetails = async () => {
