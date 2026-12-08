@@ -1,70 +1,108 @@
 # Project-Ops production kit note: every merge after 532fbc09
 
-Date: 2026-12-08. Production release target: 9f06c581 (dogfood a6a1fce5 held
-overnight). Last production release on record: 532fbc09 (2026-11-30).
-Source: `git log --first-parent 532fbc09..origin/main` (64 first-parent merges,
-PR #181 through #251). File:line references are against origin/main at the time
-of writing. Project-Ops migrations are applied by `prisma migrate deploy`,
-never by hand.
+## Correction (2026-12-08, measured): the production base is 25d5ec8
 
-Gate before release: production needs its own `PO_SESSION_JWT_SECRET` (FENCE-0,
-#232). The checklist `docs/notes/2026-11-15-release-checklist.md` describes it
-under "Session signing key (FENCE-0, #232)" at line 372 and states the key must
-exist BEFORE the release. It does describe the requirement; no edit needed.
+The production base this note was written against is wrong. The production
+kit helper KIT-223-H2 measured on production 12-08 03:4xZ that Project-Ops
+production runs release-25d5ec8 (api and ui, released 12-05), not 532fbc09.
+The real production range is therefore
+`git log --first-parent 25d5ec8..9f06c581`: 32 first-parent merges, PR #213
+through #251. PRs #181 through #212 are already live and are marked
+"already in production (25d5ec8)" in the list below. The migrations,
+env-name and compose sections were rechecked against 25d5ec8..9f06c581 and
+corrected. The original 532fbc09-based text is kept below, marked up.
+
+Date: 2026-12-08. Production release target: 9f06c581 (dogfood a6a1fce5 held
+overnight). Last production release on record: 532fbc09 (2026-11-30),
+superseded: production actually runs 25d5ec8, see the correction above.
+Source: `git log --first-parent 532fbc09..origin/main` (64 first-parent
+merges, PR #181 through #251); the release-relevant range is
+25d5ec8..9f06c581 (32 merges, PR #213 through #251). File:line references
+are against origin/main at the time of writing. Project-Ops migrations are
+applied by `prisma migrate deploy`, never by hand.
+
+Gate before release: production needs its own `PO_SESSION_JWT_SECRET`
+(FENCE-0, #232, inside the 25d5ec8..9f06c581 range, so it ships with this
+release). The checklist `docs/notes/2026-11-15-release-checklist.md`
+describes it under "Session signing key (FENCE-0, #232)" at line 372 and
+states the key must exist BEFORE the release. It does describe the
+requirement; no edit needed.
 
 ## 1. Merged PRs (number, one-line effect)
 
 Ordered by PR number. Effects are read from the merge subject and the diff.
+PRs marked "already in production (25d5ec8)" are live and need no review
+for this release; the release ships the unmarked PRs #213 through #251.
 
 - #181 - @StrictBoolean on tasks, time, comments, views, fields, projects and
   documents DTOs: a non-boolean wire value on a boolean field is a 400, not a
-  silent true.
+  silent true. Already in production (25d5ec8).
 - #182 - triage ingest DTO field caps: POST /triage/ingest body is validated,
-  oversized payloads are refused with a 400 before any work.
+  oversized payloads are refused with a 400 before any work. Already in
+  production (25d5ec8).
 - #183 - @StrictBoolean on users, contacts, webhooks, email, orgs,
-  notifications and quotes DTOs: same strict-boolean rule as #181.
+  notifications and quotes DTOs: same strict-boolean rule as #181. Already in
+  production (25d5ec8).
 - #184 - CSV formula injection guard, PO-RLS-3 and PO-154-P3 wording; triage
   upstream failures answer a fixed message; adds the internal_approvals RLS
-  proof to the integration suite.
+  proof to the integration suite. Already in production (25d5ec8).
 - #185 - plan applies on provisioning replay plus PO-VALPIPE-FU-1 boolean DTOs
-  (InviteClientDto.sendEmail is now strict).
+  (InviteClientDto.sendEmail is now strict). Already in production (25d5ec8).
 - #186 - SILENT-A: a failed dashboard or timer fetch shows the error, not an
-  empty list.
+  empty list. Already in production (25d5ec8).
 - #187 - CONFIG-A: env template bucket name fixed (MINIO_BUCKET to
   MINIO_BUCKET_NAME), one boot controls line, and warnings on unrecognized
-  values.
+  values. Already in production (25d5ec8).
 - #188 - PO-LOGLEAK-1: presigned URLs and tokens are masked before they reach
-  the error tracker.
-- #189 - SEC-A: PAT scopes plus workspace binding on REST.
-- #190 - LOWRISK-A: error text, silent failures and small fixes.
-- #191 - TESTS-A: guard tests and a required dependency.
-- #192 - LOWRISK-B: timeouts, dedupe keys and small fixes.
+  the error tracker. Already in production (25d5ec8).
+- #189 - SEC-A: PAT scopes plus workspace binding on REST. Already in
+  production (25d5ec8).
+- #190 - LOWRISK-A: error text, silent failures and small fixes. Already in
+  production (25d5ec8).
+- #191 - TESTS-A: guard tests and a required dependency. Already in production
+  (25d5ec8).
+- #192 - LOWRISK-B: timeouts, dedupe keys and small fixes. Already in
+  production (25d5ec8).
 - #193 - SILENT-C: failures that looked like success now report the failure.
+  Already in production (25d5ec8).
 - #194 - MONEY-A: double invoice, empty-id invoices, silent mirror and two
-  timers fixed.
+  timers fixed. Already in production (25d5ec8).
 - #195 - TENANCY-A scoping gaps B93-3, MASS-2, INVTOK-2, EXP-2 and RLS-4.
-- #196 - PO-CLIENT-PICK-1 client picker.
-- #197 - PO-FENCE-1: a guest no longer sees moved subtasks via MCP.
-- #198 - PO-FENCE-2 and PO-FENCE-3: the id prefix lookups are fenced.
+  Already in production (25d5ec8).
+- #196 - PO-CLIENT-PICK-1 client picker. Already in production (25d5ec8).
+- #197 - PO-FENCE-1: a guest no longer sees moved subtasks via MCP. Already in
+  production (25d5ec8).
+- #198 - PO-FENCE-2 and PO-FENCE-3: the id prefix lookups are fenced. Already
+  in production (25d5ec8).
 - #199 - PO-PICK-FU-F13/F11b: the picked client reaches the first request.
+  Already in production (25d5ec8).
 - #200 - PO-PICK-FU-N2+F12: client list once per workspace, WIP honours the
-  pick.
-- #201 - PO-LR-3: caps, ToolError, a tracing hook and CSV 400 headers.
-- #202 - PO-154-P3b: a recurrence instance re-validates its assignee.
-- #203 - F92-15: the remaining outbound fetches are time-boxed.
+  pick. Already in production (25d5ec8).
+- #201 - PO-LR-3: caps, ToolError, a tracing hook and CSV 400 headers. Already
+  in production (25d5ec8).
+- #202 - PO-154-P3b: a recurrence instance re-validates its assignee. Already
+  in production (25d5ec8).
+- #203 - F92-15: the remaining outbound fetches are time-boxed. Already in
+  production (25d5ec8).
 - #204 - PO-KEY-1 (SECURITY): the client-portal invite token is stored hashed.
-- #205 - POREM-FU-H: provisioning member ADD takes an optional role.
-- #206 - PO-TWICE-F4: workspace create is deduplicated per creator.
+  Already in production (25d5ec8).
+- #205 - POREM-FU-H: provisioning member ADD takes an optional role. Already
+  in production (25d5ec8).
+- #206 - PO-TWICE-F4: workspace create is deduplicated per creator. Already
+  in production (25d5ec8).
 - #207 - PO-157-P3s (SECURITY): sign-in limiter uses an atomic claim, IPv6 /64
-  and ip:port hops.
+  and ip:port hops. Already in production (25d5ec8).
 - #208 - PO-SCOPE-3: contact and webhook lookups carry the workspace, not RLS
-  alone.
+  alone. Already in production (25d5ec8).
 - #209 - PO-SCOPE-4: organization lookups carry the workspace, not RLS alone.
+  Already in production (25d5ec8).
 - #210 - PO-CONFIG-2: warn once on an unrecognized ENTITLEMENTS_FAIL_OPEN
-  value.
+  value. Already in production (25d5ec8).
 - #211 - PO-RELNOTES-1 (docs): release notes for every merge after 532fbc09.
+  Already in production (25d5ec8).
 - #212 - PO-TRIAGE-RERANK-FB-1: reranker fallback when the decision model
-  fails, calibration tool first.
+  fails, calibration tool first. Already in production (25d5ec8). This merge
+  is 25d5ec8, the measured production base.
 - #213 - PO-TRIAGE-EVENTS-1: approving a triage proposal emits task.created
   after commit.
 - #214 - PO-MCP-SOURCEREF-1: submit_candidate_action_items passes sourceRef
@@ -114,22 +152,23 @@ Ordered by PR number. Effects are read from the merge subject and the diff.
 
 ## 2. Migrations added under backend/prisma/migrations
 
-One directory added in this range:
+Rechecked against 25d5ec8..9f06c581: one migration directory is added in
+this range (it arrived with #233, so it is NOT yet in production):
 
 - `20260608000000_triage_baseline` (backend/prisma/migrations/20260608000000_triage_baseline/migration.sql):
   recovers the pre-tenancy `triage_proposals` table that was created by db push
   before the migration history was baselined. The whole block runs only when
   `public.triage_proposals` does not already exist, and inside it uses
   `CREATE TABLE IF NOT EXISTS`, a guarded `CREATE TYPE TriageStatus`, and four
-  `CREATE INDEX` statements. On an already-baselined database it is a no-op.
-  Additive: YES. No DROP, no RENAME, no ALTER TABLE ADD COLUMN NOT NULL without
-  a default. No DESTRUCTIVE migration in this range.
+  `CREATE INDEX` statements. On production, where triage_proposals exists, it
+  is a no-op. Additive: YES. No DROP, no RENAME, no ALTER TABLE ADD COLUMN NOT
+  NULL without a default. No DESTRUCTIVE migration in this range.
 
 ## 3. Environment variable names added or removed
 
-Names only, never values.
+Names only, never values. Rechecked against 25d5ec8..9f06c581.
 
-Added (new to the codebase in this range):
+Added (new in this range, so new to production with this release):
 
 - `PO_SESSION_JWT_SECRET` - dedicated signing key for local web sessions;
   required before release (FENCE-0 #232). Read at
@@ -138,40 +177,47 @@ Added (new to the codebase in this range):
   backend/src/websocket/realtime.gateway.ts:57; wired in
   docker-compose.selfhost.yml:55 and infrastructure/docker/docker-compose.yml:128;
   templated at infrastructure/docker/.env.example:10.
+
+Already in production (25d5ec8), listed here only for completeness, no
+operator action needed for this release:
+
 - `CRON_ENABLED` - gates the scheduled jobs module (default ON); set false on
-  all but one replica in a multi-replica deploy. Read at
+  all but one replica in a multi-replica deploy (added in #192). Read at
   backend/src/common/workspace/feature-flags.ts:90 and
   backend/src/common/workspace/schedule-module.ts; templated at
   infrastructure/docker/.env.example:44.
-- `TRIAGE_RERANK_FALLBACK_MIN_SCORE` - floor score for the reranker fallback.
-  Read at backend/src/triage/triage.service.ts:231.
+- `TRIAGE_RERANK_FALLBACK_MIN_SCORE` - floor score for the reranker fallback
+  (added in #212). Read at backend/src/triage/triage.service.ts:231.
 - `INFINITY_CALL_TIMEOUT_MS` - deadline for one Infinity rerank call (default
-  30 s). Read at backend/src/triage/triage.service.ts:166.
-- `OPS_CENTER_KEY_TIMEOUT_MS` - deadline for the Ops-Center key lookup (default
-  30 s). Read at backend/src/triage/org-gateway.client.ts:117.
+  30 s, added in #192). Read at backend/src/triage/triage.service.ts:166.
+- `OPS_CENTER_KEY_TIMEOUT_MS` - deadline for the Ops-Center key lookup
+  (default 30 s, added in #192). Read at
+  backend/src/triage/org-gateway.client.ts:117.
 - `ACCOUNTING_OPS_TIMEOUT_MS` - hard cap on one Accounting-Ops call (default
-  60 s). Read at
+  60 s, added in #194). Read at
   backend/src/time-tracking/billing/http-accounting-ops.client.ts:57.
 
-Removed:
+Removed in this range: nothing. The `MINIO_BUCKET` rename (stale name
+dropped from backend/.env.example; the code reads `MINIO_BUCKET_NAME`)
+happened in #187 and is already in production (25d5ec8).
 
-- `MINIO_BUCKET` - stale name dropped from backend/.env.example:89; the code
-  reads `MINIO_BUCKET_NAME`. Operator step: rename it in env files.
-
-No other env var name was added or removed in this range.
+No other env var name was added or removed in 25d5ec8..9f06c581.
 
 ## 4. compose / Dockerfile / nginx files changed
 
-- docker-compose.selfhost.yml (modified): adds `PO_SESSION_JWT_SECRET` and
-  makes `PROJECT_OPS_TENANCY_ENABLED` host-overridable (default false).
+Rechecked against 25d5ec8..9f06c581: the only compose change in this range
+is the `PO_SESSION_JWT_SECRET` wiring.
+
+- docker-compose.selfhost.yml (modified): adds `PO_SESSION_JWT_SECRET`.
 - infrastructure/docker/docker-compose.yml (modified): passes
   `PO_SESSION_JWT_SECRET` through to the backend.
-- infrastructure/docker/.env.example (modified): adds `PO_SESSION_JWT_SECRET`
-  and `CRON_ENABLED`.
+- infrastructure/docker/.env.example (modified): adds `PO_SESSION_JWT_SECRET`.
 - backend/src/ci/web-session-compose.spec.ts (added, test only): asserts the
   compose wiring for `PO_SESSION_JWT_SECRET`.
 
-No Dockerfile and no nginx config changed in this range.
+Already in production (25d5ec8): the `PROJECT_OPS_TENANCY_ENABLED`
+host-overridable default (#195) and the `CRON_ENABLED` template entry
+(#192). No Dockerfile and no nginx config changed in this range.
 
 ## 5. Post-release checks
 
