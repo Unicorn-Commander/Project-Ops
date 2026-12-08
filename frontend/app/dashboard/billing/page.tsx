@@ -46,6 +46,7 @@ import {
   type ProjectOption,
   type BillableDraftResult,
 } from "@/lib/time-tracking-api";
+import { isTimeTrackingOffError, TimeTrackingOffState } from "@/lib/time-tracking-off";
 import {
   Receipt,
   FileText,
@@ -97,6 +98,9 @@ export default function BillingPage() {
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  // R3: a 404 on the time-entries fetch is TIME_TRACKING_ENABLED=false, not a
+  // failure. Default ON, so this stays false unless the operator flipped it.
+  const [trackingOff, setTrackingOff] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [modalProjectId, setModalProjectId] = useState<string | undefined>(undefined);
@@ -107,6 +111,7 @@ export default function BillingPage() {
   const fetchRollup = async () => {
     setLoading(true);
     setError(false);
+    setTrackingOff(false);
     try {
       // Approved + billable + unbilled = what's ready to invoice. The project
       // options feed the create-draft picker (independent, best-effort).
@@ -121,9 +126,14 @@ export default function BillingPage() {
       ]);
       setEntries(page.data ?? []);
       setProjects(projectOpts);
-    } catch {
-      setError(true);
-      setEntries([]);
+    } catch (e: unknown) {
+      if (isTimeTrackingOffError(e)) {
+        setTrackingOff(true);
+        setEntries([]);
+      } else {
+        setError(true);
+        setEntries([]);
+      }
     } finally {
       setLoading(false);
     }
@@ -206,6 +216,15 @@ export default function BillingPage() {
             : `Pulled payment status for ${synced} invoice${synced === 1 ? "" : "s"} from Accounting-Ops.`,
       });
     } catch (e: any) {
+      // R3: with time tracking off the sync route 404s; say so plainly.
+      if (isTimeTrackingOffError(e)) {
+        toast({
+          title: "Time tracking is off",
+          description: "Time tracking is turned off for this workspace.",
+          variant: "destructive",
+        });
+        return;
+      }
       toast({
         title: "Couldn't sync invoice status",
         description:
@@ -290,10 +309,27 @@ export default function BillingPage() {
     );
   }
 
+  // R3: the whole page is a time-tracking surface; while the feature is off
+  // the page-level off state replaces the rollup and its actions.
+  if (trackingOff) {
+    return (
+      <div className="po-page-enter space-y-6">
+        <TimeTrackingOffState
+          retry={
+            <Button variant="outline" onClick={fetchRollup}>
+              <RefreshCw className="mr-2 h-4 w-4" />
+              Try again
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
+
   return (
     <>
       <CreateDraftModal
-        isOpen={modalOpen}
+        isOpen={modalOpen && !trackingOff}
         onClose={() => setModalOpen(false)}
         projects={projects}
         preselectedProjectId={modalProjectId}

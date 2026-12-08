@@ -57,6 +57,7 @@ import {
   type WipReport,
   type TimeEntry,
 } from "@/lib/time-tracking-api";
+import { isTimeTrackingOffError, TimeTrackingOffState } from "@/lib/time-tracking-off";
 import {
   Clock,
   CircleDollarSign,
@@ -151,6 +152,9 @@ export default function UtilizationPage() {
   const [period, setPeriod] = useState<PeriodKey>("month");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  // R3 (PO-ROUTES-1): a 404 on the utilization report is
+  // TIME_TRACKING_ENABLED=false, not a failure. Default ON.
+  const [trackingOff, setTrackingOff] = useState(false);
 
   const [utilization, setUtilization] = useState<UtilizationReport | null>(null);
   const [realization, setRealization] = useState<RealizationReport | null>(null);
@@ -160,6 +164,7 @@ export default function UtilizationPage() {
   const fetchAll = useCallback(async () => {
     setLoading(true);
     setError(false);
+    setTrackingOff(false);
     const { from, to } = periodRange(period);
     // r2 F13: the pick is folded into each request through clientRequestParams,
     // the helper the lib test asserts on the outgoing params. Realization
@@ -190,8 +195,12 @@ export default function UtilizationPage() {
         entriesRes.status === "fulfilled" ? entriesRes.value.data ?? [] : [],
       );
     } catch (err) {
-      console.error("Error loading utilization dashboard:", logSafeError(err));
-      setError(true);
+      if (isTimeTrackingOffError(err)) {
+        setTrackingOff(true);
+      } else {
+        console.error("Error loading utilization dashboard:", logSafeError(err));
+        setError(true);
+      }
     } finally {
       setLoading(false);
     }
@@ -326,6 +335,25 @@ export default function UtilizationPage() {
           <Skeleton className="h-5 w-48" />
           <Skeleton className="h-72 w-full" />
         </Card>
+      </div>
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Off state (TIME_TRACKING_ENABLED=false): a 404 on the report is the
+  // feature being switched off, not a failure.
+  // -------------------------------------------------------------------------
+  if (trackingOff) {
+    return (
+      <div className="po-page-enter space-y-6">
+        <PeriodHeader period={period} onChange={setPeriod} />
+        <TimeTrackingOffState
+          retry={
+            <Button onClick={handleRetry} variant="outline">
+              Try again
+            </Button>
+          }
+        />
       </div>
     );
   }

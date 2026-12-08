@@ -17,7 +17,7 @@
  * Time-entries page uses (DRAFT + unlocked + unbilled).
  */
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import {
   startOfWeek,
   endOfWeek,
@@ -53,6 +53,7 @@ import {
   type TimeEntry,
   type UserOption,
 } from "@/lib/time-tracking-api";
+import { isTimeTrackingOffError, TimeTrackingOffState } from "@/lib/time-tracking-off";
 import {
   Clock,
   ChevronLeft,
@@ -280,6 +281,8 @@ function MyTimesheet({ userId }: { userId: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // R3 (PO-ROUTES-1): a 404 here is TIME_TRACKING_ENABLED=false. Default ON.
+  const [trackingOff, setTrackingOff] = useState(false);
 
   const [edit, setEdit] = useState<CellEdit | null>(null);
 
@@ -292,6 +295,7 @@ function MyTimesheet({ userId }: { userId: string }) {
   const fetchWeek = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setTrackingOff(false);
     try {
       // from/to filter on startedAt; cover the full last day with end-of-week.
       const res = await getTimeEntries({
@@ -303,11 +307,16 @@ function MyTimesheet({ userId }: { userId: string }) {
       });
       setEntries(res.data ?? []);
     } catch (e: any) {
-      setError(
-        e?.response?.data?.message ||
-          "Failed to load this week's time. Please try again.",
-      );
-      setEntries([]);
+      if (isTimeTrackingOffError(e)) {
+        setTrackingOff(true);
+        setEntries([]);
+      } else {
+        setError(
+          e?.response?.data?.message ||
+            "Failed to load this week's time. Please try again.",
+        );
+        setEntries([]);
+      }
     } finally {
       setLoading(false);
     }
@@ -599,6 +608,14 @@ function MyTimesheet({ userId }: { userId: string }) {
       {/* Grid / states */}
       {loading ? (
         <GridSkeleton />
+      ) : trackingOff ? (
+        <TimeTrackingOffState
+          retry={
+            <Button variant="outline" onClick={() => void fetchWeek()}>
+              Try again
+            </Button>
+          }
+        />
       ) : error ? (
         <Card className="p-6">
           <EmptyState
@@ -850,6 +867,8 @@ function ApprovalQueue() {
   const [users, setUsers] = useState<Record<string, UserOption>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // R3 (PO-ROUTES-1): a 404 here is TIME_TRACKING_ENABLED=false. Default ON.
+  const [trackingOff, setTrackingOff] = useState(false);
 
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState<ApprovalGroup | null>(null);
@@ -857,6 +876,7 @@ function ApprovalQueue() {
   const fetchQueue = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setTrackingOff(false);
     try {
       const [res, userOpts] = await Promise.all([
         getTimeEntries({ approvalStatus: "SUBMITTED", limit: 200 }),
@@ -869,11 +889,16 @@ function ApprovalQueue() {
       });
       setUsers(map);
     } catch (e: any) {
-      setError(
-        e?.response?.data?.message ||
-          "Failed to load the approval queue. Please try again.",
-      );
-      setEntries([]);
+      if (isTimeTrackingOffError(e)) {
+        setTrackingOff(true);
+        setEntries([]);
+      } else {
+        setError(
+          e?.response?.data?.message ||
+            "Failed to load the approval queue. Please try again.",
+        );
+        setEntries([]);
+      }
     } finally {
       setLoading(false);
     }
@@ -997,6 +1022,20 @@ function ApprovalQueue() {
             ))}
           </Card>
         ))}
+      </div>
+    );
+  }
+
+  if (trackingOff) {
+    return (
+      <div className="po-page-enter space-y-6">
+        <TimeTrackingOffState
+          retry={
+            <Button variant="outline" onClick={() => void fetchQueue()}>
+              Try again
+            </Button>
+          }
+        />
       </div>
     );
   }
