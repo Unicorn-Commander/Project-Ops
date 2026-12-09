@@ -2,35 +2,40 @@ import type { NextConfig } from "next";
 import { withSentryConfig } from "@sentry/nextjs";
 import { clientSignupHeaders } from "./lib/client-signup-token";
 import { imagesConfig } from "./lib/images-config";
-import { frameAncestorsPolicy, parseLogoutFrameOrigins } from "./lib/logout-page";
+import { frameAncestorsPolicy, logoutFrameOrigins } from "./lib/logout-page";
 
-// PO-LOGOUT-PAGE-1: the ops-center origins env. infrastructure/docker/
-// docker-compose.yml (and docker-compose.selfhost.yml, which passes an empty
-// value: self-host has no Ops-Center) wires NEXT_PUBLIC_OPS_CENTER_URL to the
-// Ops-Center plan page for the no-workspace screen — the same env the suite
-// uses to name its origins. It is a build-time variable (inlined by the
-// frontend Dockerfile), so the frame allow-list is fixed per build.
-function logoutFrameOrigins(): string[] {
-  return parseLogoutFrameOrigins(process.env.NEXT_PUBLIC_OPS_CENTER_URL);
+// PO-LOGOUT-PAGE-1: the two front-channel framers of /logout (Kit FINISHER-230
+// ruling): the Ops-Center's own Signed Out page (OC-SIGNOUT-GUARD-1) and real
+// Keycloak front-channel logout. NEXT_PUBLIC_OPS_CENTER_URL is the env the
+// suite uses to name its origins (wired in infrastructure/docker/
+// docker-compose.yml; docker-compose.selfhost.yml passes an empty value, and
+// self-host has no Keycloak either). Both are build-time variables (inlined
+// by the frontend Dockerfile), so the frame allow-list is fixed per build.
+function logoutFrameOriginsEnv(): string[] {
+  return logoutFrameOrigins(
+    process.env.NEXT_PUBLIC_OPS_CENTER_URL,
+    process.env.NEXT_PUBLIC_KEYCLOAK_URL,
+  );
 }
 
 /**
- * PO-LOGOUT-PAGE-1: allow framing of /logout ONLY by the ops-center origins
- * above, so Keycloak's front-channel logout iframe works. When the env is
- * unset (self-host, dev) NO header is emitted — the page stays unframed by
- * default and the allow-list is never widened to a wildcard.
+ * PO-LOGOUT-PAGE-1: allow framing of /logout ONLY by the ops-center and
+ * Keycloak origins above, so both front-channel logouts work. FAILS CLOSED
+ * (Kit FINISHER-230 H2): when neither env yields an origin the header is
+ * `frame-ancestors 'none'` — never no header, never a wildcard.
  */
 function logoutHeaders(): Array<{
   source: string;
   headers: Array<{ key: string; value: string }>;
 }> {
-  const policy = frameAncestorsPolicy(logoutFrameOrigins());
-  if (!policy) return [];
   return [
     {
       source: "/logout",
       headers: [
-        { key: "Content-Security-Policy", value: policy },
+        {
+          key: "Content-Security-Policy",
+          value: frameAncestorsPolicy(logoutFrameOriginsEnv()),
+        },
         { key: "Cache-Control", value: "no-store" },
       ],
     },

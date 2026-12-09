@@ -2,13 +2,17 @@
  * PO-LOGOUT-PAGE-1 (Kit F228, seat CLFB-1208F-45 item 1): a front-channel-capable
  * sign-out page on the app's own origin, GET /logout.
  *
- * Keycloak's front-channel logout posts this URL (with sid/iss params) into a
- * hidden iframe on our origin. There is no server session to match here — the
- * session is a JWT in localStorage (frontend/lib/store.ts) — so the page just
- * clears the local session and reports "signed out". It must never redirect:
- * a redirect inside a hidden iframe would loop or leak the sign-in screen into
- * the embedding page's history, and a signed-out visitor who loads the page
- * top-level must simply see the confirmation, not be bounced to sign-in.
+ * TWO front-channel logouts frame this page (Kit FINISHER-230 ruling): the
+ * Ops-Center's own Signed Out page (OC-SIGNOUT-GUARD-1), from the Ops-Center
+ * origin(s) named by NEXT_PUBLIC_OPS_CENTER_URL, and real Keycloak front-
+ * channel logout, from the Keycloak origin named by NEXT_PUBLIC_KEYCLOAK_URL.
+ * Keycloak loads the URL (with sid/iss params) into a hidden iframe on our
+ * origin. There is no server session to match here — the session is a JWT in
+ * localStorage (frontend/lib/store.ts) — so the page just clears the local
+ * session and reports "signed out". It must never redirect: a redirect inside
+ * a hidden iframe would loop or leak the sign-in screen into the embedding
+ * page's history, and a signed-out visitor who loads the page top-level must
+ * simply see the confirmation, not be bounced to sign-in.
  *
  * The pure helpers below are split out so the behavior is testable with
  * `node --test` without a browser; app/logout/page.tsx is a thin wrapper.
@@ -37,32 +41,12 @@ export const LOGOUT_STORAGE_KEYS: readonly string[] = [
 export const WORKSPACE_STORAGE_KEY = "projectops.activeWorkspaceId";
 
 /**
- * The defensive cookie clear that navigation-auth-redirect.ts already performs
- * on a refused sign-in navigation (backend/src/common/filters/
- * navigation-auth-redirect.ts: SESSION_COOKIES). Mirrored here so a front-
- * channel logout leaves the same footprint as an app-internal sign-out.
- *
- * The __Host- prefix guarantees Secure + Path=/ + no Domain attribute, so the
- * clear below never needs (or must never add) any other attribute.
+ * Parse one env value (comma/space-separated origins or full URLs) into
+ * http(s) origins: each entry is reduced to its origin, invalid entries are
+ * dropped, and duplicates are removed. Returns an empty array when the
+ * variable is unset or nothing valid parses. Never returns "*".
  */
-export const SESSION_COOKIE = "__Host-po_kc_state";
-
-/** The defensive companion cookie (local web-session JWT) also cleared there. */
-export const PO_SESSION_COOKIE = "po_session";
-
-const COOKIE_EXPIRED = "Thu, 01 Jan 1970 00:00:00 GMT";
-
-
-
-/**
- * Parse an ops-center origins env value into origins that may frame /logout.
- * Accepts a comma/space-separated list of origins or full URLs; each entry is
- * reduced to its http(s) origin, and invalid entries are dropped. Returns an
- * empty array when the variable is unset or nothing valid parses — the page
- * then sets no frame-allowing header at all (strictest default) rather than
- * widening access. Never returns "*".
- */
-export function parseLogoutFrameOrigins(raw: string | undefined | null): string[] {
+function parseOriginsFromEnv(raw: string | undefined | null): string[] {
   if (!raw) return [];
   const out: string[] = [];
   for (const part of raw.split(/[\s,]+/)) {
@@ -80,12 +64,27 @@ export function parseLogoutFrameOrigins(raw: string | undefined | null): string[
 }
 
 /**
- * The Content-Security-Policy header value that lets exactly the given origins
- * frame the page. Empty origins => null: emit no header, so the browser's
- * default (no X-Frame-Options anywhere in the stack) stays unchanged and
- * nothing is ever widened to "*".
+ * H1 (Kit FINISHER-230): the origins that may frame /logout — the Ops-Center
+ * origin(s) from the ops-center origins env (NEXT_PUBLIC_OPS_CENTER_URL, the
+ * same env the suite uses to name its origins) PLUS the Keycloak origin from
+ * NEXT_PUBLIC_KEYCLOAK_URL. Origins only: scheme://host[:port]. Never returns
+ * "*".
  */
-export function frameAncestorsPolicy(origins: string[]): string | null {
-  if (origins.length === 0) return null;
+export function logoutFrameOrigins(
+  opsCenterRaw: string | undefined | null,
+  keycloakRaw: string | undefined | null,
+): string[] {
+  return [...parseOriginsFromEnv(opsCenterRaw), ...parseOriginsFromEnv(keycloakRaw)];
+}
+
+/**
+ * H2: the Content-Security-Policy frame-ancestors header value for /logout.
+ * FAILS CLOSED: zero origins => "frame-ancestors 'none'" — the page is never
+ * left without a frame decision (a missing header would be governed by the
+ * browser's defaults, which is NOT the strictest state). Never emits a
+ * wildcard, so the allow-list is never widened.
+ */
+export function frameAncestorsPolicy(origins: string[]): string {
+  if (origins.length === 0) return "frame-ancestors 'none'";
   return `frame-ancestors ${origins.join(" ")}`;
 }

@@ -11,13 +11,19 @@ import { LOGOUT_STORAGE_KEYS } from "@/lib/logout-page";
  * in a hidden iframe on our own origin. There is no server session to end —
  * the session is the JWT in localStorage (frontend/lib/store.ts) — so the page
  * clears exactly what useAuthStore.logout() clears and reports "signed out".
- * sid and iss are accepted and ignored on purpose: there is nothing to match.
+ * sid and iss are accepted and ignored by design: front-channel logout-CSRF
+ * only signs this user out of Project-Ops — there is no server session to
+ * match, and the app JWT carries no sid.
  *
  * The page must NEVER redirect: a redirect inside a hidden iframe loops, and
  * a signed-out visitor who opens the page top-level must see the confirmation
  * line, not be bounced to sign-in. Non-browser GETs simply receive this 200
  * HTML (Turbopack forbids a route handler at the same path as a page), and
  * the frame-ancestors header comes from next.config.ts headers().
+ *
+ * The logout is browser-local: it removes this browser's copy of the session;
+ * the app JWT itself stays valid until expiry — exactly the same as the
+ * in-app logout.
  */
 export default function LogoutPage() {
   // The clearance runs exactly once per page load — in a hidden iframe or top
@@ -39,13 +45,6 @@ export default function LogoutPage() {
       // mirrors lib/workspace.ts; the two must stay in sync (the test
       // asserts both spellings).
       localStorage.removeItem("projectops.activeWorkspaceId");
-      // Defensive: drop the same cookies navigation-auth-redirect.ts clears on
-      // a refused sign-in navigation (backend/src/common/filters/
-      // navigation-auth-redirect.ts: SESSION_COOKIES = [
-      // "__Host-po_kc_state", "po_session"]). A browser cannot clear HttpOnly
-      // cookies, so this covers the non-HttpOnly case and documents parity.
-      document.cookie = "__Host-po_kc_state=; Path=/; Max-Age=0";
-      document.cookie = "po_session=; Path=/; Max-Age=0";
     } catch {
       // Storage or cookie access can throw (opaque origin, private mode). The
       // page still confirms signed out; nothing on this origin re-reads the

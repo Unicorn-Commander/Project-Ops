@@ -6,9 +6,7 @@ import { test } from "node:test";
 import {
   frameAncestorsPolicy,
   LOGOUT_STORAGE_KEYS,
-  parseLogoutFrameOrigins,
-  PO_SESSION_COOKIE,
-  SESSION_COOKIE,
+  logoutFrameOrigins,
   WORKSPACE_STORAGE_KEY,
 } from "./logout-page.ts";
 
@@ -34,51 +32,73 @@ test("the workspace key is the one clearWorkspaceStorage() also drops", () => {
   );
 });
 
-test("the defensive cookie names mirror navigation-auth-redirect.ts SESSION_COOKIES", () => {
-  equal(SESSION_COOKIE, "__Host-po_kc_state");
-  equal(PO_SESSION_COOKIE, "po_session");
-  const page = read("app/logout/page.tsx");
-  ok(page.includes(`${SESSION_COOKIE}=; Path=/; Max-Age=0`), "page expires the __Host- cookie");
-  ok(page.includes(`${PO_SESSION_COOKIE}=; Path=/; Max-Age=0`), "page expires po_session");
+test("the frame allow-list is exactly the ops-center origins PLUS the Keycloak origin", () => {
+  deepEqual(
+    logoutFrameOrigins(
+      "https://ops-center.example.com/plan",
+      "https://auth.example.com/realms/project-ops",
+    ),
+    ["https://ops-center.example.com", "https://auth.example.com"],
+    "ops-center env and Keycloak env origins are both present, nothing else",
+  );
+  deepEqual(
+    logoutFrameOrigins(
+      "https://ops-center.example.com, https://ops-staging.example.com",
+      "https://auth.example.com",
+    ),
+    [
+      "https://ops-center.example.com",
+      "https://ops-staging.example.com",
+      "https://auth.example.com",
+    ],
+    "a multi-origin ops-center env keeps every valid origin",
+  );
+  deepEqual(
+    logoutFrameOrigins("https://ops.example.com, https://ops.example.com/x", "https://auth.example.com"),
+    ["https://ops.example.com", "https://auth.example.com"],
+    "deduped within the ops-center env; the Keycloak origin stays distinct",
+  );
+  deepEqual(
+    logoutFrameOrigins("https://ops.example.com", "not-a-url, ftp://nope.example.com"),
+    ["https://ops.example.com"],
+    "invalid Keycloak env entries are dropped",
+  );
+  deepEqual(
+    logoutFrameOrigins(undefined, "https://auth.example.com"),
+    ["https://auth.example.com"],
+    "ops-center unset: Keycloak origin still present",
+  );
+  for (const value of ["*", "frame-ancestors *"]) {
+    ok(!logoutFrameOrigins(value, value).includes("*"), `never accepts ${value}`);
+  }
 });
 
-test("frame-ancestors policy lists only the configured origins, never *", () => {
-  equal(frameAncestorsPolicy([]), null, "no origins: emit no header at all");
+test("frame-ancestors policy FAILS CLOSED: 'none' when no origin, never * (H2)", () => {
+  equal(
+    frameAncestorsPolicy([]),
+    "frame-ancestors 'none'",
+    "no origins: fail closed with 'none', never no header",
+  );
   equal(
     frameAncestorsPolicy(["https://ops-center.example.com"]),
     "frame-ancestors https://ops-center.example.com",
   );
   equal(
-    frameAncestorsPolicy([
-      "https://ops-center.example.com",
-      "https://ops-staging.example.com",
-    ]),
-    "frame-ancestors https://ops-center.example.com https://ops-staging.example.com",
+    frameAncestorsPolicy(["https://ops-center.example.com", "https://auth.example.com"]),
+    "frame-ancestors https://ops-center.example.com https://auth.example.com",
   );
 });
 
-test("origin parsing reduces URLs to origins, dedupes, drops invalid and non-http entries", () => {
-  deepEqual(parseLogoutFrameOrigins(undefined), []);
-  deepEqual(parseLogoutFrameOrigins(""), []);
-  deepEqual(parseLogoutFrameOrigins("   ,  "), []);
-  deepEqual(
-    parseLogoutFrameOrigins(
-      "https://ops-center.example.com:8443/base/path, http://ops-staging.example.com",
-    ),
-    ["https://ops-center.example.com:8443", "http://ops-staging.example.com"],
-  );
-  deepEqual(
-    parseLogoutFrameOrigins(
-      "https://ops.example.com, https://ops.example.com/, https://ops.example.com/anything, not-a-url, ftp://nope.example.com",
-    ),
-    ["https://ops.example.com"],
-  );
-  for (const value of ["*", "frame-ancestors *"]) {
-    ok(!parseLogoutFrameOrigins(value).includes("*"), `never accepts ${value}`);
-  }
+test("next.config.ts frames /logout from both envs and fails closed", () => {
+  const config = read("next.config.ts");
+  ok(config.includes("NEXT_PUBLIC_OPS_CENTER_URL"), "config reads the ops-center origins env");
+  ok(config.includes("NEXT_PUBLIC_KEYCLOAK_URL"), "config reads the Keycloak env");
+  ok(config.includes("frameAncestorsPolicy"), "config builds the policy from the shared helper");
+  ok(config.includes('"/logout"'), "the header applies to the /logout source");
+  ok(!/["']\*["']/.test(config), "no wildcard origin is quoted anywhere in the config");
 });
 
-test("the /logout page clears the store keys and never redirects", () => {
+test("the /logout page clears the store keys, never redirects, no cookie clears (L1)", () => {
   const page = read("app/logout/page.tsx");
   for (const key of LOGOUT_STORAGE_KEYS) {
     ok(
@@ -87,7 +107,7 @@ test("the /logout page clears the store keys and never redirects", () => {
     );
   }
   ok(page.includes('"projectops.activeWorkspaceId"'), "page clears the workspace selection");
-  ok(page.includes("po_session"), "page mirrors the defensive po_session clear");
+  ok(!/document\.cookie/.test(page), "the page performs no cookie clears (Kit FINISHER-230 L1)");
   ok(page.includes("You are signed out of Project-Ops."), "confirmation line");
   ok(page.includes("/auth/login"), "sign-in link back to the login page");
   ok(!/router\.(push|replace)\(/.test(page), "the page never redirects");
@@ -95,23 +115,21 @@ test("the /logout page clears the store keys and never redirects", () => {
   ok(!/window\.open/.test(page), "the page never opens a window");
 });
 
-test("next.config.ts frames /logout only for the ops-center origins env, never *", () => {
-  const config = read("next.config.ts");
-  ok(config.includes("NEXT_PUBLIC_OPS_CENTER_URL"), "config reads the ops-center origins env");
-  ok(config.includes("frameAncestorsPolicy"), "config builds the policy from the shared helper");
-  ok(config.includes('"/logout"'), "the header applies to the /logout source");
-  ok(!/["']\*["']/.test(config), "no wildcard origin is quoted anywhere in the config");
+test("the page says sid/iss are ignored by design and the JWT stays valid until expiry (M1, M2)", () => {
+  const page = read("app/logout/page.tsx");
+  ok(page.includes("accepted and ignored by design"), "M1: sid/iss ignored by design");
+  ok(page.includes("carries no sid"), "M1: the app JWT carries no sid");
+  ok(page.includes("stays valid until expiry"), "M2: the app JWT stays valid until expiry");
+  ok(page.includes("browser-local"), "M2: the logout is browser-local");
+  ok(page.includes("in-app logout"), "M2: same as the in-app logout");
 });
 
-test("page and lib spell the same session cookies and workspace key", () => {
+test("no file pins the removed cookie-clear lines (L1)", () => {
   for (const rel of ["app/logout/page.tsx", "lib/logout-page.ts"]) {
-    ok(read(rel).includes("__Host-po_kc_state"), `${rel} names the __Host- cookie`);
-    ok(read(rel).includes("po_session"), `${rel} names the po_session cookie`);
-  }
-  for (const rel of ["app/logout/page.tsx", "lib/logout-page.ts", "lib/workspace.ts"]) {
-    ok(
-      read(rel).includes('"projectops.activeWorkspaceId"'),
-      `${rel} names the workspace key`,
+    equal(
+      read(rel).includes("__Host-po_kc_state=;"),
+      false,
+      `${rel} must not clear the __Host- cookie (it lives on the API host)`,
     );
   }
 });
