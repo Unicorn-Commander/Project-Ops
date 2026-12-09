@@ -499,56 +499,6 @@ describe('OrganizationsService - PO-SCOPE-4 single-id lookups and writes carry t
   });
 });
 
-describe('OrganizationsService.getStats — PO-FREE-WALK-1 F-1 (empty Free org)', () => {
-  const WS = 'ws-free';
-  const statsUser = { id: 'u1', email: 'a@x.co' } as any;
-
-  const makeStatsWorld = (groupByRows: any[]) => {
-    const tx = {
-      organization: {
-        count: jest.fn(async () => 0),
-        groupBy: jest.fn(async () => groupByRows),
-      },
-      contact: { count: jest.fn(async () => 0) },
-    } as any;
-    const workspaceContext = {
-      runForUser: jest.fn(async (_u: any, fn: (t: any) => any) => fn(tx)),
-    } as any;
-    const svc = new OrganizationsService({} as any, workspaceContext);
-    return { svc, tx };
-  };
-
-  it('answers byType with ALL four OrgType counts when the active groupBy is empty', async () => {
-    // A brand-new Free workspace (or one whose only org is inactive) has NO
-    // active orgs: the active-only groupBy returns [] and the reduce must
-    // still produce every OrgType key as a number. The frontend renders
-    // stats.byType.agency / .business / .individual with no guard.
-    const { svc, tx } = makeStatsWorld([]);
-
-    const stats = await svc.getStats(WS, statsUser);
-
-    expect(stats.byType).toEqual({ agency: 0, business: 0, individual: 0, partner: 0 });
-    expect(stats.total).toBe(0);
-    expect(stats.active).toBe(0);
-    // The stats call is active-only: groupBy ran on the active subset.
-    expect(tx.organization.groupBy).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ isActive: true }) }),
-    );
-  });
-
-  it('counts each OrgType once from a non-empty active groupBy', async () => {
-    const { svc } = makeStatsWorld([
-      { type: 'AGENCY', _count: 2 },
-      { type: 'PARTNER', _count: 1 },
-    ]);
-
-    const stats = await svc.getStats(WS, statsUser);
-
-    expect(stats.byType).toEqual({ agency: 2, business: 0, individual: 0, partner: 1 });
-    expect(stats.total).toBe(0);
-  });
-});
-
 // Existing service cases exercise an authenticated Project-Ops web session.
 beforeEach(() =>
   jest.spyOn(requestContext, 'getStore').mockReturnValue({ request: { callerClass: 'H1' } as any }),

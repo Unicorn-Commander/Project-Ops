@@ -663,17 +663,10 @@ export class OrganizationsService {
             }),
           ]);
 
-        // PO-FREE-WALK-1 F-1: a workspace whose ONLY org is inactive (or that
-        // has none) returns NO rows from the active-only groupBy, so the
-        // reduce below is the crash-free path for an empty Free org — the
-        // accumulator must carry every OrgType value so `stats.byType.*` is
-        // always a number (the frontend reads all four without a guard).
         const byType = organizationsByType.reduce(
           (acc, item) => {
             const key = item.type.toLowerCase() as 'agency' | 'business' | 'individual' | 'partner';
-            if (key in acc) {
-              acc[key] = item._count;
-            }
+            acc[key] = item._count;
             return acc;
           },
           { agency: 0, business: 0, individual: 0, partner: 0 } as Record<

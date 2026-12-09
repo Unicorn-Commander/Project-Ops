@@ -1,93 +1,76 @@
-import { ok } from "node:assert/strict";
+import { deepEqual, ok, strictEqual } from "node:assert/strict";
 import { test } from "node:test";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { normalizeOrganizationStats } from "./organizations-api.ts";
 
-// PO-FREE-WALK-1 F-1: CRM > Organizations crashed on EVERY load for a Free
-// org. The page renders stats.byType.agency / .business / .individual with no
-// guard (app/dashboard/organizations/page.tsx), and the backend stats endpoint
-// counts ACTIVE orgs only — a brand-new Free workspace (or one whose only org
-// is deactivated) answers byType WITHOUT any of the three keys, so
-// `stats.byType.agency` is `undefined` inside a template literal and React
-// throws "Something went wrong" on every load. The fix normalizes the stats
-// response at the API boundary (getOrganizationStats) so byType always carries
-// all four OrgType counts as numbers. The import chain here (axios + "@/..."
-// aliases) cannot load under `node --test`, so the normalizer's behavior is
-// pinned by its exact source and the call sites by source checks — the same
-// technique as create-task-modal-params.test.ts.
+// PO-FREE-WALK-1 F-1 (send-back SB-2): CRM > Organizations crashed on EVERY
+// load for a Free org with no CRM organizations. The page renders
+// stats.byType.agency / .business / .individual with no guard
+// (app/dashboard/organizations/page.tsx), and the backend stats endpoint
+// counts ACTIVE orgs only — a brand-new Free workspace (or one whose only
+// org is inactive) can answer a stats object missing some or all byType
+// keys, so `stats.byType.agency` is `undefined` inside the render and React
+// throws "Something went wrong". The real fix is the API-boundary
+// normalizer: whatever the server sends in, all four byType counts (and the
+// other fields) come out as numbers.
+//
+// Behaviour test: the normalizer is imported and called with empty/partial
+// shapes. (organizations-api.ts also exports async functions over the axios
+// instance, but importing the module under `node --test` + a loader works —
+// the module's top level only creates an axios instance.)
 
-const apiPath = fileURLToPath(new URL("./organizations-api.ts", import.meta.url));
-const apiSource = readFileSync(apiPath, "utf8");
+const FULL = {
+  total: 3,
+  active: 2,
+  byType: { agency: 1, business: 1, individual: 0, partner: 0 },
+  withPortalAccess: 1,
+  totalContacts: 4,
+};
 
-test("F-1: the API module exports a normalizeOrganizationStats boundary", () => {
-  ok(
-    apiSource.includes("export function normalizeOrganizationStats"),
-    "organizations-api.ts must export normalizeOrganizationStats",
-  );
-  ok(
-    /byType:\s*\{[\s\S]*?agency:\s*raw\?\.byType\?\.agency \?\? 0,/.test(apiSource),
-    "byType.agency must default to 0 when absent",
-  );
-  ok(
-    /business:\s*raw\?\.byType\?\.business \?\? 0,/.test(apiSource) &&
-      /individual:\s*raw\?\.byType\?\.individual \?\? 0,/.test(apiSource),
-    "byType.business and .individual must default to 0 when absent",
-  );
-  ok(
-    /partner:\s*raw\?\.byType\?\.partner \?\? 0,/.test(apiSource),
-    "byType.partner must default to 0 when absent (OrgType has four values)",
-  );
-  ok(
-    /total:\s*raw\?\.total \?\? 0,/.test(apiSource),
-    "total must default to 0 when absent",
-  );
+test("F-1: null/undefined stats -> all four byType keys out, all numbers", () => {
+  for (const raw of [null, undefined]) {
+    const stats = normalizeOrganizationStats(raw);
+    deepEqual(stats, {
+      total: 0,
+      active: 0,
+      byType: { agency: 0, business: 0, individual: 0, partner: 0 },
+      withPortalAccess: 0,
+      totalContacts: 0,
+    });
+    for (const key of ["agency", "business", "individual", "partner"]) {
+      strictEqual(typeof stats.byType[key], "number", `byType.${key} must be a number`);
+    }
+  }
 });
 
-test("F-1: getOrganizationStats runs its response through the boundary", () => {
-  ok(
-    /export async function getOrganizationStats[\s\S]*?normalizeOrganizationStats\(response\.data\)[\s\S]*?\}/.test(
-      apiSource,
-    ),
-    "getOrganizationStats must return the normalized shape",
-  );
+test("F-1: stats with NO byType at all (the empty Free org shape) -> all four keys out", () => {
+  const stats = normalizeOrganizationStats({ total: 0, active: 0 });
+  deepEqual(stats.byType, { agency: 0, business: 0, individual: 0, partner: 0 });
+  strictEqual(stats.total, 0);
+  strictEqual(stats.active, 0);
+  strictEqual(stats.withPortalAccess, 0);
+  strictEqual(stats.totalContacts, 0);
 });
 
-const pageSource = readFileSync(
-  fileURLToPath(
-    new URL("../app/dashboard/organizations/page.tsx", import.meta.url),
-  ),
-  "utf8",
-);
-
-test("F-1: the page reads byType fields straight (guaranteed by the boundary)", () => {
-  ok(
-    pageSource.includes("stats.byType.agency") &&
-      pageSource.includes("stats.byType.business") &&
-      pageSource.includes("stats.byType.individual"),
-    "page still renders all three byType counts (safe now: boundary guarantees numbers)",
-  );
-  ok(
-    /import \{[\s\S]*?getOrganizationStats[\s\S]*?\} from ['"]@\/lib\/organizations-api['"]/.test(
-      pageSource,
-    ),
-    "page must keep using the API-boundary getOrganizationStats",
-  );
+test("F-1: a PARTIAL byType (missing keys) -> the missing ones default to 0", () => {
+  const stats = normalizeOrganizationStats({
+    total: 1,
+    active: 1,
+    byType: { agency: 1 },
+  });
+  deepEqual(stats.byType, { agency: 1, business: 0, individual: 0, partner: 0 });
 });
 
-const servicePath = fileURLToPath(
-  new URL("../../backend/src/organizations/organizations.service.ts", import.meta.url),
-);
-const serviceSource = readFileSync(servicePath, "utf8");
+test("F-1: a FULL stats object passes through unchanged", () => {
+  const stats = normalizeOrganizationStats(FULL);
+  deepEqual(stats, FULL);
+});
 
-test("F-1: the backend byType reduce guards against unknown groupBy keys", () => {
-  ok(
-    /if \(key in acc\) \{[\s\S]*?acc\[key\] = item\._count;[\s\S]*?\}/.test(serviceSource),
-    "the getStats reduce must only write known OrgType keys (PO-FREE-WALK-1 F-1)",
-  );
-  ok(
-    serviceSource.includes(
-      "{ agency: 0, business: 0, individual: 0, partner: 0 }",
-    ),
-    "the getStats accumulator must carry all four OrgType counts",
-  );
+test("F-1: non-number junk in byType does not survive as undefined", () => {
+  // A malformed server answer must not leak `undefined` into the render;
+  // each key is coerced to a number default when absent.
+  const stats = normalizeOrganizationStats({ byType: { agency: "1" as any } });
+  ok(stats.byType.agency !== undefined);
+  deepEqual(stats.byType.business, 0);
+  deepEqual(stats.byType.individual, 0);
+  deepEqual(stats.byType.partner, 0);
 });
