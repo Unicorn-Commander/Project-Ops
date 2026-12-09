@@ -31,14 +31,19 @@ import type { FrameHeadersEntry } from "./frame-policy.ts";
  * The matcher options Next uses for a headers() entry (see
  * server/lib/router-utils/filesystem.js buildCustomRoute): strict true,
  * sensitive false (case-insensitive unless caseSensitiveRoutes is set),
- * unnamed params removed (headers carry no named params anyway). The
- * `test-flags-against-build-custom-route` test pins these against the options
- * in node_modules/next/dist/lib/build-custom-route.js.
+ * unnamed params removed (headers carry no named params anyway), and the
+ * "/" path delimiter (getPathMatch hard-codes it when compiling; spelled out
+ * here too so a drift between the two has a value to fail against). The
+ * test "the matcher options match Next's buildCustomRoute (pin next/dist)"
+ * pins these against the options Next ships in
+ * node_modules/next/dist/lib/build-custom-route.js, the removeUnnamedParams
+ * of filesystem.js buildCustomRoute and the delimiter of path-match.js.
  */
 export const MATCHER_OPTIONS = {
   strict: true,
   sensitive: false,
   removeUnnamedParams: true,
+  delimiter: "/",
 } as const;
 
 /**
