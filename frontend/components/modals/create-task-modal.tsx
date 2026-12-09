@@ -218,7 +218,11 @@ export function CreateTaskModal({
         // that column's status instead of the backend default (PENDING).
         status: defaultStatus,
         dueDate: data.dueDate || undefined,
-        projectId: data.projectId,
+        // PO-FREE-WALK-1 F-3: projectId is optional client-side (the Case
+        // asterisk was dropped); drop it from the payload when empty so the
+        // backend's required-project resolution answers 404 and the toast
+        // reports it, instead of the DTO's IsNotEmpty 400.
+        projectId: data.projectId || undefined,
         assignedToId:
           data.assignedToId && data.assignedToId !== "UNASSIGNED"
             ? data.assignedToId
