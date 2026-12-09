@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 import { withSentryConfig } from "@sentry/nextjs";
 import { clientSignupHeaders } from "./lib/client-signup-token";
+import { appFrameHeaders } from "./lib/frame-policy";
 import { imagesConfig } from "./lib/images-config";
 import { frameAncestorsPolicy, logoutFrameOrigins } from "./lib/logout-page";
 
@@ -46,8 +47,12 @@ const nextConfig: NextConfig = {
   output: 'standalone',
   reactStrictMode: true,
   // PO157-R2-B3-1: pages that hold an invitation token send no Referer.
+  // PO-FRAME-1: anti-framing headers on every route except /logout (the
+  // values and the /logout exclusion live in lib/frame-policy.ts); the
+  // entry's source excludes /logout, so the #260 allow-list above stays
+  // the only frame policy on that route.
   async headers() {
-    return [...clientSignupHeaders(), ...logoutHeaders()];
+    return [...clientSignupHeaders(), ...logoutHeaders(), ...appFrameHeaders()];
   },
   images: imagesConfig,
 };
