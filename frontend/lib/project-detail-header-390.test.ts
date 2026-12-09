@@ -10,23 +10,24 @@ function firstDivClasses(block: string): string[] {
   return m[1].split(/\s+/).filter(Boolean);
 }
 
-// PO-FREE-WALK-1 F-2 (send-back SB-3): at 390 px (a phone) the project detail
-// page's action row — Print, Clone project, Request approval, Edit Project —
-// was clipped at the right edge because the header was a single non-wrapping
-// flex row. The fix stacks the title block above the action row below the `sm`
-// breakpoint and lets the action row wrap.
+// PO-FREE-WALK-1 F-2 (send-backs SB-3, R3-4): at 390 px (a phone) the project
+// detail page's action row (Print, Clone project, Request approval, Edit
+// Project) was clipped at the right edge because the header was a single
+// non-wrapping flex row. The fix stacks the title block above the action row
+// below the `sm` breakpoint and lets the action row wrap.
 //
 // These are BEHAVIOUR tests, not source pins: they extract the header markup
 // structurally (the `no-print` div that holds the Print call), resolve each of
 // its Tailwind classes to declarations out of the REAL COMPILED stylesheet
-// (`.next/static/chunks/*.css`, produced by `npm run build` — CI's frontend
+// (`.next/static/chunks/*.css`, produced by `npm run build`; CI's frontend
 // job builds before `npm test`), evaluate those declarations at a 390 px
 // viewport (respecting the `sm` = 40rem = 640px media query), and assert the
-// resulting flex layout. jsdom is used to parse the markup into a DOM so the
-// class lists come from actual elements, not regexes over strings.
+// resulting flex layout. No jsdom: a minimal structural reader is enough for
+// the class lists.
 //
-// A 390-wide screenshot of the page lives in $RUN_DIR/screenshots/ (see
-// REPORT.md).
+// A 390-wide screenshot of the page is in $RUN_DIR/screenshots/
+// (project-detail-390.png; see REPORT.md: without a signed-in backend the
+// page renders its loading skeletons, and that is what the capture shows).
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const PAGE = join(ROOT, "app/dashboard/projects/[id]/page.tsx");
