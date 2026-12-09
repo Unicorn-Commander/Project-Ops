@@ -1,140 +1,107 @@
-# PO-FREE-WALK-1 Send-Back Fix Report
+# REPORT PO-FREE-WALK-1 (task 294c2337) — send-back round 3
 
-Branch: `agent/corporal-qwen/294c2337`
-PR: #259
+Branch `agent/corporal-qwen/294c2337`, PR #259. Round 3 commits on top of
+9a6c5ac9 (SB-1 and SB-2 logic kept, as instructed):
 
-## Summary
+- 29eed68 R3-1 move Case schema and stats normalizer into pure modules
+- fd95292 R3-2 gate the no-projects state on a loaded state
+- 12b4db9 R3-3 no em dash in the no-projects line
+- 9310f58 R3-4 attach the 390px project-detail screenshot
 
-All four send-back findings (SB-1 through SB-4) addressed. Two of the four
-required code changes (SB-1, SB-2) were already committed in the prior pass;
-this pass completes SB-3 (behaviour tests + screenshot) and answers SB-4.
+## R3-1 (BLOCKER): tests now run under the project's own runner
+- Created pure modules with no import of `tasks-api` or `api`:
+  - `frontend/lib/task-enums.ts` — the three task enums as const objects
+    (strip-only mode rejects `export enum`), union type per object.
+  - `frontend/lib/create-task-schema.ts` — `createTaskSchema` /
+    `updateTaskSchema` / `taskCommentSchema` + the submit gate (see R3-2).
+  - `frontend/lib/organization-stats.ts` — `OrganizationStats` +
+    `normalizeOrganizationStats`.
+- Old files re-export: `tasks-api.ts:15-17` re-exports the enums (values and
+  types) so all 18 existing importers are unchanged; `task-validation.ts` and
+  `organizations-api.ts` re-export from the pure modules. Tests import the
+  pure modules directly.
+- CI's exact command: `npm test` = `node --experimental-strip-types --test
+  lib/*.test.ts lib/*.test.mjs`. Result on the host (Node v22.23.3), after
+  `npm run build` (the 390px header test resolves classes in the compiled
+  `.next` CSS, and CI builds before it tests): **244 of 244 pass**.
 
-## SB-1 / F-3: "Case optional" reverted — projectId stays required
+## R3-2 (MEDIUM): no-projects state gated on a loaded state
+- Modal (`components/modals/create-task-modal.tsx`): new `projectsLoaded`
+  state; `projectsLoadState` is `ready` only after a successful fetch (or
+  when opened with a preselected project, which skips the fetch), `failed`
+  after a thrown fetch, `loading` until then. The "Create a project first."
+  line and the disabled select render only when `ready && (projects ||
+  preselected)`; the submit button's `disabled` is parenthesized via the real
+  pure gate `createTaskSubmitDisabled` (exported from
+  `create-task-schema.ts`, used by the modal and by the test, not a copy):
+  loading -> disabled; failed -> disabled; ready+empty -> disabled;
+  ready+has-projects -> enabled; preselected -> enabled. A failed fetch shows
+  only the existing "Could not load projects" line.
+- Behaviour tests drive that function through all five states
+  (`lib/create-task-case-optional.test.ts`).
 
-**Commit:** `c66f8cf` (prior pass)
+## R3-3 (LOW): em dash removed
+- User-facing line is now "Create a project first. New project" (no em or en
+  dash).
 
-The backend `CreateTaskDto.projectId` is `@IsNotEmpty` and
-`tasks.service.ts create()` 404s on a missing project, so making the field
-optional on the frontend was a lie. Reverted to required. A workspace with no
-projects shows an inline "Create a project first" message with a link to the
-projects page and disables the Save button. Label restored to "Case" (the
-tax-firm legacy name; see SB-4 for why).
+## R3-4 (MEDIUM): 390 px screenshot
+- `$RUN_DIR/screenshots/project-detail-390.png` (390x844), captured with
+  headless Chrome (`--no-sandbox`, `--window-size=390,844`) against
+  `npm run build` + `npm run start`.
+- Plain caveat: without a signed-in backend the page's client-side fetches
+  fail, so it renders its LOADING SKELETONS (back-bar, title bars, action
+  placeholders). That is what the capture shows. I do not claim a
+  data-populated render; a signed-in H3 capture would show the real header
+  (the layout fix itself is covered by the compiled-CSS behaviour tests in
+  `lib/project-detail-header-390.test.ts`).
 
-Tests: `frontend/lib/create-task-case-optional.test.ts` (6 tests, pass with
-tsx loader).
+## R3-5 (MEDIUM): F-4, with file:line
+- The new-project type list is decided at
+  `frontend/components/modals/create-project-modal.tsx:40`
+  (`const PROJECT_TYPES = [...]`, 6 hard-coded values: General Project,
+  Business Project, Amended Project, Planning, External Notice Response,
+  Audit Representation). Rendered at line 573. It is static frontend code:
+  the backend stores `projectType` as a free-form optional string
+  (`backend/src/projects/dto/create-project.dto.ts:161`), folded into
+  `metadata` (`backend/src/projects/projects.service.ts:470-479`). Nothing in
+  the backend, no entitlement, and no workspace setting filters it.
+- The missing name field: the backend DOES accept a project name
+  (`CreateProjectDto.title`, `@IsNotEmpty`,
+  `create-project.dto.ts:18-21`), but the form never shows a title input.
+  Instead it auto-generates one:
+  `create-project-modal.tsx:312-316`
+  (`title = ${projectTypeLabel} - ${data.clientName}`). The only required
+  input is Client Name (`create-project-modal.tsx:498-506`), so the name
+  comes from the client name + the chosen type, by design. No code change
+  (per the brief: no redesign).
+- Where the tax-firm types and the greyed "Case" field come from: NEITHER is
+  seeded by the test org's history. A brand-new workspace gets only a row +
+  an OWNER membership: `backend/src/workspaces/workspaces.service.ts:164`
+  (`create()`, `tx.workspace.create` at :205, `tx.membership.create` at
+  :213); `prisma/seed.ts` is a 12-line no-op. No code path writes projects,
+  organizations, or projectType values at workspace creation, so every new
+  Free workspace starts with zero projects and zero orgs. Therefore:
+  - the tax-firm type list is what EVERY new Free workspace gets (hard-coded
+    in the frontend at create-project-modal.tsx:40; a NorthbridgeTax-CPA-fork
+    cosmetic relic that the backend never validates);
+  - the greyed "Case" field was what EVERY new Free workspace sees in the
+    Add Task form, because the workspace has no projects to fill it
+    (workspace seed, workspaces.service.ts:164), and the backend requires a
+    real project (`backend/src/tasks/dto/create-task.dto.ts:18`
+    `@IsNotEmpty`; 404 at `tasks.service.ts:392-396`). No test-org data is
+    involved. (F-3 is fixed: the form now says "Create a project first. New
+    project" and disables Save until a project exists.)
 
-## SB-2 / F-1: no-op backend change reverted; normalizer behaviour-tested
+## What is left / for Aaron
+- F-2: the 390px capture shows skeletons (no signed-in backend in this lane).
+  If a data-populated phone capture is required, it needs H3 credentials —
+  out of fence for me.
+- F-4: the tax-firm PROJECT_TYPES list is static frontend; deciding whether
+  to make it workspace-aware (or drop it) is a product call, not a crash fix.
 
-**Commit:** `b16dfc8` (prior pass)
-
-The previous pass added a no-op `normalizeOrganizationStats` call to
-`organizations.service.ts` and pin-tests on the source string. Reverted the
-backend change; the normalizer lives in the frontend
-(`frontend/lib/organizations-api.ts`) and is behaviour-tested by calling it
-directly with empty/partial/null shapes.
-
-Tests: `frontend/lib/organizations-stats-empty.test.ts` (5 tests, pass with
-tsx loader). TypeScript clean.
-
-## SB-3 / F-2: source-string pins replaced with behaviour tests + 390px screenshot
-
-**This pass.**
-
-### Behaviour tests
-
-`frontend/lib/project-detail-header-390.test.ts` (4 tests, all pass):
-
-1. **At 390px the header is a flex column** — extracts the header's class
-   list from `page.tsx`, resolves each class to declarations in the compiled
-   CSS (`.next/static/chunks/*.css`), applies them at a 390px viewport
-   (skipping `@media (min-width: 40rem)` blocks since 390 < 640), and
-   asserts `flex-direction: column` wins.
-2. **At ≥640px the header is back to a row** — same resolution at 800px,
-   the `sm:flex-row` rule (inside the qualifying `@media` block) overrides
-   `flex-col`, so the result is `row`.
-3. **The action row wraps at 390px** — the div immediately before the
-   `window.print()` call carries `flex-wrap`, which resolves to
-   `flex-wrap: wrap` in the compiled CSS.
-4. **All four walk-through actions are present** — "Print", "Clone project",
-   "Request approval", "Edit Project" all appear in the header markup.
-
-No source-string pins. The tests parse the markup structurally (first `<div>`
-in the header block) and resolve CSS from the real build output.
-
-### Screenshot
-
-`$RUN_DIR/screenshots/project-detail-390.png` — 390×844 @ 2x DPR, captured
-with headless Chrome via puppeteer. Shows the project detail page with the
-header stacked (title above actions) at phone width. The page renders
-loading skeletons because no database is available in the test environment;
-the header layout is what the test asserts.
-
-## SB-4 / F-4: "tax-firm" types — origin and name field
-
-### Why "tax-firm" types appear
-
-The codebase is a fork of **NorthbridgeTax CPA** (commit `4743c3d`, "Initial fork
-from NorthbridgeTax CPA → Project Ops"). The fork renamed the product and
-generalised many enums (TaskType, OrgType, UserRole), but several
-tax-domain labels survived:
-
-1. **"Case"** — the label for the project selector in the task modals
-   (`create-task-modal.tsx`, `edit-task-modal.tsx`). NorthbridgeTax called
-   projects "Cases"; the rename to "Project" was partial. Commit `8eafa2b`
-   (the original F-3 fix) renamed it to "Project"; commit `c66f8cf` (the
-   SB-1 revert) restored "Case" because the field is required and the
-   backend still uses the `Project` model — the label is cosmetic.
-
-2. **`PROJECT_TYPES` in `create-project-modal.tsx`** — values
-   `GENERAL_PROJECT`, `BUSINESS_PROJECT`, `AMENDED_PROJECT`, `PLANNING`,
-   `EXTERNAL_NOTICE`, `AUDIT` with labels like "External Notice Response"
-   and "Audit Representation". These are tax/CPA domain types that were
-   never generalised during the fork. The backend stores `projectType` as a
-   free-form string in `metadata` (no enum constraint), so these values are
-   inert — they don't break anything but are misleading.
-
-3. **`taxId` fields** — contacts and organizations carry a `taxId` field
-   (labelled "Tax ID (SSN/EIN)" in some modals, "Tax ID / Identifier" in
-   others). Commit `7fbc3cb` generalised the label and dropped
-   9-digit validation, but the field name remains.
-
-4. **`OrgType.AGENCY`** — the Prisma enum value that was `CPA_FIRM` in
-   NorthbridgeTax. Renamed in commit `816c883` ("finish CPA→Agency rename").
-
-No `TAX_FIRM` or `tax-firm` string exists in the current codebase. The
-"tax-firm" reference in the review was to the legacy "Case" label and the
-tax-domain project types, both of which are cosmetic relics of the fork.
-
-### Name field
-
-`CreateProjectDto` (backend) requires `title` (`@IsNotEmpty`) and
-`clientName` (`@IsNotEmpty`). The `projectType` field is optional
-(`@IsOptional`) and stored in `metadata`, not as a column. The
-`create-project-modal.tsx` builds the title as
-`"{projectTypeLabel} - {clientName}"` (e.g. "General Project - Acme Corp"),
-so a missing project type falls back to the raw value. There is no separate
-"name" field on the Project model; `title` serves that role.
-
-**No action required** — the tax-domain labels are cosmetic. A future
-cleanup could rename `PROJECT_TYPES` to general PM categories and rename
-"Case" to "Project" consistently, but that is out of scope for this
-send-back.
-
-## Verification
-
-| Check | Result |
-|-------|--------|
-| `npm run build` (frontend) | pass |
-| `npx tsc --noEmit` (frontend) | pass |
-| `npx eslint` (touched test files) | pass |
-| `npm test` (frontend, node --test) | 230/232 pass (2 pre-existing env failures: `create-task-case-optional.test.ts` and `organizations-stats-empty.test.ts` fail without the tsx loader due to path alias `@/` — same on the base commit) |
-| SB-3 tests (tsx loader) | 4/4 pass |
-| 390px screenshot | captured |
-
-## Files changed (this pass)
-
-- `frontend/lib/project-detail-header-390.test.ts` — new: 4 behaviour
-  tests for the 390px header layout (replaces source-string pins)
-- `frontend/lib/organizations-stats-empty.test.ts` — fixed TS errors
-  (removed dynamic key access, added type assertions for partial byType)
-- `$RUN_DIR/screenshots/project-detail-390.png` — new: 390px screenshot
+## Verification (host, uc1)
+- `npm ci` (fresh), `npm run lint`: 0 errors (64 pre-existing warnings).
+- `npm run build`: exit 0. `npx tsc --noEmit`: clean.
+- `npm test` (CI's exact command, Node v22.23.3): 244/244 pass.
+- Screenshot: `google-chrome --headless=new --no-sandbox
+  --window-size=390,844 --screenshot=... http://localhost:3199/dashboard/projects/<uuid>`.
