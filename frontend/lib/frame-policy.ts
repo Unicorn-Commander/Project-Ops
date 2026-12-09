@@ -16,6 +16,7 @@
  * the same matcher Next uses (PO-FRAME-LOWS-1).
  */
 
+// @ts-expect-error -- no .d.ts for the compiled path-to-regexp bundle
 import * as pathToRegexpModule from "next/dist/compiled/path-to-regexp/index.js";
 import { normalizeRouteRegex } from "next/dist/lib/load-custom-routes.js";
 
