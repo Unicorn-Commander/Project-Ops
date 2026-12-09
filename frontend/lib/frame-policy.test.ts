@@ -52,9 +52,15 @@ const LOGOUT_HEADERS = [
 ];
 const ALL_ENTRIES = [...LOGOUT_HEADERS, ...appFrameHeaders()];
 
-/** The headers emitted for a path: every matching entry's headers, in order. */
+/**
+ * The headers emitted for a path: every matching entry's headers, in order.
+ * Next matches headers() sources against the request pathname and strips the
+ * query before matching (the matcher only ever sees req.pathname), so the
+ * query is stripped here the same way (PO-FRAME-LOWS-2 L4).
+ */
 function emittedHeaders(path: string) {
-  return frameEntriesForPath(ALL_ENTRIES, path).flatMap((e) => e.headers);
+  const pathname = path.split("?")[0];
+  return frameEntriesForPath(ALL_ENTRIES, pathname).flatMap((e) => e.headers);
 }
 
 /** The values of a named header across all matching entries. */
@@ -129,6 +135,23 @@ test("PO-FRAME-LOWS-1: /logout/ is excluded from the app entry (Next treats it l
   );
 });
 
+test("PO-FRAME-LOWS-2: /logout?x=1 gets only the logout entry (Next strips the query before matching)", () => {
+  // Next matches headers() sources against the pathname: the query never
+  // reaches the matcher, so /logout?x=1 behaves exactly like /logout: the
+  // app-wide lookahead excludes its pathname and the #260 allow-list is the
+  // only frame policy there.
+  deepEqual(
+    headerValues("/logout?x=1", "X-Frame-Options"),
+    [],
+    "logout?x=1 gets no X-Frame-Options header (still excluded from the app entry)",
+  );
+  deepEqual(
+    headerValues("/logout?x=1", "Content-Security-Policy"),
+    ["frame-ancestors https://ops-center.example.com https://auth.example.com"],
+    "logout?x=1 gets only the #260 allow-list CSP, not the app-wide one",
+  );
+});
+
 test("PO-FRAME-LOWS-1: case-insensitive matching (Next compiles with the i flag)", () => {
   // Next's getPathMatch compiles with sensitive:false, which yields the "i"
   // flag. The helper passes the compiled flags through, so /LOGOUT matches
@@ -157,6 +180,7 @@ test("PO-FRAME-LOWS-1: no path gets two X-Frame-Options values", () => {
     "/projects/x",
     "/logout",
     "/logout/",
+    "/logout?x=1",
     "/logout/x",
     "/logoutx",
     "/logout-foo",
@@ -179,6 +203,7 @@ test("PO-FRAME-LOWS-1: no path gets two CSP values", () => {
     "/projects/x",
     "/logout",
     "/logout/",
+    "/logout?x=1",
     "/logout/x",
     "/logoutx",
     "/logout-foo",
