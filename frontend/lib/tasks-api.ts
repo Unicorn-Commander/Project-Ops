@@ -166,11 +166,7 @@ export interface CreateTaskData {
   priority: TaskPriority;
   status?: TaskStatus;
   dueDate?: string;
-  // PO-FREE-WALK-1 F-3: the Add Task form no longer forces a project ("Case")
-  // on the client, so the payload may omit it; the backend CreateTaskDto
-  // declares projectId and its service resolves a workspace project for the
-  // task (404 when there is none), which the form surfaces via its toast.
-  projectId?: string;
+  projectId: string;
   parentTaskId?: string;
   assignedToId?: string;
   /** RRULE subset; when set the task becomes a recurrence template. */

@@ -34,6 +34,7 @@ import {
   type CreateTaskFormData,
 } from "@/lib/task-validation";
 import { Loader2 } from "lucide-react";
+import Link from "next/link";
 import api from "@/lib/api";
 import { CustomFieldInputs } from "@/components/custom-fields/custom-field-inputs";
 import { RecurrencePicker } from "@/components/custom-fields/recurrence-picker";
@@ -144,16 +145,14 @@ export function CreateTaskModal({
   const description = watch("description");
   const projectId = watch("projectId");
 
-  // PO-FREE-WALK-1 F-3: "Case" is a legacy tax-firm label for the project
-  // picker. On a Free one-person workspace with no projects the field showed
-  // a red asterisk over a greyed-out blank select that the task ignored on
-  // save — it must not look required. It stays an honest optional field: the
-  // backend CreateTaskDto declares projectId, but the service still resolves
-  // it as a required, workspace-scoped row (backend/src/tasks/tasks.service.ts
-  // create()), so submitting without a project answers 404 and the toast
-  // reports it instead of the form silently saving. The asterisk was the lie;
-  // the optionality of the LABEL is now the truth of the field.
-  const caseRequired = false;
+  // PO-FREE-WALK-1 F-3: the backend still requires a real project row
+  // (CreateTaskDto.projectId @IsNotEmpty, resolved in
+  // backend/src/tasks/tasks.service.ts create(), 404 when there is none), so
+  // the picker stays REQUIRED in the form and the API. A workspace with no
+  // projects (the Free one-person walk-through case) used to show a red
+  // asterisk over a greyed-out blank select and then save the task anyway; it
+  // now says "Create a project first" inline and disables Create Task.
+  const hasProjects = projects.length > 0;
 
   // Fetch users and cases when modal opens
   useEffect(() => {
@@ -218,11 +217,10 @@ export function CreateTaskModal({
         // that column's status instead of the backend default (PENDING).
         status: defaultStatus,
         dueDate: data.dueDate || undefined,
-        // PO-FREE-WALK-1 F-3: projectId is optional client-side (the Case
-        // asterisk was dropped); drop it from the payload when empty so the
-        // backend's required-project resolution answers 404 and the toast
-        // reports it, instead of the DTO's IsNotEmpty 400.
-        projectId: data.projectId || undefined,
+        // PO-FREE-WALK-1 F-3: projectId stays required — the schema rejects an
+        // empty pick and the no-projects state disables the submit button, so
+        // by the time this runs the field always carries a real project id.
+        projectId: data.projectId,
         assignedToId:
           data.assignedToId && data.assignedToId !== "UNASSIGNED"
             ? data.assignedToId
@@ -444,41 +442,59 @@ export function CreateTaskModal({
               Assignment
             </h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Case — PO-FREE-WALK-1 F-3: renamed "Project", optional, no
-                  asterisk. See the caseRequired note above. */}
+              {/* Case — PO-FREE-WALK-1 F-3: the backend requires a real
+                  project (CreateTaskDto.projectId), so the field stays
+                  required. When the workspace has NO projects, the greyed
+                  blank select with a red asterisk (which the task ignored on
+                  save) is replaced by a plain inline line with a link to the
+                  new-project page. */}
               <div>
                 <Label htmlFor="projectId">
-                  Project{caseRequired && <span className="text-red-500">*</span>}
+                  Case <span className="text-red-500">*</span>
                 </Label>
-                <Select
-                  value={projectId}
-                  onValueChange={(value) => setValue("projectId", value)}
-                  disabled={!!preselectedProjectId}
-                >
-                  <SelectTrigger
-                    id="projectId"
-                    className={errors.projectId ? "border-red-500" : ""}
-                  >
-                    <SelectValue placeholder="Select project" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {projects.map((projectItem) => (
-                      <SelectItem key={projectItem.id} value={projectItem.id}>
-                        <div className="flex flex-col">
-                          <span className="font-medium">
-                            {projectItem.projectNumber}
-                          </span>
-                          <span className="text-xs text-muted-foreground">
-                            {projectItem.clientName}
-                          </span>
-                        </div>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {errors.projectId && (
-                  <p className="text-sm text-red-500 mt-1">
-                    {errors.projectId.message}
+                {hasProjects || preselectedProjectId ? (
+                  <>
+                    <Select
+                      value={projectId}
+                      onValueChange={(value) => setValue("projectId", value)}
+                      disabled={!!preselectedProjectId}
+                    >
+                      <SelectTrigger
+                        id="projectId"
+                        className={errors.projectId ? "border-red-500" : ""}
+                      >
+                        <SelectValue placeholder="Select project" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {projects.map((projectItem) => (
+                          <SelectItem key={projectItem.id} value={projectItem.id}>
+                            <div className="flex flex-col">
+                              <span className="font-medium">
+                                {projectItem.projectNumber}
+                              </span>
+                              <span className="text-xs text-muted-foreground">
+                                {projectItem.clientName}
+                              </span>
+                            </div>
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {errors.projectId && (
+                      <p className="text-sm text-red-500 mt-1">
+                        {errors.projectId.message}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    Create a project first —{" "}
+                    <Link
+                      href="/dashboard/projects"
+                      className="text-primary underline underline-offset-2"
+                    >
+                      new project
+                    </Link>
                   </p>
                 )}
                 {projectsFailed && (
@@ -630,7 +646,10 @@ export function CreateTaskModal({
             <Button
               type="submit"
               className="bg-primary hover:bg-primary/90"
-              disabled={loading}
+              // PO-FREE-WALK-1 F-3: the backend requires a project
+              // (CreateTaskDto.projectId); with none in this workspace the
+              // form cannot build a valid payload, so it refuses to submit.
+              disabled={loading || !hasProjects && !preselectedProjectId}
             >
               {loading ? (
                 <>

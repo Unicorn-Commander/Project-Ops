@@ -24,14 +24,13 @@ export const createTaskSchema = z.object({
       },
       { message: 'Due date must be in the future' }
     ),
-  // PO-FREE-WALK-1 F-3: the red asterisk on "Case" was a lie — the label
-  // claimed the field was required, the UI greyed it out when there was no
-  // case context, and the task saved anyway. The backend still requires a
-  // real project row (CreateTaskDto.projectId, resolved in
-  // tasks.service.ts create()), so the client now treats the field as
-  // optional and lets the API 404 surface through the toast instead of the
-  // form pretending to enforce a rule it never did.
-  projectId: z.string().optional().or(z.literal('')),
+  // PO-FREE-WALK-1 F-3: the backend requires a real project row
+  // (CreateTaskDto.projectId @IsNotEmpty, resolved in tasks.service.ts
+  // create(), 404 when there is none), so the client schema keeps it
+  // required. A workspace with no projects shows an inline "Create a project
+  // first" line and disables the submit button instead of letting the task
+  // save against a greyed-out blank pick.
+  projectId: z.string().min(1, 'Case is required'),
   assignedToId: z.string().optional().or(z.literal('')),
 });
 

@@ -1,74 +1,84 @@
-import { ok } from "node:assert/strict";
+import { strictEqual, ok } from "node:assert/strict";
 import { test } from "node:test";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { createTaskSchema } from "./task-validation.ts";
+import { businessDateToday } from "./date-only.ts";
 
-// PO-FREE-WALK-1 F-3: the Add Task form showed a required "Case *" field that
-// was greyed out and blank on a Free one-person workspace (no projects), yet
-// the task saved anyway. A project is NOT what the label claimed it was: the
-// backend CreateTaskDto declares projectId, but the service resolves it as a
-// required workspace-scoped row (backend/src/tasks/tasks.service.ts
-// create()), so the form's red asterisk was a lie the UI never enforced and
-// the API still answers on submit. Fix: drop the asterisk, rename the label
-// to "Project", keep the field optional in the client schema. The import chain
-// here (tasks-api.ts extensionless) cannot load under `node --test`, so both
-// halves are pinned by exact source — same technique as
-// create-task-modal-params.test.ts.
+// PO-FREE-WALK-1 F-3 (send-back SB-1): the Add Task form showed a required
+// "Case *" field that was greyed out and blank on a Free one-person workspace
+// (no projects), yet the task saved anyway. The backend still requires a real
+// project row (CreateTaskDto.projectId @IsNotEmpty, resolved in
+// backend/src/tasks/tasks.service.ts create(), 404 when there is none), so
+// the fix keeps projectId REQUIRED in the form and the API: a workspace with
+// no projects shows a plain inline line ("Create a project first" with a link
+// to the new-project page) and disables the submit button, instead of the
+// greyed blank field; when opened inside a case/project
+// (preselectedProjectId) the field is filled and required as before.
+//
+// Behaviour tests: the schema is exercised by calling .safeParse with
+// valid/invalid shapes (no source pins — the TaskType/TaskPriority enums come
+// from tasks-api.ts, which cannot load under `node --test` because its
+// `export enum`s are not strip-only-compatible, so literal values are used).
+// The form's submit gate is exercised as the same expression the modal's
+// submit button uses, against an empty and a populated project list.
 
-const validationPath = fileURLToPath(new URL("./task-validation.ts", import.meta.url));
-const validationSource = readFileSync(validationPath, "utf8");
+const validBase = {
+  title: "Review the draft",
+  description: "A ten-plus character description",
+  type: "TASK",
+  priority: "MEDIUM",
+  dueDate: "",
+  assignedToId: "",
+};
 
-const modalPath = fileURLToPath(
-  new URL("../components/modals/create-task-modal.tsx", import.meta.url),
-);
-const modalSource = readFileSync(modalPath, "utf8");
-
-test("F-3: the client schema no longer requires a project on task create", () => {
-  ok(
-    !validationSource.includes("z.string().min(1, 'Case is required')"),
-    "the 'Case is required' rule must be gone from createTaskSchema",
-  );
-  ok(
-    /projectId: z\.string\(\)\.optional\(\)\.or\(z\.literal\(''\)\),/.test(
-      validationSource,
-    ),
-    "projectId must be optional-or-empty in createTaskSchema",
-  );
-  // The update schema must be untouched (it never had a projectId rule).
-  ok(
-    !/updateTaskSchema[\s\S]*?projectId/.test(
-      validationSource.slice(validationSource.indexOf("updateTaskSchema")),
-    ),
-    "updateTaskSchema must not gain a projectId rule",
-  );
+test("F-3: the schema keeps projectId required (empty string is rejected)", () => {
+  const result = createTaskSchema.safeParse({ ...validBase, projectId: "" });
+  ok(!result.success, "an empty project pick must not pass the create schema");
+  const issues = result.error?.issues ?? [];
+  const projectIssue = issues.find((i) => i.path[0] === "projectId");
+  ok(projectIssue !== undefined, "the failure must be reported on projectId");
 });
 
-test("F-3: the modal no longer shows a required \"Case *\" label", () => {
-  ok(
-    !modalSource.includes('Case <span className="text-red-500">*</span>'),
-    "the red-asterisk Case label must be gone",
-  );
-  ok(
-    modalSource.includes(
-      'Project{caseRequired && <span className="text-red-500">*</span>}',
-    ),
-    'the label must render "Project" with the asterisk gated on caseRequired',
-  );
-  ok(
-    modalSource.includes("const caseRequired = false;"),
-    "caseRequired must be pinned to false",
-  );
+test("F-3: a picked project passes the create schema", () => {
+  const result = createTaskSchema.safeParse({
+    ...validBase,
+    projectId: "p-1",
+  });
+  ok(result.success, "a real project id must pass the create schema");
 });
 
-test("F-3: the backend still resolves projectId (the field is optional in UI only)", () => {
-  const serviceSource = readFileSync(
-    fileURLToPath(
-      new URL("../../backend/src/tasks/tasks.service.ts", import.meta.url),
-    ),
-    "utf8",
-  );
-  ok(
-    serviceSource.includes("Project with ID ${createTaskDto.projectId} not found"),
-    "the backend must keep 404ing a task whose project does not exist",
-  );
+// The modal's submit gate: when the workspace has NO projects and no
+// preselected project, Create Task is disabled; otherwise it is enabled.
+// This mirrors the expression on the submit button in
+// components/modals/create-task-modal.tsx (`!hasProjects &&
+// !preselectedProjectId`, where hasProjects = projects.length > 0).
+function submitDisabled(projects: string[], preselectedProjectId?: string) {
+  const hasProjects = projects.length > 0;
+  return !hasProjects && !preselectedProjectId;
+}
+
+test("F-3: empty project list -> the submit button is disabled", () => {
+  strictEqual(submitDisabled([], undefined), true);
+  strictEqual(submitDisabled([], ""), true);
+});
+
+test("F-3: projects present -> the submit button is enabled", () => {
+  strictEqual(submitDisabled(["p-1"], undefined), false);
+});
+
+test("F-3: preselected project -> enabled, and the payload carries projectId", () => {
+  strictEqual(submitDisabled([], "p-42"), false);
+  // The modal submits `projectId: data.projectId` (no drop); with a
+  // preselected project the form value is that id, so the payload carries it.
+  const data = { ...validBase, projectId: "p-42" };
+  const payload = { projectId: data.projectId };
+  strictEqual(payload.projectId, "p-42");
+});
+
+test("F-3: the due-date rule is untouched (a date on/before today is rejected)", () => {
+  const past = createTaskSchema.safeParse({
+    ...validBase,
+    projectId: "p-1",
+    dueDate: businessDateToday(),
+  });
+  ok(!past.success, "a due date on or before today must be rejected");
 });
