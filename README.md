@@ -90,7 +90,7 @@ Being plain about the current state: the self-host Compose profile is a single-w
 
 ## Hosted version
 
-Hosted by Magic Unicorn at [https://unicorncommander.ai](https://unicorncommander.ai), where a Free account is open.
+Hosted by Magic Unicorn at [https://unicorncommander.ai](https://unicorncommander.ai).
 
 ## Contributing and security
 
