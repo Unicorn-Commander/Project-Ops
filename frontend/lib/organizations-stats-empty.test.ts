@@ -1,6 +1,6 @@
 import { deepEqual, ok, strictEqual } from "node:assert/strict";
 import { test } from "node:test";
-import { normalizeOrganizationStats } from "./organizations-api.ts";
+import { normalizeOrganizationStats } from "./organization-stats.ts";
 
 // PO-FREE-WALK-1 F-1 (send-back SB-2): CRM > Organizations crashed on EVERY
 // load for a Free org with no CRM organizations. The page renders

@@ -1,5 +1,16 @@
 import api from './api';
 import { invalidateClientList } from './client-list-cache';
+import {
+  normalizeOrganizationStats,
+  type OrganizationStats,
+} from './organization-stats';
+
+// PO-FREE-WALK-1 R3-1: the normalizer lives in the pure organization-stats.ts
+// module (this file imports ./api, which cannot load under
+// `node --experimental-strip-types --test`); re-exported so existing imports
+// keep working.
+export { normalizeOrganizationStats };
+export type { OrganizationStats };
 
 // TypeScript interfaces (Contact defined below)
 export interface Organization {
@@ -67,19 +78,6 @@ export interface ContactFilters {
   limit?: number;
 }
 
-export interface OrganizationStats {
-  total: number;
-  active: number;
-  byType: {
-    agency: number;
-    business: number;
-    individual: number;
-    partner: number;
-  };
-  withPortalAccess: number;
-  totalContacts: number;
-}
-
 export interface CreateOrganizationDto {
   name: string;
   type: 'AGENCY' | 'BUSINESS' | 'INDIVIDUAL' | 'PARTNER';
@@ -117,29 +115,6 @@ export interface UpdateContactDto extends Partial<CreateContactDto> {}
 export interface InviteToPortalDto {
   sendEmail?: boolean;
   customMessage?: string;
-}
-
-// PO-FREE-WALK-1 F-1: the Organizations page renders stats.byType.agency /
-// .business / .individual with no guard, so a shape missing ANY of the three
-// (the backend counts active orgs only — a workspace whose sole org is
-// inactive, or a brand-new Free org, returns none of the three) throws inside
-// React and takes the whole page down with it. Coerce the response once, at
-// the API boundary, so the page stays crash-free on whatever the server sent.
-export function normalizeOrganizationStats(
-  raw: Partial<OrganizationStats> | null | undefined,
-): OrganizationStats {
-  return {
-    total: raw?.total ?? 0,
-    active: raw?.active ?? 0,
-    byType: {
-      agency: raw?.byType?.agency ?? 0,
-      business: raw?.byType?.business ?? 0,
-      individual: raw?.byType?.individual ?? 0,
-      partner: raw?.byType?.partner ?? 0,
-    },
-    withPortalAccess: raw?.withPortalAccess ?? 0,
-    totalContacts: raw?.totalContacts ?? 0,
-  };
 }
 
 // Organization API functions

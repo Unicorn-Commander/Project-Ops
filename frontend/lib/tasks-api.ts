@@ -1,4 +1,15 @@
 import api from './api';
+import { TaskType, TaskPriority, TaskStatus } from './task-enums';
+
+// PO-FREE-WALK-1 R3-1: the values live in the pure task-enums.ts module
+// (this file imports ./api, so it cannot load under
+// `node --experimental-strip-types --test`); re-exported so every existing
+// `from "@/lib/tasks-api"` import keeps working unchanged. The values
+// imported above double as the re-exported values; the const-object value
+// names also carry the union types (export type * from) for importers that
+// pick them up as types.
+export { TaskType, TaskPriority, TaskStatus };
+export type * from './task-enums';
 
 export interface Task {
   id: string;
@@ -126,37 +137,6 @@ export interface TaskComment {
     firstName: string | null;
     lastName: string | null;
   };
-}
-
-// Mirrors backend Prisma enum TaskType. Stale tax-domain values
-// (DOCUMENT_REQUEST / IRS_CALL / FILING / QUESTION) carried over from the
-// NorthbridgeTax CPA fork were wired into the kanban, modals, and task cards
-// but no longer match the backend — every "filter by type" was returning
-// zero hits. v1.6.13 brought these back in sync.
-export enum TaskType {
-  TASK = 'TASK',
-  MILESTONE = 'MILESTONE',
-  DELIVERABLE = 'DELIVERABLE',
-  REVIEW = 'REVIEW',
-  MEETING = 'MEETING',
-  RESEARCH = 'RESEARCH',
-  OTHER = 'OTHER',
-}
-
-export enum TaskPriority {
-  LOW = 'LOW',
-  MEDIUM = 'MEDIUM',
-  HIGH = 'HIGH',
-  URGENT = 'URGENT',
-}
-
-export enum TaskStatus {
-  BACKLOG = 'BACKLOG',
-  PENDING = 'PENDING',
-  IN_PROGRESS = 'IN_PROGRESS',
-  WAITING_FOR_CLIENT = 'WAITING_FOR_CLIENT',
-  COMPLETED = 'COMPLETED',
-  CANCELLED = 'CANCELLED',
 }
 
 export interface CreateTaskData {
