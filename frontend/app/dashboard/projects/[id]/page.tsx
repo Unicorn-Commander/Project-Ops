@@ -459,9 +459,13 @@ export default function ProjectDetailPage() {
         </div>
       </div>
 
-      {/* Interactive header — hidden in print mode (v1.6.56). */}
-      <div className="flex items-center justify-between no-print">
-        <div className="flex items-center gap-4">
+      {/* Interactive header — hidden in print mode (v1.6.56).
+          PO-FREE-WALK-1 F-2: at 390 px the title block and the action row
+          must share one wrapping flex column — the action row (Print /
+          Clone / Request approval / Edit) used to be clipped at the right
+          edge. */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between no-print">
+        <div className="flex min-w-0 items-center gap-4">
           <Button
             variant="outline"
             size="sm"

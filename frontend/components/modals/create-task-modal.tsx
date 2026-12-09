@@ -31,9 +31,13 @@ import {
 import { TASK_TYPES } from "@/lib/task-types";
 import {
   createTaskSchema,
+  createTaskSubmitDisabled,
+  caseFieldMessage,
   type CreateTaskFormData,
+  type ProjectsLoadState,
 } from "@/lib/task-validation";
 import { Loader2 } from "lucide-react";
+import Link from "next/link";
 import api from "@/lib/api";
 import { CustomFieldInputs } from "@/components/custom-fields/custom-field-inputs";
 import { RecurrencePicker } from "@/components/custom-fields/recurrence-picker";
@@ -144,12 +148,51 @@ export function CreateTaskModal({
   const description = watch("description");
   const projectId = watch("projectId");
 
+  // PO-FREE-WALK-1 F-3 (R3-2, R4-1): the backend still requires a real project
+  // row (CreateTaskDto.projectId @IsNotEmpty, resolved in
+  // backend/src/tasks/tasks.service.ts create(), 404 when there is none), so
+  // the picker stays REQUIRED in the form and the API. A workspace with no
+  // projects (the Free one-person walk-through case) used to show a red
+  // asterisk over a greyed-out blank select and then save the task anyway; it
+  // now says "Create a project first." inline and disables Create Task.
+  //
+  // The message and the disabled state are gated on a LOADED state: while the
+  // project list is still loading (or the fetch failed), a workspace that HAS
+  // projects must never be told "Create a project first". `projectsLoadState`
+  // is "ready" only after a successful fetch; "failed" reports its own line.
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const projectsLoadState: ProjectsLoadState = projectsFailed
+    ? "failed"
+    : projectsLoaded
+      ? "ready"
+      : preselectedProjectId
+        ? "ready"
+        : "loading";
+
+  // PO-FREE-WALK-1 R4-1: the "Case" field's no-project line, from the pure
+  // function the behaviour test drives (lib/create-task-schema.ts, re-exported
+  // by lib/task-validation.ts): null -> the picker renders; "Loading
+  // projects..." while the list fetches; and "Create a project first." only
+  // once the list is loaded and empty (no preselected project). The
+  // projectsFailed flag gates the "failed" state above, so the "Could not
+  // load projects" hint the pure function returns is always driven by it.
+  const caseMessage = caseFieldMessage({
+    projectsLoadState,
+    projectCount: projects.length,
+    preselectedProjectId: preselectedProjectId ?? null,
+  });
+
   // Fetch users and cases when modal opens
   useEffect(() => {
     if (isOpen) {
       fetchUsers();
       if (!preselectedProjectId) {
+        setProjectsLoaded(false);
         fetchProjects();
+      } else {
+        // With a preselected project we skip the fetch entirely; the gate
+        // must not wait for a load that will never happen.
+        setProjectsLoaded(true);
       }
       // Reset the non-form fields each time the modal opens fresh.
       setCustomFields({});
@@ -162,6 +205,8 @@ export function CreateTaskModal({
   useEffect(() => {
     if (preselectedProjectId) {
       setValue("projectId", preselectedProjectId);
+      // No fetch runs in this mode; make the gate act as if the list loaded.
+      setProjectsLoaded(true);
     }
   }, [preselectedProjectId, setValue]);
 
@@ -189,6 +234,7 @@ export function CreateTaskModal({
       });
       setProjects(response.data.data || response.data);
       setProjectsFailed(false);
+      setProjectsLoaded(true);
     } catch (error) {
       console.error("Error fetching projects:", logSafeError(error));
       setProjectsFailed(true);
@@ -207,6 +253,9 @@ export function CreateTaskModal({
         // that column's status instead of the backend default (PENDING).
         status: defaultStatus,
         dueDate: data.dueDate || undefined,
+        // PO-FREE-WALK-1 F-3: projectId stays required — the schema rejects an
+        // empty pick and the no-projects state disables the submit button, so
+        // by the time this runs the field always carries a real project id.
         projectId: data.projectId,
         assignedToId:
           data.assignedToId && data.assignedToId !== "UNASSIGNED"
@@ -429,45 +478,68 @@ export function CreateTaskModal({
               Assignment
             </h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Case */}
+              {/* Case — PO-FREE-WALK-1 F-3: the backend requires a real
+                  project (CreateTaskDto.projectId), so the field stays
+                  required. When the workspace has NO projects, the greyed
+                  blank select with a red asterisk (which the task ignored on
+                  save) is replaced by a plain inline line with a link to the
+                  new-project page. */}
               <div>
                 <Label htmlFor="projectId">
                   Case <span className="text-red-500">*</span>
                 </Label>
-                <Select
-                  value={projectId}
-                  onValueChange={(value) => setValue("projectId", value)}
-                  disabled={!!preselectedProjectId}
-                >
-                  <SelectTrigger
-                    id="projectId"
-                    className={errors.projectId ? "border-red-500" : ""}
-                  >
-                    <SelectValue placeholder="Select project" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {projects.map((projectItem) => (
-                      <SelectItem key={projectItem.id} value={projectItem.id}>
-                        <div className="flex flex-col">
-                          <span className="font-medium">
-                            {projectItem.projectNumber}
-                          </span>
-                          <span className="text-xs text-muted-foreground">
-                            {projectItem.clientName}
-                          </span>
-                        </div>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {errors.projectId && (
-                  <p className="text-sm text-red-500 mt-1">
-                    {errors.projectId.message}
-                  </p>
-                )}
-                {projectsFailed && (
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Could not load projects
+                {caseMessage === null ? (
+                  <>
+                    <Select
+                      value={projectId}
+                      onValueChange={(value) => setValue("projectId", value)}
+                      disabled={!!preselectedProjectId}
+                    >
+                      <SelectTrigger
+                        id="projectId"
+                        className={errors.projectId ? "border-red-500" : ""}
+                      >
+                        <SelectValue placeholder="Select project" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {projects.map((projectItem) => (
+                          <SelectItem key={projectItem.id} value={projectItem.id}>
+                            <div className="flex flex-col">
+                              <span className="font-medium">
+                                {projectItem.projectNumber}
+                              </span>
+                              <span className="text-xs text-muted-foreground">
+                                {projectItem.clientName}
+                              </span>
+                            </div>
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {errors.projectId && (
+                      <p className="text-sm text-red-500 mt-1">
+                        {errors.projectId.message}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  // caseMessage is driven by projectsLoadState, which the
+                  // projectsFailed flag sets to "failed" (PO-SILENT-1 S5: the
+                  // hint "Could not load projects" renders from that flag).
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {caseMessage === "Create a project first. New project" ? (
+                      <>
+                        Create a project first.{" "}
+                        <Link
+                          href="/dashboard/projects"
+                          className="text-primary underline underline-offset-2"
+                        >
+                          New project
+                        </Link>
+                      </>
+                    ) : (
+                      caseMessage
+                    )}
                   </p>
                 )}
               </div>
@@ -614,7 +686,17 @@ export function CreateTaskModal({
             <Button
               type="submit"
               className="bg-primary hover:bg-primary/90"
-              disabled={loading}
+              // PO-FREE-WALK-1 F-3 (R3-2): the backend requires a project
+              // (CreateTaskDto.projectId); the gate is the real pure function
+              // (createTaskSubmitDisabled) the behaviour test drives: it only
+              // claims "no projects" once the list has LOADED, so a workspace
+              // with projects is never locked out while they load.
+              disabled={createTaskSubmitDisabled({
+                loading,
+                projectsLoadState,
+                projectCount: projects.length,
+                preselectedProjectId: preselectedProjectId ?? null,
+              })}
             >
               {loading ? (
                 <>

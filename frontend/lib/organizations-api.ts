@@ -1,5 +1,16 @@
 import api from './api';
 import { invalidateClientList } from './client-list-cache';
+import {
+  normalizeOrganizationStats,
+  type OrganizationStats,
+} from './organization-stats';
+
+// PO-FREE-WALK-1 R3-1: the normalizer lives in the pure organization-stats.ts
+// module (this file imports ./api, which cannot load under
+// `node --experimental-strip-types --test`); re-exported so existing imports
+// keep working.
+export { normalizeOrganizationStats };
+export type { OrganizationStats };
 
 // TypeScript interfaces (Contact defined below)
 export interface Organization {
@@ -65,19 +76,6 @@ export interface ContactFilters {
   portalAccessEnabled?: boolean;
   page?: number;
   limit?: number;
-}
-
-export interface OrganizationStats {
-  total: number;
-  active: number;
-  byType: {
-    agency: number;
-    business: number;
-    individual: number;
-    partner: number;
-  };
-  withPortalAccess: number;
-  totalContacts: number;
 }
 
 export interface CreateOrganizationDto {
@@ -203,7 +201,7 @@ export async function getOrganizationProjects(id: string, includeChildren: boole
 
 export async function getOrganizationStats() {
   const response = await api.get<OrganizationStats>('/organizations/stats');
-  return response.data;
+  return normalizeOrganizationStats(response.data);
 }
 
 // Contact API functions
