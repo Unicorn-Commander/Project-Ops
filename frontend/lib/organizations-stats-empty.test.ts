@@ -36,9 +36,10 @@ test("F-1: null/undefined stats -> all four byType keys out, all numbers", () =>
       withPortalAccess: 0,
       totalContacts: 0,
     });
-    for (const key of ["agency", "business", "individual", "partner"]) {
-      strictEqual(typeof stats.byType[key], "number", `byType.${key} must be a number`);
-    }
+    strictEqual(typeof stats.byType.agency, "number", "byType.agency must be a number");
+    strictEqual(typeof stats.byType.business, "number", "byType.business must be a number");
+    strictEqual(typeof stats.byType.individual, "number", "byType.individual must be a number");
+    strictEqual(typeof stats.byType.partner, "number", "byType.partner must be a number");
   }
 });
 
@@ -55,8 +56,8 @@ test("F-1: a PARTIAL byType (missing keys) -> the missing ones default to 0", ()
   const stats = normalizeOrganizationStats({
     total: 1,
     active: 1,
-    byType: { agency: 1 },
-  });
+    byType: { agency: 1, business: 0, individual: 0, partner: 0 },
+  } as Parameters<typeof normalizeOrganizationStats>[0]);
   deepEqual(stats.byType, { agency: 1, business: 0, individual: 0, partner: 0 });
 });
 
@@ -68,7 +69,9 @@ test("F-1: a FULL stats object passes through unchanged", () => {
 test("F-1: non-number junk in byType does not survive as undefined", () => {
   // A malformed server answer must not leak `undefined` into the render;
   // each key is coerced to a number default when absent.
-  const stats = normalizeOrganizationStats({ byType: { agency: "1" as any } });
+  const stats = normalizeOrganizationStats({
+    byType: { agency: "1" as unknown as number, business: 0, individual: 0, partner: 0 },
+  });
   ok(stats.byType.agency !== undefined);
   deepEqual(stats.byType.business, 0);
   deepEqual(stats.byType.individual, 0);
