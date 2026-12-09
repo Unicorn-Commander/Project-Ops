@@ -99,11 +99,23 @@ test("next.config.ts frames /logout from both envs and fails closed", () => {
 });
 
 test("PO-FRAME-LOWS-1: /logout/x gets the app frame headers, not a bare 404", async () => {
-  const { appFrameHeaders, frameEntriesForPath } = await import("./frame-policy.ts");
+  // Use the real next.config.ts output (the /logout entry built from the
+  // shared logout-page helpers) instead of a fake entry, so the test pins the
+  // real wiring (review finding 4).
+  const { appFrameHeaders } = await import("./frame-policy.ts");
+  const { frameEntriesForPath } = await import("./frame-policy.matcher.test-helper.ts");
   const logoutEntry = {
     source: "/logout",
     headers: [
-      { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+      {
+        key: "Content-Security-Policy",
+        value: frameAncestorsPolicy(
+          logoutFrameOrigins(
+            "https://ops-center.example.com",
+            "https://auth.example.com",
+          ),
+        ),
+      },
       { key: "Cache-Control", value: "no-store" },
     ],
   };

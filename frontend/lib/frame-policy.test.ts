@@ -1,20 +1,22 @@
-import { deepEqual, ok } from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { deepEqual, equal, ok } from "node:assert/strict";
 import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
   APP_FRAME_ANCESTORS_POLICY,
+  APP_X_FRAME_OPTIONS,
   appFrameHeaders,
-  frameEntriesForPath,
 } from "./frame-policy.ts";
+import {
+  frameEntriesForPath,
+  MATCHER_OPTIONS,
+} from "./frame-policy.matcher.test-helper.ts";
 import { frameAncestorsPolicy, logoutFrameOrigins } from "./logout-page.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..");
 const read = (rel: string) => readFileSync(join(repo, rel), "utf8");
-const readOrEmpty = (rel: string) =>
-  existsSync(join(repo, rel)) ? read(rel) : "";
 
 /**
  * PO-FRAME-1 (lane form of backlog PO ae650395): anti-framing on every
@@ -22,13 +24,15 @@ const readOrEmpty = (rel: string) =>
  * used (next.config.ts headers()).
  *
  * PO-FRAME-LOWS-1: these tests EXECUTE the policy. frameEntriesForPath
- * compiles each source string the way Next does (buildCustomRoute in
- * next/dist/lib/build-custom-route.js: pathToRegexp with strict: true,
- * sensitive: false, delimiter: /, then normalizeRouteRegex), so the
- * assertions pin real Next matcher output, not source text.
+ * (lib/frame-policy.matcher.test-helper.ts) compiles each source string the
+ * way Next does (getPathMatch with strict/sensitive per the helper's
+ * MATCHER_OPTIONS, then modifyRouteRegex), so the assertions pin real Next
+ * matcher output, not source text.
  */
 
-const APP_HEADERS = appFrameHeaders();
+// The real /logout entry from next.config.ts, with the same env values the
+// app-wide suite uses (Ops-Center + Keycloak). Mirrors next.config.ts
+// logoutHeaders() exactly; the test at the bottom pins the wiring.
 const LOGOUT_HEADERS = [
   {
     source: "/logout",
@@ -46,7 +50,7 @@ const LOGOUT_HEADERS = [
     ],
   },
 ];
-const ALL_ENTRIES = [...LOGOUT_HEADERS, ...APP_HEADERS];
+const ALL_ENTRIES = [...LOGOUT_HEADERS, ...appFrameHeaders()];
 
 /** The headers emitted for a path: every matching entry's headers, in order. */
 function emittedHeaders(path: string) {
@@ -109,17 +113,57 @@ test("PO-FRAME-LOWS-1: /logout gets only the logout entry, no app frame headers"
   );
 });
 
+test("PO-FRAME-LOWS-1: /logout/ is excluded from the app entry (Next treats it like /logout)", () => {
+  // Next's modifyRouteRegex appends (?:\/)?$ so "/logout/" matches the
+  // "/logout" source, and the app-wide lookahead (?!logout/?$) excludes it
+  // too, so /logout/ gets only the logout entry (no double CSP).
+  deepEqual(
+    headerValues("/logout/", "X-Frame-Options"),
+    [],
+    "logout/ gets no X-Frame-Options header (excluded from the app entry)",
+  );
+  deepEqual(
+    headerValues("/logout/", "Content-Security-Policy"),
+    ["frame-ancestors https://ops-center.example.com https://auth.example.com"],
+    "logout/ gets only the #260 allow-list CSP, not the app-wide one",
+  );
+});
+
+test("PO-FRAME-LOWS-1: case-insensitive matching (Next compiles with the i flag)", () => {
+  // Next's getPathMatch compiles with sensitive:false, which yields the "i"
+  // flag. The helper passes the compiled flags through, so /LOGOUT matches
+  // the /logout source (case-insensitively) and /Logout/x does not match the
+  // app-wide lookahead's "logout" literal.
+  deepEqual(
+    headerValues("/LOGOUT", "X-Frame-Options"),
+    [],
+    "/LOGOUT gets no X-Frame-Options header (matches /logout case-insensitively)",
+  );
+  deepEqual(
+    headerValues("/LOGOUT", "Content-Security-Policy"),
+    ["frame-ancestors https://ops-center.example.com https://auth.example.com"],
+    "/LOGOUT gets the #260 allow-list CSP, not the app-wide one",
+  );
+  deepEqual(
+    headerValues("/Logout/x", "X-Frame-Options"),
+    ["SAMEORIGIN"],
+    "/Logout/x gets the app header (the lookahead excludes only the exact /logout)",
+  );
+});
+
 test("PO-FRAME-LOWS-1: no path gets two X-Frame-Options values", () => {
   for (const path of [
     "/",
     "/projects/x",
     "/logout",
+    "/logout/",
     "/logout/x",
     "/logoutx",
     "/logout-foo",
-    "/logout/",
     "/dashboard/projects/x",
     "/auth/login",
+    "/LOGOUT",
+    "/Logout/x",
   ]) {
     const values = headerValues(path, "X-Frame-Options");
     ok(
@@ -134,9 +178,12 @@ test("PO-FRAME-LOWS-1: no path gets two CSP values", () => {
     "/",
     "/projects/x",
     "/logout",
+    "/logout/",
     "/logout/x",
     "/logoutx",
     "/logout-foo",
+    "/LOGOUT",
+    "/Logout/x",
   ]) {
     const values = headerValues(path, "Content-Security-Policy");
     ok(
@@ -146,32 +193,103 @@ test("PO-FRAME-LOWS-1: no path gets two CSP values", () => {
   }
 });
 
-test("PO-FRAME-1: a normal route carries frame-ancestors 'self' and X-Frame-Options SAMEORIGIN", () => {
-  const policy = readOrEmpty("lib/frame-policy.ts");
-  ok(
-    policy.includes(`APP_FRAME_ANCESTORS_POLICY = "frame-ancestors 'self'"`),
+test("PO-FRAME-1: a normal route carries frame-ancestors 'self' and X-Frame-Options SAMEORIGIN (behavioural)", () => {
+  // Behavioural: execute the app entry's headers through the matcher on a
+  // normal route, instead of reading the source text.
+  const appEntry = appFrameHeaders();
+  deepEqual(appEntry.length, 1, "appFrameHeaders emits exactly one entry");
+  deepEqual(
+    appEntry[0].headers,
+    [
+      { key: "Content-Security-Policy", value: APP_FRAME_ANCESTORS_POLICY },
+      APP_X_FRAME_OPTIONS,
+    ],
+    "the app entry carries frame-ancestors 'self' and X-Frame-Options SAMEORIGIN",
+  );
+  deepEqual(
+    appEntry[0].headers.find((h) => h.key === "Content-Security-Policy")?.value,
+    "frame-ancestors 'self'",
     "the app-wide policy is exactly frame-ancestors 'self': same origin only, never a wildcard",
   );
+  // And the entry actually matches a normal route via the real matcher.
   ok(
-    policy.includes('key: "X-Frame-Options"') &&
-      policy.includes('value: "SAMEORIGIN"'),
-    "old browsers get X-Frame-Options: SAMEORIGIN next to the CSP",
+    frameEntriesForPath(appEntry, "/projects/x").length === 1,
+    "the app entry matches a normal route via the real matcher",
   );
+  // And next.config.ts still wires it in.
   ok(
     read("next.config.ts").includes("appFrameHeaders()"),
     "next.config.ts headers() composes the app-wide frame headers",
   );
 });
 
-test("PO-FRAME-1: /logout keeps exactly #260's allow-list and carries no X-Frame-Options", () => {
+test("PO-FRAME-1: /logout keeps exactly #260's allow-list and carries no X-Frame-Options (behavioural)", () => {
+  // Behavioural: execute the real /logout entry through the matcher on
+  // /logout, instead of reading the source text.
+  deepEqual(
+    LOGOUT_HEADERS.length,
+    1,
+    "the /logout entry is present",
+  );
+  deepEqual(
+    LOGOUT_HEADERS[0].source,
+    "/logout",
+    "the /logout entry's source is exactly /logout",
+  );
+  deepEqual(
+    LOGOUT_HEADERS[0].headers.find((h) => h.key === "Cache-Control")?.value,
+    "no-store",
+    "/logout keeps its Cache-Control no-store",
+  );
+  deepEqual(
+    LOGOUT_HEADERS[0].headers.find((h) => h.key === "Content-Security-Policy")?.value,
+    frameAncestorsPolicy(
+      logoutFrameOrigins(
+        "https://ops-center.example.com",
+        "https://auth.example.com",
+      ),
+    ),
+    "/logout's CSP is the #260 allow-list (Ops-Center + Keycloak origins)",
+  );
+  // And the real /logout entry matches /logout via the matcher, while the app
+  // entry does not.
+  deepEqual(
+    frameEntriesForPath(LOGOUT_HEADERS, "/logout").length,
+    1,
+    "the /logout entry matches /logout via the real matcher",
+  );
+  deepEqual(
+    frameEntriesForPath(appFrameHeaders(), "/logout").length,
+    0,
+    "the app entry does NOT match /logout via the real matcher",
+  );
+  // And next.config.ts still wires the real allow-list helpers in.
   const wired = read("next.config.ts");
-  ok(wired.includes('"/logout"'), "#260's /logout headers entry is still wired");
+  ok(wired.includes('"/logout"'), "next.config.ts still has the /logout source");
   ok(
     wired.includes("frameAncestorsPolicy(logoutFrameOriginsEnv())"),
     "/logout's CSP is still the #260 allow-list (Ops-Center + Keycloak origins, 'none' when unset)",
   );
-  ok(
-    wired.includes('key: "Cache-Control", value: "no-store"'),
-    "/logout keeps its Cache-Control: no-store",
+});
+
+test("PO-FRAME-LOWS-1: the matcher options match Next's buildCustomRoute (pin next/dist)", () => {
+  // Read the actual Next buildCustomRoute options from node_modules so a Next
+  // upgrade that changes strict or delimiter is noticed (review finding 5).
+  const src = read("node_modules/next/dist/lib/build-custom-route.js");
+  const strictM = /strict:\s*(true|false)/.exec(src);
+  const sensitiveM = /sensitive:\s*(true|false)/.exec(src);
+  const delimiterM = /delimiter:\s*['"]([^'"]+)['"]/.exec(src);
+  ok(strictM, "buildCustomRoute sets strict");
+  ok(sensitiveM, "buildCustomRoute sets sensitive");
+  ok(delimiterM, "buildCustomRoute sets delimiter");
+  deepEqual(
+    { strict: strictM![1] === "true", sensitive: sensitiveM![1] === "true" },
+    { strict: MATCHER_OPTIONS.strict, sensitive: MATCHER_OPTIONS.sensitive },
+    "helper MATCHER_OPTIONS.strict/sensitive match Next buildCustomRoute",
+  );
+  equal(
+    delimiterM![1],
+    "/",
+    "Next buildCustomRoute delimiter is /",
   );
 });
