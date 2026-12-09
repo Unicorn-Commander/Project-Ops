@@ -98,6 +98,29 @@ test("next.config.ts frames /logout from both envs and fails closed", () => {
   ok(!/["']\*["']/.test(config), "no wildcard origin is quoted anywhere in the config");
 });
 
+test("PO-FRAME-LOWS-1: /logout/x gets the app frame headers, not a bare 404", async () => {
+  const { appFrameHeaders, frameEntriesForPath } = await import("./frame-policy.ts");
+  const logoutEntry = {
+    source: "/logout",
+    headers: [
+      { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+      { key: "Cache-Control", value: "no-store" },
+    ],
+  };
+  const all = [logoutEntry, ...appFrameHeaders()];
+  const matched = frameEntriesForPath(all, "/logout/x");
+  const xo = matched.flatMap((e) => e.headers).filter((h) => h.key === "X-Frame-Options");
+  ok(
+    xo.length === 1 && xo[0].value === "SAMEORIGIN",
+    `logout/x gets X-Frame-Options SAMEORIGIN (got ${JSON.stringify(xo)})`,
+  );
+  const csp = matched.flatMap((e) => e.headers).filter((h) => h.key === "Content-Security-Policy");
+  ok(
+    csp.length === 1 && csp[0].value === "frame-ancestors 'self'",
+    `logout/x gets the app CSP, not the logout allow-list (got ${JSON.stringify(csp)})`,
+  );
+});
+
 test("the /logout page clears the store keys, never redirects, no cookie clears (L1)", () => {
   const page = read("app/logout/page.tsx");
   for (const key of LOGOUT_STORAGE_KEYS) {
