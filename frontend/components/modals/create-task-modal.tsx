@@ -31,7 +31,9 @@ import {
 import { TASK_TYPES } from "@/lib/task-types";
 import {
   createTaskSchema,
+  createTaskSubmitDisabled,
   type CreateTaskFormData,
+  type ProjectsLoadState,
 } from "@/lib/task-validation";
 import { Loader2 } from "lucide-react";
 import Link from "next/link";
@@ -145,21 +147,38 @@ export function CreateTaskModal({
   const description = watch("description");
   const projectId = watch("projectId");
 
-  // PO-FREE-WALK-1 F-3: the backend still requires a real project row
+  // PO-FREE-WALK-1 F-3 (R3-2): the backend still requires a real project row
   // (CreateTaskDto.projectId @IsNotEmpty, resolved in
   // backend/src/tasks/tasks.service.ts create(), 404 when there is none), so
   // the picker stays REQUIRED in the form and the API. A workspace with no
   // projects (the Free one-person walk-through case) used to show a red
   // asterisk over a greyed-out blank select and then save the task anyway; it
   // now says "Create a project first" inline and disables Create Task.
-  const hasProjects = projects.length > 0;
+  //
+  // The message and the disabled state are gated on a LOADED state: while the
+  // project list is still loading (or the fetch failed), a workspace that HAS
+  // projects must never be told "Create a project first". `projectsLoadState`
+  // is "ready" only after a successful fetch; "failed" reports its own line.
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const projectsLoadState: ProjectsLoadState = projectsFailed
+    ? "failed"
+    : projectsLoaded
+      ? "ready"
+      : preselectedProjectId
+        ? "ready"
+        : "loading";
 
   // Fetch users and cases when modal opens
   useEffect(() => {
     if (isOpen) {
       fetchUsers();
       if (!preselectedProjectId) {
+        setProjectsLoaded(false);
         fetchProjects();
+      } else {
+        // With a preselected project we skip the fetch entirely; the gate
+        // must not wait for a load that will never happen.
+        setProjectsLoaded(true);
       }
       // Reset the non-form fields each time the modal opens fresh.
       setCustomFields({});
@@ -172,6 +191,8 @@ export function CreateTaskModal({
   useEffect(() => {
     if (preselectedProjectId) {
       setValue("projectId", preselectedProjectId);
+      // No fetch runs in this mode; make the gate act as if the list loaded.
+      setProjectsLoaded(true);
     }
   }, [preselectedProjectId, setValue]);
 
@@ -199,6 +220,7 @@ export function CreateTaskModal({
       });
       setProjects(response.data.data || response.data);
       setProjectsFailed(false);
+      setProjectsLoaded(true);
     } catch (error) {
       console.error("Error fetching projects:", logSafeError(error));
       setProjectsFailed(true);
@@ -452,7 +474,7 @@ export function CreateTaskModal({
                 <Label htmlFor="projectId">
                   Case <span className="text-red-500">*</span>
                 </Label>
-                {hasProjects || preselectedProjectId ? (
+                {projectsLoadState === "ready" && (projects.length > 0 || preselectedProjectId) ? (
                   <>
                     <Select
                       value={projectId}
@@ -646,10 +668,17 @@ export function CreateTaskModal({
             <Button
               type="submit"
               className="bg-primary hover:bg-primary/90"
-              // PO-FREE-WALK-1 F-3: the backend requires a project
-              // (CreateTaskDto.projectId); with none in this workspace the
-              // form cannot build a valid payload, so it refuses to submit.
-              disabled={loading || !hasProjects && !preselectedProjectId}
+              // PO-FREE-WALK-1 F-3 (R3-2): the backend requires a project
+              // (CreateTaskDto.projectId); the gate is the real pure function
+              // (createTaskSubmitDisabled) the behaviour test drives: it only
+              // claims "no projects" once the list has LOADED, so a workspace
+              // with projects is never locked out while they load.
+              disabled={createTaskSubmitDisabled({
+                loading,
+                projectsLoadState,
+                projectCount: projects.length,
+                preselectedProjectId: preselectedProjectId ?? null,
+              })}
             >
               {loading ? (
                 <>
