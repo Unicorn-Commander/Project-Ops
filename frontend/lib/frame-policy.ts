@@ -11,7 +11,8 @@
  * that page on purpose. The two rules must never both apply to /logout:
  * Next.js applies EVERY matching headers() entry, so a second CSP there
  * could override the #260 allow-list. The source pattern below excludes
- * only the exact /logout path, and lib/frame-policy.test.ts pins both
+ * /logout and /logout/ (Next treats them the same, see the constant), and
+ * lib/frame-policy.test.ts pins both
  * halves (the app-wide coverage and the /logout exclusion) by executing
  * the same matcher Next uses (PO-FRAME-LOWS-1).
  *

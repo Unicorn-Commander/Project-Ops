@@ -52,9 +52,15 @@ const LOGOUT_HEADERS = [
 ];
 const ALL_ENTRIES = [...LOGOUT_HEADERS, ...appFrameHeaders()];
 
-/** The headers emitted for a path: every matching entry's headers, in order. */
+/**
+ * The headers emitted for a path: every matching entry's headers, in order.
+ * Next matches headers() sources against the request pathname and strips the
+ * query before matching (the matcher only ever sees req.pathname), so the
+ * query is stripped here the same way (PO-FRAME-LOWS-2 L4).
+ */
 function emittedHeaders(path: string) {
-  return frameEntriesForPath(ALL_ENTRIES, path).flatMap((e) => e.headers);
+  const pathname = path.split("?")[0];
+  return frameEntriesForPath(ALL_ENTRIES, pathname).flatMap((e) => e.headers);
 }
 
 /** The values of a named header across all matching entries. */
@@ -129,6 +135,23 @@ test("PO-FRAME-LOWS-1: /logout/ is excluded from the app entry (Next treats it l
   );
 });
 
+test("PO-FRAME-LOWS-2: /logout?x=1 gets only the logout entry (Next strips the query before matching)", () => {
+  // Next matches headers() sources against the pathname: the query never
+  // reaches the matcher, so /logout?x=1 behaves exactly like /logout: the
+  // app-wide lookahead excludes its pathname and the #260 allow-list is the
+  // only frame policy there.
+  deepEqual(
+    headerValues("/logout?x=1", "X-Frame-Options"),
+    [],
+    "logout?x=1 gets no X-Frame-Options header (still excluded from the app entry)",
+  );
+  deepEqual(
+    headerValues("/logout?x=1", "Content-Security-Policy"),
+    ["frame-ancestors https://ops-center.example.com https://auth.example.com"],
+    "logout?x=1 gets only the #260 allow-list CSP, not the app-wide one",
+  );
+});
+
 test("PO-FRAME-LOWS-1: case-insensitive matching (Next compiles with the i flag)", () => {
   // Next's getPathMatch compiles with sensitive:false, which yields the "i"
   // flag. The helper passes the compiled flags through, so /LOGOUT matches
@@ -147,7 +170,7 @@ test("PO-FRAME-LOWS-1: case-insensitive matching (Next compiles with the i flag)
   deepEqual(
     headerValues("/Logout/x", "X-Frame-Options"),
     ["SAMEORIGIN"],
-    "/Logout/x gets the app header (the lookahead excludes only the exact /logout)",
+    "/Logout/x gets the app header (the lookahead excludes /logout and /logout/ only, never a subpath)",
   );
 });
 
@@ -157,6 +180,7 @@ test("PO-FRAME-LOWS-1: no path gets two X-Frame-Options values", () => {
     "/projects/x",
     "/logout",
     "/logout/",
+    "/logout?x=1",
     "/logout/x",
     "/logoutx",
     "/logout-foo",
@@ -179,6 +203,7 @@ test("PO-FRAME-LOWS-1: no path gets two CSP values", () => {
     "/projects/x",
     "/logout",
     "/logout/",
+    "/logout?x=1",
     "/logout/x",
     "/logoutx",
     "/logout-foo",
@@ -289,7 +314,33 @@ test("PO-FRAME-LOWS-1: the matcher options match Next's buildCustomRoute (pin ne
   );
   equal(
     delimiterM![1],
-    "/",
-    "Next buildCustomRoute delimiter is /",
+    MATCHER_OPTIONS.delimiter,
+    "Next buildCustomRoute delimiter matches MATCHER_OPTIONS.delimiter (PO-FRAME-LOWS-2 L2)",
+  );
+  // The runtime matcher for headers() is the router buildCustomRoute in
+  // server/lib/router-utils/filesystem.js, which feeds getPathMatch; pin the
+  // removeUnnamedParams it sets against the helper too.
+  const fsSrc = read(
+    "node_modules/next/dist/server/lib/router-utils/filesystem.js",
+  );
+  const unnamedM = /removeUnnamedParams:\s*(true|false)/.exec(fsSrc);
+  ok(unnamedM, "filesystem buildCustomRoute sets removeUnnamedParams");
+  equal(
+    unnamedM![1] === "true",
+    MATCHER_OPTIONS.removeUnnamedParams,
+    "helper MATCHER_OPTIONS.removeUnnamedParams matches Next's filesystem buildCustomRoute (PO-FRAME-LOWS-2 L2)",
+  );
+  // getPathMatch compiles with its own hard-coded delimiter and ignores any
+  // delimiter passed through MATCHER_OPTIONS, so the "/" MATCHER_OPTIONS
+  // declares must be the one getPathMatch actually compiles with.
+  const pmSrc = read(
+    "node_modules/next/dist/shared/lib/router/utils/path-match.js",
+  );
+  const pmDelimiterM = /delimiter:\s*['"]([^'"]+)['"]/.exec(pmSrc);
+  ok(pmDelimiterM, "getPathMatch hard-codes a compile delimiter");
+  equal(
+    pmDelimiterM![1],
+    MATCHER_OPTIONS.delimiter,
+    "the delimiter getPathMatch compiles with is the one MATCHER_OPTIONS declares (PO-FRAME-LOWS-2 L2)",
   );
 });
