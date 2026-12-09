@@ -3,7 +3,7 @@ import { test } from "node:test";
 import {
   createTaskSchema,
   createTaskSubmitDisabled,
-  type ProjectsLoadState,
+  caseFieldMessage,
 } from "./create-task-schema.ts";
 import { TaskType, TaskPriority } from "./task-enums.ts";
 import { businessDateToday } from "./date-only.ts";
@@ -54,6 +54,62 @@ test("F-3: a picked project passes the create schema", () => {
     projectId: "p-1",
   });
   ok(result.success, "a real project id must pass the create schema");
+});
+
+// The "Case" field message, driven through all five states. caseFieldMessage
+// is the SAME pure function the modal renders (create-task-modal.tsx,
+// `caseMessage === null ? <Select> : ...`), so restoring the modal's old
+// else-branch logic — which showed "Create a project first." for EVERY
+// non-ready state (loading included) — makes these assertions fail: the
+// loading case expects "Loading projects..." and would get
+// "Create a project first. New project", the failed case expects ONLY
+// "Could not load projects" and would get the create-a-project line, and the
+// ready+projects case expects the picker (null) and would get a line.
+// (Verified by temporarily reverting the modal's ternary to the old
+// `projectsLoadState === "ready" && (...)` shape and re-running: the
+// loading/failed/ready+projects assertions each flip red.)
+
+test("F-3 R4-1: while projects load, the field shows a neutral loading line", () => {
+  strictEqual(
+    caseFieldMessage({ projectsLoadState: "loading", projectCount: 0 }),
+    "Loading projects...",
+    "a workspace that has projects must not be told 'Create a project first' while they load",
+  );
+});
+
+test("F-3 R4-1: a failed project fetch shows ONLY 'Could not load projects'", () => {
+  strictEqual(
+    caseFieldMessage({ projectsLoadState: "failed", projectCount: 0 }),
+    "Could not load projects",
+    "no 'Create a project first' on a failed fetch",
+  );
+});
+
+test("F-3 R4-1: loaded, empty project list -> 'Create a project first' line", () => {
+  strictEqual(
+    caseFieldMessage({ projectsLoadState: "ready", projectCount: 0 }),
+    "Create a project first. New project",
+  );
+});
+
+test("F-3 R4-1: loaded, projects present -> no line (the picker renders)", () => {
+  strictEqual(
+    caseFieldMessage({ projectsLoadState: "ready", projectCount: 3 }),
+    null,
+    "with projects to pick, the field is the select, not a message",
+  );
+});
+
+test("F-3 R4-1: preselected project -> no line, picker filled and required", () => {
+  strictEqual(
+    caseFieldMessage({
+      projectsLoadState: "ready",
+      projectCount: 0,
+      preselectedProjectId: "p-42",
+    }),
+    null,
+    "opened inside a project the field is the disabled, filled select",
+  );
 });
 
 // The modal's submit gate, driven through every load state. projectsLoadState

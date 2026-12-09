@@ -32,6 +32,7 @@ import { TASK_TYPES } from "@/lib/task-types";
 import {
   createTaskSchema,
   createTaskSubmitDisabled,
+  caseFieldMessage,
   type CreateTaskFormData,
   type ProjectsLoadState,
 } from "@/lib/task-validation";
@@ -147,13 +148,13 @@ export function CreateTaskModal({
   const description = watch("description");
   const projectId = watch("projectId");
 
-  // PO-FREE-WALK-1 F-3 (R3-2): the backend still requires a real project row
-  // (CreateTaskDto.projectId @IsNotEmpty, resolved in
+  // PO-FREE-WALK-1 F-3 (R3-2, R4-1): the backend still requires a real project
+  // row (CreateTaskDto.projectId @IsNotEmpty, resolved in
   // backend/src/tasks/tasks.service.ts create(), 404 when there is none), so
   // the picker stays REQUIRED in the form and the API. A workspace with no
   // projects (the Free one-person walk-through case) used to show a red
   // asterisk over a greyed-out blank select and then save the task anyway; it
-  // now says "Create a project first" inline and disables Create Task.
+  // now says "Create a project first." inline and disables Create Task.
   //
   // The message and the disabled state are gated on a LOADED state: while the
   // project list is still loading (or the fetch failed), a workspace that HAS
@@ -167,6 +168,18 @@ export function CreateTaskModal({
       : preselectedProjectId
         ? "ready"
         : "loading";
+
+  // PO-FREE-WALK-1 R4-1: the "Case" field's no-project line, from the pure
+  // function the behaviour test drives (lib/create-task-schema.ts, re-exported
+  // by lib/task-validation.ts): null -> the picker renders; "Loading
+  // projects..." while the list fetches; ONLY "Could not load projects" on a
+  // failed fetch; and "Create a project first." only once the list is loaded
+  // and empty (no preselected project).
+  const caseMessage = caseFieldMessage({
+    projectsLoadState,
+    projectCount: projects.length,
+    preselectedProjectId: preselectedProjectId ?? null,
+  });
 
   // Fetch users and cases when modal opens
   useEffect(() => {
@@ -474,7 +487,7 @@ export function CreateTaskModal({
                 <Label htmlFor="projectId">
                   Case <span className="text-red-500">*</span>
                 </Label>
-                {projectsLoadState === "ready" && (projects.length > 0 || preselectedProjectId) ? (
+                {caseMessage === null ? (
                   <>
                     <Select
                       value={projectId}
@@ -510,18 +523,21 @@ export function CreateTaskModal({
                   </>
                 ) : (
                   <p className="mt-1 text-sm text-muted-foreground">
-                    Create a project first.{" "}
-                    <Link
-                      href="/dashboard/projects"
-                      className="text-primary underline underline-offset-2"
-                    >
-                      new project
-                    </Link>
-                  </p>
-                )}
-                {projectsFailed && (
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Could not load projects
+                    {caseMessage === "Create a project first. New project" ? (
+                      <>
+                        Create a project first.{" "}
+                        <Link
+                          href="/dashboard/projects"
+                          className="text-primary underline underline-offset-2"
+                        >
+                          New project
+                        </Link>
+                      </>
+                    ) : (
+                      // "Loading projects..." / "Could not load projects":
+                      // plain, no link; a failed fetch shows nothing else.
+                      caseMessage
+                    )}
                   </p>
                 )}
               </div>

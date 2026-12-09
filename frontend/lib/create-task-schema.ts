@@ -64,6 +64,31 @@ export function createTaskSubmitDisabled(input: {
   return projectCount <= 0;
 }
 
+// PO-FREE-WALK-1 R4-1: the line the Add Task "Case" field shows when no
+// project can be picked, as one pure function used by the modal AND the
+// behaviour test. "Create a project first." must appear ONLY once the list
+// has actually loaded and is empty; a workspace that HAS projects must never
+// be told that while its projects load, and a failed fetch gets its own
+// separate line.
+export function caseFieldMessage(input: {
+  projectsLoadState?: ProjectsLoadState;
+  projectCount?: number;
+  preselectedProjectId?: string | null;
+}): string | null {
+  const {
+    projectsLoadState = 'ready',
+    projectCount = 0,
+    preselectedProjectId,
+  } = input;
+  if (preselectedProjectId) return null;
+  if (projectsLoadState === 'loading') return 'Loading projects...';
+  if (projectsLoadState === 'failed') return 'Could not load projects';
+  if (projectCount === 0) {
+    return 'Create a project first. New project';
+  }
+  return null;
+}
+
 // Update task validation schema
 export const updateTaskSchema = z.object({
   title: z

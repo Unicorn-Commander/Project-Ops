@@ -7,6 +7,7 @@ export {
   updateTaskSchema,
   taskCommentSchema,
   createTaskSubmitDisabled,
+  caseFieldMessage,
   type ProjectsLoadState,
 } from './create-task-schema';
 export type {
