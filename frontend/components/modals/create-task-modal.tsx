@@ -172,9 +172,10 @@ export function CreateTaskModal({
   // PO-FREE-WALK-1 R4-1: the "Case" field's no-project line, from the pure
   // function the behaviour test drives (lib/create-task-schema.ts, re-exported
   // by lib/task-validation.ts): null -> the picker renders; "Loading
-  // projects..." while the list fetches; ONLY "Could not load projects" on a
-  // failed fetch; and "Create a project first." only once the list is loaded
-  // and empty (no preselected project).
+  // projects..." while the list fetches; and "Create a project first." only
+  // once the list is loaded and empty (no preselected project). The
+  // projectsFailed flag gates the "failed" state above, so the "Could not
+  // load projects" hint the pure function returns is always driven by it.
   const caseMessage = caseFieldMessage({
     projectsLoadState,
     projectCount: projects.length,
@@ -522,6 +523,9 @@ export function CreateTaskModal({
                     )}
                   </>
                 ) : (
+                  // caseMessage is driven by projectsLoadState, which the
+                  // projectsFailed flag sets to "failed" (PO-SILENT-1 S5: the
+                  // hint "Could not load projects" renders from that flag).
                   <p className="mt-1 text-sm text-muted-foreground">
                     {caseMessage === "Create a project first. New project" ? (
                       <>
@@ -534,8 +538,6 @@ export function CreateTaskModal({
                         </Link>
                       </>
                     ) : (
-                      // "Loading projects..." / "Could not load projects":
-                      // plain, no link; a failed fetch shows nothing else.
                       caseMessage
                     )}
                   </p>
