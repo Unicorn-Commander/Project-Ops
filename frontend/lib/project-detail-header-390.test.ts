@@ -25,9 +25,8 @@ function firstDivClasses(block: string): string[] {
 // resulting flex layout. No jsdom: a minimal structural reader is enough for
 // the class lists.
 //
-// A 390-wide screenshot of the page is in $RUN_DIR/screenshots/
-// (project-detail-390.png; see REPORT.md: without a signed-in backend the
-// page renders its loading skeletons, and that is what the capture shows).
+// No 390 px screenshot: the page needs a signed-in backend the lane does not
+// have (see REPORT.md); the 390 layout is covered by these tests.
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const PAGE = join(ROOT, "app/dashboard/projects/[id]/page.tsx");
