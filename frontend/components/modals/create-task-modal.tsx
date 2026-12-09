@@ -144,6 +144,17 @@ export function CreateTaskModal({
   const description = watch("description");
   const projectId = watch("projectId");
 
+  // PO-FREE-WALK-1 F-3: "Case" is a legacy tax-firm label for the project
+  // picker. On a Free one-person workspace with no projects the field showed
+  // a red asterisk over a greyed-out blank select that the task ignored on
+  // save — it must not look required. It stays an honest optional field: the
+  // backend CreateTaskDto declares projectId, but the service still resolves
+  // it as a required, workspace-scoped row (backend/src/tasks/tasks.service.ts
+  // create()), so submitting without a project answers 404 and the toast
+  // reports it instead of the form silently saving. The asterisk was the lie;
+  // the optionality of the LABEL is now the truth of the field.
+  const caseRequired = false;
+
   // Fetch users and cases when modal opens
   useEffect(() => {
     if (isOpen) {
@@ -429,10 +440,11 @@ export function CreateTaskModal({
               Assignment
             </h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Case */}
+              {/* Case — PO-FREE-WALK-1 F-3: renamed "Project", optional, no
+                  asterisk. See the caseRequired note above. */}
               <div>
                 <Label htmlFor="projectId">
-                  Case <span className="text-red-500">*</span>
+                  Project{caseRequired && <span className="text-red-500">*</span>}
                 </Label>
                 <Select
                   value={projectId}
