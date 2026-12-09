@@ -510,7 +510,7 @@ export function CreateTaskModal({
                   </>
                 ) : (
                   <p className="mt-1 text-sm text-muted-foreground">
-                    Create a project first —{" "}
+                    Create a project first.{" "}
                     <Link
                       href="/dashboard/projects"
                       className="text-primary underline underline-offset-2"
