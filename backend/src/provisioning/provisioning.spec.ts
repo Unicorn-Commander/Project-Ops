@@ -68,20 +68,23 @@ interface MemberRow {
 }
 
 interface MemberWhere {
-  userKey: string;
+  userKey?: string;
   workspaceId?: string;
   status?: string | { not: string };
-  role?: string | { not: string };
+  role?: string | { not: string } | { in: string[] };
   revokedAt?: Date | { lt: Date };
 }
 
 function matchesMember(m: MemberRow, where: MemberWhere): boolean {
-  if (m.userKey !== where.userKey) return false;
+  if (where.userKey !== undefined && m.userKey !== where.userKey) return false;
   if (where.workspaceId !== undefined && m.workspaceId !== where.workspaceId) return false;
   if (typeof where.status === 'string' && m.status !== where.status) return false;
   if (typeof where.status === 'object' && m.status === where.status.not) return false;
   if (typeof where.role === 'string' && m.role !== where.role) return false;
-  if (typeof where.role === 'object' && m.role === where.role.not) return false;
+  if (typeof where.role === 'object' && where.role !== null) {
+    if ('in' in where.role && !where.role.in.includes(m.role)) return false;
+    if ('not' in where.role && m.role === where.role.not) return false;
+  }
   // POREM-R3-2: the conditional REVOKED -> ACTIVE flip filters on the row's
   // revoked instant. SQL `NULL < x` is never true: a tombstone with no stamp
   // matches nothing, exactly as the fake models it.
@@ -229,6 +232,23 @@ function memoryPrisma() {
             Object.entries(clause).every(([key, value]) => (user as never)[key] === value),
           ),
         ) ?? null,
+      // PO-HOOK-LAST-OWNER-1: supports the usable-staff count shape
+      // { AND: [{ isActive: true }, { OR: [{ keycloakId: { in } },
+      // { keycloakId: null, id: { in } }] }] } from last-owner.ts helpers.
+      count: async ({ where }: { where: { AND: Array<Record<string, unknown>> } }) =>
+        users.filter((user) =>
+          where.AND.every((clause) => {
+            if ('isActive' in clause) return user.isActive === clause.isActive;
+            const or = clause.OR as Array<Record<string, unknown>>;
+            return or.some((c) =>
+              Object.entries(c).every(([key, value]) =>
+                value !== null && typeof value === 'object' && 'in' in value
+                  ? (value as { in: string[] }).in.includes(String((user as never)[key]))
+                  : (user as never)[key] === value,
+              ),
+            );
+          }),
+        ).length,
     },
     personalAccessToken: {
       create: async ({ data }: { data: Partial<PersonalAccessToken> }) => {
@@ -582,6 +602,20 @@ describe('provisioning workspaces API', () => {
     } as User;
     db.users.push(dana);
     return dana;
+  }
+
+  // PO-HOOK-LAST-OWNER-1: seat a second staff member (active user behind the
+  // key, ACTIVE membership) so a removal is no longer the last one standing.
+  function seatStaff(subject: string, workspaceId: string, role: string): void {
+    if (!db.users.some((u) => u.keycloakId === subject)) {
+      db.users.push({
+        id: `user-${subject}`,
+        email: `${subject}@example.com`,
+        keycloakId: subject,
+        isActive: true,
+      } as User);
+    }
+    db.members.push({ userKey: subject, workspaceId, role, status: 'ACTIVE' });
   }
 
   describe('flag off', () => {
@@ -1080,6 +1114,9 @@ describe('provisioning workspaces API', () => {
       // replayed afterwards leaves it REVOKED and writes no audit row.
       const id = await provision(contractBody);
       addDana();
+      // PO-HOOK-LAST-OWNER-1: Dana is no longer the last active owner/admin,
+      // so the removal itself stays lawful and this test keeps its subject.
+      seatStaff('idp-subject-co-owner', id, 'OWNER');
       expect(danaRow(id)).toMatchObject({ role: 'OWNER', status: 'ACTIVE' });
       await remove(id, DANA_SUBJECT).expect(204);
       expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
@@ -1089,7 +1126,7 @@ describe('provisioning workspaces API', () => {
       // command): the POST still names Dana as owner.
       await post(contractBody).expect(200);
       expect(danaRow(id)).toMatchObject({ role: 'OWNER', status: 'REVOKED' });
-      expect(db.members).toHaveLength(1);
+      expect(db.members).toHaveLength(2);
       expect(auditRows).toHaveLength(auditAfterRemoval);
     });
 
@@ -1141,6 +1178,9 @@ describe('provisioning workspaces API', () => {
       // the stable code and leave the tombstone REVOKED. A NEWER add works.
       const id = await provision(contractBody);
       addDana();
+      // PO-HOOK-LAST-OWNER-1: keep a co-owner so the DELETE below (the
+      // scenario's premise) is not itself refused as the last-admin removal.
+      seatStaff('idp-subject-co-owner', id, 'OWNER');
       expect(danaRow(id)).toMatchObject({ role: 'OWNER', status: 'ACTIVE' });
       const oldEvent = new Date(Date.now() - 60_000).toISOString();
       await remove(id, DANA_SUBJECT).expect(204);
@@ -2103,6 +2143,94 @@ describe('provisioning workspaces API', () => {
       expect(again.status).toBe(204);
       expect(db.tokens.map((t) => t.revokedAt?.getTime() ?? null)).toEqual(after);
       expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
+    });
+
+    // PO-HOOK-LAST-OWNER-1: the hook must never be the way a workspace loses
+    // its last usable OWNER/ADMIN — 409 with code LAST_ADMIN and nothing
+    // written; a second active staff member makes the same call lawful again.
+    function staffScene(role: string, extra?: { userKey: string; role: string; status: string }) {
+      return (async () => {
+        const id = await provision({ ...contractBody, owner: {} });
+        seatStaff('idp-subject-solo-staff', id, role);
+        if (extra) db.members.push({ ...extra, workspaceId: id });
+        return id;
+      })();
+    }
+
+    const expectLastAdminRefusal = async (id: string, target: string) => {
+      const membersBefore = JSON.stringify(db.members);
+      const auditBefore = auditRows.length;
+
+      const res = await remove(id, target);
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ status: 409, title: 'Conflict', code: 'LAST_ADMIN' });
+      expect(String(res.body.type)).toContain('example.com');
+      expect(JSON.stringify(db.members)).toBe(membersBefore);
+      expect(db.tokens.every((t) => t.revokedAt === null)).toBe(true);
+      expect(auditRows).toHaveLength(auditBefore);
+    };
+
+    it('PO-HOOK-LAST-OWNER-1: removing the sole ACTIVE OWNER answers 409 LAST_ADMIN and writes nothing', async () => {
+      await expectLastAdminRefusal(await staffScene('OWNER'), 'idp-subject-solo-staff');
+    });
+
+    it('PO-HOOK-LAST-OWNER-1: removing the sole ACTIVE ADMIN answers 409 LAST_ADMIN', async () => {
+      await expectLastAdminRefusal(await staffScene('ADMIN'), 'idp-subject-solo-staff');
+    });
+
+    it('PO-HOOK-LAST-OWNER-1: a SUSPENDED admin is no relief — the sole OWNER still answers 409', async () => {
+      const id = await staffScene('OWNER', {
+        userKey: 'idp-subject-suspended-admin',
+        role: 'ADMIN',
+        status: 'SUSPENDED',
+      });
+      await expectLastAdminRefusal(id, 'idp-subject-solo-staff');
+    });
+
+    it('PO-HOOK-LAST-OWNER-1: an ADMIN whose user is deactivated is no relief either', async () => {
+      const id = await staffScene('OWNER');
+      db.users.push({
+        id: 'user-dead-admin',
+        email: 'dead-admin@example.com',
+        keycloakId: 'idp-subject-dead-admin',
+        isActive: false,
+      } as User);
+      db.members.push({
+        userKey: 'idp-subject-dead-admin',
+        workspaceId: id,
+        role: 'ADMIN',
+        status: 'ACTIVE',
+      });
+      await expectLastAdminRefusal(id, 'idp-subject-solo-staff');
+    });
+
+    it('PO-HOOK-LAST-OWNER-1: a second ACTIVE OWNER makes the removal lawful again (204)', async () => {
+      const id = await staffScene('OWNER');
+      seatStaff('idp-subject-co-owner', id, 'OWNER');
+      await remove(id, 'idp-subject-solo-staff').expect(204);
+      expect(db.members.find((m) => m.userKey === 'idp-subject-solo-staff')).toMatchObject({
+        status: 'REVOKED',
+      });
+    });
+
+    it('PO-HOOK-LAST-OWNER-1: an ACTIVE ADMIN standing next to the OWNER suffices (204)', async () => {
+      const id = await staffScene('OWNER');
+      seatStaff('idp-subject-co-admin', id, 'ADMIN');
+      await remove(id, 'idp-subject-solo-staff').expect(204);
+      expect(db.members.find((m) => m.userKey === 'idp-subject-solo-staff')).toMatchObject({
+        status: 'REVOKED',
+      });
+    });
+
+    it('PO-HOOK-LAST-OWNER-1: a MEMBER removal next to a sole OWNER is untouched (204)', async () => {
+      const { id } = await setUpDana();
+      seatStaff('idp-subject-solo-owner', id, 'OWNER');
+      await remove(id, DANA_SUBJECT).expect(204);
+      expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
+      expect(db.members.find((m) => m.userKey === 'idp-subject-solo-owner')).toMatchObject({
+        role: 'OWNER',
+        status: 'ACTIVE',
+      });
     });
   });
 });
