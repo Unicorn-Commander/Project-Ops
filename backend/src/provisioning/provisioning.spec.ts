@@ -1114,8 +1114,8 @@ describe('provisioning workspaces API', () => {
       // replayed afterwards leaves it REVOKED and writes no audit row.
       const id = await provision(contractBody);
       addDana();
-      // PO-HOOK-LAST-OWNER-1: Dana is no longer the last active owner/admin,
-      // so the removal itself stays lawful and this test keeps its subject.
+      // PO-HOOK-LAST-OWNER-1: Dana is no longer the last active owner, so the
+      // removal itself stays lawful and this test keeps its subject.
       seatStaff('idp-subject-co-owner', id, 'OWNER');
       expect(danaRow(id)).toMatchObject({ role: 'OWNER', status: 'ACTIVE' });
       await remove(id, DANA_SUBJECT).expect(204);
@@ -2145,9 +2145,11 @@ describe('provisioning workspaces API', () => {
       expect(danaRow(id)).toMatchObject({ status: 'REVOKED' });
     });
 
-    // PO-HOOK-LAST-OWNER-1: the hook must never be the way a workspace loses
-    // its last usable OWNER/ADMIN — 409 with code LAST_ADMIN and nothing
-    // written; a second active staff member makes the same call lawful again.
+    // PO-HOOK-LAST-OWNER-1 (C11): the hook must never be the way a workspace
+    // loses its last usable OWNER — 409 with code LAST_ADMIN and nothing
+    // written; a second ACTIVE OWNER makes the same call lawful again. Admins
+    // are staff, not relief, and losing the last ADMIN is the workspaces
+    // surface's business, not this hook's.
     function staffScene(role: string, extra?: { userKey: string; role: string; status: string }) {
       return (async () => {
         const id = await provision({ ...contractBody, owner: {} });
@@ -2174,8 +2176,12 @@ describe('provisioning workspaces API', () => {
       await expectLastAdminRefusal(await staffScene('OWNER'), 'idp-subject-solo-staff');
     });
 
-    it('PO-HOOK-LAST-OWNER-1: removing the sole ACTIVE ADMIN answers 409 LAST_ADMIN', async () => {
-      await expectLastAdminRefusal(await staffScene('ADMIN'), 'idp-subject-solo-staff');
+    it('PO-HOOK-LAST-OWNER-1 B2: removing a sole ACTIVE ADMIN is not refused (204)', async () => {
+      const id = await staffScene('ADMIN');
+      await remove(id, 'idp-subject-solo-staff').expect(204);
+      expect(db.members.find((m) => m.userKey === 'idp-subject-solo-staff')).toMatchObject({
+        status: 'REVOKED',
+      });
     });
 
     it('PO-HOOK-LAST-OWNER-1: a SUSPENDED admin is no relief — the sole OWNER still answers 409', async () => {
@@ -2213,13 +2219,10 @@ describe('provisioning workspaces API', () => {
       });
     });
 
-    it('PO-HOOK-LAST-OWNER-1: an ACTIVE ADMIN standing next to the OWNER suffices (204)', async () => {
+    it('PO-HOOK-LAST-OWNER-1 B2: an ACTIVE ADMIN is no relief — the sole OWNER still answers 409', async () => {
       const id = await staffScene('OWNER');
       seatStaff('idp-subject-co-admin', id, 'ADMIN');
-      await remove(id, 'idp-subject-solo-staff').expect(204);
-      expect(db.members.find((m) => m.userKey === 'idp-subject-solo-staff')).toMatchObject({
-        status: 'REVOKED',
-      });
+      await expectLastAdminRefusal(id, 'idp-subject-solo-staff');
     });
 
     // B1 (review of head 46682a5): the refusal wrongly caught targets that are

@@ -31,39 +31,21 @@ function usersBehindKeys(keys: string[]): Prisma.UserWhereInput {
   return { OR: [{ keycloakId: { in: keys } }, { keycloakId: null, id: { in: keys } }] };
 }
 
-/** Count of ACTIVE OWNER memberships in a workspace whose user is active. */
-export async function countUsableOwners(db: LastOwnerClient, workspaceId: string): Promise<number> {
-  const owners = await db.membership.findMany({
-    where: { workspaceId, role: WorkspaceRole.OWNER, status: MembershipStatus.ACTIVE },
-    select: { userKey: true },
-  });
-  if (owners.length === 0) return 0;
-  return db.user.count({
-    where: { AND: [{ isActive: true }, usersBehindKeys(owners.map((o) => o.userKey))] },
-  });
-}
-
 /**
- * PO-HOOK-LAST-OWNER-1: count of ACTIVE OWNER-or-ADMIN memberships in a
- * workspace whose user is active — the staffing set the provisioning DELETE
- * member hook refuses to empty. Same "usable" rule as `countUsableOwners`.
- * `excludingUserKey` drops that key from the count, so the hook can ask how
- * many usable staff stand BESIDES the removal target.
+ * Count of ACTIVE OWNER memberships in a workspace whose user is active.
+ * `excludingUserKey` drops that key from the count, so a caller can ask how
+ * many usable owners stand BESIDES one specific member (C11 / B2).
  */
-export async function countUsableOwnersAndAdmins(
+export async function countUsableOwners(
   db: LastOwnerClient,
   workspaceId: string,
   excludingUserKey?: string,
 ): Promise<number> {
-  const staff = await db.membership.findMany({
-    where: {
-      workspaceId,
-      role: { in: [WorkspaceRole.OWNER, WorkspaceRole.ADMIN] },
-      status: MembershipStatus.ACTIVE,
-    },
+  const owners = await db.membership.findMany({
+    where: { workspaceId, role: WorkspaceRole.OWNER, status: MembershipStatus.ACTIVE },
     select: { userKey: true },
   });
-  const keys = staff.map((s) => s.userKey).filter((key) => key !== excludingUserKey);
+  const keys = owners.map((o) => o.userKey).filter((key) => key !== excludingUserKey);
   if (keys.length === 0) return 0;
   return db.user.count({
     where: { AND: [{ isActive: true }, usersBehindKeys(keys)] },
@@ -75,25 +57,12 @@ export async function countUsableOwnersAndAdmins(
  * still active (keycloakId match, else the local id for non-SSO users). A
  * subject Ops-Center seated who never signed in has NO User row, and
  * deactivating a user leaves their memberships ACTIVE, so a target who is not
- * an active user takes no usable staff out of play when removed.
+ * an active user takes no usable owner out of play when removed.
  */
 export async function hasActiveUser(db: LastOwnerClient, userKey: string): Promise<boolean> {
   return (
     (await db.user.count({ where: { AND: [{ isActive: true }, usersBehindKeys([userKey])] } })) > 0
   );
-}
-
-/**
- * PO-HOOK-LAST-OWNER-1: lock the workspace's ACTIVE OWNER and ADMIN membership
- * rows for the rest of `tx`, so concurrent hook removals of the last two
- * staff members queue here and the one that waited re-counts after the other
- * has committed. Superset of `lockActiveOwners` (OWNER rows).
- */
-export async function lockActiveOwnersAndAdmins(
-  tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
-  workspaceId: string,
-): Promise<void> {
-  await tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "workspaceId"=${workspaceId} AND role IN ('OWNER'::"WorkspaceRole", 'ADMIN'::"WorkspaceRole") AND status='ACTIVE'::"MembershipStatus" FOR UPDATE`;
 }
 
 /**
