@@ -2222,6 +2222,49 @@ describe('provisioning workspaces API', () => {
       });
     });
 
+    // B1 (review of head 46682a5): the refusal wrongly caught targets that are
+    // not usable staff. A target with NO User row (seated by Ops-Center, never
+    // signed in — the POREM-R5-4 shape) or a deactivated user holds the
+    // workspace up for nobody: removing them must never be refused.
+    function seatUnusableOwnerTarget(userKey: string, workspaceId: string, deactivated: boolean) {
+      if (deactivated) {
+        db.users.push({
+          id: `user-${userKey}`,
+          email: `${userKey}@example.com`,
+          keycloakId: userKey,
+          isActive: false,
+        } as User);
+      }
+      db.members.push({ userKey, workspaceId, role: 'OWNER', status: 'ACTIVE' });
+    }
+
+    it('PO-HOOK-LAST-OWNER-1 B1: a DEACTIVATED OWNER target next to a live OWNER is removed (204)', async () => {
+      const id = await staffScene('OWNER');
+      seatUnusableOwnerTarget('idp-subject-dead-owner', id, true);
+      await remove(id, 'idp-subject-dead-owner').expect(204);
+      expect(db.members.find((m) => m.userKey === 'idp-subject-dead-owner')).toMatchObject({
+        status: 'REVOKED',
+      });
+    });
+
+    it('PO-HOOK-LAST-OWNER-1 B1: an OWNER target with no User row next to a live OWNER is removed (204)', async () => {
+      const id = await staffScene('OWNER');
+      seatUnusableOwnerTarget('idp-subject-ghost-owner', id, false);
+      await remove(id, 'idp-subject-ghost-owner').expect(204);
+      expect(db.members.find((m) => m.userKey === 'idp-subject-ghost-owner')).toMatchObject({
+        status: 'REVOKED',
+      });
+    });
+
+    it('PO-HOOK-LAST-OWNER-1 B1: a sole DEACTIVATED OWNER is removed too (204) — never a relief', async () => {
+      const id = await provision({ ...contractBody, owner: {} });
+      seatUnusableOwnerTarget('idp-subject-dead-owner', id, true);
+      await remove(id, 'idp-subject-dead-owner').expect(204);
+      expect(db.members.find((m) => m.userKey === 'idp-subject-dead-owner')).toMatchObject({
+        status: 'REVOKED',
+      });
+    });
+
     it('PO-HOOK-LAST-OWNER-1: a MEMBER removal next to a sole OWNER is untouched (204)', async () => {
       const { id } = await setUpDana();
       seatStaff('idp-subject-solo-owner', id, 'OWNER');

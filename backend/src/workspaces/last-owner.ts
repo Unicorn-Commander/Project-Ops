@@ -47,10 +47,13 @@ export async function countUsableOwners(db: LastOwnerClient, workspaceId: string
  * PO-HOOK-LAST-OWNER-1: count of ACTIVE OWNER-or-ADMIN memberships in a
  * workspace whose user is active — the staffing set the provisioning DELETE
  * member hook refuses to empty. Same "usable" rule as `countUsableOwners`.
+ * `excludingUserKey` drops that key from the count, so the hook can ask how
+ * many usable staff stand BESIDES the removal target.
  */
 export async function countUsableOwnersAndAdmins(
   db: LastOwnerClient,
   workspaceId: string,
+  excludingUserKey?: string,
 ): Promise<number> {
   const staff = await db.membership.findMany({
     where: {
@@ -60,10 +63,24 @@ export async function countUsableOwnersAndAdmins(
     },
     select: { userKey: true },
   });
-  if (staff.length === 0) return 0;
+  const keys = staff.map((s) => s.userKey).filter((key) => key !== excludingUserKey);
+  if (keys.length === 0) return 0;
   return db.user.count({
-    where: { AND: [{ isActive: true }, usersBehindKeys(staff.map((s) => s.userKey))] },
+    where: { AND: [{ isActive: true }, usersBehindKeys(keys)] },
   });
+}
+
+/**
+ * PO-HOOK-LAST-OWNER-1: true when `userKey` sits behind a User row that is
+ * still active (keycloakId match, else the local id for non-SSO users). A
+ * subject Ops-Center seated who never signed in has NO User row, and
+ * deactivating a user leaves their memberships ACTIVE, so a target who is not
+ * an active user takes no usable staff out of play when removed.
+ */
+export async function hasActiveUser(db: LastOwnerClient, userKey: string): Promise<boolean> {
+  return (
+    (await db.user.count({ where: { AND: [{ isActive: true }, usersBehindKeys([userKey])] } })) > 0
+  );
 }
 
 /**

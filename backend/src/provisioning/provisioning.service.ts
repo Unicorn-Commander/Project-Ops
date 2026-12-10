@@ -4,7 +4,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { ProblemDocumentException, conflictProblem } from '../common/http/problem-document';
 import { endWorkspaceMembership } from '../auth/pat/pat.service';
-import { countUsableOwnersAndAdmins, lockActiveOwnersAndAdmins } from '../workspaces/last-owner';
+import {
+  countUsableOwnersAndAdmins,
+  hasActiveUser,
+  lockActiveOwnersAndAdmins,
+} from '../workspaces/last-owner';
 import { ProvisionedStatus } from './dto/provision-workspace.dto';
 
 export interface ProvisionedWorkspace {
@@ -406,8 +410,11 @@ export class ProvisioningService {
       // usable OWNER/ADMIN out of play. Only an ACTIVE OWNER/ADMIN target row
       // can change the staffing count, so only that path takes the row lock
       // and counts; every other target (member, tombstone, unknown subject)
-      // runs exactly as before. The throw lands before any write, so a 409
-      // leaves the membership row untouched.
+      // runs exactly as before. The guard fires ONLY when the target is itself
+      // usable (an active User row sits behind the key — a never-signed-in or
+      // deactivated target never held the workspace up) and no OTHER usable
+      // OWNER/ADMIN remains. The throw lands before any write, so a 409 leaves
+      // the membership row untouched.
       const guardTarget = await tx.membership.findUnique({
         where: { userKey_workspaceId: { userKey, workspaceId: workspace.id } },
       });
@@ -424,7 +431,8 @@ export class ProvisioningService {
           locked &&
           locked.status === MembershipStatus.ACTIVE &&
           (locked.role === WorkspaceRole.OWNER || locked.role === WorkspaceRole.ADMIN) &&
-          (await countUsableOwnersAndAdmins(tx, workspace.id)) <= 1
+          (await hasActiveUser(tx, userKey)) &&
+          (await countUsableOwnersAndAdmins(tx, workspace.id, userKey)) === 0
         ) {
           throw new ProblemDocumentException({
             type: 'https://example.com/problems/last-admin',
