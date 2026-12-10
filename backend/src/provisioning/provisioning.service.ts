@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { ProblemDocumentException, conflictProblem } from '../common/http/problem-document';
 import { endWorkspaceMembership } from '../auth/pat/pat.service';
+import { countUsableOwnersAndAdmins, lockActiveOwnersAndAdmins } from '../workspaces/last-owner';
 import { ProvisionedStatus } from './dto/provision-workspace.dto';
 
 export interface ProvisionedWorkspace {
@@ -392,7 +393,8 @@ export class ProvisioningService {
    * (POREM-R3-2, optional): when Ops-Center names the instant it decided the
    * removal, the tombstone stamps revokedAt with the LATER of the event and the
    * database clock — the fence only moves forward, so an event earlier than the
-   * clock cannot lower it.
+   * clock cannot lower it. PO-HOOK-LAST-OWNER-1: removing the workspace's last
+   * usable ACTIVE OWNER/ADMIN answers 409 `LAST_ADMIN` with nothing written.
    */
   async removeMember(workspaceId: string, subject: string, eventAt?: Date): Promise<void> {
     const workspace = await this.getById(workspaceId);
@@ -400,6 +402,39 @@ export class ProvisioningService {
     if (!userKey) return;
     await this.prisma.$transaction(async (tx) => {
       await this.assertEventNotAhead(tx, eventAt);
+      // PO-HOOK-LAST-OWNER-1: this hook can never take the workspace's last
+      // usable OWNER/ADMIN out of play. Only an ACTIVE OWNER/ADMIN target row
+      // can change the staffing count, so only that path takes the row lock
+      // and counts; every other target (member, tombstone, unknown subject)
+      // runs exactly as before. The throw lands before any write, so a 409
+      // leaves the membership row untouched.
+      const guardTarget = await tx.membership.findUnique({
+        where: { userKey_workspaceId: { userKey, workspaceId: workspace.id } },
+      });
+      if (
+        guardTarget &&
+        guardTarget.status === MembershipStatus.ACTIVE &&
+        (guardTarget.role === WorkspaceRole.OWNER || guardTarget.role === WorkspaceRole.ADMIN)
+      ) {
+        await lockActiveOwnersAndAdmins(tx, workspace.id);
+        const locked = await tx.membership.findUnique({
+          where: { userKey_workspaceId: { userKey, workspaceId: workspace.id } },
+        });
+        if (
+          locked &&
+          locked.status === MembershipStatus.ACTIVE &&
+          (locked.role === WorkspaceRole.OWNER || locked.role === WorkspaceRole.ADMIN) &&
+          (await countUsableOwnersAndAdmins(tx, workspace.id)) <= 1
+        ) {
+          throw new ProblemDocumentException({
+            type: 'https://example.com/problems/last-admin',
+            title: 'Conflict',
+            status: 409,
+            detail: `Cannot remove ${userKey}: the last active owner/admin of workspace ${workspace.id}. Promote another member first.`,
+            code: 'LAST_ADMIN',
+          });
+        }
+      }
       // POREM-R4-6: a removal of a subject with NO membership row still leaves
       // a REVOKED tombstone (lowest role, not default, stamped), so a later
       // replay of an OLDER ADD — which would otherwise find no row and create

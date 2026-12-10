@@ -44,6 +44,42 @@ export async function countUsableOwners(db: LastOwnerClient, workspaceId: string
 }
 
 /**
+ * PO-HOOK-LAST-OWNER-1: count of ACTIVE OWNER-or-ADMIN memberships in a
+ * workspace whose user is active — the staffing set the provisioning DELETE
+ * member hook refuses to empty. Same "usable" rule as `countUsableOwners`.
+ */
+export async function countUsableOwnersAndAdmins(
+  db: LastOwnerClient,
+  workspaceId: string,
+): Promise<number> {
+  const staff = await db.membership.findMany({
+    where: {
+      workspaceId,
+      role: { in: [WorkspaceRole.OWNER, WorkspaceRole.ADMIN] },
+      status: MembershipStatus.ACTIVE,
+    },
+    select: { userKey: true },
+  });
+  if (staff.length === 0) return 0;
+  return db.user.count({
+    where: { AND: [{ isActive: true }, usersBehindKeys(staff.map((s) => s.userKey))] },
+  });
+}
+
+/**
+ * PO-HOOK-LAST-OWNER-1: lock the workspace's ACTIVE OWNER and ADMIN membership
+ * rows for the rest of `tx`, so concurrent hook removals of the last two
+ * staff members queue here and the one that waited re-counts after the other
+ * has committed. Superset of `lockActiveOwners` (OWNER rows).
+ */
+export async function lockActiveOwnersAndAdmins(
+  tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  workspaceId: string,
+): Promise<void> {
+  await tx.$queryRaw`SELECT "userKey" FROM memberships WHERE "workspaceId"=${workspaceId} AND role IN ('OWNER'::"WorkspaceRole", 'ADMIN'::"WorkspaceRole") AND status='ACTIVE'::"MembershipStatus" FOR UPDATE`;
+}
+
+/**
  * Lock the workspace's ACTIVE OWNER membership rows for the rest of `tx`.
  * Two transactions taking owners out of the same workspace queue here; the
  * one that waits re-reads after the other has committed.

@@ -205,6 +205,11 @@ export class ProvisioningController {
   @ApiBody({ type: RemoveProvisionedMemberDto, required: false })
   @ApiResponse({ status: 204, description: 'Removed, or was not a member' })
   @ApiResponse({ status: 404, description: 'Unknown workspace or provisioning disabled' })
+  @ApiResponse({
+    status: 409,
+    description:
+      'PO-HOOK-LAST-OWNER-1: the target is the last active owner/admin (code LAST_ADMIN)',
+  })
   async removeMember(
     @Param() params: ProvisionedMemberParams,
     // POREM-R5-6: untyped on purpose, so the global pipe (which refuses any
