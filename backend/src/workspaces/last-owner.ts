@@ -31,16 +31,38 @@ function usersBehindKeys(keys: string[]): Prisma.UserWhereInput {
   return { OR: [{ keycloakId: { in: keys } }, { keycloakId: null, id: { in: keys } }] };
 }
 
-/** Count of ACTIVE OWNER memberships in a workspace whose user is active. */
-export async function countUsableOwners(db: LastOwnerClient, workspaceId: string): Promise<number> {
+/**
+ * Count of ACTIVE OWNER memberships in a workspace whose user is active.
+ * `excludingUserKey` drops that key from the count, so a caller can ask how
+ * many usable owners stand BESIDES one specific member (C11 / B2).
+ */
+export async function countUsableOwners(
+  db: LastOwnerClient,
+  workspaceId: string,
+  excludingUserKey?: string,
+): Promise<number> {
   const owners = await db.membership.findMany({
     where: { workspaceId, role: WorkspaceRole.OWNER, status: MembershipStatus.ACTIVE },
     select: { userKey: true },
   });
-  if (owners.length === 0) return 0;
+  const keys = owners.map((o) => o.userKey).filter((key) => key !== excludingUserKey);
+  if (keys.length === 0) return 0;
   return db.user.count({
-    where: { AND: [{ isActive: true }, usersBehindKeys(owners.map((o) => o.userKey))] },
+    where: { AND: [{ isActive: true }, usersBehindKeys(keys)] },
   });
+}
+
+/**
+ * PO-HOOK-LAST-OWNER-1: true when `userKey` sits behind a User row that is
+ * still active (keycloakId match, else the local id for non-SSO users). A
+ * subject Ops-Center seated who never signed in has NO User row, and
+ * deactivating a user leaves their memberships ACTIVE, so a target who is not
+ * an active user takes no usable owner out of play when removed.
+ */
+export async function hasActiveUser(db: LastOwnerClient, userKey: string): Promise<boolean> {
+  return (
+    (await db.user.count({ where: { AND: [{ isActive: true }, usersBehindKeys([userKey])] } })) > 0
+  );
 }
 
 /**
