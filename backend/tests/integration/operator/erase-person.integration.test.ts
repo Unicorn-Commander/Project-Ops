@@ -52,13 +52,20 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
   }
   beforeAll(async () => {
     const parsed = new URL(url!);
-    if (
-      !/^\/po_erase_[a-z0-9_]+$/.test(parsed.pathname) ||
-      !parsed.searchParams.get('host')?.startsWith('/')
-    ) {
-      throw new Error('Tests require a dedicated po_erase_* scratch database over a Unix socket');
+    const unixSocket = parsed.searchParams.get('host')?.startsWith('/');
+    const ciService =
+      process.env.CI === 'true' &&
+      parsed.hostname === 'postgres' &&
+      parsed.port === '5432' &&
+      parsed.pathname === '/po_erase_ci' &&
+      !parsed.searchParams.has('host');
+    if (!/^\/po_erase_[a-z0-9_]+$/.test(parsed.pathname) || (!unixSocket && !ciService)) {
+      throw new Error(
+        'Tests require a dedicated po_erase_* scratch database over a Unix socket or the CI PostgreSQL service',
+      );
     }
     db = new PrismaClient({ datasources: { db: { url: url! } }, log: [] });
+    // A configured but unreachable database must fail the suite, never skip it.
     await db.$connect();
   });
   afterAll(async () => {

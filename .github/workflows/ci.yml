@@ -300,16 +300,13 @@ jobs:
           # integration step above, with the step-sized budget (25 min).
           node scripts/run-jest-with-hang-report.js --config tests/jest-integration.json --runInBand --testTimeout 30000 --budget-ms 1500000 --runTestsByPath tests/integration/documents/documents.integration.test.ts
 
-  # Dedicated disposable database and shared Unix socket: this operator suite
+  # Dedicated disposable database on the job's isolated service network: this suite
   # must never target the application's database or silently skip in CI.
   backend-erasure:
     name: backend (person erasure, scratch PostgreSQL)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    container:
-      image: node:20-bookworm
-      volumes:
-        - po-erase-${{ github.run_id }}-${{ github.run_attempt }}:/var/run/postgresql
+    container: node:20-bookworm
     defaults:
       run:
         working-directory: backend
@@ -319,8 +316,6 @@ jobs:
         env:
           POSTGRES_PASSWORD: pw
           POSTGRES_DB: po_erase_ci
-        volumes:
-          - po-erase-${{ github.run_id }}-${{ github.run_attempt }}:/var/run/postgresql
         options: >-
           --health-cmd "pg_isready -U postgres -d po_erase_ci"
           --health-interval 5s
@@ -328,8 +323,8 @@ jobs:
           --health-retries 20
     env:
       CI: 'true'
-      DATABASE_URL: postgresql://postgres:REMOVED@localhost/po_erase_ci?host=/var/run/postgresql
-      PO_ERASE_TEST_DATABASE_URL: postgresql://postgres:REMOVED@localhost/po_erase_ci?host=/var/run/postgresql
+      DATABASE_URL: postgresql://postgres:REMOVED@postgres:5432/po_erase_ci?schema=public
+      PO_ERASE_TEST_DATABASE_URL: postgresql://postgres:REMOVED@postgres:5432/po_erase_ci?schema=public
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -89,8 +89,8 @@ email, not by name. Retained free text needs separate review if content redactio
 ## Verification
 
 Build first, then run the dedicated integration suite against a newly created,
-fully migrated `po_erase_*` scratch database. It requires a Unix socket URL in
-`PO_ERASE_TEST_DATABASE_URL` and never connects to application services:
+fully migrated `po_erase_*` scratch database. Local runs require a Unix socket URL
+in `PO_ERASE_TEST_DATABASE_URL` and never connect to application services:
 
 ```sh
 npm run build
@@ -103,6 +103,9 @@ row snapshots for dry-run, precise column edits, financial/audit retention,
 workspace refusal, repeat apply, and ledger-failure rollback. It also exercises
 the compiled CLI and refuses a tenant-limited runtime database role.
 Locally the suite skips when its dedicated database URL is absent. With
-`CI=true`, absence is an error. The `backend-erasure` CI job provisions its own
-`po_erase_ci` PostgreSQL service, shares only its Unix socket with the job,
-applies all migrations, builds the CLI, and runs this suite explicitly.
+`CI=true`, absence is an error. A configured but unreachable database fails the
+suite. The `backend-erasure` CI job provisions its own `po_erase_ci` PostgreSQL
+service, waits for its `pg_isready` health check, and connects over TCP at
+`postgres:5432` on the isolated service network, matching the RLS integration
+job. Only CI may use that specific TCP host, port, and database. The job applies
+all migrations, builds the CLI, and runs this suite explicitly.
