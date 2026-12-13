@@ -371,6 +371,42 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
     expect(await snapshot()).toEqual(before);
   });
 
+  it('refuses an unrelated ledger workspace even with all-workspaces and zero writes', async () => {
+    const unrelated = await db.workspace.create({
+      data: { id: randomUUID(), slug: randomUUID(), displayName: 'Unrelated fixture' },
+    });
+    const before = await snapshot();
+    for (const apply of [false, true]) {
+      await expect(
+        erasePerson(db, {
+          userId: id,
+          workspaceId: unrelated.id,
+          apply,
+          allWorkspaces: true,
+          holdCheck: 'none-found',
+        }),
+      ).rejects.toThrow('membership history');
+    }
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it('accepts a ledger workspace with only revoked membership history', async () => {
+    expect(
+      (
+        await erasePerson(db, {
+          userId: id,
+          workspaceId: outside,
+          apply: true,
+          allWorkspaces: true,
+          holdCheck: 'none-found',
+        })
+      ).applied,
+    ).toBe(true);
+    expect(
+      await db.auditLog.count({ where: { workspaceId: outside, resource: 'person-erasure-v1' } }),
+    ).toBe(1);
+  });
+
   it('records an explicit Legal-Ops reference in the ledger', async () => {
     await erasePerson(db, {
       userId: id,

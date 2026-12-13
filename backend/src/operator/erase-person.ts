@@ -230,6 +230,9 @@ export async function erasePerson(
         throw new EraseRefusal('Workspace not found');
       const keys = [...new Set([user.id, user.keycloakId].filter((v): v is string => !!v))];
       const memberships = await tx.membership.findMany({ where: { userKey: { in: keys } } });
+      if (!memberships.some((m) => m.workspaceId === opts.workspaceId)) {
+        throw new EraseRefusal('Workspace has no membership history for this person');
+      }
       if (
         !opts.allWorkspaces &&
         memberships.some((m) => m.workspaceId !== opts.workspaceId && m.status !== 'REVOKED')

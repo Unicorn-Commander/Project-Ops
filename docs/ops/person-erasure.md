@@ -42,7 +42,8 @@ Project-Ops has no hold store. A suite hold service would replace this interim
 operator attestation flag.
 
 `--workspace` defaults to explicitly configured `DEFAULT_WORKSPACE_ID`. There is
-no implicit fallback. The workspace must exist. Use a database operator connection
+no implicit fallback. The workspace must have current or historical membership for this person
+(including REVOKED membership under either identity key). Use a database operator connection
 with BYPASSRLS; the runtime app role is refused, including in dry-run mode.
 `--all-workspaces` explicitly permits erasing a shared identity with ACTIVE or
 SUSPENDED memberships elsewhere. REVOKED memberships do not block the operation.
