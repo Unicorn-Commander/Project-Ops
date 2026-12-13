@@ -4,6 +4,9 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { erasePerson, formatErasure } from '../../../src/operator/erase-person';
 
 const url = process.env.PO_ERASE_TEST_DATABASE_URL;
+if (process.env.CI === 'true' && !url) {
+  throw new Error('PO_ERASE_TEST_DATABASE_URL is required in CI');
+}
 const suite = url ? describe : describe.skip;
 type Rows = Record<string, any[]>;
 suite('PO-ERASE-1 scratch PostgreSQL', () => {

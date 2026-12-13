@@ -95,4 +95,7 @@ stop and discard only the scratch server/database you created. It compares full
 row snapshots for dry-run, precise column edits, financial/audit retention,
 workspace refusal, repeat apply, and ledger-failure rollback. It also exercises
 the compiled CLI and refuses a tenant-limited runtime database role.
-The suite skips when its dedicated database URL is absent.
+Locally the suite skips when its dedicated database URL is absent. With
+`CI=true`, absence is an error. The `backend-erasure` CI job provisions its own
+`po_erase_ci` PostgreSQL service, shares only its Unix socket with the job,
+applies all migrations, builds the CLI, and runs this suite explicitly.
