@@ -124,7 +124,8 @@ function rulesFor(user: User): Rule[] {
             ([column, value]) =>
               `${column}: ${value === null ? 'null' : typeof value === 'boolean' ? value : 'anonymize'}`,
           )
-          .join(', ') + (extra.length ? ', tokenVersion: increment, updatedAt: now' : ''),
+          .join(', ') +
+        (extra.length ? ', role: CLIENT, tokenVersion: increment, updatedAt: now' : ''),
       write: Prisma.sql`UPDATE ${ident(table)} SET ${Prisma.join([...assignments, ...extra])} WHERE ${where}`,
     });
   };
@@ -188,9 +189,12 @@ function rulesFor(user: User): Rule[] {
       forcePasswordChange: false,
       localLoginAllowed: false,
       isActive: false,
-      role: 'CLIENT',
     },
-    [Prisma.sql`"tokenVersion" = "tokenVersion" + 1`, Prisma.sql`"updatedAt" = CURRENT_TIMESTAMP`],
+    [
+      Prisma.sql`role = 'CLIENT'`,
+      Prisma.sql`"tokenVersion" = "tokenVersion" + 1`,
+      Prisma.sql`"updatedAt" = CURRENT_TIMESTAMP`,
+    ],
   );
   return rules;
 }
@@ -202,10 +206,15 @@ export async function erasePerson(
   if (!/^[a-zA-Z0-9_-]{8,128}$/.test(opts.userId) || !opts.workspaceId) {
     throw new EraseRefusal('A user id and workspace id are required');
   }
-  if (opts.apply) throw new EraseRefusal('Apply is not available yet');
   return db.$transaction(
     async (tx) => {
-      await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+      if (!opts.apply) await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+      else {
+        await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
+        // Fence membership inserts as well as existing rows, including both keys.
+        // A lock timeout or serialization conflict aborts the entire command.
+        await tx.$executeRaw`LOCK TABLE memberships, users IN SHARE ROW EXCLUSIVE MODE`;
+      }
       const roles = await tx.$queryRaw<
         { allowed: boolean }[]
       >`SELECT (rolsuper OR rolbypassrls) AS allowed FROM pg_roles WHERE rolname = current_user`;
@@ -223,7 +232,25 @@ export async function erasePerson(
       ) {
         throw new EraseRefusal('Other-workspace membership exists; use --all-workspaces');
       }
-      const workspaces = [...new Set([opts.workspaceId, ...memberships.map((m) => m.workspaceId)])];
+      const projects = await tx.projectMember.findMany({
+        where: { userKey: { in: keys } },
+        select: { workspaceId: true },
+      });
+      const invitations = await tx.workspaceInvitation.findMany({
+        where: {
+          OR: [
+            { email: { equals: user.email.trim(), mode: 'insensitive' } },
+            { acceptedByKey: { in: keys } },
+          ],
+        },
+        select: { workspaceId: true },
+      });
+      const workspaces = [
+        ...new Set([
+          opts.workspaceId,
+          ...[...memberships, ...projects, ...invitations].map((m) => m.workspaceId),
+        ]),
+      ];
       const rules = rulesFor(user);
       const counts: EraseCount[] = [];
       for (const rule of rules) {
@@ -242,9 +269,34 @@ export async function erasePerson(
         action: 'insert missing tombstones (both identity keys per affected workspace)',
         count: workspaces.length * keys.length - memberships.length,
       });
-      return { applied: false, counts };
+      if (!opts.apply) return { applied: false, counts };
+      // Membership locks precede invitations, matching the acceptance path.
+      for (const workspaceId of workspaces.sort()) {
+        for (const key of keys.sort()) {
+          await tx.$executeRaw`INSERT INTO memberships
+            ("userKey", "workspaceId", role, status, "isDefault", "revokedAt", "createdAt")
+            VALUES (${key}, ${workspaceId}, 'MEMBER', 'REVOKED', false,
+              clock_timestamp() AT TIME ZONE 'UTC', CURRENT_TIMESTAMP)
+            ON CONFLICT ("userKey", "workspaceId") DO UPDATE SET
+              status = 'REVOKED', "isDefault" = false,
+              "revokedAt" = GREATEST(memberships."revokedAt", clock_timestamp() AT TIME ZONE 'UTC')`;
+        }
+      }
+      await tx.personalAccessToken.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      for (const rule of rules) {
+        if (rule.write) await tx.$executeRaw(rule.write);
+      }
+      return { applied: true, counts };
     },
-    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 60000 },
+    {
+      isolationLevel: opts.apply
+        ? Prisma.TransactionIsolationLevel.Serializable
+        : Prisma.TransactionIsolationLevel.RepeatableRead,
+      timeout: 60000,
+    },
   );
 }
 
