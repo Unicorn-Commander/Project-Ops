@@ -19,6 +19,7 @@ interface Rule {
   where: Prisma.Sql;
   action: string;
   write?: Prisma.Sql;
+  remaining?: Prisma.Sql;
 }
 // Identifiers below are source constants, never command arguments or stored values.
 const ident = (name: string) => Prisma.raw(`"${name}"`);
@@ -89,11 +90,7 @@ function rulesFor(user: User): Rule[] {
     columnRule(table, column, 'sentinel', true);
   columnRule('triage_proposals', 'reviewedById', 'null', true);
   columnRule('notifications', 'actorId', 'null', true);
-  rules.push({
-    table: 'agent_events',
-    where: match('actorKey', true),
-    action: 'actorKey: keep (usage ledger)',
-  });
+  columnRule('agent_events', 'actorKey', 'sentinel', true);
   for (const [table, column, soft] of [
     ['personal_access_tokens', 'userId', false],
     ['notifications', 'userId', false],
@@ -129,6 +126,17 @@ function rulesFor(user: User): Rule[] {
           .join(', ') +
         (extra.length ? ', role: CLIENT, tokenVersion: increment, updatedAt: now' : ''),
       write: Prisma.sql`UPDATE ${ident(table)} SET ${Prisma.join([...assignments, ...extra])} WHERE ${where}`,
+      // The user row itself remains as the provenance tombstone. Check its
+      // scrubbed fields rather than requiring its primary key to disappear.
+      remaining:
+        table === 'users'
+          ? Prisma.sql`${where} AND (${Prisma.join(
+              Object.entries(data).map(
+                ([column, value]) => Prisma.sql`${ident(column)} IS DISTINCT FROM ${value}`,
+              ),
+              ' OR ',
+            )})`
+          : where,
     });
   };
   scrub('contacts', match('userId'), {
@@ -307,6 +315,16 @@ export async function erasePerson(
       });
       for (const rule of rules) {
         if (rule.write) await tx.$executeRaw(rule.write);
+      }
+      // Verify every destructive rule inside this transaction. Explicit KEEP
+      // rules and membership revocation keys remain by design.
+      for (const rule of rules) {
+        if (!rule.write) continue;
+        const [row] = await tx.$queryRaw<{ count: bigint }[]>(
+          Prisma.sql`SELECT count(*) AS count FROM ${ident(rule.table)} WHERE ${rule.remaining ?? rule.where}`,
+        );
+        if (Number(row.count) !== 0)
+          throw new EraseRefusal('Erasure read-back failed; transaction rolled back');
       }
       // This must succeed inside the same transaction, never best-effort audit.
       await tx.auditLog.create({

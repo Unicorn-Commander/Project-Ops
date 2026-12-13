@@ -21,6 +21,19 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
         env: { ...process.env, DATABASE_URL: url! },
       },
     );
+  function probeTransaction(
+    wrap: (tx: Prisma.TransactionClient) => Prisma.TransactionClient,
+  ): PrismaClient {
+    return new Proxy(db, {
+      get(target, property) {
+        if (property === '$transaction') {
+          return (work: (tx: Prisma.TransactionClient) => Promise<unknown>, options: any) =>
+            db.$transaction((tx) => work(wrap(tx)), options);
+        }
+        return Reflect.get(target, property);
+      },
+    });
+  }
   async function snapshot(): Promise<Rows> {
     const tables = await db.$queryRaw<
       { tablename: string }[]
@@ -450,6 +463,7 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
       ['webhook_endpoints', 'createdById'],
       ['approvals', 'requestedById'],
       ['triage_proposals', 'createdById'],
+      ['agent_events', 'actorKey'],
     ]) {
       for (const value of [id, key]) edit(table, column, value, 'erased-user');
     }
@@ -611,6 +625,56 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
     expect(command.status).toBe(0);
     expect(command.stdout).toContain('already erased; no writes');
     expect(await snapshot()).toEqual(before);
+  });
+
+  it.each(['agent_events', 'projects', 'users'])(
+    'read-back rolls back if the %s update leaves an original identity behind',
+    async (table) => {
+      const before = await snapshot();
+      let suppressed = false;
+      const faulty = probeTransaction(
+        (tx) =>
+          new Proxy(tx, {
+            get(target, property) {
+              if (property === '$executeRaw')
+                return (query: Prisma.Sql, ...values: any[]) => {
+                  if (query.sql?.startsWith(`UPDATE "${table}"`)) {
+                    suppressed = true;
+                    return Promise.resolve(0);
+                  }
+                  return target.$executeRaw(query, ...values);
+                };
+              return Reflect.get(target, property);
+            },
+          }),
+      );
+      await expect(
+        erasePerson(faulty, { userId: id, workspaceId: ws, apply: true, holdCheck: 'none-found' }),
+      ).rejects.toThrow('read-back failed');
+      expect(suppressed).toBe(true);
+      expect(await snapshot()).toEqual(before);
+    },
+  );
+
+  it('pseudonymizes usage events under both identity keys while preserving usage', async () => {
+    await db.agentEvent.create({
+      data: {
+        workspaceId: ws,
+        actorKind: 'USER',
+        actorKey: id,
+        actorLabel: 'Fixture',
+        via: 'GUI',
+        action: 'fixture',
+      },
+    });
+    const before = await db.agentEvent.findMany({
+      where: { workspaceId: ws },
+      orderBy: { id: 'asc' },
+    });
+    await run(true);
+    expect(
+      await db.agentEvent.findMany({ where: { workspaceId: ws }, orderBy: { id: 'asc' } }),
+    ).toEqual(before.map((row) => ({ ...row, actorKey: 'erased-user' })));
   });
 
   it('rolls back every earlier write if the ledger insert fails', async () => {

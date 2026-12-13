@@ -49,7 +49,11 @@ with BYPASSRLS; the runtime app role is refused, including in dry-run mode.
 SUSPENDED memberships elsewhere. REVOKED memberships do not block the operation.
 Both identity keys are fenced across affected membership, project-membership,
 and invitation workspaces, including missing tombstones. The original SSO key
-remains only where needed for revocation and retained usage history.
+remains only where needed for membership revocation. Usage actor keys become
+the same `erased-user` sentinel as other soft keys. After updates, every write
+rule is read back; any remaining original match rolls back the transaction.
+The user tombstone is checked for scrubbed fields, while explicit KEEP rules
+and membership revocation keys intentionally retain their references.
 
 Dry-run uses a read-only snapshot and reports per-table, per-column counts.
 Counts describe the pre-change snapshot, so overlapping actions are not additive.
