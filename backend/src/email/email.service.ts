@@ -9,7 +9,12 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { redactError } from '../common/logging/redact-error';
-import { HostLookup, systemLookup, vetHost } from '../common/http/ssrf-guard';
+import {
+  allowLoopbackTargetsEnabled,
+  HostLookup,
+  systemLookup,
+  vetHost,
+} from '../common/http/ssrf-guard';
 import { EMAIL_OPS_PORT, EmailOpsPort } from '../email-ops/email-ops.port';
 import type { EmailOpsMode } from '../email-ops/email-ops.port';
 import * as nodemailer from 'nodemailer';
@@ -224,12 +229,13 @@ export class EmailService {
   /**
    * Resolve an SMTP host once and return the address to connect to. Throws
    * when the name does not resolve or ANY answer is not a public address
-   * (loopback is accepted under NODE_ENV=test only).
+   * (loopback is accepted only with an explicit PO_ALLOW_LOOPBACK_TARGETS=1,
+   * never because of a NODE_ENV value - PO-SSRF-1).
    */
   private async vetSmtpHost(host: string): Promise<{ address: string; family: 4 | 6 }> {
     const answers = await vetHost(host, {
       lookup: this.lookup,
-      allowLoopback: process.env.NODE_ENV === 'test',
+      allowLoopback: allowLoopbackTargetsEnabled(),
     });
     return answers[0];
   }

@@ -13,7 +13,12 @@ import {
   WebhookDeliveryService,
   shownDeliveryError,
 } from './webhook-delivery.service';
-import { HostLookup, systemLookup, vetUrl } from '../common/http/ssrf-guard';
+import {
+  allowLoopbackTargetsEnabled,
+  HostLookup,
+  systemLookup,
+  vetUrl,
+} from '../common/http/ssrf-guard';
 
 /**
  * One refusal text for every reason a url is not deliverable (bad scheme,
@@ -301,15 +306,16 @@ export class WebhooksService {
   /**
    * Enforce the delivery rule at create/update: the url must be https and its
    * host (taken from `new URL`, resolved once, every A and AAAA answer checked)
-   * must be a public address. Loopback over http is accepted only under
-   * NODE_ENV=test. The same check runs again at send, where the request is
-   * also pinned to the vetted address (WebhookDeliveryService).
+   * must be a public address. Loopback is accepted only with an explicit
+   * PO_ALLOW_LOOPBACK_TARGETS=1, never because of a NODE_ENV value (PO-SSRF-1).
+   * The same check runs again at send, where the request is also pinned to the
+   * vetted address (WebhookDeliveryService).
    */
   private async assertDeliverableUrl(url: string): Promise<void> {
     try {
       await vetUrl(url, {
         lookup: this.lookup,
-        allowLoopback: process.env.NODE_ENV === 'test',
+        allowLoopback: allowLoopbackTargetsEnabled(),
       });
     } catch {
       throw new BadRequestException(WEBHOOK_URL_REFUSED);

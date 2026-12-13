@@ -733,7 +733,9 @@ describe('QuotesFederationService.acceptQuote — failures are classified and cr
 
   it('refuses an allow-listed pdf.url whose host resolves to a private address (F88)', async () => {
     const realEnv = process.env.NODE_ENV;
+    const realFlag = process.env.PO_ALLOW_LOOPBACK_TARGETS;
     process.env.NODE_ENV = 'production';
+    delete process.env.PO_ALLOW_LOOPBACK_TARGETS;
     try {
       for (const answers of [
         [{ address: '10.0.0.5', family: 4 }],
@@ -765,12 +767,16 @@ describe('QuotesFederationService.acceptQuote — failures are classified and cr
       }
     } finally {
       process.env.NODE_ENV = realEnv;
+      if (realFlag === undefined) delete process.env.PO_ALLOW_LOOPBACK_TARGETS;
+      else process.env.PO_ALLOW_LOOPBACK_TARGETS = realFlag;
     }
   });
 
   it('a resolver that answers public then private cannot rebind the fetch: one lookup, socket pinned (PO156-R2-P2-1)', async () => {
     const realEnv = process.env.NODE_ENV;
+    const realFlag = process.env.PO_ALLOW_LOOPBACK_TARGETS;
     process.env.NODE_ENV = 'production';
+    delete process.env.PO_ALLOW_LOOPBACK_TARGETS;
     try {
       // First answer public (passes the guard), every later answer private.
       const lookup = jest
@@ -815,6 +821,8 @@ describe('QuotesFederationService.acceptQuote — failures are classified and cr
       expect(transport).toHaveBeenCalledTimes(1);
     } finally {
       process.env.NODE_ENV = realEnv;
+      if (realFlag === undefined) delete process.env.PO_ALLOW_LOOPBACK_TARGETS;
+      else process.env.PO_ALLOW_LOOPBACK_TARGETS = realFlag;
     }
   });
 
@@ -865,7 +873,8 @@ describe('QuotesFederationService.acceptQuote — failures are classified and cr
         .fn()
         .mockResolvedValueOnce([{ address: '127.0.0.1', family: 4 }])
         .mockResolvedValue([{ address: '10.0.0.5', family: 4 }]);
-      // NODE_ENV is "test" here, so a loopback answer passes the guard.
+      // PO_ALLOW_LOOPBACK_TARGETS=1 is set by jest.setup, so a loopback
+      // answer passes the guard (NODE_ENV alone never opens it).
       const { svc, minio } = makeService({ lookup, config: { CUSTOMER_OPS_BASE_URL: origin } });
       const r = await svc.acceptQuote(
         WS,

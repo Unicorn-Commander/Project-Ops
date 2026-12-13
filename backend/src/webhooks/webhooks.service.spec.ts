@@ -103,8 +103,8 @@ describe('WebhooksService.create', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('allows http for localhost receivers under NODE_ENV=test only', async () => {
-    expect(process.env.NODE_ENV).toBe('test');
+  it('allows http for localhost receivers with PO_ALLOW_LOOPBACK_TARGETS=1 only', async () => {
+    expect(process.env.PO_ALLOW_LOOPBACK_TARGETS).toBe('1');
     const create = jest.fn(async ({ data }: any) => endpointRow({ url: data.url }));
     const { svc } = makeService({ webhookEndpoint: { create } });
     await expect(
@@ -113,13 +113,51 @@ describe('WebhooksService.create', () => {
   });
 });
 
-describe('WebhooksService url guard outside NODE_ENV=test (PO-SSRF-1)', () => {
+describe('WebhooksService loopback allowance keys off the flag, not NODE_ENV (PO-SSRF-1)', () => {
   const realEnv = process.env.NODE_ENV;
+  const realFlag = process.env.PO_ALLOW_LOOPBACK_TARGETS;
   beforeEach(() => {
-    process.env.NODE_ENV = 'production';
+    process.env.NODE_ENV = 'test';
+    delete process.env.PO_ALLOW_LOOPBACK_TARGETS;
   });
   afterEach(() => {
     process.env.NODE_ENV = realEnv;
+    if (realFlag === undefined) delete process.env.PO_ALLOW_LOOPBACK_TARGETS;
+    else process.env.PO_ALLOW_LOOPBACK_TARGETS = realFlag;
+  });
+
+  it('refuses https://127.0.0.1 with NODE_ENV=test and the flag unset', async () => {
+    const create = jest.fn();
+    const { svc } = makeService({ webhookEndpoint: { create } });
+    const err = await svc
+      .create('ws1', user, { url: 'https://127.0.0.1/hook', events: ['task.created'] })
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.message).toBe(WEBHOOK_URL_REFUSED);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('allows https://127.0.0.1 once PO_ALLOW_LOOPBACK_TARGETS=1 is set', async () => {
+    process.env.PO_ALLOW_LOOPBACK_TARGETS = '1';
+    const create = jest.fn(async ({ data }: any) => endpointRow({ url: data.url }));
+    const { svc } = makeService({ webhookEndpoint: { create } });
+    await expect(
+      svc.create('ws1', user, { url: 'https://127.0.0.1/hook', events: ['task.created'] }),
+    ).resolves.toBeDefined();
+  });
+});
+
+describe('WebhooksService url guard with PO_ALLOW_LOOPBACK_TARGETS unset (PO-SSRF-1)', () => {
+  const realEnv = process.env.NODE_ENV;
+  const realFlag = process.env.PO_ALLOW_LOOPBACK_TARGETS;
+  beforeEach(() => {
+    process.env.NODE_ENV = 'production';
+    delete process.env.PO_ALLOW_LOOPBACK_TARGETS;
+  });
+  afterEach(() => {
+    process.env.NODE_ENV = realEnv;
+    if (realFlag === undefined) delete process.env.PO_ALLOW_LOOPBACK_TARGETS;
+    else process.env.PO_ALLOW_LOOPBACK_TARGETS = realFlag;
   });
 
   const REFUSED = [

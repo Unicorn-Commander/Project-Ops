@@ -136,9 +136,19 @@ export function isNonPublicAddress(address: string): boolean {
   return V4_MAPPED.check(bare, 'ipv6') || NON_PUBLIC.check(bare, 'ipv6');
 }
 
+/**
+ * The ONLY way to open loopback targets (webhooks, SMTP, PDF fetches): an
+ * explicit `PO_ALLOW_LOOPBACK_TARGETS=1` in the environment. Never a NODE_ENV
+ * value: a production container booted with NODE_ENV=test must keep the
+ * inward block. Test setup and CI set the flag; anything else stays closed.
+ */
+export function allowLoopbackTargetsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.PO_ALLOW_LOOPBACK_TARGETS === '1';
+}
+
 export interface VetOptions {
   lookup?: HostLookup;
-  /** Dev/test only: accept a host whose every answer is loopback. */
+  /** Accept a host whose every answer is loopback; flag-gated, see above. */
   allowLoopback?: boolean;
 }
 

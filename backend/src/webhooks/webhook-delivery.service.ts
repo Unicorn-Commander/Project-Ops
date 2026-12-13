@@ -13,6 +13,7 @@ import {
   signatureHeaderValue,
 } from './webhook-signing';
 import {
+  allowLoopbackTargetsEnabled,
   HostLookup,
   SsrfBlockedError,
   pinnedAgents,
@@ -264,7 +265,7 @@ export class WebhookDeliveryService {
         // cannot rebind the request inward.
         const vetted = await vetUrl(target.url, {
           lookup: this.lookup,
-          allowLoopback: process.env.NODE_ENV === 'test',
+          allowLoopback: allowLoopbackTargetsEnabled(),
         });
         postAttempts++;
         const res = await axios.post(target.url, rawBody, {

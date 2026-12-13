@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Request } from 'express';
 
@@ -25,8 +25,25 @@ export interface ProtectedResourceMetadata {
  * the MCP path is appended here so the metadata cannot drift from the route.
  */
 @Injectable()
-export class OAuthDiscoveryService {
+export class OAuthDiscoveryService implements OnModuleInit {
+  private readonly logger = new Logger(OAuthDiscoveryService.name);
+
   constructor(private readonly config: ConfigService) {}
+
+  /**
+   * PO-SSRF-2: in production without PUBLIC_API_BASE_URL the metadata is
+   * derived from the Host header only (X-Forwarded-Host ignored). Say so
+   * ONCE at boot; booting must never fail over this.
+   */
+  onModuleInit(): void {
+    if (isProductionEnv() && !this.config.get<string>('PUBLIC_API_BASE_URL')?.trim()) {
+      this.logger.warn(
+        'PUBLIC_API_BASE_URL is unset while NODE_ENV is production: MCP discovery ' +
+          'metadata is derived from the Host header only (X-Forwarded-Host is ' +
+          'ignored). Set PUBLIC_API_BASE_URL to the public API origin.',
+      );
+    }
+  }
 
   getMetadata(request: Request): ProtectedResourceMetadata {
     const publicOrigin = resolvePublicOrigin(request, this.config);
@@ -63,11 +80,21 @@ export function resolvePublicOrigin(request: Request, config?: ConfigReader): st
 
   const forwardedProto = firstHeader(request.headers['x-forwarded-proto']);
   const protocol = normalizeProtocol(forwardedProto || request.protocol || 'http');
-  const forwardedHost = firstHeader(request.headers['x-forwarded-host']);
+  // PO-SSRF-2: a client-sent X-Forwarded-Host must not be reflected into the
+  // resource/authorization_servers metadata in production when no public
+  // origin is configured. There, trust only the Host header.
+  const forwardedHost = isProductionEnv()
+    ? undefined
+    : firstHeader(request.headers['x-forwarded-host']);
   const requestHost = typeof request.get === 'function' ? request.get('host') : undefined;
   const host = forwardedHost || firstHeader(request.headers.host) || requestHost;
   const origin = parseOrigin(`${protocol}://${host || 'localhost'}`);
   return origin || `${protocol}://localhost`;
+}
+
+/** Production rule shared with env.validation and boot-controls: unset means production. */
+function isProductionEnv(): boolean {
+  return (process.env.NODE_ENV ?? 'production') === 'production';
 }
 
 function firstHeader(value: string | string[] | undefined): string | undefined {

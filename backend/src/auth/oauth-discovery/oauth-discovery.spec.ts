@@ -750,3 +750,90 @@ describe('Project Ops MCP OAuth discovery and resource-server boundary', () => {
     expect(metadata.resource).toBe('https://api.projectops.example.com/api/v1/mcp');
   });
 });
+
+describe('OAuthDiscoveryService X-Forwarded-Host trust in production (PO-SSRF-2)', () => {
+  const realEnv = process.env.NODE_ENV;
+  const productionConfig = {
+    get: <T>(key: string, fallback?: T) =>
+      (({
+        KEYCLOAK_URL: 'https://auth.example.com',
+        KEYCLOAK_REALM: 'uchub',
+      })[key] ?? fallback) as T,
+  } as unknown as ConfigService;
+
+  afterEach(() => {
+    process.env.NODE_ENV = realEnv;
+    jest.restoreAllMocks();
+  });
+
+  const spoofedRequest = {
+    headers: {
+      host: 'api.projectops.internal:3000',
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': 'evil.example',
+    },
+    protocol: 'http',
+    get: () => 'api.projectops.internal:3000',
+  };
+
+  it('production without PUBLIC_API_BASE_URL ignores X-Forwarded-Host in metadata', () => {
+    process.env.NODE_ENV = 'production';
+    const service = new OAuthDiscoveryService(productionConfig);
+    const metadata = service.getMetadata(spoofedRequest as any);
+
+    expect(JSON.stringify(metadata)).not.toContain('evil.example');
+    expect(metadata.resource).toBe('https://api.projectops.internal:3000/api/v1/mcp');
+    expect(metadata.authorization_servers).toEqual(['https://auth.example.com/realms/uchub']);
+  });
+
+  it('production WITHOUT NODE_ENV set (the unset-means-production rule) is shut too', () => {
+    delete process.env.NODE_ENV;
+    const service = new OAuthDiscoveryService(productionConfig);
+    const metadata = service.getMetadata(spoofedRequest as any);
+
+    expect(JSON.stringify(metadata)).not.toContain('evil.example');
+    expect(metadata.resource).toBe('https://api.projectops.internal:3000/api/v1/mcp');
+  });
+
+  it('a configured PUBLIC_API_BASE_URL still wins in production', () => {
+    process.env.NODE_ENV = 'production';
+    const configured = {
+      get: <T>(key: string, fallback?: T) =>
+        (({
+          PUBLIC_API_BASE_URL: 'https://api.projectops.example.com',
+          KEYCLOAK_URL: 'https://auth.example.com',
+          KEYCLOAK_REALM: 'uchub',
+        })[key] ?? fallback) as T,
+    } as unknown as ConfigService;
+    const service = new OAuthDiscoveryService(configured);
+    const metadata = service.getMetadata(spoofedRequest as any);
+
+    expect(metadata.resource).toBe('https://api.projectops.example.com/api/v1/mcp');
+  });
+
+  it('logs one startup warning when production boots without PUBLIC_API_BASE_URL, and never throws', () => {
+    process.env.NODE_ENV = 'production';
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    expect(() => new OAuthDiscoveryService(productionConfig).onModuleInit()).not.toThrow();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('PUBLIC_API_BASE_URL');
+
+    // Configured: no warning.
+    warn.mockClear();
+    const configured = {
+      get: <T>(key: string, fallback?: T) =>
+        (({
+          PUBLIC_API_BASE_URL: 'https://api.projectops.example.com',
+        })[key] ?? fallback) as T,
+    } as unknown as ConfigService;
+    new OAuthDiscoveryService(configured).onModuleInit();
+    expect(warn).not.toHaveBeenCalled();
+
+    // Non-production: no warning.
+    warn.mockClear();
+    process.env.NODE_ENV = 'development';
+    new OAuthDiscoveryService(productionConfig).onModuleInit();
+    expect(warn).not.toHaveBeenCalled();
+  });
+});

@@ -286,11 +286,15 @@ describe('WebhookDeliveryService.deliver', () => {
 
 describe('WebhookDeliveryService send-time SSRF guard (PO-SSRF-1)', () => {
   const realEnv = process.env.NODE_ENV;
+  const realFlag = process.env.PO_ALLOW_LOOPBACK_TARGETS;
   beforeEach(() => {
     process.env.NODE_ENV = 'production';
+    delete process.env.PO_ALLOW_LOOPBACK_TARGETS;
   });
   afterEach(() => {
     process.env.NODE_ENV = realEnv;
+    if (realFlag === undefined) delete process.env.PO_ALLOW_LOOPBACK_TARGETS;
+    else process.env.PO_ALLOW_LOOPBACK_TARGETS = realFlag;
   });
 
   it.each([
