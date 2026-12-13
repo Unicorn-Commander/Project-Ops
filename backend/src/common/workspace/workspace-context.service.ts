@@ -1,9 +1,13 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { User, UserRole } from '@prisma/client';
 import { PrismaService, WorkspaceTxClient } from '../../prisma/prisma.service';
 import { MembershipService } from './membership.service';
-import { FederationDelegation, resolveFederationDelegation } from './federation-delegation';
+import {
+  FEDERATION_DELEGATION_GRANT_MODE_ENV,
+  FederationDelegation,
+  resolveFederationDelegation,
+} from './federation-delegation';
 import { FEDERATION_ACTORS_ENV } from './federation-token';
 import { ProjectCaller } from './project-visibility';
 import {
@@ -26,6 +30,8 @@ import {
  */
 @Injectable()
 export class WorkspaceContextService {
+  private readonly logger = new Logger(WorkspaceContextService.name);
+
   constructor(
     private readonly config: ConfigService,
     private readonly prisma: PrismaService,
@@ -109,6 +115,18 @@ export class WorkspaceContextService {
         findActiveUserByKeycloakId: (keycloakId) =>
           this.prisma.user.findFirst({ where: { keycloakId, isActive: true } }),
         isActiveMember: (user, workspaceId) => this.membership.isActiveMember(user, workspaceId),
+        findDelegationGrants: (workspaceId, actorClientId) =>
+          this.prisma.federationDelegationGrant.findMany({
+            where: { workspaceId, actorClientId },
+            select: { delegateUcUid: true, revokedAt: true },
+          }),
+        grantMode: this.config.get<string>(FEDERATION_DELEGATION_GRANT_MODE_ENV, 'shadow'),
+        logWouldRefuse: (event) =>
+          this.logger.warn(
+            'federation_delegation_would_refuse ' +
+              `workspace=${event.workspaceId} actor=${event.actorClientId} ` +
+              `delegate=${event.delegateUcUid} reason='${event.reason}'`,
+          ),
       },
       principal,
       delegateUcUid,

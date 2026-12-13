@@ -187,6 +187,20 @@ jobs:
       - name: Verify migration history
         run: npx prisma migrate status
 
+      # DELEG-GRANT-1 C3-1: proves the FULL migration history (including
+      # 20261213000000_federation_delegation_grants) lands on an EMPTY
+      # database. The suite creates its own po_deleg_grant_proof_* scratch
+      # database on the throwaway service container and drops it again.
+      # testTimeout is raised because the suite itself runs `migrate deploy`.
+      - name: DELEG-GRANT-1 fresh-DB migration proof
+        env:
+          MIGRATION_PROOF_ADMIN_URL: postgresql://postgres:REMOVED@postgres:5432/postgres?schema=public
+        run: >-
+          node scripts/run-jest-with-hang-report.js
+          --config tests/jest-integration.json --runInBand --testTimeout 240000
+          --budget-ms 600000 --runTestsByPath
+          tests/integration/migrations/deleg-grant-migration.integration.test.ts
+
       - name: Seed §9 RLS fixtures
         run: npx ts-node tests/integration/rls/seed-rls-fixtures.ts
 
