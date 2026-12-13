@@ -239,6 +239,7 @@ describe('EmailService send paths (PO-SMTP-1: fixed failure text, detail in log 
 
 describe('EmailService SMTP host guard + socket timeout (F88)', () => {
   const realEnv = process.env.NODE_ENV;
+  const realFlag = process.env.PO_ALLOW_LOOPBACK_TARGETS;
   const PUBLIC = { address: '93.184.216.34', family: 4 };
   const DNS: Record<string, { address: string; family: number }[]> = {
     'smtp.example.com': [PUBLIC],
@@ -260,7 +261,7 @@ describe('EmailService SMTP host guard + socket timeout (F88)', () => {
       },
     } as any;
     // The config says "test" (ephemeral encryption key allowed); the host
-    // guard reads process.env.NODE_ENV, set below.
+    // guard reads process.env.PO_ALLOW_LOOPBACK_TARGETS, cleared below.
     const config = {
       get: (key: string, fallback?: unknown) =>
         key === 'NODE_ENV' ? 'test' : key in env ? env[key] : fallback,
@@ -289,9 +290,13 @@ describe('EmailService SMTP host guard + socket timeout (F88)', () => {
 
   beforeEach(() => {
     process.env.NODE_ENV = 'production';
+    // PO-SSRF-1: the guard opens loopback on the flag, not on NODE_ENV.
+    delete process.env.PO_ALLOW_LOOPBACK_TARGETS;
   });
   afterEach(() => {
     process.env.NODE_ENV = realEnv;
+    if (realFlag === undefined) delete process.env.PO_ALLOW_LOOPBACK_TARGETS;
+    else process.env.PO_ALLOW_LOOPBACK_TARGETS = realFlag;
     jest.restoreAllMocks();
   });
 

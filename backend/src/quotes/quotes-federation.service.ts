@@ -42,6 +42,7 @@ import {
   sortTasksByQuotePosition,
 } from './quote-federation.util';
 import {
+  allowLoopbackTargetsEnabled,
   HostLookup,
   ResolvedAddress,
   pinnedLookup,
@@ -751,7 +752,7 @@ export class QuotesFederationService {
     try {
       const answers = await vetHost(new URL(url).hostname, {
         lookup: this.lookup,
-        allowLoopback: process.env.NODE_ENV === 'test',
+        allowLoopback: allowLoopbackTargetsEnabled(),
       });
       address = answers[0];
     } catch {

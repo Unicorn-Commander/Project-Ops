@@ -1,6 +1,7 @@
 import * as http from 'node:http';
 import { AddressInfo } from 'node:net';
 import {
+  allowLoopbackTargetsEnabled,
   HostLookup,
   SsrfBlockedError,
   isNonPublicAddress,
@@ -259,6 +260,40 @@ describe('pinnedLookup / pinnedAgents (the request goes to the vetted address)',
       expect(body).toBe(`host=pinned.invalid:${port}`);
     } finally {
       await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+describe('allowLoopbackTargetsEnabled (PO-SSRF-1 gate)', () => {
+  const LOOPBACK = resolving('127.0.0.1');
+
+  it('is off unless PO_ALLOW_LOOPBACK_TARGETS is exactly 1', () => {
+    expect(allowLoopbackTargetsEnabled({})).toBe(false);
+    expect(allowLoopbackTargetsEnabled({ NODE_ENV: 'test' })).toBe(false);
+    expect(allowLoopbackTargetsEnabled({ PO_ALLOW_LOOPBACK_TARGETS: '' })).toBe(false);
+    expect(allowLoopbackTargetsEnabled({ PO_ALLOW_LOOPBACK_TARGETS: 'true' })).toBe(false);
+    expect(allowLoopbackTargetsEnabled({ PO_ALLOW_LOOPBACK_TARGETS: '0' })).toBe(false);
+    expect(allowLoopbackTargetsEnabled({ PO_ALLOW_LOOPBACK_TARGETS: '1' })).toBe(true);
+  });
+
+  it('NODE_ENV=test alone keeps a loopback target refused; the flag opens it', async () => {
+    // The production-container-with-NODE_ENV=test case: shut without the flag.
+    const realEnv = process.env.NODE_ENV;
+    const realFlag = process.env.PO_ALLOW_LOOPBACK_TARGETS;
+    process.env.NODE_ENV = 'test';
+    delete process.env.PO_ALLOW_LOOPBACK_TARGETS;
+    try {
+      expect(await refusal(vetHost('loop.example.com', { lookup: LOOPBACK }))).toBe('blocked');
+      process.env.PO_ALLOW_LOOPBACK_TARGETS = '1';
+      const answers = await vetHost('loop.example.com', {
+        lookup: LOOPBACK,
+        allowLoopback: allowLoopbackTargetsEnabled(),
+      });
+      expect(answers[0].address).toBe('127.0.0.1');
+    } finally {
+      process.env.NODE_ENV = realEnv;
+      if (realFlag === undefined) delete process.env.PO_ALLOW_LOOPBACK_TARGETS;
+      else process.env.PO_ALLOW_LOOPBACK_TARGETS = realFlag;
     }
   });
 });
