@@ -24,3 +24,44 @@ or phone on User. Incrementing tokenVersion and disabling the account revoke
 local sessions. Audit user references are SET NULL, not cascaded deletion.
 Linked Contact and OrganizationContact profiles are scrubbed before unlinking;
 profiles merely created by this user are preserved. Hashed login windows stay.
+
+## Running the command
+
+Inside the backend container, use its compiled operator entrypoint:
+
+```sh
+node dist/operator/cli.js erase-person --user <local-user-id> --workspace <workspace-id>
+node dist/operator/cli.js erase-person --user <local-user-id> --workspace <workspace-id> --apply
+```
+
+`--workspace` defaults to explicitly configured `DEFAULT_WORKSPACE_ID`. There is
+no implicit fallback. The workspace must exist. Use a database operator connection
+with BYPASSRLS; the runtime app role is refused, including in dry-run mode.
+`--all-workspaces` explicitly permits erasing a shared identity with ACTIVE or
+SUSPENDED memberships elsewhere. REVOKED memberships do not block the operation.
+Both identity keys are fenced across affected membership, project-membership,
+and invitation workspaces, including missing tombstones. The original SSO key
+remains only where needed for revocation and retained usage history.
+
+Dry-run uses a read-only snapshot and reports per-table, per-column counts.
+Counts describe the pre-change snapshot, so overlapping actions are not additive.
+Apply recomputes the plan inside one serializable transaction. It briefly locks
+membership and user writes; lock timeout (5 seconds), conflicts, permission
+errors, or tombstone email collisions abort everything. Retry from dry-run after
+resolving the cause. IDs on stdout are shortened to eight characters. Raw database
+errors are suppressed because they can contain PII. `erased+<first-8-id>@invalid`
+is the tombstone email; username uses the full local id to retain uniqueness.
+
+One `audit_logs` row with resource `person-erasure-v1`, action DELETE, and the
+local id as resourceId records only the version, short id, scope flag, and counts.
+It has no user FK, IP, user agent, or original PII. Its insertion is transactional.
+That ledger makes a second apply a no-op, including session generation and
+revocation timestamps. No schema migration is needed.
+
+Financial rows and approval decisions remain; nullable approver references are
+cleared as mapped, and client approval requester soft references become the
+sentinel `erased-user`. Comment text, document contents, historical audit payloads,
+usage records, and other retained free text are not searched or rewritten. This
+command implements the mapped structured identity erasure, not content redaction
+or upstream identity-provider deletion. Contacts without an explicit userId link
+are not inferred from matching names or email. Review those separately if needed.

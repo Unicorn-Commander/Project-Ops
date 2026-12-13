@@ -202,7 +202,7 @@ function rulesFor(user: User): Rule[] {
 export async function erasePerson(
   db: PrismaClient,
   opts: EraseOptions,
-): Promise<{ applied: boolean; counts: EraseCount[] }> {
+): Promise<{ applied: boolean; counts: EraseCount[]; alreadyErased?: boolean }> {
   if (!/^[a-zA-Z0-9_-]{8,128}$/.test(opts.userId) || !opts.workspaceId) {
     throw new EraseRefusal('A user id and workspace id are required');
   }
@@ -232,6 +232,11 @@ export async function erasePerson(
       ) {
         throw new EraseRefusal('Other-workspace membership exists; use --all-workspaces');
       }
+      const ledger = await tx.auditLog.findFirst({
+        where: { resource: 'person-erasure-v1', resourceId: user.id, action: 'DELETE' },
+        select: { id: true },
+      });
+      if (ledger) return { applied: false, counts: [], alreadyErased: true };
       const projects = await tx.projectMember.findMany({
         where: { userKey: { in: keys } },
         select: { workspaceId: true },
@@ -269,6 +274,11 @@ export async function erasePerson(
         action: 'insert missing tombstones (both identity keys per affected workspace)',
         count: workspaces.length * keys.length - memberships.length,
       });
+      counts.push({
+        table: 'audit_logs',
+        action: 'insert person-erasure-v1 ledger (counts only)',
+        count: 1,
+      });
       if (!opts.apply) return { applied: false, counts };
       // Membership locks precede invitations, matching the acceptance path.
       for (const workspaceId of workspaces.sort()) {
@@ -289,6 +299,22 @@ export async function erasePerson(
       for (const rule of rules) {
         if (rule.write) await tx.$executeRaw(rule.write);
       }
+      // This must succeed inside the same transaction, never best-effort audit.
+      await tx.auditLog.create({
+        data: {
+          workspaceId: opts.workspaceId,
+          action: 'DELETE',
+          resource: 'person-erasure-v1',
+          resourceId: user.id,
+          userId: null,
+          details: {
+            version: 1,
+            user: shortId(user.id),
+            allWorkspaces: !!opts.allWorkspaces,
+            counts: counts.map((entry) => ({ ...entry })),
+          },
+        },
+      });
       return { applied: true, counts };
     },
     {
@@ -302,8 +328,10 @@ export async function erasePerson(
 
 export function formatErasure(
   userId: string,
-  result: { applied: boolean; counts: EraseCount[] },
+  result: { applied: boolean; counts: EraseCount[]; alreadyErased?: boolean },
 ): string {
+  if (result.alreadyErased)
+    return `erase-person user=${shortId(userId)} already erased; no writes.`;
   return [
     `erase-person ${result.applied ? 'APPLY' : 'DRY-RUN'} user=${shortId(userId)}`,
     ...result.counts.map((r) => `${r.table}: ${r.count} | ${r.action}`),
