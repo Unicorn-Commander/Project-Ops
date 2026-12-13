@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { erasePerson, formatErasure } from '../../../src/operator/erase-person';
@@ -544,7 +544,9 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
       ...tombstones,
     ];
     const ledger = after.audit_logs.filter(
-      (r) => r.resource === 'person-erasure-v1' && r.resourceId === id,
+      (r) =>
+        r.resource === 'person-erasure-v1' &&
+        r.resourceId === createHash('sha256').update(id).digest('hex'),
     );
     expect(ledger).toHaveLength(1);
     expect(ledger[0]).toMatchObject({
@@ -556,12 +558,13 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
       details: {
         version: 1,
         holdCheck: 'none-found',
-        user: id.slice(0, 8),
         allWorkspaces: false,
         counts: result.counts,
       },
     });
-    expect(JSON.stringify(ledger)).not.toContain(`${id}@example.com`);
+    expect(ledger[0].details).not.toHaveProperty('user');
+    for (const raw of [id, id.slice(0, 8), key, `${id}@example.com`])
+      expect(JSON.stringify(ledger)).not.toContain(raw);
     expected.audit_logs.push(...ledger);
     // Full database comparison catches accidental edits, deletes and insertions,
     // including money fields, append-only approvals and unrelated people.

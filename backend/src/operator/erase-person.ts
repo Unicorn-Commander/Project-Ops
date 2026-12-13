@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Prisma, PrismaClient, User } from '@prisma/client';
 
 export class EraseRefusal extends Error {}
@@ -239,8 +240,9 @@ export async function erasePerson(
       ) {
         throw new EraseRefusal('Other-workspace membership exists; use --all-workspaces');
       }
+      const resourceId = createHash('sha256').update(user.id).digest('hex');
       const ledger = await tx.auditLog.findFirst({
-        where: { resource: 'person-erasure-v1', resourceId: user.id, action: 'DELETE' },
+        where: { resource: 'person-erasure-v1', resourceId, action: 'DELETE' },
         select: { id: true },
       });
       if (ledger) return { applied: false, counts: [], alreadyErased: true };
@@ -283,7 +285,7 @@ export async function erasePerson(
       });
       counts.push({
         table: 'audit_logs',
-        action: 'insert person-erasure-v1 ledger (counts only)',
+        action: 'insert person-erasure-v1 ledger (hashed identity, hold reference, counts)',
         count: 1,
       });
       if (!opts.apply) return { applied: false, counts };
@@ -312,12 +314,11 @@ export async function erasePerson(
           workspaceId: opts.workspaceId,
           action: 'DELETE',
           resource: 'person-erasure-v1',
-          resourceId: user.id,
+          resourceId,
           userId: null,
           details: {
             version: 1,
             holdCheck: opts.holdCheck!.trim(),
-            user: shortId(user.id),
             allWorkspaces: !!opts.allWorkspaces,
             counts: counts.map((entry) => ({ ...entry })),
           },

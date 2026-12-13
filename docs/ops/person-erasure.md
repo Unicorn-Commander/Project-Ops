@@ -61,7 +61,8 @@ errors are suppressed because they can contain PII. `erased+<first-8-id>@invalid
 is the tombstone email; username uses the full local id to retain uniqueness.
 
 One `audit_logs` row with resource `person-erasure-v1`, action DELETE, and the
-local id as resourceId records only the version, short id, scope flag, and counts.
+SHA-256 hex digest of the local id as resourceId records the version, hold-check
+reference, scope flag, and counts. The ledger contains no raw or shortened user id.
 It has no user FK, IP, user agent, or original PII. Its insertion is transactional.
 That ledger makes a second apply a no-op, including session generation and
 revocation timestamps. No schema migration is needed.
