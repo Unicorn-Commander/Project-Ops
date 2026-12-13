@@ -374,6 +374,32 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
     expect(await snapshot()).toEqual(before);
   });
 
+  it('enforces PostgreSQL read-only against an injected dry-run write', async () => {
+    const before = await snapshot();
+    let attempted = false;
+    const injected = probeTransaction(
+      (tx) =>
+        new Proxy(tx, {
+          get(target, property) {
+            if (property === '$queryRaw')
+              return async (query: Prisma.Sql, ...values: any[]) => {
+                if (!attempted) {
+                  attempted = true;
+                  await target.$executeRaw`UPDATE users SET "isActive" = false WHERE id = ${id}`;
+                }
+                return target.$queryRaw(query, ...values);
+              };
+            return Reflect.get(target, property);
+          },
+        }),
+    );
+    await expect(erasePerson(injected, { userId: id, workspaceId: ws })).rejects.toThrow(
+      /read-only transaction/i,
+    );
+    expect(attempted).toBe(true);
+    expect(await snapshot()).toEqual(before);
+  });
+
   it('requires an explicit hold check before apply with zero writes or ledger rows', async () => {
     const before = await snapshot();
     for (const holdCheck of [undefined, '', '   ']) {
