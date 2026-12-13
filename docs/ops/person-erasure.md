@@ -31,8 +31,15 @@ Inside the backend container, use its compiled operator entrypoint:
 
 ```sh
 node dist/operator/cli.js erase-person --user <local-user-id> --workspace <workspace-id>
-node dist/operator/cli.js erase-person --user <local-user-id> --workspace <workspace-id> --apply
+node dist/operator/cli.js erase-person --user <local-user-id> --workspace <workspace-id> --apply --hold-check <reference|none-found>
 ```
+
+Before applying, the operator must check Legal-Ops holds for this person. Do not
+apply while a hold prevents erasure. `--apply` requires `--hold-check` with the
+Legal-Ops hold/matter reference, or literal `none-found` after checking. The
+reference is recorded in the ledger; supply an opaque reference, never PII.
+Project-Ops has no hold store. A suite hold service would replace this interim
+operator attestation flag.
 
 `--workspace` defaults to explicitly configured `DEFAULT_WORKSPACE_ID`. There is
 no implicit fallback. The workspace must exist. Use a database operator connection

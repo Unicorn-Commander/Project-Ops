@@ -2,7 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import { erasePerson, EraseOptions, EraseRefusal, formatErasure } from './erase-person';
 
 export const USAGE =
-  'node dist/operator/cli.js erase-person --user <id> [--workspace <id>] [--all-workspaces] [--apply]';
+  'node dist/operator/cli.js erase-person --user <id> [--workspace <id>] [--all-workspaces] [--apply --hold-check <reference|none-found>]';
 export function parseEraseArgs(
   argv: string[],
   workspaceId = process.env.DEFAULT_WORKSPACE_ID,
@@ -16,11 +16,12 @@ export function parseEraseArgs(
     seen.add(arg);
     if (arg === '--apply') opts.apply = true;
     else if (arg === '--all-workspaces') opts.allWorkspaces = true;
-    else if (arg === '--user' || arg === '--workspace') {
+    else if (arg === '--user' || arg === '--workspace' || arg === '--hold-check') {
       const value = argv[++i];
       if (!value || value.startsWith('--')) throw new EraseRefusal(USAGE);
       if (arg === '--user') opts.userId = value;
-      else opts.workspaceId = value;
+      else if (arg === '--workspace') opts.workspaceId = value;
+      else opts.holdCheck = value;
     } else throw new EraseRefusal(USAGE);
   }
   if (!opts.userId || !opts.workspaceId) throw new EraseRefusal(USAGE);

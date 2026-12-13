@@ -11,7 +11,7 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
   let id: string, key: string, other: string, ws: string, outside: string;
   let project: string, task: string;
   const run = (apply = false, allWorkspaces = false) =>
-    erasePerson(db, { userId: id, workspaceId: ws, apply, allWorkspaces });
+    erasePerson(db, { userId: id, workspaceId: ws, apply, allWorkspaces, holdCheck: 'none-found' });
   const cli = (...args: string[]) =>
     spawnSync(
       process.execPath,
@@ -358,6 +358,32 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
     expect(await snapshot()).toEqual(before);
   });
 
+  it('requires an explicit hold check before apply with zero writes or ledger rows', async () => {
+    const before = await snapshot();
+    for (const holdCheck of [undefined, '', '   ']) {
+      await expect(
+        erasePerson(db, { userId: id, workspaceId: ws, apply: true, holdCheck }),
+      ).rejects.toThrow('--hold-check');
+    }
+    const command = cli('--apply');
+    expect(command.status).toBe(1);
+    expect(command.stderr).toContain('--hold-check');
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it('records an explicit Legal-Ops reference in the ledger', async () => {
+    await erasePerson(db, {
+      userId: id,
+      workspaceId: ws,
+      apply: true,
+      holdCheck: 'MATTER-fixture-123',
+    });
+    const ledger = await db.auditLog.findFirstOrThrow({
+      where: { workspaceId: ws, resource: 'person-erasure-v1' },
+    });
+    expect(ledger.details).toMatchObject({ holdCheck: 'MATTER-fixture-123' });
+  });
+
   it('applies exactly the planned columns and preserves all other rows and values', async () => {
     const before = await snapshot();
     const plan = await run();
@@ -491,7 +517,13 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
       userAgent: null,
       action: 'DELETE',
       workspaceId: ws,
-      details: { version: 1, user: id.slice(0, 8), allWorkspaces: false, counts: result.counts },
+      details: {
+        version: 1,
+        holdCheck: 'none-found',
+        user: id.slice(0, 8),
+        allWorkspaces: false,
+        counts: result.counts,
+      },
     });
     expect(JSON.stringify(ledger)).not.toContain(`${id}@example.com`);
     expected.audit_logs.push(...ledger);
@@ -518,7 +550,7 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
       const before = await snapshot();
       await expect(run()).rejects.toThrow('Other-workspace');
       await expect(run(true)).rejects.toThrow('Other-workspace');
-      const command = cli('--apply');
+      const command = cli('--apply', '--hold-check', 'none-found');
       expect(command.status).toBe(1);
       expect(command.stderr).toContain('--all-workspaces');
       expect(command.stderr).not.toContain(id);
@@ -536,7 +568,7 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
     await run(true);
     const before = await snapshot();
     expect(await run(true)).toEqual({ applied: false, counts: [], alreadyErased: true });
-    const command = cli('--apply');
+    const command = cli('--apply', '--hold-check', 'none-found');
     expect(command.status).toBe(0);
     expect(command.stdout).toContain('already erased; no writes');
     expect(await snapshot()).toEqual(before);
@@ -558,6 +590,7 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
         userId: id,
         workspaceId: ws,
         apply: true,
+        holdCheck: 'none-found',
       }),
     ).rejects.toThrow('fixture ledger failure');
     expect(await snapshot()).toEqual(before);
@@ -573,9 +606,9 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
     const before = await snapshot();
     try {
       for (const apply of [false, true]) {
-        await expect(erasePerson(limited, { userId: id, workspaceId: ws, apply })).rejects.toThrow(
-          'BYPASSRLS',
-        );
+        await expect(
+          erasePerson(limited, { userId: id, workspaceId: ws, apply, holdCheck: 'none-found' }),
+        ).rejects.toThrow('BYPASSRLS');
       }
     } finally {
       await limited.$disconnect();

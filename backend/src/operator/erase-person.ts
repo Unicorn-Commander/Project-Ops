@@ -5,6 +5,7 @@ export interface EraseOptions {
   userId: string;
   workspaceId: string;
   apply?: boolean;
+  holdCheck?: string;
   allWorkspaces?: boolean;
 }
 export interface EraseCount {
@@ -206,6 +207,9 @@ export async function erasePerson(
   if (!/^[a-zA-Z0-9_-]{8,128}$/.test(opts.userId) || !opts.workspaceId) {
     throw new EraseRefusal('A user id and workspace id are required');
   }
+  if (opts.apply && !opts.holdCheck?.trim()) {
+    throw new EraseRefusal('--apply requires --hold-check <reference|none-found>');
+  }
   return db.$transaction(
     async (tx) => {
       if (!opts.apply) await tx.$executeRaw`SET TRANSACTION READ ONLY`;
@@ -309,6 +313,7 @@ export async function erasePerson(
           userId: null,
           details: {
             version: 1,
+            holdCheck: opts.holdCheck!.trim(),
             user: shortId(user.id),
             allWorkspaces: !!opts.allWorkspaces,
             counts: counts.map((entry) => ({ ...entry })),
@@ -335,6 +340,8 @@ export function formatErasure(
   return [
     `erase-person ${result.applied ? 'APPLY' : 'DRY-RUN'} user=${shortId(userId)}`,
     ...result.counts.map((r) => `${r.table}: ${r.count} | ${r.action}`),
-    result.applied ? 'Committed.' : 'No writes. Use --apply to erase.',
+    result.applied
+      ? 'Committed.'
+      : 'No writes. Use --apply --hold-check <reference|none-found> to erase.',
   ].join('\n');
 }
