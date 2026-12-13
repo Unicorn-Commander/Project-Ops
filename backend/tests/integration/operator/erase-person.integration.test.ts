@@ -400,6 +400,79 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
     expect(await snapshot()).toEqual(before);
   });
 
+  it('plans and scrubs unlinked email matches while listing retained audit details', async () => {
+    // Keep the linked profiles and add separate profiles for the same email.
+    await db.contact.updateMany({
+      where: { userId: id },
+      data: { email: `linked-${id}@example.com` },
+    });
+    const email = `  ${id.toUpperCase()}@EXAMPLE.COM  `;
+    const data = {
+      workspaceId: ws,
+      firstName: 'Fictional',
+      lastName: 'Person',
+      email,
+      phone: 'fictional',
+      notes: 'fictional',
+      createdById: other,
+    };
+    const contact = await db.contact.create({ data });
+    const orgContact = await db.organizationContact.create({ data });
+    await db.project.update({ where: { id: project }, data: { clientEmail: email } });
+    const previousAuditCount = (await run()).counts.find((r) =>
+      r.action.startsWith('details: KEPT'),
+    )!.count;
+    const audit = await db.auditLog.create({
+      data: {
+        workspaceId: ws,
+        action: 'UPDATE',
+        resource: 'fixture',
+        resourceId: project,
+        details: { email: `${id.toUpperCase()}@EXAMPLE.COM` },
+      },
+    });
+    const before = await snapshot();
+    const plan = await run();
+    expect(await snapshot()).toEqual(before);
+    for (const table of ['contacts', 'organization_contacts']) {
+      expect(
+        plan.counts.find(
+          (r) => r.table === table && r.action.startsWith('unlinked normalized email'),
+        )?.count,
+      ).toBe(1);
+    }
+    expect(plan.counts.find((r) => r.action.startsWith('clientEmail:'))?.count).toBe(1);
+    expect(plan.counts.find((r) => r.action.startsWith('details: KEPT'))?.count).toBe(
+      previousAuditCount + 1,
+    );
+    await run(true);
+    for (const row of [
+      await db.contact.findUniqueOrThrow({ where: { id: contact.id } }),
+      await db.organizationContact.findUniqueOrThrow({ where: { id: orgContact.id } }),
+    ]) {
+      expect(row).toMatchObject({
+        userId: null,
+        firstName: 'Erased user',
+        lastName: 'Erased user',
+        phone: null,
+        notes: null,
+        isActive: false,
+        portalAccessEnabled: false,
+      });
+      expect(row.email).toMatch(/^erased\+.+@invalid$/);
+      expect(row.email).not.toContain('example.com');
+    }
+    expect((await db.project.findUniqueOrThrow({ where: { id: project } })).clientEmail).toBeNull();
+    expect(await db.auditLog.findUniqueOrThrow({ where: { id: audit.id } })).toEqual(audit);
+    // Two different contact rows for this person must not collide on UNIQUE email.
+    const linked = await db.contact.findFirstOrThrow({
+      where: { workspaceId: ws, id: { not: contact.id }, firstName: 'Erased user' },
+    });
+    expect(linked.email).not.toBe(
+      (await db.contact.findUniqueOrThrow({ where: { id: contact.id } })).email,
+    );
+  });
+
   it('requires an explicit hold check before apply with zero writes or ledger rows', async () => {
     const before = await snapshot();
     for (const holdCheck of [undefined, '', '   ']) {
@@ -529,7 +602,7 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
         userId: null,
         firstName: 'Erased user',
         lastName: 'Erased user',
-        email,
+        email: email.replace('@invalid', `+contact-${contact.id}@invalid`),
         phone: null,
         notes: null,
         isActive: false,

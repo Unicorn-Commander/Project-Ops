@@ -23,7 +23,9 @@ reference, retained for financial history. There is no session table, avatar,
 or phone on User. Incrementing tokenVersion and disabling the account revoke
 local sessions. Audit user references are SET NULL, not cascaded deletion.
 Linked Contact and OrganizationContact profiles are scrubbed before unlinking;
-profiles merely created by this user are preserved. Hashed login windows stay.
+unlinked profiles matching the normalized email are scrubbed too. Profiles merely
+created by this user are preserved. Contact tombstone emails include the contact
+id so multiple profiles cannot collide. Matching project clientEmail is nulled. Hashed login windows stay.
 
 ## Running the command
 
@@ -74,10 +76,12 @@ revocation timestamps. No schema migration is needed.
 Financial rows and approval decisions remain; nullable approver references are
 cleared as mapped, and client approval requester soft references become the
 sentinel `erased-user`. Comment text, document contents, historical audit payloads,
-usage records, and other retained free text are not searched or rewritten. This
+usage records, and other retained free text are not rewritten. Audit details
+containing the email or full name are counted and listed as KEPT with the
+append-only audit reason. This
 command implements the mapped structured identity erasure, not content redaction
-or upstream identity-provider deletion. Contacts without an explicit userId link
-are not inferred from matching names or email. Review those separately if needed.
+or upstream identity-provider deletion. Unlinked contact profiles are matched by case-insensitive, trimmed email, not
+by name. Retained free text needs separate review if content redaction is required.
 
 ## Verification
 

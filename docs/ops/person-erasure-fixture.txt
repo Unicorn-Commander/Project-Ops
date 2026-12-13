@@ -1,8 +1,8 @@
-erase-person DRY-RUN user=e3ff2059
+erase-person DRY-RUN user=acc2f3ab
 projects: 1 | createdById: keep (anonymized user)
-contacts: 1 | createdById: keep (anonymized user)
+contacts: 2 | createdById: keep (anonymized user)
 organizations: 1 | createdById: keep (anonymized user)
-organization_contacts: 1 | createdById: keep (anonymized user)
+organization_contacts: 2 | createdById: keep (anonymized user)
 internal_approvals: 1 | approverId: keep (anonymized user)
 comments: 1 | authorId: keep (anonymized user)
 documents: 1 | uploadedById: keep (anonymized user)
@@ -28,16 +28,20 @@ approvals: 1 | requestedById: sentinel
 triage_proposals: 1 | createdById: sentinel
 triage_proposals: 1 | reviewedById: null
 notifications: 2 | actorId: null
-agent_events: 1 | actorKey: keep (usage ledger)
+agent_events: 1 | actorKey: sentinel
 personal_access_tokens: 1 | userId: delete rows (revoke first)
 notifications: 1 | userId: delete rows
 saved_views: 1 | userId: delete rows
 project_members: 2 | userKey: delete rows
-contacts: 1 | userId: null, firstName: anonymize, lastName: anonymize, email: anonymize, phone: null, company: null, address: null, city: null, state: null, zipCode: null, taxId: null, notes: null, isActive: false, portalAccessEnabled: false, invitationSentAt: null, invitationToken: null
-organization_contacts: 1 | userId: null, firstName: anonymize, lastName: anonymize, email: anonymize, phone: null, mobilePhone: null, title: null, department: null, notes: null, metadata: null, isActive: false, isPrimaryContact: false, portalAccessEnabled: false, preferredContactMethod: null, notificationsEnabled: false
+contacts: 1 | linked userId; userId: null, firstName: anonymize, lastName: anonymize, email: anonymize, phone: null, company: null, address: null, city: null, state: null, zipCode: null, taxId: null, notes: null, isActive: false, portalAccessEnabled: false, invitationSentAt: null, invitationToken: null
+organization_contacts: 1 | linked userId; userId: null, firstName: anonymize, lastName: anonymize, email: anonymize, phone: null, mobilePhone: null, title: null, department: null, notes: null, metadata: null, isActive: false, isPrimaryContact: false, portalAccessEnabled: false, preferredContactMethod: null, notificationsEnabled: false
+contacts: 1 | unlinked normalized email; userId: null, firstName: anonymize, lastName: anonymize, email: anonymize, phone: null, company: null, address: null, city: null, state: null, zipCode: null, taxId: null, notes: null, isActive: false, portalAccessEnabled: false, invitationSentAt: null, invitationToken: null
+organization_contacts: 1 | unlinked normalized email; userId: null, firstName: anonymize, lastName: anonymize, email: anonymize, phone: null, mobilePhone: null, title: null, department: null, notes: null, metadata: null, isActive: false, isPrimaryContact: false, portalAccessEnabled: false, preferredContactMethod: null, notificationsEnabled: false
+projects: 1 | clientEmail: null (normalized email match)
+audit_logs: 1 | details: KEPT (email or full name match; append-only audit)
 workspace_invitations: 2 | email: anonymize, tokenHash: invalidate, status: revoke pending
 users: 1 | email: anonymize, username: anonymize, firstName: anonymize, lastName: anonymize, keycloakId: null, password: null, lastLoginAt: null, notificationPreferences: null, weeklyCapacityHours: null, forcePasswordChange: false, localLoginAllowed: false, isActive: false, role: CLIENT, tokenVersion: increment, updatedAt: now
 memberships: 2 | status: REVOKED, isDefault: false, revokedAt: forward database clock
 memberships: 2 | insert missing tombstones (both identity keys per affected workspace)
-audit_logs: 1 | insert person-erasure-v1 ledger (counts only)
-No writes. Use --apply to erase.
+audit_logs: 1 | insert person-erasure-v1 ledger (hashed identity, hold reference, counts)
+No writes. Use --apply --hold-check <reference|none-found> to erase.

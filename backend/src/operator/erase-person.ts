@@ -108,8 +108,9 @@ function rulesFor(user: User): Rule[] {
   const scrub = (
     table: string,
     where: Prisma.Sql,
-    data: Record<string, string | boolean | number | null>,
+    data: Record<string, string | boolean | number | null | Prisma.Sql>,
     extra: Prisma.Sql[] = [],
+    scope = '',
   ) => {
     const assignments = Object.entries(data).map(
       ([column, value]) => Prisma.sql`${ident(column)} = ${value}`,
@@ -118,6 +119,7 @@ function rulesFor(user: User): Rule[] {
       table,
       where,
       action:
+        (scope ? `${scope}; ` : '') +
         Object.entries(data)
           .map(
             ([column, value]) =>
@@ -139,40 +141,80 @@ function rulesFor(user: User): Rule[] {
           : where,
     });
   };
-  scrub('contacts', match('userId'), {
-    userId: null,
-    firstName: ERASED,
-    lastName: ERASED,
-    email: emailFor(user.id),
-    phone: null,
-    company: null,
-    address: null,
-    city: null,
-    state: null,
-    zipCode: null,
-    taxId: null,
-    notes: null,
-    isActive: false,
-    portalAccessEnabled: false,
-    invitationSentAt: null,
-    invitationToken: null,
+  const emailMatch = (column: string) =>
+    Prisma.sql`lower(trim(${ident(column)})) = ${user.email.trim().toLowerCase()}`;
+  for (const { where, scope } of [
+    { where: match('userId'), scope: 'linked userId' },
+    {
+      where: Prisma.sql`"userId" IS NULL AND ${emailMatch('email')}`,
+      scope: 'unlinked normalized email',
+    },
+  ]) {
+    scrub(
+      'contacts',
+      where,
+      {
+        userId: null,
+        firstName: ERASED,
+        lastName: ERASED,
+        email: Prisma.sql`${emailFor(user.id).replace('@invalid', '')} || '+contact-' || id || '@invalid'`,
+        phone: null,
+        company: null,
+        address: null,
+        city: null,
+        state: null,
+        zipCode: null,
+        taxId: null,
+        notes: null,
+        isActive: false,
+        portalAccessEnabled: false,
+        invitationSentAt: null,
+        invitationToken: null,
+      },
+      [],
+      scope,
+    );
+    scrub(
+      'organization_contacts',
+      where,
+      {
+        userId: null,
+        firstName: ERASED,
+        lastName: ERASED,
+        email: Prisma.sql`${emailFor(user.id).replace('@invalid', '')} || '+contact-' || id || '@invalid'`,
+        phone: null,
+        mobilePhone: null,
+        title: null,
+        department: null,
+        notes: null,
+        metadata: null,
+        isActive: false,
+        isPrimaryContact: false,
+        portalAccessEnabled: false,
+        preferredContactMethod: null,
+        notificationsEnabled: false,
+      },
+      [],
+      scope,
+    );
+  }
+  rules.push({
+    table: 'projects',
+    where: emailMatch('clientEmail'),
+    action: 'clientEmail: null (normalized email match)',
+    write: Prisma.sql`UPDATE projects SET "clientEmail" = NULL WHERE ${emailMatch('clientEmail')}`,
   });
-  scrub('organization_contacts', match('userId'), {
-    userId: null,
-    firstName: ERASED,
-    lastName: ERASED,
-    email: emailFor(user.id),
-    phone: null,
-    mobilePhone: null,
-    title: null,
-    department: null,
-    notes: null,
-    metadata: null,
-    isActive: false,
-    isPrimaryContact: false,
-    portalAccessEnabled: false,
-    preferredContactMethod: null,
-    notificationsEnabled: false,
+  const auditTerms = [
+    user.email.trim().toLowerCase(),
+    `${user.firstName} ${user.lastName}`.trim().toLowerCase(),
+  ].filter(Boolean);
+  rules.push({
+    table: 'audit_logs',
+    where: Prisma.sql`(${Prisma.join(
+      auditTerms.map((term) => Prisma.sql`strpos(lower(details::text), ${term}) > 0`),
+      ' OR ',
+    )})`,
+    action: 'details: KEPT (email or full name match; append-only audit)',
   });
   const invited = Prisma.sql`lower(trim(email)) = ${user.email.trim().toLowerCase()}`;
   rules.push({
