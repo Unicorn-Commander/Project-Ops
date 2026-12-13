@@ -23,6 +23,9 @@
  *      CLIENT (clients use the curated portal, never the agent surface).
  *   6. That user holds an ACTIVE membership in the token's workspace, checked
  *      directly (independent of the tenancy flag).
+ *   7. DELEG-GRANT-1: an ACTIVE FederationDelegationGrant row exists for
+ *      (token workspace, actor), and it is workspace-wide (delegateUcUid
+ *      null) or names exactly the X-Uc-Uid value.
  *
  * The delegated call then runs AS THAT USER, capped to the actor's read scopes
  * (PAT-style scope gate) and bound to the token's workspace (PAT-style
@@ -58,11 +61,41 @@ export type FederationDelegation =
       scopes: string[];
     };
 
+/** One FederationDelegationGrant row, as read for the DELEG-GRANT-1 check. */
+export interface FederationDelegationGrantRow {
+  delegateUcUid: string | null;
+  revokedAt: Date | null;
+}
+
 export interface FederationDelegationDeps {
   /** Raw PROJECT_OPS_FEDERATION_ACTORS value. */
   federationActors: string | undefined | null;
   findActiveUserByKeycloakId(keycloakId: string): Promise<User | null>;
   isActiveMember(user: User, workspaceId: string): Promise<boolean>;
+  /** ALL grant rows for (workspace, actor), active and revoked alike. */
+  findDelegationGrants(
+    workspaceId: string,
+    actorClientId: string,
+  ): Promise<readonly FederationDelegationGrantRow[]>;
+}
+
+/**
+ * DELEG-GRANT-1: why the grant table refuses this delegation, or null when an
+ * ACTIVE grant covers it — workspace-wide (delegateUcUid null) or naming
+ * exactly `delegateUcUid`. Revoked rows never count.
+ */
+export function delegationGrantViolation(
+  grants: readonly FederationDelegationGrantRow[],
+  delegateUcUid: string,
+): string | null {
+  const active = grants.filter((g) => !g.revokedAt);
+  if (active.length === 0) {
+    return 'no active delegation grant for this actor and workspace';
+  }
+  if (active.some((g) => g.delegateUcUid === null || g.delegateUcUid === delegateUcUid)) {
+    return null;
+  }
+  return 'delegation grant names a different delegate';
 }
 
 export function readDelegationHeader(
@@ -96,6 +129,16 @@ export async function resolveFederationDelegation(
   }
   if (requestWorkspaceId && requestWorkspaceId.trim() !== workspaceId) {
     return { kind: 'denied', reason: 'requested workspace differs from the token workspace' };
+  }
+
+  // DELEG-GRANT-1 C3-2: honouring X-Uc-Uid needs an actor grant for THIS
+  // workspace (workspace-wide, or naming exactly this delegate).
+  const grantViolation = delegationGrantViolation(
+    await deps.findDelegationGrants(workspaceId, actor),
+    delegateUcUid,
+  );
+  if (grantViolation) {
+    return { kind: 'denied', reason: grantViolation };
   }
 
   const user = await deps.findActiveUserByKeycloakId(delegateUcUid);

@@ -109,6 +109,11 @@ export class WorkspaceContextService {
         findActiveUserByKeycloakId: (keycloakId) =>
           this.prisma.user.findFirst({ where: { keycloakId, isActive: true } }),
         isActiveMember: (user, workspaceId) => this.membership.isActiveMember(user, workspaceId),
+        findDelegationGrants: (workspaceId, actorClientId) =>
+          this.prisma.federationDelegationGrant.findMany({
+            where: { workspaceId, actorClientId },
+            select: { delegateUcUid: true, revokedAt: true },
+          }),
       },
       principal,
       delegateUcUid,
