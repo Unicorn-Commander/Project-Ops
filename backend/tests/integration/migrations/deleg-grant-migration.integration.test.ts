@@ -1,10 +1,11 @@
 import { execFileSync } from 'child_process';
+import { fileURLToPath } from 'url';
 import { PrismaClient } from '@prisma/client';
 
 const adminUrl = process.env.MIGRATION_PROOF_ADMIN_URL;
 const suite = adminUrl ? describe : describe.skip;
 
-const BACKEND_ROOT = __dirname + '/../../..';
+const BACKEND_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const SCRATCH_PREFIX = 'po_deleg_grant_proof_';
 const TABLE = 'federation_delegation_grants';
 
@@ -53,19 +54,24 @@ suite('DELEG-GRANT-1 migration applies on an empty database', () => {
   });
 
   it('lands every modelled column', async () => {
-    const rows = await fresh!.$queryRawUnsafe<Array<{ column_name: string }>>(
-      `SELECT column_name FROM information_schema.columns
-        WHERE table_name = ${JSON.stringify(TABLE)}`,
-    );
+    const rows = await fresh!.$queryRaw<Array<{ column_name: string }>>`
+      SELECT column_name FROM information_schema.columns WHERE table_name = ${TABLE}`;
     expect(new Set(rows.map((r) => r.column_name))).toEqual(
-      new Set(['id', 'workspaceId', 'actorClientId', 'delegateUcUid', 'createdAt', 'createdBy', 'revokedAt']),
+      new Set([
+        'id',
+        'workspaceId',
+        'actorClientId',
+        'delegateUcUid',
+        'createdAt',
+        'createdBy',
+        'revokedAt',
+      ]),
     );
   });
 
   it('lands the (workspaceId, actorClientId) lookup index', async () => {
-    const rows = await fresh!.$queryRawUnsafe<Array<{ indexname: string }>>(
-      `SELECT indexname FROM pg_indexes WHERE tablename = ${JSON.stringify(TABLE)}`,
-    );
+    const rows = await fresh!.$queryRaw<Array<{ indexname: string }>>`
+      SELECT indexname FROM pg_indexes WHERE tablename = ${TABLE}`;
     expect(rows.map((r) => r.indexname)).toContain(
       'federation_delegation_grants_workspaceId_actorClientId_idx',
     );
