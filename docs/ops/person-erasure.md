@@ -63,7 +63,7 @@ Apply recomputes the plan inside one serializable transaction. It briefly locks
 membership and user writes; lock timeout (5 seconds), conflicts, permission
 errors, or tombstone email collisions abort everything. Retry from dry-run after
 resolving the cause. IDs on stdout are shortened to eight characters. Raw database
-errors are suppressed because they can contain PII. `erased+<first-8-id>@invalid`
+errors are suppressed because they can contain PII. `erased+<full-id>@invalid`
 is the tombstone email; username uses the full local id to retain uniqueness.
 
 One `audit_logs` row with resource `person-erasure-v1`, action DELETE, and the

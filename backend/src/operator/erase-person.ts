@@ -26,7 +26,7 @@ const ident = (name: string) => Prisma.raw(`"${name}"`);
 const ERASED = 'Erased user';
 const SENTINEL = 'erased-user';
 const shortId = (id: string) => id.slice(0, 8);
-const emailFor = (id: string) => `erased+${shortId(id)}@invalid`;
+const emailFor = (id: string) => `erased+${id}@invalid`;
 
 function rulesFor(user: User): Rule[] {
   const keys = [...new Set([user.id, user.keycloakId].filter((v): v is string => !!v))];

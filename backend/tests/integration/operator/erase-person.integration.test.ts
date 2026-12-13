@@ -543,7 +543,7 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
     expect(result.applied).toBe(true);
     const after = await snapshot();
     const expected = structuredClone(before);
-    const email = `erased+${id.slice(0, 8)}@invalid`;
+    const email = `erased+${id}@invalid`;
     const edit = (table: string, column: string, value: unknown, replacement: unknown) => {
       for (const row of expected[table]) if (row[column] === value) row[column] = replacement;
     };
@@ -718,6 +718,46 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
       ).toBe(0);
     },
   );
+
+  it('erases two users sharing an eight-character prefix without email collisions', async () => {
+    const samePrefix = id.slice(0, 8) + randomUUID().slice(8);
+    await db.user.create({
+      data: {
+        id: samePrefix,
+        email: `${samePrefix}@example.com`,
+        username: samePrefix,
+        firstName: 'Second',
+        lastName: 'Fixture',
+      },
+    });
+    await db.membership.create({ data: { userKey: samePrefix, workspaceId: ws } });
+    await db.contact.create({
+      data: {
+        workspaceId: ws,
+        firstName: 'Second',
+        lastName: 'Fixture',
+        email: `${samePrefix}@example.com`,
+        userId: samePrefix,
+        createdById: other,
+      },
+    });
+    await run(true);
+    expect(
+      (
+        await erasePerson(db, {
+          userId: samePrefix,
+          workspaceId: ws,
+          apply: true,
+          holdCheck: 'none-found',
+        })
+      ).applied,
+    ).toBe(true);
+    for (const userId of [id, samePrefix]) {
+      expect((await db.user.findUniqueOrThrow({ where: { id: userId } })).email).toBe(
+        `erased+${userId}@invalid`,
+      );
+    }
+  });
 
   it('second apply is a no-op, including ledger, tokenVersion and fence clocks', async () => {
     await run(true);
