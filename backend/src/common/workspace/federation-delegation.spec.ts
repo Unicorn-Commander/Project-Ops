@@ -1,5 +1,6 @@
 import { User, UserRole } from '@prisma/client';
 import {
+  parseDelegationGrantMode,
   readDelegationHeader,
   resolveFederationDelegation,
   FederationDelegationDeps,
@@ -35,6 +36,8 @@ function deps(overrides: Partial<FederationDelegationDeps> = {}): FederationDele
     ),
     isActiveMember: jest.fn(async (_u: User, ws: string) => ws === WS),
     findDelegationGrants: jest.fn(async () => GRANT_WS_WIDE),
+    grantMode: 'enforce',
+    logWouldRefuse: jest.fn(),
     ...overrides,
   };
 }
@@ -165,6 +168,71 @@ describe('DELEG-GRANT-1 actor grant check', () => {
       deps({
         findActiveUserByKeycloakId: async () => ({ ...member, role: UserRole.CLIENT }) as User,
       }),
+      principal(),
+      'kc-member',
+      WS,
+    );
+    expect(d.kind).toBe('denied');
+  });
+});
+
+describe('FEDERATION_DELEGATION_GRANT_MODE', () => {
+  it('parses off|shadow|enforce case-insensitively, default shadow, unknown enforce', () => {
+    expect(parseDelegationGrantMode('off')).toBe('off');
+    expect(parseDelegationGrantMode(' SHADOW ')).toBe('shadow');
+    expect(parseDelegationGrantMode('Enforce')).toBe('enforce');
+    expect(parseDelegationGrantMode(undefined)).toBe('shadow');
+    expect(parseDelegationGrantMode('')).toBe('shadow');
+    expect(parseDelegationGrantMode('banana')).toBe('enforce');
+  });
+
+  it('shadow: delegates as today and logs federation_delegation_would_refuse', async () => {
+    const logWouldRefuse = jest.fn();
+    const d = await resolveFederationDelegation(
+      deps({ grantMode: 'shadow', findDelegationGrants: async () => [], logWouldRefuse }),
+      principal(),
+      'kc-member',
+      WS,
+    );
+    expect(d.kind).toBe('delegated');
+    expect(logWouldRefuse).toHaveBeenCalledTimes(1);
+    expect(logWouldRefuse).toHaveBeenCalledWith({
+      workspaceId: WS,
+      actorClientId: 'customer-ops',
+      delegateUcUid: 'kc-member',
+      reason: expect.any(String),
+    });
+  });
+
+  it('shadow: a covered grant logs nothing', async () => {
+    const logWouldRefuse = jest.fn();
+    const d = await resolveFederationDelegation(
+      deps({ grantMode: 'shadow', logWouldRefuse }),
+      principal(),
+      'kc-member',
+      WS,
+    );
+    expect(d.kind).toBe('delegated');
+    expect(logWouldRefuse).not.toHaveBeenCalled();
+  });
+
+  it("off: today's behaviour, no grant read and no log", async () => {
+    const logWouldRefuse = jest.fn();
+    const findDelegationGrants = jest.fn(async () => []);
+    const d = await resolveFederationDelegation(
+      deps({ grantMode: 'off', findDelegationGrants, logWouldRefuse }),
+      principal(),
+      'kc-member',
+      WS,
+    );
+    expect(d.kind).toBe('delegated');
+    expect(findDelegationGrants).not.toHaveBeenCalled();
+    expect(logWouldRefuse).not.toHaveBeenCalled();
+  });
+
+  it('an unknown mode enforces', async () => {
+    const d = await resolveFederationDelegation(
+      deps({ grantMode: 'shadoww', findDelegationGrants: async () => [] }),
       principal(),
       'kc-member',
       WS,
