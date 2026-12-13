@@ -1397,3 +1397,24 @@ model LoginAttemptWindow {
 
   @@map("login_attempt_windows")
 }
+
+// DELEG-GRANT-1: the per-workspace actor grant a federation machine token
+// (act.client_id) needs BEFORE it may act on behalf of a member named in
+// X-Uc-Uid. A null `delegateUcUid` is a workspace-wide grant (only a workspace
+// OWNER/ADMIN may create one — enforced by the operator CLI, not the DB); a
+// non-null value names exactly one member. `revokedAt` set = revoked, never
+// deleted, so the audit trail survives. Control-plane table read BEFORE the
+// workspace GUC exists (the delegation check resolves the workspace itself),
+// so it carries no RLS policy — same treatment as workspaces/memberships.
+model FederationDelegationGrant {
+  id            String    @id
+  workspaceId   String
+  actorClientId String
+  delegateUcUid String?
+  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
+  createdBy     String
+  revokedAt     DateTime? @db.Timestamptz(3)
+
+  @@index([workspaceId, actorClientId])
+  @@map("federation_delegation_grants")
+}
