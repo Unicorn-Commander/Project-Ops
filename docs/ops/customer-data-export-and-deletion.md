@@ -456,6 +456,11 @@ restricts project/user deletion (`backend/prisma/schema.prisma:1130-1169,1294-13
 
 ### Person deletion order
 
+For structured identity erasure, use the dry-run-first
+[PO-ERASE-1 operator command](person-erasure.md). It retains the user id as an
+anonymized tombstone, preserves work and money records, and records one ledger
+entry. The SQL below remains the workspace access-revocation/deactivation path.
+
 Person deletion is not the same as workspace deletion because `users` is global
 and a person may belong to other workspaces. First revoke access for every
 workspace being deleted, and for a global person request revoke all PATs.
@@ -540,9 +545,9 @@ links from projects, documents, comments, tasks, task comments, time entries,
 timesheet periods, billing rates, organizations, contacts, organization
 contacts, and internal approvals. Deleting those rows can erase other people's
 work; setting the nullable `userId` links to NULL is only possible for the
-specific nullable relations in the schema. The repository provides deactivation
-(`users.isActive`) but no person-erasure/anonymization policy. A hard delete
-therefore requires Aaron to choose whether authored/shared work, billed time,
+specific nullable relations in the schema. PO-ERASE-1 provides in-place
+anonymization with the retention boundaries documented in its runbook. A hard
+delete still requires Aaron to choose whether authored/shared work, billed time,
 audit logs, and internal approvals are retained, deleted, or anonymized by a
 separate approved migration.
 

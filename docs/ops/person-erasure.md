@@ -65,3 +65,21 @@ usage records, and other retained free text are not searched or rewritten. This
 command implements the mapped structured identity erasure, not content redaction
 or upstream identity-provider deletion. Contacts without an explicit userId link
 are not inferred from matching names or email. Review those separately if needed.
+
+## Verification
+
+Build first, then run the dedicated integration suite against a newly created,
+fully migrated `po_erase_*` scratch database. It requires a Unix socket URL in
+`PO_ERASE_TEST_DATABASE_URL` and never connects to application services:
+
+```sh
+npm run build
+npm run test:integration -- --runInBand --runTestsByPath tests/integration/operator/erase-person.integration.test.ts
+```
+
+The suite leaves its fictional fixtures in that disposable database for inspection;
+stop and discard only the scratch server/database you created. It compares full
+row snapshots for dry-run, precise column edits, financial/audit retention,
+workspace refusal, repeat apply, and ledger-failure rollback. It also exercises
+the compiled CLI and refuses a tenant-limited runtime database role.
+The suite skips when its dedicated database URL is absent.
