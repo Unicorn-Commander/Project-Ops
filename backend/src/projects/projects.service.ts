@@ -1485,15 +1485,18 @@ export class ProjectsService {
           },
         });
 
-        await this.auditService.log({
-          workspaceId,
-          userId: user.id,
-          projectId: id,
-          action: 'UPDATE',
-          resource: 'Project',
-          resourceId: id,
-          details: updateProjectDto,
-        });
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: id,
+            action: 'UPDATE',
+            resource: 'Project',
+            resourceId: id,
+            details: updateProjectDto,
+          },
+          tx,
+        );
 
         this.logger.log(
           `Project updated: ${projectData.projectNumber} by user ${user.id} ws=${workspaceId}`,
@@ -1554,15 +1557,18 @@ export class ProjectsService {
           },
         });
 
-        await this.auditService.log({
-          workspaceId,
-          userId: user.id,
-          projectId: id,
-          action: 'UPDATE',
-          resource: 'Project',
-          resourceId: id,
-          details: { status, previousStatus },
-        });
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: id,
+            action: 'UPDATE',
+            resource: 'Project',
+            resourceId: id,
+            details: { status, previousStatus },
+          },
+          tx,
+        );
 
         this.logger.log(
           `Project status updated: ${projectData.projectNumber} ${previousStatus} -> ${status} ws=${workspaceId}`,
@@ -1634,15 +1640,18 @@ export class ProjectsService {
           },
         });
 
-        await this.auditService.log({
-          workspaceId,
-          userId: user.id,
-          projectId: id,
-          action: 'UPDATE',
-          resource: 'Project',
-          resourceId: id,
-          details: { assignedTo: assignProjectDto.assignedToId },
-        });
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: id,
+            action: 'UPDATE',
+            resource: 'Project',
+            resourceId: id,
+            details: { assignedTo: assignProjectDto.assignedToId },
+          },
+          tx,
+        );
 
         this.logger.log(
           `Project assigned: ${projectData.projectNumber} to user ${assignProjectDto.assignedToId} ws=${workspaceId}`,

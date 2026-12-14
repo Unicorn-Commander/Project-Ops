@@ -228,6 +228,7 @@ jobs:
           --config tests/jest-integration.json --runInBand --testTimeout 30000
           --budget-ms 1500000 --runTestsByPath
           tests/integration/rlsonly/audit.integration.test.ts
+          tests/integration/rlsonly/audit-tx-ghost.integration.test.ts
           tests/integration/rlsonly/notifications.integration.test.ts
           tests/integration/invitations/workspace-invitations.integration.test.ts
           tests/integration/users/public-user.integration.test.ts
