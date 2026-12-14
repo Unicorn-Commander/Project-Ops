@@ -52,40 +52,51 @@ suite('PO-AUDIT-TX-1: an audit row cannot outlive the outer transaction abort', 
           },
         });
 
-        let auditWriteSeen = false;
-        fx.prisma.$use(async (params: Prisma.MiddlewareParams, next) => {
-          if (params.model === 'AuditLog' && params.action === 'create') {
-            auditWriteSeen = true;
-          }
-          if (auditWriteSeen && params.model === 'TimeEntry' && params.action === 'findMany') {
-            throw new Error('PO-AUDIT-TX-1: outer transaction abort after the audit call');
-          }
-          return next(params);
-        });
+        try {
+          let auditWriteSeen = false;
+          fx.prisma.$use(async (params: Prisma.MiddlewareParams, next) => {
+            if (params.model === 'AuditLog' && params.action === 'create') {
+              auditWriteSeen = true;
+            }
+            if (auditWriteSeen && params.model === 'TimeEntry' && params.action === 'findMany') {
+              throw new Error('PO-AUDIT-TX-1: outer transaction abort after the audit call');
+            }
+            return next(params);
+          });
 
-        const service = new TimesheetService(
-          fx.prisma,
-          new AuditService(fx.prisma, fx.workspace),
-          new EventEmitter2(),
-          fx.config,
-          fx.workspace,
-        );
+          const service = new TimesheetService(
+            fx.prisma,
+            new AuditService(fx.prisma, fx.workspace),
+            new EventEmitter2(),
+            fx.config,
+            fx.workspace,
+          );
 
-        await expect(
-          service.approve(fx.wsA, fx.user, { timeEntryIds: [entry.id] }),
-        ).rejects.toThrow('PO-AUDIT-TX-1: outer transaction abort');
+          await expect(
+            service.approve(fx.wsA, fx.user, { timeEntryIds: [entry.id] }),
+          ).rejects.toThrow('PO-AUDIT-TX-1: outer transaction abort');
 
-        // The outer transaction rolled back as a whole: the entry was never
-        // approved, in either variant.
-        const after = await fx.admin.timeEntry.findUnique({ where: { id: entry.id } });
-        expect(after?.approvalStatus).toBe('SUBMITTED');
+          // The outer transaction rolled back as a whole: the entry was never
+          // approved, in either variant.
+          const after = await fx.admin.timeEntry.findUnique({ where: { id: entry.id } });
+          expect(after?.approvalStatus).toBe('SUBMITTED');
 
-        // The audit row must not have committed on its own connection and
-        // outlived the rolled-back request (the RED/GREEN line).
-        const ghosts = await fx.admin.auditLog.findMany({
-          where: { workspaceId: fx.wsA, resource: 'TimeEntry' },
-        });
-        expect(ghosts).toEqual([]);
+          // The audit row must not have committed on its own connection and
+          // outlived the rolled-back request (the RED/GREEN line).
+          const ghosts = await fx.admin.auditLog.findMany({
+            where: { workspaceId: fx.wsA, resource: 'TimeEntry' },
+          });
+          expect(ghosts).toEqual([]);
+        } finally {
+          // The rlsonly harness deletes workspaces + the user but not the
+          // project/timeEntry rows a test seeds (Project.workspaceId is a plain
+          // column, so workspace deletion does not cascade to them). Remove
+          // them here so the harness's user delete does not hit
+          // projects_createdById_fkey.
+          await fx.admin.timeEntry.deleteMany({ where: { id: entry.id } });
+          await fx.admin.auditLog.deleteMany({ where: { workspaceId: fx.wsA } });
+          await fx.admin.project.deleteMany({ where: { id: project.id } });
+        }
       });
     });
   }
