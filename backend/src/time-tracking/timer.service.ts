@@ -244,15 +244,18 @@ export class TimerService {
       include: ENTRY_INCLUDE,
     });
 
-    await this.audit.log({
-      workspaceId: entry.workspaceId,
-      userId: user.id,
-      projectId: updated.projectId,
-      action: 'UPDATE',
-      resource: 'TimeEntry',
-      resourceId: updated.id,
-      details: { action: 'stop_timer', durationSeconds: fin.durationSeconds },
-    });
+    await this.audit.log(
+      {
+        workspaceId: entry.workspaceId,
+        userId: user.id,
+        projectId: updated.projectId,
+        action: 'UPDATE',
+        resource: 'TimeEntry',
+        resourceId: updated.id,
+        details: { action: 'stop_timer', durationSeconds: fin.durationSeconds },
+      },
+      tx,
+    );
     this.emit('timeEntry.stopped', updated);
     return updated;
   }
