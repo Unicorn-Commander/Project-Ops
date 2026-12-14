@@ -174,17 +174,20 @@ export class ContactsService {
         });
 
         // Audit logging (workspace-scoped per Phase 2 A1).
-        await this.auditService.log({
-          workspaceId,
-          userId: user.id,
-          action: 'CREATE',
-          resource: 'Contact',
-          resourceId: contact.id,
-          details: {
-            contactName: `${contact.firstName} ${contact.lastName}`,
-            email: contact.email,
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            action: 'CREATE',
+            resource: 'Contact',
+            resourceId: contact.id,
+            details: {
+              contactName: `${contact.firstName} ${contact.lastName}`,
+              email: contact.email,
+            },
           },
-        });
+          tx,
+        );
 
         this.logger.log(
           `Contact created: ${contact.firstName} ${contact.lastName} (${contact.email}) by user ${user.id} ws=${workspaceId}`,
@@ -341,14 +344,17 @@ export class ContactsService {
         // pasted/misformed payload cannot carry it into the audit log.
         const auditDetails: Record<string, unknown> = { ...updateContactDto };
         delete auditDetails.invitationToken;
-        await this.auditService.log({
-          workspaceId,
-          userId: user.id,
-          action: 'UPDATE',
-          resource: 'Contact',
-          resourceId: id,
-          details: auditDetails,
-        });
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            action: 'UPDATE',
+            resource: 'Contact',
+            resourceId: id,
+            details: auditDetails,
+          },
+          tx,
+        );
 
         this.logger.log(
           `Contact updated: ${contact.firstName} ${contact.lastName} (${contact.id}) by user ${user.id} ws=${workspaceId}`,
@@ -377,17 +383,20 @@ export class ContactsService {
         });
 
         // Audit logging (workspace-scoped per Phase 2 A1).
-        await this.auditService.log({
-          workspaceId,
-          userId: user.id,
-          action: 'DELETE',
-          resource: 'Contact',
-          resourceId: id,
-          details: {
-            contactName: `${contact.firstName} ${contact.lastName}`,
-            email: contact.email,
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            action: 'DELETE',
+            resource: 'Contact',
+            resourceId: id,
+            details: {
+              contactName: `${contact.firstName} ${contact.lastName}`,
+              email: contact.email,
+            },
           },
-        });
+          tx,
+        );
 
         this.logger.log(
           `Contact deleted (soft): ${contact.firstName} ${contact.lastName} (${id}) by user ${user.id} ws=${workspaceId}`,

@@ -443,14 +443,17 @@ export class CommentsService {
           commentId: id,
         });
 
-        await this.auditService.log({
-          workspaceId,
-          userId: user.id,
-          projectId: comment.projectId,
-          action: 'DELETE',
-          resource: 'Comment',
-          resourceId: id,
-        });
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: comment.projectId,
+            action: 'DELETE',
+            resource: 'Comment',
+            resourceId: id,
+          },
+          tx,
+        );
 
         return deleted;
       },

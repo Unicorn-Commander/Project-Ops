@@ -1,5 +1,6 @@
 import { User, UserRole } from '@prisma/client';
 import {
+  parseDelegationGrantMode,
   readDelegationHeader,
   resolveFederationDelegation,
   FederationDelegationDeps,
@@ -24,6 +25,9 @@ function principal(overrides: Record<string, unknown> = {}) {
   );
 }
 
+/** Active workspace-wide grant (DELEG-GRANT-1): admits any eligible member. */
+const GRANT_WS_WIDE = [{ delegateUcUid: null, revokedAt: null }];
+
 function deps(overrides: Partial<FederationDelegationDeps> = {}): FederationDelegationDeps {
   return {
     federationActors: 'meeting-ops,customer-ops',
@@ -31,6 +35,9 @@ function deps(overrides: Partial<FederationDelegationDeps> = {}): FederationDele
       k === 'kc-member' ? { ...member } : null,
     ),
     isActiveMember: jest.fn(async (_u: User, ws: string) => ws === WS),
+    findDelegationGrants: jest.fn(async () => GRANT_WS_WIDE),
+    grantMode: 'enforce',
+    logWouldRefuse: jest.fn(),
     ...overrides,
   };
 }
@@ -104,6 +111,133 @@ describe('resolveFederationDelegation', () => {
     expect((await resolveFederationDelegation(d as any, p, uc as any, ws as any)).kind).toBe(
       'denied',
     );
+  });
+});
+
+describe('DELEG-GRANT-1 actor grant check', () => {
+  it('is denied when no grant exists for (token workspace, actor)', async () => {
+    const d = await resolveFederationDelegation(
+      deps({ findDelegationGrants: async () => [] }),
+      principal(),
+      'kc-member',
+      WS,
+    );
+    expect(d.kind).toBe('denied');
+  });
+
+  it('admits any eligible member on a workspace-wide grant', async () => {
+    const d = await resolveFederationDelegation(deps(), principal(), 'kc-member', WS);
+    expect(d.kind).toBe('delegated');
+  });
+
+  it('admits ONLY the named member on a per-member grant', async () => {
+    const grants = [{ delegateUcUid: 'kc-member', revokedAt: null }];
+    const named = await resolveFederationDelegation(
+      deps({ findDelegationGrants: async () => grants }),
+      principal(),
+      'kc-member',
+      WS,
+    );
+    expect(named.kind).toBe('delegated');
+    const other = await resolveFederationDelegation(
+      deps({ findDelegationGrants: async () => grants }),
+      principal(),
+      'kc-other',
+      WS,
+    );
+    expect(other.kind).toBe('denied');
+    if (other.kind === 'denied') expect(other.reason).toContain('different delegate');
+  });
+
+  it('is denied when the only grant is revoked', async () => {
+    const d = await resolveFederationDelegation(
+      deps({
+        findDelegationGrants: async () => [
+          { delegateUcUid: null, revokedAt: new Date('2026-12-01T00:00:00Z') },
+        ],
+      }),
+      principal(),
+      'kc-member',
+      WS,
+    );
+    expect(d.kind).toBe('denied');
+  });
+
+  it('keeps denying a CLIENT member even with a workspace-wide grant', async () => {
+    const d = await resolveFederationDelegation(
+      deps({
+        findActiveUserByKeycloakId: async () => ({ ...member, role: UserRole.CLIENT }) as User,
+      }),
+      principal(),
+      'kc-member',
+      WS,
+    );
+    expect(d.kind).toBe('denied');
+  });
+});
+
+describe('FEDERATION_DELEGATION_GRANT_MODE', () => {
+  it('parses off|shadow|enforce case-insensitively, default shadow, unknown enforce', () => {
+    expect(parseDelegationGrantMode('off')).toBe('off');
+    expect(parseDelegationGrantMode(' SHADOW ')).toBe('shadow');
+    expect(parseDelegationGrantMode('Enforce')).toBe('enforce');
+    expect(parseDelegationGrantMode(undefined)).toBe('shadow');
+    expect(parseDelegationGrantMode('')).toBe('shadow');
+    expect(parseDelegationGrantMode('banana')).toBe('enforce');
+  });
+
+  it('shadow: delegates as today and logs federation_delegation_would_refuse', async () => {
+    const logWouldRefuse = jest.fn();
+    const d = await resolveFederationDelegation(
+      deps({ grantMode: 'shadow', findDelegationGrants: async () => [], logWouldRefuse }),
+      principal(),
+      'kc-member',
+      WS,
+    );
+    expect(d.kind).toBe('delegated');
+    expect(logWouldRefuse).toHaveBeenCalledTimes(1);
+    expect(logWouldRefuse).toHaveBeenCalledWith({
+      workspaceId: WS,
+      actorClientId: 'customer-ops',
+      delegateUcUid: 'kc-member',
+      reason: expect.any(String),
+    });
+  });
+
+  it('shadow: a covered grant logs nothing', async () => {
+    const logWouldRefuse = jest.fn();
+    const d = await resolveFederationDelegation(
+      deps({ grantMode: 'shadow', logWouldRefuse }),
+      principal(),
+      'kc-member',
+      WS,
+    );
+    expect(d.kind).toBe('delegated');
+    expect(logWouldRefuse).not.toHaveBeenCalled();
+  });
+
+  it("off: today's behaviour, no grant read and no log", async () => {
+    const logWouldRefuse = jest.fn();
+    const findDelegationGrants = jest.fn(async () => []);
+    const d = await resolveFederationDelegation(
+      deps({ grantMode: 'off', findDelegationGrants, logWouldRefuse }),
+      principal(),
+      'kc-member',
+      WS,
+    );
+    expect(d.kind).toBe('delegated');
+    expect(findDelegationGrants).not.toHaveBeenCalled();
+    expect(logWouldRefuse).not.toHaveBeenCalled();
+  });
+
+  it('an unknown mode enforces', async () => {
+    const d = await resolveFederationDelegation(
+      deps({ grantMode: 'shadoww', findDelegationGrants: async () => [] }),
+      principal(),
+      'kc-member',
+      WS,
+    );
+    expect(d.kind).toBe('denied');
   });
 });
 

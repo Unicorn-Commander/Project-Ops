@@ -155,15 +155,18 @@ export class DocumentsService {
           },
         });
 
-        await this.auditService.log({
-          workspaceId,
-          userId: user.id,
-          projectId: projectId || undefined,
-          action: 'CREATE',
-          resource: 'Document',
-          resourceId: doc.id,
-          details: { fileName, s3Key },
-        });
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: projectId || undefined,
+            action: 'CREATE',
+            resource: 'Document',
+            resourceId: doc.id,
+            details: { fileName, s3Key },
+          },
+          tx,
+        );
 
         return doc;
       },
@@ -287,15 +290,18 @@ export class DocumentsService {
           },
         });
 
-        await this.auditService.log({
-          workspaceId,
-          userId: user.id,
-          projectId: projectId || undefined,
-          action: 'UPDATE',
-          resource: 'Document',
-          resourceId: doc.id,
-          details: { fileName, fileSize: storedSize },
-        });
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: projectId || undefined,
+            action: 'UPDATE',
+            resource: 'Document',
+            resourceId: doc.id,
+            details: { fileName, fileSize: storedSize },
+          },
+          tx,
+        );
 
         return doc;
       },
@@ -331,16 +337,19 @@ export class DocumentsService {
     // Audit the read inside a (second) workspace tx.
     await this.workspaceContext.runForUser(
       user,
-      async () => {
-        await this.auditService.log({
-          workspaceId,
-          userId: user.id,
-          projectId: document.projectId || undefined,
-          action: 'READ',
-          resource: 'Document',
-          resourceId: document.id,
-          details: { fileName: document.fileName },
-        });
+      async (tx) => {
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: document.projectId || undefined,
+            action: 'READ',
+            resource: 'Document',
+            resourceId: document.id,
+            details: { fileName: document.fileName },
+          },
+          tx,
+        );
       },
       workspaceId,
     );
@@ -363,16 +372,19 @@ export class DocumentsService {
     // Audit the read inside a (second) workspace tx.
     await this.workspaceContext.runForUser(
       user,
-      async () => {
-        await this.auditService.log({
-          workspaceId,
-          userId: user.id,
-          projectId: document.projectId || undefined,
-          action: 'READ',
-          resource: 'Document',
-          resourceId: document.id,
-          details: { fileName: document.fileName },
-        });
+      async (tx) => {
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: document.projectId || undefined,
+            action: 'READ',
+            resource: 'Document',
+            resourceId: document.id,
+            details: { fileName: document.fileName },
+          },
+          tx,
+        );
       },
       workspaceId,
     );
@@ -471,15 +483,18 @@ export class DocumentsService {
           },
         });
 
-        await this.auditService.log({
-          workspaceId,
-          userId: user.id,
-          projectId: projectId || undefined,
-          action: 'CREATE',
-          resource: 'Document',
-          resourceId: doc.id,
-          details: { fileName: file.originalname, fileSize: file.size },
-        });
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: projectId || undefined,
+            action: 'CREATE',
+            resource: 'Document',
+            resourceId: doc.id,
+            details: { fileName: file.originalname, fileSize: file.size },
+          },
+          tx,
+        );
 
         return doc;
       },
@@ -731,15 +746,18 @@ export class DocumentsService {
           },
         });
 
-        await this.auditService.log({
-          workspaceId,
-          userId: user.id,
-          projectId: document.projectId || undefined,
-          action: 'UPDATE',
-          resource: 'Document',
-          resourceId: id,
-          details: updateDocumentDto,
-        });
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: document.projectId || undefined,
+            action: 'UPDATE',
+            resource: 'Document',
+            resourceId: id,
+            details: updateDocumentDto,
+          },
+          tx,
+        );
 
         this.logger.log(`Document updated: ${document.fileName}`);
         return document;
@@ -785,15 +803,18 @@ export class DocumentsService {
           where: { id },
         });
 
-        await this.auditService.log({
-          workspaceId,
-          userId: user.id,
-          projectId: document.projectId || undefined,
-          action: 'DELETE',
-          resource: 'Document',
-          resourceId: id,
-          details: { fileName: document.fileName, status: document.status },
-        });
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: document.projectId || undefined,
+            action: 'DELETE',
+            resource: 'Document',
+            resourceId: id,
+            details: { fileName: document.fileName, status: document.status },
+          },
+          tx,
+        );
 
         return deleted;
       },
