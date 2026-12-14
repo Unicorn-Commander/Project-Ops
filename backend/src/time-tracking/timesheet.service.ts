@@ -159,7 +159,11 @@ export class TimesheetService {
             userId: approver.id,
             action: 'UPDATE',
             resource: 'TimeEntry',
-            details: { action: 'approve_time', count: result.count, periodId: dto.timesheetPeriodId },
+            details: {
+              action: 'approve_time',
+              count: result.count,
+              periodId: dto.timesheetPeriodId,
+            },
           },
           tx,
         );
