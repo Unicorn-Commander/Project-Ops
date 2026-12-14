@@ -87,14 +87,17 @@ export class TimesheetService {
           data: { timesheetPeriodId: submitted.id, approvalStatus: 'SUBMITTED' },
         });
 
-        await this.audit.log({
-          workspaceId,
-          userId: user.id,
-          action: 'UPDATE',
-          resource: 'TimesheetPeriod',
-          resourceId: submitted.id,
-          details: { action: 'submit_timesheet', entryCount: draftEntries.length },
-        });
+        await this.audit.log(
+          {
+            workspaceId,
+            userId: user.id,
+            action: 'UPDATE',
+            resource: 'TimesheetPeriod',
+            resourceId: submitted.id,
+            details: { action: 'submit_timesheet', entryCount: draftEntries.length },
+          },
+          tx,
+        );
 
         return { period: submitted, entryCount: draftEntries.length };
       },
@@ -150,13 +153,16 @@ export class TimesheetService {
           await this.maybeClosePeriod(tx, workspaceId, dto.timesheetPeriodId, approver.id, now);
         }
 
-        await this.audit.log({
-          workspaceId,
-          userId: approver.id,
-          action: 'UPDATE',
-          resource: 'TimeEntry',
-          details: { action: 'approve_time', count: result.count, periodId: dto.timesheetPeriodId },
-        });
+        await this.audit.log(
+          {
+            workspaceId,
+            userId: approver.id,
+            action: 'UPDATE',
+            resource: 'TimeEntry',
+            details: { action: 'approve_time', count: result.count, periodId: dto.timesheetPeriodId },
+          },
+          tx,
+        );
 
         const recipients = await tx.timeEntry.findMany({
           where: { workspaceId, id: { in: entryIds } },
@@ -223,13 +229,16 @@ export class TimesheetService {
           });
         }
 
-        await this.audit.log({
-          workspaceId,
-          userId: approver.id,
-          action: 'UPDATE',
-          resource: 'TimeEntry',
-          details: { action: 'reject_time', count: result.count, reason: dto.reason },
-        });
+        await this.audit.log(
+          {
+            workspaceId,
+            userId: approver.id,
+            action: 'UPDATE',
+            resource: 'TimeEntry',
+            details: { action: 'reject_time', count: result.count, reason: dto.reason },
+          },
+          tx,
+        );
 
         const recipients = await tx.timeEntry.findMany({
           where: { workspaceId, id: { in: entryIds } },
