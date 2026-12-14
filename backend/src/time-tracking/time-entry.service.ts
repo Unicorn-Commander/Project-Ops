@@ -129,15 +129,18 @@ export class TimeEntryService {
           include: ENTRY_INCLUDE,
         });
 
-        await this.audit.log({
-          workspaceId,
-          userId: user.id,
-          projectId: entry.projectId,
-          action: 'CREATE',
-          resource: 'TimeEntry',
-          resourceId: entry.id,
-          details: { source: entry.source, action: 'log_time' },
-        });
+        await this.audit.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: entry.projectId,
+            action: 'CREATE',
+            resource: 'TimeEntry',
+            resourceId: entry.id,
+            details: { source: entry.source, action: 'log_time' },
+          },
+          tx,
+        );
 
         return entry;
       },
@@ -238,15 +241,18 @@ export class TimeEntryService {
           include: ENTRY_INCLUDE,
         });
 
-        await this.audit.log({
-          workspaceId,
-          userId: user.id,
-          projectId: result.projectId,
-          action: 'UPDATE',
-          resource: 'TimeEntry',
-          resourceId: result.id,
-          details: { action: 'update_time_entry' },
-        });
+        await this.audit.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: result.projectId,
+            action: 'UPDATE',
+            resource: 'TimeEntry',
+            resourceId: result.id,
+            details: { action: 'update_time_entry' },
+          },
+          tx,
+        );
 
         return result;
       },
@@ -267,15 +273,18 @@ export class TimeEntryService {
         this.assertMutable(target);
 
         await tx.timeEntry.delete({ where: { id: target.id } });
-        await this.audit.log({
-          workspaceId,
-          userId: user.id,
-          projectId: target.projectId,
-          action: 'DELETE',
-          resource: 'TimeEntry',
-          resourceId: target.id,
-          details: { action: 'delete_time_entry' },
-        });
+        await this.audit.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: target.projectId,
+            action: 'DELETE',
+            resource: 'TimeEntry',
+            resourceId: target.id,
+            details: { action: 'delete_time_entry' },
+          },
+          tx,
+        );
         return target;
       },
       workspaceId,
