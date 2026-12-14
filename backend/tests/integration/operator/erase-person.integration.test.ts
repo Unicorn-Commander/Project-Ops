@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { erasePerson, formatErasure } from '../../../src/operator/erase-person';
@@ -849,8 +849,24 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
   });
 
   it('refuses a tenant-limited runtime role before planning or writing', async () => {
+    // The scratch database carries no reusable app login, so the suite mints
+    // its own dedicated NOBYPASSRLS NOSUPERUSER role: random name, random
+    // password (never printed), dropped in teardown. It owns memberships and
+    // users for the length of the test so LOCK TABLE reaches the role guard
+    // instead of failing earlier on table permissions; ownership is restored
+    // before the snapshot check.
+    const role = `po_erase_limited_${randomBytes(6).toString('hex')}`;
+    const password = randomBytes(24).toString('hex');
+    const dbName = new URL(url!).pathname.slice(1);
+    await db.$executeRawUnsafe(
+      `CREATE ROLE "${role}" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD '${password}'`,
+    );
+    await db.$executeRawUnsafe(`GRANT CONNECT ON DATABASE "${dbName}" TO "${role}"`);
+    await db.$executeRawUnsafe(`ALTER TABLE "memberships" OWNER TO "${role}"`);
+    await db.$executeRawUnsafe(`ALTER TABLE "users" OWNER TO "${role}"`);
     const limitedUrl = new URL(url!);
-    limitedUrl.username = 'project_ops_app';
+    limitedUrl.username = role;
+    limitedUrl.password = password;
     const limited = new PrismaClient({
       datasources: { db: { url: limitedUrl.toString() } },
       log: [],
@@ -864,6 +880,10 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
       }
     } finally {
       await limited.$disconnect();
+      await db.$executeRawUnsafe(`ALTER TABLE "memberships" OWNER TO current_user`);
+      await db.$executeRawUnsafe(`ALTER TABLE "users" OWNER TO current_user`);
+      await db.$executeRawUnsafe(`REVOKE CONNECT ON DATABASE "${dbName}" FROM "${role}"`);
+      await db.$executeRawUnsafe(`DROP ROLE "${role}"`);
     }
     expect(await snapshot()).toEqual(before);
   });
