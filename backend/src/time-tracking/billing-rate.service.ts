@@ -46,14 +46,17 @@ export class BillingRateService {
             createdById: user.id,
           },
         });
-        await this.audit.log({
-          workspaceId,
-          userId: user.id,
-          action: 'CREATE',
-          resource: 'BillingRate',
-          resourceId: created.id,
-          details: { scopeType: created.scopeType },
-        });
+        await this.audit.log(
+          {
+            workspaceId,
+            userId: user.id,
+            action: 'CREATE',
+            resource: 'BillingRate',
+            resourceId: created.id,
+            details: { scopeType: created.scopeType },
+          },
+          tx,
+        );
         return created;
       },
       workspaceId,
@@ -134,13 +137,16 @@ export class BillingRateService {
                 : undefined,
           },
         });
-        await this.audit.log({
-          workspaceId,
-          userId: user.id,
-          action: 'UPDATE',
-          resource: 'BillingRate',
-          resourceId: updated.id,
-        });
+        await this.audit.log(
+          {
+            workspaceId,
+            userId: user.id,
+            action: 'UPDATE',
+            resource: 'BillingRate',
+            resourceId: updated.id,
+          },
+          tx,
+        );
         return updated;
       },
       workspaceId,
@@ -155,13 +161,16 @@ export class BillingRateService {
         const existing = await tx.billingRate.findFirst({ where: { id, workspaceId } });
         if (!existing) throw new NotFoundException(`Billing rate ${id} not found`);
         await tx.billingRate.delete({ where: { id } });
-        await this.audit.log({
-          workspaceId,
-          userId: user.id,
-          action: 'DELETE',
-          resource: 'BillingRate',
-          resourceId: id,
-        });
+        await this.audit.log(
+          {
+            workspaceId,
+            userId: user.id,
+            action: 'DELETE',
+            resource: 'BillingRate',
+            resourceId: id,
+          },
+          tx,
+        );
         return { message: 'Billing rate deleted' };
       },
       workspaceId,
