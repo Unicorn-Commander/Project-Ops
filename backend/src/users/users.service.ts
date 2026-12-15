@@ -480,8 +480,8 @@ export class UsersService {
    *
    * PO-EXP-2: refuses (409) a user who belongs to any other workspace, from
    * the operator workspace included: the users row is shared identity, and
-   * deleting it cascades their audit rows, notifications and saved views in
-   * every other tenant.
+   * deleting it nulls audit user references and cascades notifications and
+   * saved views in every other tenant.
    *
    * `memberships` is keyed by (userKey, workspaceId) and has no FK to `users`
    * (userKey is the uchub sub, not a local id), so deleting the user alone
@@ -501,8 +501,8 @@ export class UsersService {
     assertWebAppChange();
     const target = await this.assertInWorkspace(workspaceId, id);
     // PO-EXP-2 (live route DELETE /users/:id): the users row is shared by
-    // every workspace this person belongs to, and hard-deleting it cascades
-    // their audit rows, notifications and saved views THERE. The exclusivity
+    // every workspace this person belongs to. Hard deletion nulls audit user
+    // references and cascades notifications and saved views. The exclusivity
     // rule in the controller already refuses this from a non-operator
     // workspace; the operator path only asserts membership, so the guard
     // lives here, next to the delete: any non-REVOKED membership in another

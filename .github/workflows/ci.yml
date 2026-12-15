@@ -315,6 +315,53 @@ jobs:
           # integration step above, with the step-sized budget (25 min).
           node scripts/run-jest-with-hang-report.js --config tests/jest-integration.json --runInBand --testTimeout 30000 --budget-ms 1500000 --runTestsByPath tests/integration/documents/documents.integration.test.ts
 
+  # Dedicated disposable database on the job's isolated service network: this suite
+  # must never target the application's database or silently skip in CI.
+  backend-erasure:
+    name: backend (person erasure, scratch PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: node:20-bookworm
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: pw
+          POSTGRES_DB: po_erase_ci
+        options: >-
+          --health-cmd "pg_isready -U postgres -d po_erase_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      CI: 'true'
+      DATABASE_URL: postgresql://postgres:REMOVED@postgres:5432/po_erase_ci?schema=public
+      PO_ERASE_TEST_DATABASE_URL: postgresql://postgres:REMOVED@postgres:5432/po_erase_ci?schema=public
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install (npm ci)
+        run: npm ci
+      - name: Prisma generate
+        run: npx prisma generate
+      - name: Migrate dedicated empty erasure database
+        run: npx prisma migrate deploy
+      - name: Build operator CLI
+        run: npm run build
+      - name: Person erasure integration (required database, no skip)
+        run: >-
+          node scripts/run-jest-with-hang-report.js
+          --config tests/jest-integration.json --runInBand --testTimeout 30000
+          --budget-ms 600000 --runTestsByPath
+          tests/integration/operator/erase-person.integration.test.ts
+
   # ---------------------------------------------------------------------------
   # FRONTEND — install, lint, typecheck, production build.
   # ---------------------------------------------------------------------------
