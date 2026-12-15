@@ -12,6 +12,7 @@ type Rows = Record<string, any[]>;
 suite('PO-ERASE-1 scratch PostgreSQL', () => {
   let db: PrismaClient;
   let id: string, key: string, other: string, ws: string, outside: string;
+  let rob: string;
   let project: string, task: string;
   const run = (apply = false, allWorkspaces = false) =>
     erasePerson(db, { userId: id, workspaceId: ws, apply, allWorkspaces, holdCheck: 'none-found' });
@@ -363,6 +364,72 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
     await db.loginAttemptWindow.create({
       data: { accountKey: randomUUID().replace(/-/g, '').repeat(2) },
     });
+    // R1-1: a neighbor person in the second workspace whose addresses are
+    // superstrings of the erased address. Exact email matching must leave
+    // every row below byte-identical; a substring match would scrub them.
+    rob = randomUUID();
+    await db.user.create({
+      data: {
+        id: rob,
+        email: `${rob}@example.com`,
+        username: rob,
+        firstName: 'Rob',
+        lastName: 'Neighbor',
+      },
+    });
+    await db.membership.create({
+      data: { userKey: rob, workspaceId: outside, role: 'MEMBER', status: 'ACTIVE' },
+    });
+    const robProject = await db.project.create({
+      data: {
+        workspaceId: outside,
+        projectNumber: rob,
+        title: 'Neighbor fixture',
+        clientName: 'Example neighbor',
+        clientEmail: `billing.${id}@example.com`,
+        createdById: rob,
+      },
+    });
+    await db.contact.create({
+      data: {
+        workspaceId: outside,
+        firstName: 'Rob',
+        lastName: 'Neighbor',
+        email: `rob.${id}@example.com`,
+        createdById: rob,
+      },
+    });
+    await db.organizationContact.create({
+      data: {
+        workspaceId: outside,
+        firstName: 'Rob',
+        lastName: 'Neighbor',
+        email: `${id}@example.com.au`,
+        createdById: rob,
+      },
+    });
+    await db.workspaceInvitation.create({
+      data: {
+        workspaceId: outside,
+        email: `news+${id}@example.com.au`,
+        status: 'pending',
+        createdByKey: rob,
+        tokenHash: randomUUID(),
+        expiresAt: new Date('2099-01-01'),
+      },
+    });
+    await db.projectMember.create({
+      data: {
+        workspaceId: outside,
+        projectId: robProject.id,
+        userKey: rob,
+        addedByKey: rob,
+        role: 'PROJECT_CONTRIBUTOR',
+      },
+    });
+    await db.notification.create({
+      data: { workspaceId: outside, userId: rob, type: 'fixture', title: 'Neighbor fixture' },
+    });
   });
 
   it('defaults to dry-run: every row and count stays identical; output has no PII', async () => {
@@ -478,6 +545,35 @@ suite('PO-ERASE-1 scratch PostgreSQL', () => {
     expect(linked.email).not.toBe(
       (await db.contact.findUniqueOrThrow({ where: { id: contact.id } })).email,
     );
+  });
+
+  it('leaves the neighbor person with superstring addresses byte-identical after apply', async () => {
+    // Every row the neighbor owns must survive the erasure byte-identical.
+    // If any email match degraded to a substring match (ILIKE '%'||email||'%'),
+    // the superstring rows below would be scrubbed and this test would fail.
+    const owned: Record<string, (row: any) => boolean> = {
+      users: (r) => r.id === rob,
+      memberships: (r) => r.userKey === rob,
+      projects: (r) => r.createdById === rob,
+      contacts: (r) => r.createdById === rob,
+      organization_contacts: (r) => r.createdById === rob,
+      workspace_invitations: (r) => r.createdByKey === rob,
+      project_members: (r) => r.userKey === rob,
+      notifications: (r) => r.userId === rob,
+    };
+    const before = await snapshot();
+    for (const [table, isOwned] of Object.entries(owned))
+      expect(before[table].filter(isOwned)).toHaveLength(1);
+    expect(
+      before.projects.find((r) => r.createdById === rob).clientEmail,
+    ).toContain(`${id}@example.com`);
+    expect(before.contacts.find((r) => r.createdById === rob).email).toContain(
+      `${id}@example.com`,
+    );
+    expect((await run(true)).applied).toBe(true);
+    const after = await snapshot();
+    for (const [table, isOwned] of Object.entries(owned))
+      expect(after[table].filter(isOwned)).toEqual(before[table].filter(isOwned));
   });
 
   it('requires an explicit hold check before apply with zero writes or ledger rows', async () => {
