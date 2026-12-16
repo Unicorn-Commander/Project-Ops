@@ -7,6 +7,8 @@ import {
   NotFoundException,
   ConflictException,
   BadGatewayException,
+  UnprocessableEntityException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { ConfigService } from '@nestjs/config';
@@ -43,6 +45,8 @@ import {
 import { ObjectStorageNotConfiguredException } from '../../documents/object-storage.exception';
 import { CONTACT_READ_SCALAR_SELECT } from '../../common/contacts/contact-read-select';
 import { businessDateForInstant, dateOnlyToUtcDate } from '../../common/time/business-time';
+import { moneyOrNull, parseAoMoney } from './ao-money';
+import { SYNC_NEEDS_BEARER_MESSAGE } from './accounting-ops.port';
 
 /** Thrown inside the mark-billed tx when fewer entries than claimed were updated. */
 class ClaimLostError extends Error {
@@ -424,7 +428,8 @@ export class BillableRollupService {
   /**
    * Pull invoice status from AO for billed entries and mirror onto the Project
    * billing fields. AO has no webhooks, so this is poll-driven. Requires a
-   * bearer (service token in the poller, or the user's token on demand).
+   * bearer (service token in the poller, or the user's token on demand); a
+   * call without one is a 401 (PO-MSD2-3), never a silent synced:0.
    *
    * SUITE TENANCY (§6): the DB reads/writes are workspace-scoped and MUST run on
    * a workspace RLS tx — under live RLS a cross-workspace scan is illegal. Pass
@@ -442,8 +447,10 @@ export class BillableRollupService {
     bearerToken: string | null | undefined,
     scope?: { workspaceId: string; user?: User },
     limit = 100,
-  ): Promise<{ synced: number; denied?: { status: number } }> {
-    if (!bearerToken) return { synced: 0 };
+  ): Promise<{ synced: number; failed?: number; denied?: { status: number } }> {
+    // PO-MSD2-3: no bearer means AO was never asked; that is an error for the
+    // caller, not "synced 0". The poller always passes its service token.
+    if (!bearerToken) throw new UnauthorizedException(SYNC_NEEDS_BEARER_MESSAGE);
     if (!scope?.workspaceId) {
       // No workspace context → can't fence the query under RLS; do nothing.
       this.logger.debug('syncInvoiceStatuses skipped: no workspace scope provided');
@@ -467,6 +474,7 @@ export class BillableRollupService {
     );
 
     let synced = 0;
+    let failed = 0;
     for (const r of refs) {
       const invoiceId = r.invoiceRef as string;
       if (isClaimRef(invoiceId)) continue; // defence in depth: a claim is not an AO id
@@ -475,14 +483,24 @@ export class BillableRollupService {
       if (isAoInvoiceDenied(inv)) {
         // PO-SILENT-3: every other call would be refused too, so stop and tell the
         // caller. The poller logs ONE ERROR per run; REST/MCP callers get an error.
-        return { synced, denied: { status: inv.status } };
+        return { synced, failed, denied: { status: inv.status } };
       }
       if (!inv || isAoInvoiceUnavailable(inv)) continue;
 
-      const total = inv.total != null ? Number(inv.total) : null;
-      const balance = inv.balanceDue != null ? Number(inv.balanceDue) : null;
+      // PO-MSD2-2: every amount AO sends must parse. A present but unparseable
+      // total or balance skips THIS invoice's mirror (never NaN, never 0),
+      // counts it as failed and is logged with the invoice id only.
+      if (!moneyOrNull(inv.total) || !moneyOrNull(inv.balanceDue)) {
+        failed += 1;
+        this.logger.warn(
+          `syncInvoiceStatuses: invoice ${invoiceId} has an unparseable amount; mirror not updated ws=${scope.workspaceId}`,
+        );
+        continue;
+      }
       const amountPaid =
-        total != null && balance != null ? Math.max(0, total - balance) : undefined;
+        inv.total != null && inv.balanceDue != null
+          ? Decimal.max(0, new Decimal(inv.total.trim()).minus(new Decimal(inv.balanceDue.trim())))
+          : undefined;
       const paymentStatus = mapPaymentStatus(inv.status);
 
       // Read affected projects + mirror onto them in one short workspace tx.
@@ -497,7 +515,7 @@ export class BillableRollupService {
             where: { id: p.projectId },
             data: {
               paymentStatus,
-              ...(amountPaid !== undefined ? { amountPaid: amountPaid as any } : {}),
+              ...(amountPaid !== undefined ? { amountPaid } : {}),
               ...(paymentStatus === PaymentStatus.PAID
                 ? { paymentReceivedDate: businessDate }
                 : {}),
@@ -516,7 +534,7 @@ export class BillableRollupService {
       this.logger.log(
         `syncInvoiceStatuses: updated ${synced} invoice mirror(s) ws=${scope.workspaceId}`,
       );
-    return { synced };
+    return { synced, failed };
   }
 
   /**
@@ -957,6 +975,15 @@ export class BillableRollupService {
           'That invoice cannot be verified as a Project-Ops invoice of this workspace',
         );
       }
+      // PO-MSD2-1: the mirror stamps the AO total as the project's billing
+      // amount (the client portal shows it). A missing or unparseable total is
+      // refused BEFORE any write; it never becomes $0.
+      const attachTotal = parseAoMoney(invoice.total);
+      if (attachTotal === null) {
+        throw new UnprocessableEntityException(
+          `Accounting-Ops invoice ${aoId} has no usable total; nothing was attached`,
+        );
+      }
       // PO-CDX30-B-R2-K1: attach the claim's task fees and project fees with
       // the same conditional stamps a normal settlement uses.
       const feeLines: FixedFeeLine[] = [
@@ -994,7 +1021,7 @@ export class BillableRollupService {
         projectIds,
         projectIds.length === 1 ? projectIds[0] : null,
         { ok: true, invoice },
-        invoice.total ?? '0',
+        invoice.total as string,
         input.claimRef,
         feeRecord?.claimStamp ?? null,
         {

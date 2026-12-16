@@ -4,7 +4,7 @@ import { BillableRollupService } from './billable-rollup.service';
 import { HttpAccountingOpsClient } from './http-accounting-ops.client';
 import { ObjectStorageNotConfiguredException } from '../../documents/object-storage.exception';
 import { BillableDraftAssembler } from './billable-draft.assembler';
-import { assertSyncNotDenied } from './billing.controller';
+import { assertSyncNotDenied, BillingController } from './billing.controller';
 import { BillableGroupBy } from '../dto/create-billable-draft.dto';
 import { isClaimRef, isCompleteClaimRef } from './claim-ref';
 
@@ -716,6 +716,80 @@ describe('PO-SILENT-3 status sync with a refused token', () => {
   });
 });
 
+describe('PO-MSD2-3 a status sync without a bearer is an error, not synced:0', () => {
+  it.each([null, undefined, ''])(
+    'bearer %p: 401 with the fixed message, nothing read',
+    async (tok) => {
+      const { svc, ao, tx } = makeService({ createResult: draftInvoice });
+      await expect(
+        svc.syncInvoiceStatuses(tok as any, { workspaceId: 'ws-1', user }),
+      ).rejects.toMatchObject({
+        status: 401,
+        message: 'Invoice status sync needs a bearer token; invoice statuses were not updated',
+      });
+      expect(tx.timeEntry.findMany).not.toHaveBeenCalled();
+      expect(ao.getInvoice).not.toHaveBeenCalled();
+    },
+  );
+
+  it('the REST route answers 401 when no Authorization bearer reaches it', async () => {
+    const { svc } = makeService({ createResult: draftInvoice });
+    const ctrl = new BillingController(svc);
+    await expect(ctrl.syncStatus('ws-1', user, undefined)).rejects.toMatchObject({ status: 401 });
+    await expect(ctrl.syncStatus('ws-1', user, 'Basic abc')).rejects.toMatchObject({
+      status: 401,
+    });
+  });
+});
+
+describe('PO-MSD2-2 status sync never mirrors NaN or 0 from an unparseable AO amount', () => {
+  it.each([
+    ['total', { total: 'abc', balanceDue: '10.00' }],
+    ['balance', { total: '100.00', balanceDue: 'NaN' }],
+    ['blank total', { total: '', balanceDue: '0' }],
+  ])(
+    'an unparseable %s skips that invoice, counts it failed, WARNs its id',
+    async (_n, amounts) => {
+      const { svc, ao, tx, events } = makeService({ createResult: draftInvoice });
+      tx.timeEntry.findMany.mockImplementation((async (args: any) =>
+        args.distinct?.[0] === 'invoiceRef'
+          ? [{ invoiceRef: 'inv-bad' }, { invoiceRef: 'inv-good' }]
+          : [{ projectId: args.where.invoiceRef === 'inv-bad' ? 'p-bad' : 'p-good' }]) as any);
+      ao.getInvoice.mockImplementation((async (id: string) =>
+        id === 'inv-bad'
+          ? { id, status: 'paid', ...amounts }
+          : { id, status: 'partial', total: '100.00', balanceDue: '40.10' }) as any);
+      const warn = jest.spyOn((svc as any).logger, 'warn').mockImplementation(() => undefined);
+
+      const out = await svc.syncInvoiceStatuses('tok', { workspaceId: 'ws-1', user });
+
+      expect(out).toEqual({ synced: 1, failed: 1 });
+      const updates = (tx.project.update.mock.calls as any[]).map((c) => c[0]);
+      expect(updates.map((u) => u.where.id)).toEqual(['p-good']);
+      expect(String(updates[0].data.amountPaid)).toBe('59.9');
+      for (const u of updates) expect(Number.isNaN(Number(u.data.amountPaid))).toBe(false);
+      expect(warn.mock.calls.map((c) => String(c[0])).join(' ')).toContain('inv-bad');
+      expect(events.emit).not.toHaveBeenCalledWith(
+        'project.status-changed',
+        expect.objectContaining({ projectId: 'p-bad' }),
+      );
+    },
+  );
+
+  it('a missing total or balance still mirrors the status but writes no amountPaid', async () => {
+    const { svc, ao, tx } = makeService({ createResult: draftInvoice });
+    tx.timeEntry.findMany.mockImplementation((async (args: any) =>
+      args.distinct?.[0] === 'invoiceRef'
+        ? [{ invoiceRef: 'inv-1' }]
+        : [{ projectId: 'p1' }]) as any);
+    ao.getInvoice.mockResolvedValue({ id: 'inv-1', status: 'sent', total: null } as any);
+    const out = await svc.syncInvoiceStatuses('tok', { workspaceId: 'ws-1', user });
+    expect(out).toEqual({ synced: 1, failed: 0 });
+    const data = (tx.project.update.mock.calls[0] as any[])[0].data;
+    expect(data).not.toHaveProperty('amountPaid');
+  });
+});
+
 describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
   const entry = {
     id: 'e1',
@@ -974,6 +1048,7 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       expect(ao.getInvoice).not.toHaveBeenCalled();
       ao.getInvoice.mockResolvedValue({
         id: 'ao-5',
+        total: '10.00',
         externalRef: 'po:ws-1:p-p1:abcd',
         raw: { external_source: 'project-ops' },
       } as any);
@@ -1002,6 +1077,45 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       await expect(run('')).rejects.toThrow(/invoice id/);
       expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
     });
+
+    it.each([
+      ['missing', undefined],
+      ['null', null],
+      ['blank', '  '],
+      ['unparseable', 'abc'],
+      ['NaN', 'NaN'],
+    ])(
+      'PO-MSD2-1: an AO invoice with a %s total refuses the attach (422) and writes nothing',
+      async (_n, total) => {
+        const { svc, tx, audit } = attachSetup(undefined, {
+          id: 'ao-77',
+          invoiceNumber: 'INV-77',
+          status: 'sent',
+          total,
+          externalRef: 'po:ws-1:p-p1:abcd',
+          raw: { external_source: 'project-ops', total: 'AO_BODY_SECRET' },
+        });
+        const run = svc.resolveStuckClaim(
+          'ws-1',
+          user,
+          {
+            claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            action: 'attach',
+            aoInvoiceId: 'ao-77',
+          },
+          { bearerToken: 't' },
+        );
+        await expect(run).rejects.toMatchObject({
+          status: 422,
+          message: 'Accounting-Ops invoice ao-77 has no usable total; nothing was attached',
+        });
+        expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
+        expect(tx.task.updateMany).not.toHaveBeenCalled();
+        expect(tx.project.update).not.toHaveBeenCalled();
+        expect(tx.project.updateMany).not.toHaveBeenCalled();
+        expect(audit.log).not.toHaveBeenCalled();
+      },
+    );
 
     it('P3-2: attach answers 404 for no such invoice but 502 for an AO outage', async () => {
       const { svc, ao } = attachSetup();

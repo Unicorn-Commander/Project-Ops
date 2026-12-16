@@ -60,6 +60,7 @@ import type { TimeEntryService } from '../time-tracking/time-entry.service';
 import type { TimesheetService } from '../time-tracking/timesheet.service';
 import type { ReportsService } from '../time-tracking/reports.service';
 import type { BillableRollupService } from '../time-tracking/billing/billable-rollup.service';
+import { SYNC_NEEDS_BEARER_MESSAGE } from '../time-tracking/billing/accounting-ops.port';
 import type { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import type { CloneProjectOptions, ProjectsService } from '../projects/projects.service';
 // Wave 2 services (type-only imports — erased at compile time, so no runtime
@@ -1254,6 +1255,8 @@ export class ProjectOpsTools {
 
   async syncInvoiceStatus(user: User, _args: Record<string, never>) {
     const tt = this.requireTt();
+    // PO-MSD2-3: no bearer is a tool error, never a silent {synced:0}.
+    if (!this.bearerToken) throw new ToolError(SYNC_NEEDS_BEARER_MESSAGE);
     const res = await tt.rollup.syncInvoiceStatuses(this.bearerToken, {
       workspaceId: await this.workspaceFor(user),
       user,

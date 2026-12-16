@@ -39,6 +39,7 @@ const POISONED: QuoteSummary & Record<string, unknown> = {
     tax_estimate_cents: 12000,
     hourly_rate_cents: 15000,
   },
+  degraded: false,
   share_url: 'https://customers.example.dev/q/tok_synthetic',
   accepted_at: '2026-09-12T18:04:00Z',
   valid_until: '2026-10-12',
@@ -52,7 +53,7 @@ const POISONED: QuoteSummary & Record<string, unknown> = {
 };
 
 describe('maskQuoteSummaryForClient', () => {
-  it('emits exactly the whitelist — number, version, title, status, totals, share_url', () => {
+  it('emits exactly the whitelist: number, version, title, status, totals, degraded, share_url', () => {
     const masked = maskQuoteSummaryForClient(POISONED);
     expect(Object.keys(masked).sort()).toEqual([...CLIENT_QUOTE_SUMMARY_KEYS].sort());
     expect(Object.keys(masked.totals).sort()).toEqual(
@@ -76,6 +77,7 @@ describe('maskQuoteSummaryForClient', () => {
         recurring_monthly_cents: 35000,
         one_time_plus_milestones_cents: 430000,
       },
+      degraded: false,
       share_url: 'https://customers.example.dev/q/tok_synthetic',
     });
   });
@@ -104,8 +106,11 @@ describe('maskQuoteSummaryForClient', () => {
     }
   });
 
-  it('the whitelist constant itself is the six agreed keys (a widening here is a review event)', () => {
+  it('the whitelist constant itself is the seven agreed keys (a widening here is a review event)', () => {
+    // PO-MSD2-5 (Kit decision): `degraded` is the one deliberate widening; it is
+    // a boolean about the totals and carries no Customer-Ops data.
     expect([...CLIENT_QUOTE_SUMMARY_KEYS].sort()).toEqual([
+      'degraded',
       'number',
       'share_url',
       'status',
@@ -163,17 +168,46 @@ describe('readProjectQuoteRef / readCachedQuoteSummary / summaryFromCache', () =
     expect(view.share_url).toBe(REF.share_url);
   });
 
-  it('degrades to zeros (never NaN) when there is no cache at all', () => {
+  it('PO-MSD2-5: with no cache at all the totals are null + degraded, never $0 or NaN', () => {
     const view = summaryFromCache(REF, null);
     expect(view.totals).toEqual({
       currency: 'USD',
-      one_time_total_cents: 0,
-      milestone_total_cents: 0,
-      recurring_monthly_cents: 0,
-      one_time_plus_milestones_cents: 0,
+      one_time_total_cents: null,
+      milestone_total_cents: null,
+      recurring_monthly_cents: null,
+      one_time_plus_milestones_cents: null,
       hourly_rate_cents: null,
     });
+    expect(view.degraded).toBe(true);
     expect(view.status).toBe('accepted');
+  });
+
+  it('PO-MSD2-5: a cache total that is missing or unparseable is null + degraded, not 0', () => {
+    const cached = readCachedQuoteSummary({
+      quoteSummary: {
+        title: 'T',
+        totals: { one_time_total_cents: 'abc', recurring_monthly_cents: 35000 },
+      },
+    });
+    expect(cached!.totals).toEqual({
+      one_time_total_cents: null,
+      milestone_total_cents: null,
+      recurring_monthly_cents: 35000,
+    });
+    const view = summaryFromCache(REF, cached);
+    expect(view.totals.one_time_total_cents).toBeNull();
+    expect(view.totals.one_time_plus_milestones_cents).toBeNull();
+    expect(view.degraded).toBe(true);
+    expect(maskQuoteSummaryForClient(view).degraded).toBe(true);
+  });
+
+  it('a complete cache is not degraded', () => {
+    const cached = readCachedQuoteSummary({
+      quoteSummary: {
+        totals: { one_time_total_cents: 1, milestone_total_cents: 2, recurring_monthly_cents: 0 },
+      },
+    });
+    expect(summaryFromCache(REF, cached).degraded).toBe(false);
   });
 });
 
@@ -292,6 +326,57 @@ describe('normalizeQuoteSummary (tolerant reader of GET /api/quotes/:id/summary)
     expect(s.totals.one_time_total_cents).toBe(100);
     expect(s.totals.currency).toBe('USD');
     expect(s.totals.deposit_cents).toBeNull();
+  });
+
+  it.each([
+    ['missing one-time total', { milestone_total_cents: 200, recurring_monthly_cents: 0 }],
+    ['unparseable one-time total', { one_time_total_cents: 'abc', milestone_total_cents: 200 }],
+    ['blank milestone total', { one_time_total_cents: 100, milestone_total_cents: '' }],
+    [
+      'unparseable recurring scalar',
+      { one_time_total_cents: 1, milestone_total_cents: 2, recurring_monthly_cents: 'n/a' },
+    ],
+    [
+      'unparseable recurring line',
+      {
+        one_time_cents: 1,
+        milestone_cents: 2,
+        recurring: [{ interval: 'month', amount_cents: 'x' }],
+      },
+    ],
+    [
+      'unparseable recurring interval',
+      { one_time_cents: 1, milestone_cents: 2, recurring: { month_cents: 'x' } },
+    ],
+  ])('PO-MSD2-5: a %s is null + degraded, never 0', (_n, totals) => {
+    const s = normalizeQuoteSummary({ quote: { id: 'q-0001', totals } }, REF);
+    const headline = [
+      s.totals.one_time_total_cents,
+      s.totals.milestone_total_cents,
+      s.totals.recurring_monthly_cents,
+    ];
+    expect(headline).toContain(null);
+    expect(headline).not.toContain(NaN);
+    expect(s.degraded).toBe(true);
+    const masked = maskQuoteSummaryForClient(s);
+    expect(masked.degraded).toBe(true);
+    for (const k of [
+      'one_time_total_cents',
+      'milestone_total_cents',
+      'recurring_monthly_cents',
+    ] as const) {
+      if (s.totals[k] === null) expect(masked.totals[k]).toBeNull();
+    }
+  });
+
+  it('PO-MSD2-5: an absent recurring block is 0 (no commitment) and not degraded', () => {
+    const s = normalizeQuoteSummary(
+      { quote: { totals: { one_time_total_cents: 100, milestone_total_cents: 200 } } },
+      REF,
+    );
+    expect(s.totals.recurring_monthly_cents).toBe(0);
+    expect(s.totals.one_time_plus_milestones_cents).toBe(300);
+    expect(s.degraded).toBe(false);
   });
 
   it('ignores unknown keys — nothing beyond the shape is surfaced', () => {

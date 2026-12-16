@@ -6,6 +6,9 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import api from "@/lib/api";
 import { safeExternalHref } from "@/lib/safe-external-href";
+import { QUOTE_TOTALS_DEGRADED_NOTE, formatCents } from "@/lib/quote-money";
+
+export { formatCents };
 
 /**
  * Quote panel (QUOTES-CONTRACT-v1 §3): the accepted Customer-Ops quote a
@@ -15,14 +18,17 @@ import { safeExternalHref } from "@/lib/safe-external-href";
  * project has no quote or the endpoint is unavailable; degrades to the cached
  * summary with a note when Customer-Ops is not connected. Money is integer
  * cents; "Amounts exclude tax" sits next to the totals (Amendment 01 A9).
+ * PO-MSD2-5: a null headline total reads "unavailable" (never $0) and
+ * `quote.degraded` adds a note saying so, on the portal and the staff card.
  */
 
 export interface QuotePanelTotals {
   currency: string;
-  one_time_total_cents: number;
-  milestone_total_cents: number;
-  recurring_monthly_cents: number;
-  one_time_plus_milestones_cents: number;
+  /** null = Customer-Ops sent no usable figure (show "unavailable", never $0). */
+  one_time_total_cents: number | null;
+  milestone_total_cents: number | null;
+  recurring_monthly_cents: number | null;
+  one_time_plus_milestones_cents: number | null;
   hourly_rate_cents?: number | null;
   year_one_illustration_cents?: number | null;
   deposit_cents?: number | null;
@@ -34,6 +40,8 @@ export interface QuotePanelQuote {
   title: string;
   status: string;
   totals: QuotePanelTotals;
+  /** PO-MSD2-5: true when any headline total is unavailable. */
+  degraded?: boolean;
   share_url: string;
   accepted_at?: string | null;
   valid_until?: string | null;
@@ -47,15 +55,6 @@ export interface QuotePanelData {
   tax_note?: string;
   schedule_ids?: string[];
   quote?: QuotePanelQuote | null;
-}
-
-export function formatCents(cents: number | null | undefined, currency: string): string {
-  if (cents == null || !Number.isFinite(cents)) return "—";
-  try {
-    return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(cents / 100);
-  } catch {
-    return `${(cents / 100).toFixed(2)} ${currency}`;
-  }
 }
 
 const STATUS_CLASS: Record<string, string> = {
@@ -154,6 +153,12 @@ export function QuotePanel({ endpoint, variant = "staff" }: QuotePanelProps) {
       </div>
 
       <p className="text-xs text-muted-foreground">{taxNote}</p>
+
+      {quote.degraded && (
+        <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+          {QUOTE_TOTALS_DEGRADED_NOTE}
+        </p>
+      )}
 
       {!isPortal && quote.totals?.hourly_rate_cents != null && (
         <p className="text-sm text-muted-foreground">
