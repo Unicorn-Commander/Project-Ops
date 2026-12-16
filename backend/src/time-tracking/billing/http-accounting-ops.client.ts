@@ -11,6 +11,7 @@ import {
 } from './accounting-ops.port';
 import { billableRollupLive } from '../../common/workspace/feature-flags';
 import { redactText } from '../../common/logging/redact-error';
+import { moneyOrNull } from './ao-money';
 
 /**
  * Live Accounting-Ops AR client over AO's REST API:
@@ -320,7 +321,7 @@ export class HttpAccountingOpsClient extends AccountingOpsPort {
     // reading it and the finally released the claim of an invoice that may
     // exist. A malformed success is ambiguous and keeps the claim.
     const strOrNull = (v: unknown) => v === undefined || v === null || typeof v === 'string';
-    const moneyOrNull = (v: unknown) => strOrNull(v) || typeof v === 'number';
+    // PO-MSD2-1: money must PARSE, not merely be a string (shared with the GET path).
     const usable =
       typeof id === 'string' &&
       id.trim() !== '' &&

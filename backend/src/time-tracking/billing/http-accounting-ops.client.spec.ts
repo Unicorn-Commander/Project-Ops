@@ -65,6 +65,8 @@ describe('HttpAccountingOpsClient responses', () => {
     ['status number', '{"id":"inv_1","status":5}'],
     ['status object', '{"id":"inv_1","status":{"v":"draft"}}'],
     ['total object', '{"id":"inv_1","total":{}}'],
+    ['total unparseable (PO-MSD2-1)', '{"id":"inv_1","total":"abc"}'],
+    ['balance_due unparseable (PO-MSD2-1)', '{"id":"inv_1","balance_due":"NaN"}'],
     ['invoice_number object', '{"id":"inv_1","invoice_number":{"n":1}}'],
     ['journal_entry_id array', '{"id":"inv_1","journal_entry_id":[]}'],
     ['external_ref number', '{"id":"inv_1","external_ref":42}'],

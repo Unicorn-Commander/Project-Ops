@@ -974,6 +974,7 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       expect(ao.getInvoice).not.toHaveBeenCalled();
       ao.getInvoice.mockResolvedValue({
         id: 'ao-5',
+        total: '10.00',
         externalRef: 'po:ws-1:p-p1:abcd',
         raw: { external_source: 'project-ops' },
       } as any);
@@ -1002,6 +1003,45 @@ describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
       await expect(run('')).rejects.toThrow(/invoice id/);
       expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
     });
+
+    it.each([
+      ['missing', undefined],
+      ['null', null],
+      ['blank', '  '],
+      ['unparseable', 'abc'],
+      ['NaN', 'NaN'],
+    ])(
+      'PO-MSD2-1: an AO invoice with a %s total refuses the attach (422) and writes nothing',
+      async (_n, total) => {
+        const { svc, tx, audit } = attachSetup(undefined, {
+          id: 'ao-77',
+          invoiceNumber: 'INV-77',
+          status: 'sent',
+          total,
+          externalRef: 'po:ws-1:p-p1:abcd',
+          raw: { external_source: 'project-ops', total: 'AO_BODY_SECRET' },
+        });
+        const run = svc.resolveStuckClaim(
+          'ws-1',
+          user,
+          {
+            claimRef: 'claim:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            action: 'attach',
+            aoInvoiceId: 'ao-77',
+          },
+          { bearerToken: 't' },
+        );
+        await expect(run).rejects.toMatchObject({
+          status: 422,
+          message: 'Accounting-Ops invoice ao-77 has no usable total; nothing was attached',
+        });
+        expect(tx.timeEntry.updateMany).not.toHaveBeenCalled();
+        expect(tx.task.updateMany).not.toHaveBeenCalled();
+        expect(tx.project.update).not.toHaveBeenCalled();
+        expect(tx.project.updateMany).not.toHaveBeenCalled();
+        expect(audit.log).not.toHaveBeenCalled();
+      },
+    );
 
     it('P3-2: attach answers 404 for no such invoice but 502 for an AO outage', async () => {
       const { svc, ao } = attachSetup();

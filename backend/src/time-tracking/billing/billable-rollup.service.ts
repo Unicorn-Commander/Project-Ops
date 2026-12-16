@@ -7,6 +7,7 @@ import {
   NotFoundException,
   ConflictException,
   BadGatewayException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { ConfigService } from '@nestjs/config';
@@ -43,6 +44,7 @@ import {
 import { ObjectStorageNotConfiguredException } from '../../documents/object-storage.exception';
 import { CONTACT_READ_SCALAR_SELECT } from '../../common/contacts/contact-read-select';
 import { businessDateForInstant, dateOnlyToUtcDate } from '../../common/time/business-time';
+import { parseAoMoney } from './ao-money';
 
 /** Thrown inside the mark-billed tx when fewer entries than claimed were updated. */
 class ClaimLostError extends Error {
@@ -957,6 +959,15 @@ export class BillableRollupService {
           'That invoice cannot be verified as a Project-Ops invoice of this workspace',
         );
       }
+      // PO-MSD2-1: the mirror stamps the AO total as the project's billing
+      // amount (the client portal shows it). A missing or unparseable total is
+      // refused BEFORE any write; it never becomes $0.
+      const attachTotal = parseAoMoney(invoice.total);
+      if (attachTotal === null) {
+        throw new UnprocessableEntityException(
+          `Accounting-Ops invoice ${aoId} has no usable total; nothing was attached`,
+        );
+      }
       // PO-CDX30-B-R2-K1: attach the claim's task fees and project fees with
       // the same conditional stamps a normal settlement uses.
       const feeLines: FixedFeeLine[] = [
@@ -994,7 +1005,7 @@ export class BillableRollupService {
         projectIds,
         projectIds.length === 1 ? projectIds[0] : null,
         { ok: true, invoice },
-        invoice.total ?? '0',
+        invoice.total as string,
         input.claimRef,
         feeRecord?.claimStamp ?? null,
         {
