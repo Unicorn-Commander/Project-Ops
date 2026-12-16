@@ -716,6 +716,54 @@ describe('PO-SILENT-3 status sync with a refused token', () => {
   });
 });
 
+describe('PO-MSD2-2 status sync never mirrors NaN or 0 from an unparseable AO amount', () => {
+  it.each([
+    ['total', { total: 'abc', balanceDue: '10.00' }],
+    ['balance', { total: '100.00', balanceDue: 'NaN' }],
+    ['blank total', { total: '', balanceDue: '0' }],
+  ])(
+    'an unparseable %s skips that invoice, counts it failed, WARNs its id',
+    async (_n, amounts) => {
+      const { svc, ao, tx, events } = makeService({ createResult: draftInvoice });
+      tx.timeEntry.findMany.mockImplementation((async (args: any) =>
+        args.distinct?.[0] === 'invoiceRef'
+          ? [{ invoiceRef: 'inv-bad' }, { invoiceRef: 'inv-good' }]
+          : [{ projectId: args.where.invoiceRef === 'inv-bad' ? 'p-bad' : 'p-good' }]) as any);
+      ao.getInvoice.mockImplementation((async (id: string) =>
+        id === 'inv-bad'
+          ? { id, status: 'paid', ...amounts }
+          : { id, status: 'partial', total: '100.00', balanceDue: '40.10' }) as any);
+      const warn = jest.spyOn((svc as any).logger, 'warn').mockImplementation(() => undefined);
+
+      const out = await svc.syncInvoiceStatuses('tok', { workspaceId: 'ws-1', user });
+
+      expect(out).toEqual({ synced: 1, failed: 1 });
+      const updates = (tx.project.update.mock.calls as any[]).map((c) => c[0]);
+      expect(updates.map((u) => u.where.id)).toEqual(['p-good']);
+      expect(String(updates[0].data.amountPaid)).toBe('59.9');
+      for (const u of updates) expect(Number.isNaN(Number(u.data.amountPaid))).toBe(false);
+      expect(warn.mock.calls.map((c) => String(c[0])).join(' ')).toContain('inv-bad');
+      expect(events.emit).not.toHaveBeenCalledWith(
+        'project.status-changed',
+        expect.objectContaining({ projectId: 'p-bad' }),
+      );
+    },
+  );
+
+  it('a missing total or balance still mirrors the status but writes no amountPaid', async () => {
+    const { svc, ao, tx } = makeService({ createResult: draftInvoice });
+    tx.timeEntry.findMany.mockImplementation((async (args: any) =>
+      args.distinct?.[0] === 'invoiceRef'
+        ? [{ invoiceRef: 'inv-1' }]
+        : [{ projectId: 'p1' }]) as any);
+    ao.getInvoice.mockResolvedValue({ id: 'inv-1', status: 'sent', total: null } as any);
+    const out = await svc.syncInvoiceStatuses('tok', { workspaceId: 'ws-1', user });
+    expect(out).toEqual({ synced: 1, failed: 0 });
+    const data = (tx.project.update.mock.calls[0] as any[])[0].data;
+    expect(data).not.toHaveProperty('amountPaid');
+  });
+});
+
 describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
   const entry = {
     id: 'e1',

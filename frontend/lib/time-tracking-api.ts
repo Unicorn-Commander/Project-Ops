@@ -471,7 +471,8 @@ export const createBillableDraft = async (
   return data;
 };
 
-export const syncInvoiceStatus = async (): Promise<{ synced: number }> => {
+/** PO-MSD2-2: `failed` counts invoices whose AO amounts were unparseable (not mirrored). */
+export const syncInvoiceStatus = async (): Promise<{ synced: number; failed?: number }> => {
   const { data } = await api.post('/billing/sync-invoice-status');
   return data;
 };

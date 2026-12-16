@@ -44,7 +44,7 @@ import {
 import { ObjectStorageNotConfiguredException } from '../../documents/object-storage.exception';
 import { CONTACT_READ_SCALAR_SELECT } from '../../common/contacts/contact-read-select';
 import { businessDateForInstant, dateOnlyToUtcDate } from '../../common/time/business-time';
-import { parseAoMoney } from './ao-money';
+import { moneyOrNull, parseAoMoney } from './ao-money';
 
 /** Thrown inside the mark-billed tx when fewer entries than claimed were updated. */
 class ClaimLostError extends Error {
@@ -444,7 +444,7 @@ export class BillableRollupService {
     bearerToken: string | null | undefined,
     scope?: { workspaceId: string; user?: User },
     limit = 100,
-  ): Promise<{ synced: number; denied?: { status: number } }> {
+  ): Promise<{ synced: number; failed?: number; denied?: { status: number } }> {
     if (!bearerToken) return { synced: 0 };
     if (!scope?.workspaceId) {
       // No workspace context → can't fence the query under RLS; do nothing.
@@ -469,6 +469,7 @@ export class BillableRollupService {
     );
 
     let synced = 0;
+    let failed = 0;
     for (const r of refs) {
       const invoiceId = r.invoiceRef as string;
       if (isClaimRef(invoiceId)) continue; // defence in depth: a claim is not an AO id
@@ -477,14 +478,24 @@ export class BillableRollupService {
       if (isAoInvoiceDenied(inv)) {
         // PO-SILENT-3: every other call would be refused too, so stop and tell the
         // caller. The poller logs ONE ERROR per run; REST/MCP callers get an error.
-        return { synced, denied: { status: inv.status } };
+        return { synced, failed, denied: { status: inv.status } };
       }
       if (!inv || isAoInvoiceUnavailable(inv)) continue;
 
-      const total = inv.total != null ? Number(inv.total) : null;
-      const balance = inv.balanceDue != null ? Number(inv.balanceDue) : null;
+      // PO-MSD2-2: every amount AO sends must parse. A present but unparseable
+      // total or balance skips THIS invoice's mirror (never NaN, never 0),
+      // counts it as failed and is logged with the invoice id only.
+      if (!moneyOrNull(inv.total) || !moneyOrNull(inv.balanceDue)) {
+        failed += 1;
+        this.logger.warn(
+          `syncInvoiceStatuses: invoice ${invoiceId} has an unparseable amount; mirror not updated ws=${scope.workspaceId}`,
+        );
+        continue;
+      }
       const amountPaid =
-        total != null && balance != null ? Math.max(0, total - balance) : undefined;
+        inv.total != null && inv.balanceDue != null
+          ? Decimal.max(0, new Decimal(inv.total.trim()).minus(new Decimal(inv.balanceDue.trim())))
+          : undefined;
       const paymentStatus = mapPaymentStatus(inv.status);
 
       // Read affected projects + mirror onto them in one short workspace tx.
@@ -499,7 +510,7 @@ export class BillableRollupService {
             where: { id: p.projectId },
             data: {
               paymentStatus,
-              ...(amountPaid !== undefined ? { amountPaid: amountPaid as any } : {}),
+              ...(amountPaid !== undefined ? { amountPaid } : {}),
               ...(paymentStatus === PaymentStatus.PAID
                 ? { paymentReceivedDate: businessDate }
                 : {}),
@@ -518,7 +529,7 @@ export class BillableRollupService {
       this.logger.log(
         `syncInvoiceStatuses: updated ${synced} invoice mirror(s) ws=${scope.workspaceId}`,
       );
-    return { synced };
+    return { synced, failed };
   }
 
   /**

@@ -207,7 +207,17 @@ export default function BillingPage() {
   const handleSync = async () => {
     setSyncing(true);
     try {
-      const { synced } = await syncInvoiceStatus();
+      const { synced, failed = 0 } = await syncInvoiceStatus();
+      // PO-MSD2-2: an invoice whose amounts AO sent unreadable is skipped, not
+      // shown as $0; say so instead of a quiet "no changes".
+      if (failed > 0) {
+        toast({
+          title: "Some invoices were not synced",
+          description: `${failed} invoice${failed === 1 ? "" : "s"} came back from Accounting-Ops with an unreadable amount and ${failed === 1 ? "was" : "were"} left unchanged.${synced > 0 ? ` ${synced} other${synced === 1 ? "" : "s"} synced.` : ""}`,
+          variant: "destructive",
+        });
+        return;
+      }
       toast({
         title: "Invoice status synced",
         description:
