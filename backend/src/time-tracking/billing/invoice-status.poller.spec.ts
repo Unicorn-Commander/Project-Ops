@@ -1,10 +1,12 @@
 import { InvoiceStatusPoller } from './invoice-status.poller';
 import { BillableRollupService } from './billable-rollup.service';
 
-function make(opts: { token?: string; denied?: boolean }) {
+function make(opts: { token?: string; denied?: boolean; synced?: number; failed?: number }) {
   const rollup = {
     syncInvoiceStatuses: jest.fn(async () =>
-      opts.denied ? { synced: 0, denied: { status: 401 } } : { synced: 1 },
+      opts.denied
+        ? { synced: 0, denied: { status: 401 } }
+        : { synced: opts.synced ?? 1, failed: opts.failed ?? 0 },
     ),
   };
   const config = { get: jest.fn(() => opts.token) };
@@ -16,8 +18,8 @@ function make(opts: { token?: string; denied?: boolean }) {
   const logger = (poller as any).logger;
   const warn = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
   const error = jest.spyOn(logger, 'error').mockImplementation(() => undefined);
-  jest.spyOn(logger, 'log').mockImplementation(() => undefined);
-  return { poller, rollup, warn, error };
+  const log = jest.spyOn(logger, 'log').mockImplementation(() => undefined);
+  return { poller, rollup, warn, error, log };
 }
 
 describe('InvoiceStatusPoller (PO-SILENT-3)', () => {
@@ -91,5 +93,26 @@ describe('PO-MSD2-3 the poller keeps its service identity (real rollup service)'
     expect(warn).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
     expect(log.mock.calls[0][0]).toContain('mirrored 1 invoice(s)');
+  });
+});
+
+describe('PO-MSD2-FOLLOWUP-1 F-2 the poller surfaces failed mirrors', () => {
+  it('sums failed per run, names the count in the poll log and WARNs when failed > 0', async () => {
+    const { poller, warn, log } = make({ token: 'svc', synced: 1, failed: 1 });
+    await poller.poll();
+    // one failed invoice per workspace across 3 workspaces
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('3');
+    expect(warn.mock.calls[0][0]).not.toContain('svc');
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0][0]).toContain('mirrored 3 invoice(s)');
+    expect(log.mock.calls[0][0]).toContain('3 failed');
+  });
+
+  it('a clean run names 0 failed and raises no WARN', async () => {
+    const { poller, warn, log } = make({ token: 'svc' });
+    await poller.poll();
+    expect(warn).not.toHaveBeenCalled();
+    expect(log.mock.calls[0][0]).toContain('0 failed');
   });
 });
