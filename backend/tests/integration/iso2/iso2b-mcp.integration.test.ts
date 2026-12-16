@@ -49,7 +49,7 @@ const suite = RUNS ? describe : describe.skip;
  *      that match that scope, so a refusal here means B's billed/invoiceRef
  *      columns cannot have moved.
  *   B2 sync_invoice_status    mcp.tools.ts:1073 -> no bearer on the harness
- *      => { synced: 0 } (billable-rollup.service.ts:342). With a live bearer
+ *      => a ToolError before any DB access (PO-MSD2-3). With a live bearer
  *      the scan runs inside A's RLS tx (runScopedSync, :413-421) and sees
  *      exactly A's refs (:351-357), never B's.
  *   B3 approve_time           mcp.tools.ts:1014 -> 'No submitted time entries
@@ -235,10 +235,11 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
 
   it('B2 sync_invoice_status: never changes B billed/invoiceRef', async () => {
     // The tool passes its bearer through (mcp.tools.ts:1075). The harness has
-    // no bearer, so the tool short-circuits to { synced: 0 } before any DB
-    // access (billable-rollup.service.ts:342).
-    const res = await iso.toolsFor(fx.f.wsA).syncInvoiceStatus(fx.f.managerA, {});
-    expect(res).toEqual({ synced: 0 });
+    // no bearer, so the tool refuses with a ToolError before any DB access
+    // (PO-MSD2-3: a bearerless sync is an error, never { synced: 0 }).
+    await expect(iso.toolsFor(fx.f.wsA).syncInvoiceStatus(fx.f.managerA, {})).rejects.toThrow(
+      'Invoice status sync needs a bearer token; invoice statuses were not updated',
+    );
     // No scan ran, so no B row moved: the billed B entry and its project are
     // byte-identical to the beforeAll snapshot.
     expect(await admin.timeEntry.findUnique({ where: { id: fx.billedEntryB.id } })).toEqual(
@@ -267,7 +268,7 @@ suite('ISO-2B MCP money/time/automation/custom-field: A cannot touch B objects',
     const synced = await iso
       .toolsFor(fx.f.wsA, 'iso2b-mcp-bearer')
       .syncInvoiceStatus(fx.f.managerA, {});
-    expect(synced).toEqual({ synced: 1 });
+    expect(synced).toEqual({ synced: 1, failed: 0 });
     const seen = ao.getInvoice.mock.calls.map((c: unknown[]) => c[0]);
     expect(seen).toEqual(['ao-inv-A-1']);
     ao.isLive.mockReturnValue(false);
