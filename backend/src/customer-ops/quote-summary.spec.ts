@@ -53,7 +53,7 @@ const POISONED: QuoteSummary & Record<string, unknown> = {
 };
 
 describe('maskQuoteSummaryForClient', () => {
-  it('emits exactly the whitelist — number, version, title, status, totals, degraded, share_url', () => {
+  it('emits exactly the whitelist: number, version, title, status, totals, degraded, share_url', () => {
     const masked = maskQuoteSummaryForClient(POISONED);
     expect(Object.keys(masked).sort()).toEqual([...CLIENT_QUOTE_SUMMARY_KEYS].sort());
     expect(Object.keys(masked.totals).sort()).toEqual(
