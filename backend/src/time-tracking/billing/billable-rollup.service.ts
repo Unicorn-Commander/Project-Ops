@@ -497,9 +497,13 @@ export class BillableRollupService {
         );
         continue;
       }
+      // PO-MSD2-FOLLOWUP-1: amountPaid comes from the parseAoMoney results, not
+      // from inv.total again: AO may send a finite number, where .trim() throws.
+      const total = parseAoMoney(inv.total);
+      const balanceDue = parseAoMoney(inv.balanceDue);
       const amountPaid =
-        inv.total != null && inv.balanceDue != null
-          ? Decimal.max(0, new Decimal(inv.total.trim()).minus(new Decimal(inv.balanceDue.trim())))
+        total !== null && balanceDue !== null
+          ? Decimal.max(0, new Decimal(total).minus(new Decimal(balanceDue)))
           : undefined;
       const paymentStatus = mapPaymentStatus(inv.status);
 

@@ -53,12 +53,14 @@ export class InvoiceStatusPoller {
     });
 
     let total = 0;
+    let failed = 0;
     let deniedCount = 0;
     let deniedStatus = 0;
     for (const ws of workspaces) {
       try {
         const res = await this.rollup.syncInvoiceStatuses(token, { workspaceId: ws.id });
         total += res.synced;
+        failed += res.failed ?? 0;
         if (res.denied) {
           deniedCount += 1;
           deniedStatus = res.denied.status;
@@ -73,9 +75,16 @@ export class InvoiceStatusPoller {
         `Invoice status poll: Accounting-Ops refused the service token (${deniedStatus}) for ${deniedCount} of ${workspaces.length} workspace(s); invoice statuses are NOT being updated`,
       );
     }
+    if (failed > 0) {
+      // PO-MSD2-FOLLOWUP-1: the service counts unparseable invoices as failed;
+      // surface the run total (no invoice ids or amounts in this log line).
+      this.logger.warn(
+        `Invoice status poll: ${failed} invoice(s) not mirrored (unparseable amounts) across ${workspaces.length} workspace(s); their statuses are stale until the next run`,
+      );
+    }
     if (total)
       this.logger.log(
-        `Invoice status poll mirrored ${total} invoice(s) across ${workspaces.length} workspace(s)`,
+        `Invoice status poll mirrored ${total} invoice(s) with ${failed} failed across ${workspaces.length} workspace(s)`,
       );
   }
 }
