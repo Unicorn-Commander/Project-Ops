@@ -175,7 +175,7 @@ export function buildQuoteRef(
  * narrative in `billingNotes` in v1, and the panel reads the detail through to
  * Customer-Ops.
  */
-export function recurringMonthlyCents(billing: QuoteAcceptedDto['billing']): number {
+export function recurringMonthlyCents(billing: QuoteAcceptedDto['billing']): number | null {
   return blendRecurringMonthly(billing);
 }
 

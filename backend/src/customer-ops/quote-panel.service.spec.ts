@@ -203,6 +203,7 @@ describe('QuotePanelService.buildPanel', () => {
     expect(panel.source).toBe('cached');
     expect(panel.degraded!.message).not.toMatch(/CUSTOMER_OPS|env/);
     expect(Object.keys(panel.quote as object).sort()).toEqual([
+      'degraded',
       'number',
       'share_url',
       'status',

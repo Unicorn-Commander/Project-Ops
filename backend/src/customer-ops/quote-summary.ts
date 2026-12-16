@@ -9,6 +9,10 @@
  * view of that summary plus the CLIENT-role mask.
  *
  * Money is INTEGER CENTS end to end (never re-derived from tasks or time).
+ *
+ * PO-MSD2-5: a headline total that is missing or unparseable is `null`, never
+ * 0, and the summary carries `degraded: true` so the portal and the staff
+ * panel say "unavailable" instead of showing $0 to the client.
  */
 
 /** Public tax language (Amendment 01 A9) shown next to every totals block. */
@@ -24,14 +28,14 @@ export interface ProjectQuoteRef {
   schedule_ids: string[];
 }
 
-/** Totals block, integer cents. */
+/** Totals block, integer cents; null = Customer-Ops sent no usable figure (PO-MSD2-5). */
 export interface QuoteTotals {
   currency: string;
-  one_time_total_cents: number;
-  milestone_total_cents: number;
-  recurring_monthly_cents: number;
-  /** one_time + milestones (the amount Project-Ops mirrors into billingAmount). */
-  one_time_plus_milestones_cents: number;
+  one_time_total_cents: number | null;
+  milestone_total_cents: number | null;
+  recurring_monthly_cents: number | null;
+  /** one_time + milestones (the amount Project-Ops mirrors into billingAmount); null if either is. */
+  one_time_plus_milestones_cents: number | null;
   /** Optional illustration/estimate figures Customer-Ops may compute. */
   year_one_illustration_cents?: number | null;
   deposit_cents?: number | null;
@@ -48,6 +52,8 @@ export interface QuoteSummary {
   title: string;
   status: string;
   totals: QuoteTotals;
+  /** PO-MSD2-5: true when any headline total is null (unavailable, not $0). */
+  degraded: boolean;
   share_url: string;
   valid_until?: string | null;
   accepted_at?: string | null;
@@ -71,11 +77,13 @@ export interface ClientQuoteSummary {
   status: string;
   totals: {
     currency: string;
-    one_time_total_cents: number;
-    milestone_total_cents: number;
-    recurring_monthly_cents: number;
-    one_time_plus_milestones_cents: number;
+    one_time_total_cents: number | null;
+    milestone_total_cents: number | null;
+    recurring_monthly_cents: number | null;
+    one_time_plus_milestones_cents: number | null;
   };
+  /** PO-MSD2-5: the portal shows "unavailable" for a null total when this is true. */
+  degraded: boolean;
   share_url: string;
 }
 
@@ -85,6 +93,7 @@ const CLIENT_SUMMARY_KEYS: ReadonlyArray<keyof ClientQuoteSummary> = [
   'title',
   'status',
   'totals',
+  'degraded',
   'share_url',
 ];
 
@@ -104,6 +113,7 @@ export function maskQuoteSummaryForClient(s: QuoteSummary): ClientQuoteSummary {
       recurring_monthly_cents: s.totals.recurring_monthly_cents,
       one_time_plus_milestones_cents: s.totals.one_time_plus_milestones_cents,
     },
+    degraded: s.degraded,
     share_url: s.share_url,
   };
 }
@@ -120,18 +130,36 @@ function asOptString(v: unknown): string | null {
   return typeof v === 'string' && v.trim() ? v : null;
 }
 
-/** Integer cents or 0; tolerates numeric strings ("1234"). Never NaN. */
-export function asCents(v: unknown): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v);
-  if (typeof v === 'string' && v.trim() && Number.isFinite(Number(v))) return Math.round(Number(v));
-  return 0;
-}
-
-function asOptCents(v: unknown): number | null {
-  if (v === null || v === undefined || v === '') return null;
+/**
+ * Integer cents, or null when the value is missing or unparseable; tolerates
+ * numeric strings ("1234"). Never NaN and never a silent 0 (PO-MSD2-5).
+ */
+export function asCents(v: unknown): number | null {
   if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v);
   if (typeof v === 'string' && v.trim() && Number.isFinite(Number(v))) return Math.round(Number(v));
   return null;
+}
+
+function isAbsent(v: unknown): boolean {
+  return v === undefined || v === null;
+}
+
+/** a + b, or null when either is unavailable. */
+function sumOrNull(a: number | null, b: number | null): number | null {
+  return a === null || b === null ? null : a + b;
+}
+
+/** True when any headline total is unavailable. */
+function totalsDegraded(t: {
+  one_time_total_cents: number | null;
+  milestone_total_cents: number | null;
+  recurring_monthly_cents: number | null;
+}): boolean {
+  return (
+    t.one_time_total_cents === null ||
+    t.milestone_total_cents === null ||
+    t.recurring_monthly_cents === null
+  );
 }
 
 function asVersion(v: unknown): number {
@@ -180,10 +208,10 @@ export interface CachedQuoteSummary {
   currency: string;
   status: string;
   totals: {
-    one_time_total_cents: number;
-    milestone_total_cents: number;
+    one_time_total_cents: number | null;
+    milestone_total_cents: number | null;
     /** Blended per month (month + quarter/3 + year/12); per-interval detail stays in Customer-Ops (§3). */
-    recurring_monthly_cents: number;
+    recurring_monthly_cents: number | null;
   };
 }
 
@@ -216,13 +244,18 @@ export function maskProjectQuoteRefForClient(ref: ProjectQuoteRef): {
   return { number: ref.number, version: ref.version, share_url: ref.share_url };
 }
 
-/** Build the staff view from the ids + cache alone (Customer-Ops unreachable/unconfigured). */
+/**
+ * Build the staff view from the ids + cache alone (Customer-Ops
+ * unreachable/unconfigured). No cache, or a cache total that does not parse,
+ * is null + degraded, never $0 (PO-MSD2-5).
+ */
 export function summaryFromCache(
   ref: ProjectQuoteRef,
   cached: CachedQuoteSummary | null,
 ): QuoteSummary {
-  const one = cached?.totals.one_time_total_cents ?? 0;
-  const ms = cached?.totals.milestone_total_cents ?? 0;
+  const one = cached ? cached.totals.one_time_total_cents : null;
+  const ms = cached ? cached.totals.milestone_total_cents : null;
+  const recurring = cached ? cached.totals.recurring_monthly_cents : null;
   return {
     customer_ops_quote_id: ref.customer_ops_quote_id,
     number: ref.number,
@@ -233,10 +266,15 @@ export function summaryFromCache(
       currency: cached?.currency ?? 'USD',
       one_time_total_cents: one,
       milestone_total_cents: ms,
-      recurring_monthly_cents: cached?.totals.recurring_monthly_cents ?? 0,
-      one_time_plus_milestones_cents: one + ms,
+      recurring_monthly_cents: recurring,
+      one_time_plus_milestones_cents: sumOrNull(one, ms),
       hourly_rate_cents: null,
     },
+    degraded: totalsDegraded({
+      one_time_total_cents: one,
+      milestone_total_cents: ms,
+      recurring_monthly_cents: recurring,
+    }),
     share_url: ref.share_url,
   };
 }
@@ -259,8 +297,12 @@ export function summaryFromCache(
  * This is the only implementation of the rule: the federation adapter's
  * `recurringMonthlyCents` delegates here instead of writing it a second time
  * with its own tie-break.
+ *
+ * PO-MSD2-5: an ABSENT recurring block is 0 (the contract: absent/empty = no
+ * recurring commitment); a PRESENT amount that does not parse makes the whole
+ * figure null (unavailable), never a silent 0.
  */
-export function blendRecurringMonthly(totals: any): number {
+export function blendRecurringMonthly(totals: any): number | null {
   const r = totals?.recurring;
 
   if (Array.isArray(r)) {
@@ -270,6 +312,7 @@ export function blendRecurringMonthly(totals: any): number {
       let year = 0;
       for (const line of r) {
         const amount = asCents(line?.amount_cents);
+        if (amount === null) return null;
         if (line?.interval === 'quarter') quarter += amount;
         else if (line?.interval === 'year') year += amount;
         else month += amount;
@@ -282,16 +325,20 @@ export function blendRecurringMonthly(totals: any): number {
     if (r.monthly_equivalent_cents !== undefined && r.monthly_equivalent_cents !== null) {
       return asCents(r.monthly_equivalent_cents);
     }
-    return Math.round(
-      asCents(r.month_cents) + asCents(r.quarter_cents) / 3 + asCents(r.year_cents) / 12,
-    );
+    // An interval the block does not mention has no lines; a present one must parse.
+    const part = (v: unknown) => (isAbsent(v) ? 0 : asCents(v));
+    const month = part(r.month_cents);
+    const quarter = part(r.quarter_cents);
+    const year = part(r.year_cents);
+    if (month === null || quarter === null || year === null) return null;
+    return Math.round(month + quarter / 3 + year / 12);
   }
 
   const scalar =
     totals?.recurring_monthly_cents ??
     totals?.recurring_monthly_total_cents ??
     totals?.recurring_monthly_total;
-  return scalar === undefined || scalar === null || scalar === '' ? 0 : asCents(scalar);
+  return isAbsent(scalar) ? 0 : asCents(scalar);
 }
 
 /**
@@ -309,13 +356,15 @@ export function normalizeQuoteSummary(raw: unknown, fallback: ProjectQuoteRef): 
   const body: any = raw && typeof raw === 'object' ? raw : {};
   const q: any = body.quote && typeof body.quote === 'object' ? body.quote : body;
   const t: any = q.totals && typeof q.totals === 'object' ? q.totals : q;
+  // PO-MSD2-5: one-time and milestone totals are required on the wire; a
+  // missing or unparseable one is null (shown "unavailable"), never 0.
   const one = asCents(t.one_time_total_cents ?? t.one_time_total ?? t.one_time_cents);
   const ms = asCents(t.milestone_total_cents ?? t.milestone_total ?? t.milestone_cents);
   const recurring = blendRecurringMonthly(t);
   const hourlyRate =
     t.hourly_primary && typeof t.hourly_primary === 'object'
-      ? asOptCents(t.hourly_primary.rate_cents)
-      : asOptCents(t.hourly_rate_cents);
+      ? asCents(t.hourly_primary.rate_cents)
+      : asCents(t.hourly_rate_cents);
   return {
     customer_ops_quote_id: asString(
       q.id ?? q.customer_ops_quote_id,
@@ -330,14 +379,19 @@ export function normalizeQuoteSummary(raw: unknown, fallback: ProjectQuoteRef): 
       one_time_total_cents: one,
       milestone_total_cents: ms,
       recurring_monthly_cents: recurring,
-      one_time_plus_milestones_cents: one + ms,
-      year_one_illustration_cents: asOptCents(
+      one_time_plus_milestones_cents: sumOrNull(one, ms),
+      year_one_illustration_cents: asCents(
         t.year_one_illustration_cents ?? t.year_one_illustration ?? t.year_one_cents,
       ),
-      deposit_cents: asOptCents(t.deposit_cents),
-      tax_estimate_cents: asOptCents(t.tax_estimate_cents),
+      deposit_cents: asCents(t.deposit_cents),
+      tax_estimate_cents: asCents(t.tax_estimate_cents),
       hourly_rate_cents: hourlyRate,
     },
+    degraded: totalsDegraded({
+      one_time_total_cents: one,
+      milestone_total_cents: ms,
+      recurring_monthly_cents: recurring,
+    }),
     share_url: asString(q.share_url, fallback.share_url),
     valid_until: asOptString(q.valid_until),
     accepted_at: asOptString(q.accepted_at),
