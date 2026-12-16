@@ -788,6 +788,28 @@ describe('PO-MSD2-2 status sync never mirrors NaN or 0 from an unparseable AO am
     const data = (tx.project.update.mock.calls[0] as any[])[0].data;
     expect(data).not.toHaveProperty('amountPaid');
   });
+
+  it('PO-MSD2-FOLLOWUP-1 F-1: a numeric AO total/balance mirrors the parsed difference without throwing', async () => {
+    // moneyOrNull also accepts finite numbers, so a numeric AO body passes the
+    // validity gate; the mirror must then use the parsed values, not .trim().
+    const { svc, ao, tx } = makeService({ createResult: draftInvoice });
+    tx.timeEntry.findMany.mockImplementation((async (args: any) =>
+      args.distinct?.[0] === 'invoiceRef'
+        ? [{ invoiceRef: 'inv-1' }]
+        : [{ projectId: 'p1' }]) as any);
+    ao.getInvoice.mockResolvedValue({
+      id: 'inv-1',
+      status: 'partial',
+      total: 100,
+      balanceDue: 40.1,
+    } as any);
+
+    const out = await svc.syncInvoiceStatuses('tok', { workspaceId: 'ws-1', user });
+
+    expect(out).toEqual({ synced: 1, failed: 0 });
+    const data = (tx.project.update.mock.calls[0] as any[])[0].data;
+    expect(String(data.amountPaid)).toBe('59.9');
+  });
 });
 
 describe('MONEY-A r2 issue INVALID_RESPONSE, claim sync, reconcile', () => {
