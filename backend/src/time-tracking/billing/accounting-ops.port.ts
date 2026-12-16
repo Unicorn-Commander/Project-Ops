@@ -109,3 +109,7 @@ export abstract class AccountingOpsPort {
     ctx: AoCallContext,
   ): Promise<AoInvoice | AoInvoiceDenied | AoInvoiceUnavailable | null>;
 }
+
+/** PO-MSD2-3: the fixed refusal for an invoice status sync with no bearer token. */
+export const SYNC_NEEDS_BEARER_MESSAGE =
+  'Invoice status sync needs a bearer token; invoice statuses were not updated';

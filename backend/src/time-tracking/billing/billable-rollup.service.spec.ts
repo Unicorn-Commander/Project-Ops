@@ -4,7 +4,7 @@ import { BillableRollupService } from './billable-rollup.service';
 import { HttpAccountingOpsClient } from './http-accounting-ops.client';
 import { ObjectStorageNotConfiguredException } from '../../documents/object-storage.exception';
 import { BillableDraftAssembler } from './billable-draft.assembler';
-import { assertSyncNotDenied } from './billing.controller';
+import { assertSyncNotDenied, BillingController } from './billing.controller';
 import { BillableGroupBy } from '../dto/create-billable-draft.dto';
 import { isClaimRef, isCompleteClaimRef } from './claim-ref';
 
@@ -713,6 +713,32 @@ describe('PO-SILENT-3 status sync with a refused token', () => {
     expect(out.synced).toBe(0);
     expect(out.denied).toEqual({ status: 401 });
     expect(ao.getInvoice).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('PO-MSD2-3 a status sync without a bearer is an error, not synced:0', () => {
+  it.each([null, undefined, ''])(
+    'bearer %p: 401 with the fixed message, nothing read',
+    async (tok) => {
+      const { svc, ao, tx } = makeService({ createResult: draftInvoice });
+      await expect(
+        svc.syncInvoiceStatuses(tok as any, { workspaceId: 'ws-1', user }),
+      ).rejects.toMatchObject({
+        status: 401,
+        message: 'Invoice status sync needs a bearer token; invoice statuses were not updated',
+      });
+      expect(tx.timeEntry.findMany).not.toHaveBeenCalled();
+      expect(ao.getInvoice).not.toHaveBeenCalled();
+    },
+  );
+
+  it('the REST route answers 401 when no Authorization bearer reaches it', async () => {
+    const { svc } = makeService({ createResult: draftInvoice });
+    const ctrl = new BillingController(svc);
+    await expect(ctrl.syncStatus('ws-1', user, undefined)).rejects.toMatchObject({ status: 401 });
+    await expect(ctrl.syncStatus('ws-1', user, 'Basic abc')).rejects.toMatchObject({
+      status: 401,
+    });
   });
 });
 

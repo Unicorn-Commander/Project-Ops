@@ -8,6 +8,7 @@ import {
   ConflictException,
   BadGatewayException,
   UnprocessableEntityException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { ConfigService } from '@nestjs/config';
@@ -45,6 +46,7 @@ import { ObjectStorageNotConfiguredException } from '../../documents/object-stor
 import { CONTACT_READ_SCALAR_SELECT } from '../../common/contacts/contact-read-select';
 import { businessDateForInstant, dateOnlyToUtcDate } from '../../common/time/business-time';
 import { moneyOrNull, parseAoMoney } from './ao-money';
+import { SYNC_NEEDS_BEARER_MESSAGE } from './accounting-ops.port';
 
 /** Thrown inside the mark-billed tx when fewer entries than claimed were updated. */
 class ClaimLostError extends Error {
@@ -426,7 +428,8 @@ export class BillableRollupService {
   /**
    * Pull invoice status from AO for billed entries and mirror onto the Project
    * billing fields. AO has no webhooks, so this is poll-driven. Requires a
-   * bearer (service token in the poller, or the user's token on demand).
+   * bearer (service token in the poller, or the user's token on demand); a
+   * call without one is a 401 (PO-MSD2-3), never a silent synced:0.
    *
    * SUITE TENANCY (§6): the DB reads/writes are workspace-scoped and MUST run on
    * a workspace RLS tx — under live RLS a cross-workspace scan is illegal. Pass
@@ -445,7 +448,9 @@ export class BillableRollupService {
     scope?: { workspaceId: string; user?: User },
     limit = 100,
   ): Promise<{ synced: number; failed?: number; denied?: { status: number } }> {
-    if (!bearerToken) return { synced: 0 };
+    // PO-MSD2-3: no bearer means AO was never asked; that is an error for the
+    // caller, not "synced 0". The poller always passes its service token.
+    if (!bearerToken) throw new UnauthorizedException(SYNC_NEEDS_BEARER_MESSAGE);
     if (!scope?.workspaceId) {
       // No workspace context → can't fence the query under RLS; do nothing.
       this.logger.debug('syncInvoiceStatuses skipped: no workspace scope provided');

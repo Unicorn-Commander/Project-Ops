@@ -1194,6 +1194,17 @@ describe('ProjectOpsTools — agent-surface gap tools', () => {
     );
   });
 
+  it('PO-MSD2-3: sync_invoice_status without a bearer is a tool error, not synced:0', async () => {
+    const { tools, rollup } = makeGapTools();
+    (rollup as any).syncInvoiceStatuses = jest.fn(async () => ({ synced: 0 }));
+    const run = tools.syncInvoiceStatus(admin, {});
+    await expect(run).rejects.toBeInstanceOf(ToolError);
+    await expect(run).rejects.toThrow(
+      'Invoice status sync needs a bearer token; invoice statuses were not updated',
+    );
+    expect((rollup as any).syncInvoiceStatuses).not.toHaveBeenCalled();
+  });
+
   it('archive_project rejects CLIENT and requires an identifier (gate fires pre-DB)', async () => {
     const { tools } = makeGapTools();
     await expect(tools.archiveProject(client, { projectNumber: 'P-1' })).rejects.toThrow(
