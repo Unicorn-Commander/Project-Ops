@@ -138,11 +138,11 @@ export function CreateDraftModal({
       onCreated(res);
 
       if (res.status !== "INVOICED") {
-        // PO-FIRST-SEEN-BATCH-1: the UI shows plain mapped copy; the raw
-        // Accounting-Ops diagnostic stays in the console log only.
-        logger.warn(
-          `draft saved but not issued (reason=${res.reason}): ${res.message}`,
-        );
+        // PO-FIRST-SEEN-BATCH-1 (FS1-2): the UI shows plain mapped copy and
+        // the browser log carries only the safe reason code; the raw
+        // Accounting-Ops diagnostic (res.message) stays in the server log
+        // (billable-rollup.service.ts) and is never written to the console.
+        logger.warn(`draft saved but not issued (reason=${res.reason})`);
       }
 
       if (res.status === "INVOICED") {

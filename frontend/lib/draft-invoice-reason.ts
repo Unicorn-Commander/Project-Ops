@@ -3,8 +3,9 @@
 // diagnostic text (e.g. "Accounting-Ops returned 503 (Service Unavailable):
 // ...") — an operator detail, not help for the person creating the invoice.
 // The UI must map the DRAFT_ONLY/DRAFT `reason` to plain copy instead; the
-// raw message stays in the console/server log (see the log lines in
-// billable-rollup.service.ts and the billing page's handleCreated).
+// raw message stays in the server log only (the log lines in
+// billable-rollup.service.ts) and the browser log carries the reason code,
+// never the server text (FS1-2).
 // The "Connect Accounting-Ops" pointer is kept by the callers.
 
 const DRAFT_NOT_ISSUED_COPY: Record<string, string> = {

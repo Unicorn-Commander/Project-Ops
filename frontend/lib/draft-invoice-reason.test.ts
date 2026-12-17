@@ -10,7 +10,9 @@ import {
 // PO-FIRST-SEEN-BATCH-1: a draft saved but not issued (DRAFT_ONLY or DRAFT)
 // used to show the raw Accounting-Ops diagnostic (e.g. "Accounting-Ops
 // returned 503 (Service Unavailable): ..."). The UI maps the reason to plain
-// help copy; the raw message stays in the console/server log.
+// help copy; the raw message stays in the server log
+// (billable-rollup.service.ts) and the browser log carries only the reason
+// code (FS1-2).
 
 test("each DRAFT_ONLY/DRAFT reason maps to plain help copy", () => {
   const notEntitled = draftInvoiceNotIssuedCopy("NOT_ENTITLED");
@@ -94,20 +96,24 @@ test("the modal toasts and banner use the mapper, not the raw message", () => {
   );
 });
 
-test("the modal logs the raw message when the draft is not issued", () => {
+test("the modal log carries only the reason code, not the raw AO message", () => {
   ok(
     modal.includes("draft saved but not issued"),
-    "the modal must log the not-issued raw message",
+    "the modal must log the not-issued outcome",
   );
   const logAt = modal.indexOf("draft saved but not issued");
   const logCall = modal.slice(logAt - 80, logAt + 200);
   ok(
-    logCall.includes("res.message"),
-    "the log line must carry the raw res.message; got: " + logCall,
+    logCall.includes("res.reason"),
+    "the log line must carry the safe reason code; got: " + logCall,
   );
   ok(
     logCall.includes("logger.warn("),
-    "the raw message must reach the console log",
+    "the not-issued outcome must reach the console log",
+  );
+  ok(
+    !logCall.includes("res.message"),
+    "FS1-2: the log line must not carry the raw res.message (AO diagnostic); got: " + logCall,
   );
 });
 
