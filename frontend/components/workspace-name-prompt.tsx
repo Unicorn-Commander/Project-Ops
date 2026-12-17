@@ -10,6 +10,9 @@ import { useToast } from "@/components/ui/use-toast";
 import { useWorkspace } from "@/components/workspace-provider";
 import { cleanWorkspaceName, shouldPromptWorkspaceName } from "@/lib/workspace-name-prompt";
 import { renameWorkspace } from "@/lib/workspaces-api";
+import { workspaceRenameFailureCopy } from "@/lib/workspace-rename-error";
+import { logSafeError } from "@/lib/log-safe-error";
+import { logger } from "@/lib/logger";
 
 /**
  * Banner above the dashboard content asking an OWNER or ADMIN to name a
@@ -35,10 +38,15 @@ export function WorkspaceNamePrompt() {
       addWorkspace({ ...activeWorkspace, ...renamed, needsName: false });
       await refreshWorkspaces();
       toast({ title: "Workspace named", description: `This workspace is now ${renamed.displayName}.` });
-    } catch (e: any) {
+    } catch (e: unknown) {
+      // PO-FIRST-SEEN-BATCH-1 (FS1-1): never echo the backend message
+      // verbatim (e.g. the minimum-role refusal when access changed before
+      // the save), and never log it either: the console line carries only
+      // what logSafeError allows (message + HTTP status).
+      logger.error("workspace rename failed: " + logSafeError(e));
       toast({
         title: "Could not rename the workspace",
-        description: e?.response?.data?.message ?? "Try again.",
+        description: workspaceRenameFailureCopy(e),
         variant: "destructive",
       });
     } finally {

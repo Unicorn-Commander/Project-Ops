@@ -606,7 +606,7 @@ export default function DocumentsPage() {
               body={
                 searchTerm
                   ? "Try a different search, or clear the filter."
-                  : "Upload a file to attach it to a project. S3-compatible storage with your team and clients."
+                  : "Upload a file to attach it to a project. Files are shared with your team and clients as needed."
               }
               action={
                 !searchTerm && (

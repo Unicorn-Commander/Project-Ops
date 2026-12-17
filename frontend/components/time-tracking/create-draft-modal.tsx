@@ -59,6 +59,8 @@ import {
   type ProjectOption,
 } from "@/lib/time-tracking-api";
 import { isTimeTrackingOffError } from "@/lib/time-tracking-off";
+import { draftInvoiceNotIssuedCopy } from "@/lib/draft-invoice-reason";
+import { logger } from "@/lib/logger";
 
 interface Props {
   isOpen: boolean;
@@ -135,6 +137,14 @@ export function CreateDraftModal({
       setResult(res);
       onCreated(res);
 
+      if (res.status !== "INVOICED") {
+        // PO-FIRST-SEEN-BATCH-1 (FS1-2): the UI shows plain mapped copy and
+        // the browser log carries only the safe reason code; the raw
+        // Accounting-Ops diagnostic (res.message) stays in the server log
+        // (billable-rollup.service.ts) and is never written to the console.
+        logger.warn(`draft saved but not issued (reason=${res.reason})`);
+      }
+
       if (res.status === "INVOICED") {
         toast({
           title: "Invoice issued",
@@ -145,14 +155,13 @@ export function CreateDraftModal({
       } else if (issue && res.status === "DRAFT") {
         toast({
           title: "Invoice remains a draft",
-          description: res.message,
+          description: draftInvoiceNotIssuedCopy(res.reason),
         });
       } else {
         // DRAFT_ONLY is informational, not a failure.
         toast({
           title: "Draft created",
-          description:
-            res.message || "Accounting-Ops is not connected — draft saved.",
+          description: draftInvoiceNotIssuedCopy(res.reason),
         });
       }
     } catch (e: any) {
@@ -334,7 +343,7 @@ export function CreateDraftModal({
                       Draft saved — not invoiced ({prettyEnum(result.reason)})
                     </p>
                     <p className="mt-0.5 text-xs text-amber-700/80 dark:text-amber-300/80">
-                      {result.message}
+                      {draftInvoiceNotIssuedCopy(result.reason)}
                     </p>
                     <p className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-200">
                       <PlugZap className="h-3.5 w-3.5" />

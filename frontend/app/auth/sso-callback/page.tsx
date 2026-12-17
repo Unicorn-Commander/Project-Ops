@@ -30,7 +30,11 @@ function SsoCallbackInner() {
     }
 
     if (!token) {
-      setError("No authentication token returned from SSO.");
+      // PO-FIRST-SEEN-BATCH-1: the member who just signed in sees a plain
+      // sentence (sign-in did not complete) plus the "Back to sign in" retry
+      // below — never an operator/dev detail about what the SSO handoff
+      // carried (or did not).
+      setError("Sign-in did not complete. Please try again.");
       return;
     }
 
