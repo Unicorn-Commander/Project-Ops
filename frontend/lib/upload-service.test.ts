@@ -29,10 +29,8 @@ test("the helper keys on 503 + the stable code", () => {
   assert.match(src, /status === 503 && code === STORAGE_OFF_CODE/);
 });
 
-test("every refusal path funnels through the helper", () => {
-  const funnels = [...src.matchAll(/storageOffError\(error\);/g)];
-  // getDownloadUrl and uploadFile
-  assert.equal(funnels.length, 2);
+test("upload storage refusals funnel through the helper", () => {
+  assert.match(src, /catch \(error\) \{[^}]*const storageOff = storageOffError\(error\);\s*if \(storageOff\) throw storageOff;/);
 });
 
 test("the shared upload modal sends a multipart file and optional project through the API", () => {

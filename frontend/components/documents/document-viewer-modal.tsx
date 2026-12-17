@@ -13,12 +13,10 @@ import { Button } from '@/components/ui/button';
 import { Download, FileText } from 'lucide-react';
 import { PDFViewer } from './pdf-viewer';
 import { ImageViewer } from './image-viewer';
-import { OfficeViewer } from './office-viewer';
 import { MarkdownViewer } from './markdown-viewer';
 import { viewerKind } from '@/lib/document-viewer-kind';
 import { documentViewUrl } from '@/lib/document-transfer';
 import { previewUrlForDocument } from '@/lib/document-preview-url';
-import { getDownloadUrl } from '@/lib/upload-service';
 import { logSafeError } from '@/lib/log-safe-error';
 
 interface Document {
@@ -46,12 +44,8 @@ export function DocumentViewerModal({
     let closed = false;
     let blobUrl: string | undefined;
 
-    previewUrlForDocument(
-      document,
-      { presignedUrl: getDownloadUrl, blobUrl: documentViewUrl },
-      process.env.NEXT_PUBLIC_DOCUMENT_PREVIEW_ORIGIN,
-    ).then((url) => {
-      if (url?.startsWith('blob:')) blobUrl = url;
+    previewUrlForDocument(document, documentViewUrl).then((url) => {
+      blobUrl = url ?? undefined;
       if (closed) {
         if (blobUrl) URL.revokeObjectURL(blobUrl);
       } else {
@@ -96,16 +90,18 @@ export function DocumentViewerModal({
         </DialogHeader>
 
         <div className="flex-1 overflow-hidden min-h-0">
-          {fileUrl === undefined && (
+          {kind === 'office' && (
+            <p className="p-6 text-center text-muted-foreground">
+              Preview is not available for this file type.
+            </p>
+          )}
+          {kind !== 'office' && kind !== 'download' && fileUrl === undefined && (
             <p role="status" className="p-6 text-center text-muted-foreground">
               {failed ? 'Preview unavailable. Download the document to view it.' : 'Loading preview…'}
             </p>
           )}
           {fileUrl && kind === 'pdf' && <PDFViewer fileUrl={fileUrl} />}
           {fileUrl && kind === 'image' && <ImageViewer fileUrl={fileUrl} fileName={document.fileName} />}
-          {fileUrl && kind === 'office' && (
-            <OfficeViewer fileUrl={fileUrl} fileName={document.fileName} onDownload={onDownload} />
-          )}
           {fileUrl && kind === 'markdown' && <MarkdownViewer fileUrl={fileUrl} fileName={document.fileName} />}
           {fileUrl && kind === 'text' && (
             <div className="h-full p-6">
@@ -117,7 +113,7 @@ export function DocumentViewerModal({
               />
             </div>
           )}
-          {fileUrl === null && (
+          {kind === 'download' && (
             <div className="flex items-center justify-center h-full">
               <div className="text-center">
                 <FileText className="h-16 w-16 mx-auto mb-4 text-muted-foreground/70" />

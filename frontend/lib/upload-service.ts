@@ -32,22 +32,6 @@ export interface DocumentResponse {
 }
 
 /**
- * Get the signed URL for an explicitly configured external Office viewer.
- * Browser downloads use the authenticated backend attachment route.
- */
-export async function getDownloadUrl(documentId: string): Promise<string> {
-  try {
-    const response = await api.get<{ url: string }>(`/documents/${documentId}/download-url`);
-    return response.data.url;
-  } catch (error) {
-    console.error('Error getting download URL:', logSafeError(error));
-    const storageOff = storageOffError(error);
-    if (storageOff) throw storageOff;
-    throw new Error('Failed to get download URL. Please try again.');
-  }
-}
-
-/**
  * Upload a file through the authenticated backend proxy.
  */
 export async function uploadFile(

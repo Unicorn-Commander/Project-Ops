@@ -12,7 +12,6 @@ test("script-capable types are never shown inline", () => {
 });
 
 test("a text/html upload resolves to the download card, not an iframe", () => {
-  // 'download' is the only branch that renders no iframe.
   equal(viewerKind("text/html", "report.html"), "download");
 });
 
