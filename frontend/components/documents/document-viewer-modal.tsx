@@ -39,18 +39,19 @@ export function DocumentViewerModal({
   onDownload,
   onClose,
 }: DocumentViewerModalProps) {
-  const [fileUrl, setFileUrl] = useState<string>();
+  const [fileUrl, setFileUrl] = useState<string | null>();
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let closed = false;
     let blobUrl: string | undefined;
 
-    previewUrlForDocument(document, {
-      presignedUrl: getDownloadUrl,
-      blobUrl: documentViewUrl,
-    }).then((url) => {
-      if (url.startsWith('blob:')) blobUrl = url;
+    previewUrlForDocument(
+      document,
+      { presignedUrl: getDownloadUrl, blobUrl: documentViewUrl },
+      process.env.NEXT_PUBLIC_DOCUMENT_PREVIEW_ORIGIN,
+    ).then((url) => {
+      if (url?.startsWith('blob:')) blobUrl = url;
       if (closed) {
         if (blobUrl) URL.revokeObjectURL(blobUrl);
       } else {
@@ -95,7 +96,7 @@ export function DocumentViewerModal({
         </DialogHeader>
 
         <div className="flex-1 overflow-hidden min-h-0">
-          {!fileUrl && kind !== 'download' && (
+          {fileUrl === undefined && (
             <p role="status" className="p-6 text-center text-muted-foreground">
               {failed ? 'Preview unavailable. Download the document to view it.' : 'Loading preview…'}
             </p>
@@ -116,12 +117,12 @@ export function DocumentViewerModal({
               />
             </div>
           )}
-          {kind === 'download' && (
+          {fileUrl === null && (
             <div className="flex items-center justify-center h-full">
               <div className="text-center">
                 <FileText className="h-16 w-16 mx-auto mb-4 text-muted-foreground/70" />
                 <p className="text-muted-foreground mb-2 font-semibold">
-                  Preview not available for this file type
+                  Preview unavailable
                 </p>
                 <p className="text-sm text-muted-foreground mb-4">
                   File type: {document.mimeType}

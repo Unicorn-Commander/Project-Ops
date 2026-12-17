@@ -32,8 +32,8 @@ export interface DocumentResponse {
 }
 
 /**
- * Get the presigned download URL for a document. The route returns { url }
- * (backend documents.controller.ts), same shape document-list.tsx consumes.
+ * Get the signed URL for an explicitly configured external Office viewer.
+ * Browser downloads use the authenticated backend attachment route.
  */
 export async function getDownloadUrl(documentId: string): Promise<string> {
   try {

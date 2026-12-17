@@ -1,21 +1,12 @@
-/**
- * PO-OFFICE-PREVIEW-1: which URL a document preview gets. The external
- * Office/Google viewers fetch the file themselves, so an Office document
- * must get the short-lived presigned https URL from
- * GET /documents/:id/download-url; a blob: URL made in the browser is
- * unreachable for a remote viewer and renders a blank preview. Every other
- * inline viewer keeps the authenticated blob path. The fetchers are injected
- * so the routing is a pure function, unit-testable without React or a DOM.
- */
 import { viewerKind } from './document-viewer-kind.ts';
 
-export interface PreviewUrlDocument {
+interface PreviewUrlDocument {
   id: string;
   mimeType: string;
   fileName: string;
 }
 
-export interface PreviewUrlFetchers {
+interface PreviewUrlFetchers {
   presignedUrl: (documentId: string) => Promise<string>;
   blobUrl: (documentId: string) => Promise<string>;
 }
@@ -23,9 +14,22 @@ export interface PreviewUrlFetchers {
 export async function previewUrlForDocument(
   doc: PreviewUrlDocument,
   fetchers: PreviewUrlFetchers,
-): Promise<string> {
-  if (viewerKind(doc.mimeType, doc.fileName) === 'office') {
-    return fetchers.presignedUrl(doc.id);
+  publicStorageOrigin?: string,
+): Promise<string | null> {
+  const kind = viewerKind(doc.mimeType, doc.fileName);
+  if (kind === 'download') return null;
+  if (kind !== 'office') return fetchers.blobUrl(doc.id);
+  if (!publicStorageOrigin) return null;
+
+  // External viewers fetch the file themselves. Use only the explicitly
+  // configured public HTTPS origin before handing off a signed URL.
+  try {
+    const origin = new URL(publicStorageOrigin);
+    if (origin.protocol !== 'https:') return null;
+    const url = new URL(await fetchers.presignedUrl(doc.id));
+    if (url.origin === origin.origin && !url.username && !url.password) return url.href;
+  } catch {
+    // A missing or invalid viewer URL leaves the backend download available.
   }
-  return fetchers.blobUrl(doc.id);
+  return null;
 }
