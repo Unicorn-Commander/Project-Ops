@@ -12,7 +12,9 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
  * per call, so we don't need to track sessions on our side.
  */
 
-import { All, Controller, Logger, Req, Res, UseGuards } from '@nestjs/common';
+import { All, Controller, Logger, Optional, Req, Res, UseGuards } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { resolvePublicOrigin } from '../auth/oauth-discovery/oauth-discovery.service';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { Request, Response } from 'express';
@@ -42,6 +44,7 @@ export class McpController {
   constructor(
     private readonly mcp: McpService,
     private readonly workspace: WorkspaceContextService,
+    @Optional() private readonly config?: ConfigService,
   ) {}
 
   @All()
@@ -130,6 +133,7 @@ export class McpController {
     }
 
     try {
+      const apiOrigin = resolvePublicOrigin(req, this.config);
       const server =
         delegation.kind === 'delegated'
           ? await this.mcp.createServerForUser(
@@ -142,6 +146,7 @@ export class McpController {
                 name: `${delegation.actor} on behalf of ${delegation.user.email}`,
               },
               delegation.workspaceId,
+              apiOrigin,
             )
           : await this.mcp.createServerForUser(
               user,
@@ -150,6 +155,7 @@ export class McpController {
               patWorkspaceId,
               undefined, // patIdentity — unchanged (label enrichment not wired here)
               requestWorkspaceId,
+              apiOrigin,
             );
       await server.connect(transport);
       // body has already been parsed by express.json — pass it through.

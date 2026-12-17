@@ -194,6 +194,7 @@ export class McpService {
     // X-Workspace-Id from a JWT-auth'd MCP client. Null/undefined preserves
     // the prior behavior (claim → default membership).
     requestWorkspaceId?: string | null,
+    apiOrigin = '',
   ) {
     const server = new McpServer(
       {
@@ -1242,9 +1243,9 @@ export class McpService {
           'Identify by documentId, or by fileName + projectNumber. Text-friendly ' +
           'mime types (text/*, application/json, application/pdf, Office formats) ' +
           'come back as up to 50KB of extracted text. Other mime types return ' +
-          '{ supported: false, downloadUrl } so the assistant can hand the user ' +
-          'a link instead. PDFs are extracted via pdf-parse when installed; if ' +
-          'unavailable the tool falls back to a download URL. ' +
+          '{ supported: false, downloadUrl }. PDFs are extracted via pdf-parse ' +
+          "when installed. The backend download URL requires the caller's own " +
+          'authorization in the same workspace. ' +
           MCP_ID_PREFIX_HINT,
         inputSchema: {
           documentId: z.string().optional(),
@@ -1253,7 +1254,7 @@ export class McpService {
         },
       },
       async (args: { documentId?: string; fileName?: string; projectNumber?: string }) =>
-        wrap(await tools.getDocumentContent(user, args)),
+        wrap(await tools.getDocumentContent(user, args, apiOrigin)),
     );
 
     server.registerTool(

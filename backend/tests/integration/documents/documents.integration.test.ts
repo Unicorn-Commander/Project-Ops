@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { text } from 'node:stream/consumers';
 import { ConfigService } from '@nestjs/config';
 import { PrismaClient, User, UserRole } from '@prisma/client';
 import { PrismaService } from '../../../src/prisma/prisma.service';
@@ -15,6 +16,7 @@ const suite =
 suite('Document UUID CRUD, workspace RLS and signed object bytes', () => {
   let admin: PrismaClient, db: PrismaService, ws: WorkspaceContextService, minio: MinioService;
   let owner: User, staff: User, outsider: User, client: User;
+  let documents: DocumentsService;
   const a = randomUUID(),
     b = randomUUID(),
     project = randomUUID();
@@ -35,7 +37,7 @@ suite('Document UUID CRUD, workspace RLS and signed object bytes', () => {
       undefined,
       undefined,
       // PO-MCP-1: delete_document runs the REST service method.
-      new DocumentsService(db, minio, new AuditService(db, ws), ws),
+      documents,
     );
   beforeAll(async () => {
     admin = new PrismaClient({
@@ -55,6 +57,7 @@ suite('Document UUID CRUD, workspace RLS and signed object bytes', () => {
     });
     ws = new WorkspaceContextService(config, db, new MembershipService(db, config));
     minio = new MinioService(config);
+    documents = new DocumentsService(db, minio, new AuditService(db, ws), ws);
     await minio.onModuleInit();
     await admin.workspace.createMany({
       data: [
@@ -124,11 +127,15 @@ suite('Document UUID CRUD, workspace RLS and signed object bytes', () => {
       }),
     );
     expect(old).toBeNull();
-    const content: any = await tools.getDocumentContent(owner, { documentId: id });
-    expect(content.content).toBe('document proof bytes');
-    const response = await fetch(content.downloadUrl);
-    expect(response.status).toBe(200);
-    expect(await response.text()).toBe('document proof bytes');
+    const origin = 'https://api.example.com';
+    const content = await tools.getDocumentContent(owner, { documentId: id }, origin);
+    expect(content).toMatchObject({
+      content: 'document proof bytes',
+      downloadUrl: `${origin}/api/v1/documents/${id}/download`,
+      note: expect.stringContaining('your own Authorization header'),
+    });
+    const download = await documents.downloadFileProxy(a, owner, id);
+    expect(await text(download.stream)).toBe('document proof bytes');
     for (const user of [staff, outsider, client]) {
       await expect(toolsFor(user).getDocumentContent(user, { documentId: id })).rejects.toThrow();
       await expect(
@@ -149,7 +156,7 @@ suite('Document UUID CRUD, workspace RLS and signed object bytes', () => {
     expect(updated.document.fileName).toBe('renamed.txt');
     await tools.deleteDocument(owner, { documentId: id });
     await expect(tools.getDocumentContent(owner, { documentId: id })).rejects.toThrow();
-    expect((await fetch(content.downloadUrl)).status).toBe(404);
+    await expect(documents.downloadFileProxy(a, owner, id)).rejects.toMatchObject({ status: 404 });
   });
   it('signs a public POST policy and GET without URL host rewriting', async () => {
     const key = `proof-${randomUUID()}`;
