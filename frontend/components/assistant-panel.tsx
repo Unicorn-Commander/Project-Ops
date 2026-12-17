@@ -8,6 +8,11 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import api from "@/lib/api";
 import { logger } from "@/lib/logger";
+import { logSafeError } from "@/lib/log-safe-error";
+import {
+  ASSISTANT_RETRY_MESSAGE,
+  assistantChatFailureCopy,
+} from "@/lib/assistant-panel-error";
 
 type Role = "user" | "assistant";
 
@@ -106,8 +111,15 @@ export function AssistantPanel() {
         projectId,
       });
       const data = res.data ?? {};
+      // PO-FIRST-SEEN-BATCH-1: an API-level failure carries the fixed plain
+      // message from the /assistant/chat contract; anything that is not a
+      // plain string falls back to the fixed retry sentence. It is handled
+      // here, not by throwing into the catch below (that path is reserved
+      // for network failures).
       if (data.error) {
-        throw new Error(data.error);
+        setError(assistantChatFailureCopy(data.error));
+        setMessages((prev) => prev.filter((m) => m.id !== pendingMsg.id));
+        return;
       }
       const reply = (data.content ?? "").trim();
       setMessages((prev) =>
@@ -117,13 +129,12 @@ export function AssistantPanel() {
             : m,
         ),
       );
-    } catch (err) {
-      const message =
-        (err as any)?.response?.data?.error ||
-        (err as Error)?.message ||
-        "Something went wrong reaching the assistant.";
-      logger.warn("assistant error: " + message);
-      setError(message);
+    } catch (err: unknown) {
+      // PO-FIRST-SEEN-BATCH-1: a network-level failure must never surface
+      // the browser's raw exception text. Fixed retry copy in the panel;
+      // the raw error stays in the console log (log-safe).
+      logger.warn("assistant chat request failed: " + logSafeError(err));
+      setError(ASSISTANT_RETRY_MESSAGE);
       setMessages((prev) => prev.filter((m) => m.id !== pendingMsg.id));
     } finally {
       setLoading(false);
