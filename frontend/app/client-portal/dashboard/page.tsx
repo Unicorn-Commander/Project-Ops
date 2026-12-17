@@ -14,6 +14,9 @@ import {
 } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import api from "@/lib/api";
+import { logger } from "@/lib/logger";
+import { logSafeError } from "@/lib/log-safe-error";
+import { portalDashboardLoadErrorCopy } from "@/lib/portal-dashboard-error";
 import { statusBadgeClass, priorityBadgeClass } from "@/lib/badge-styles";
 import { getStoredWorkspaces } from "@/lib/workspace";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -79,10 +82,20 @@ export default function ClientPortalDashboard() {
       setLoading(true);
       const response = await api.get("/client-portal/dashboard");
       setData(response.data);
-    } catch (error: any) {
+    } catch (error: unknown) {
+      // PO-FIRST-SEEN-BATCH-1: never echo the API's raw `message` (e.g.
+      // "Contact profile not found") to a client. Plain mapped copy in the
+      // toast; the raw detail stays in the console log (log-safe).
+      const detail = (error as { response?: { data?: { message?: unknown } } })
+        ?.response?.data?.message;
+      logger.error(
+        "client portal dashboard load failed: " +
+          logSafeError(error) +
+          (typeof detail === "string" && detail ? ` (server detail: ${detail})` : ""),
+      );
       toast({
-        title: "Error",
-        description: error.response?.data?.message || "Failed to load dashboard",
+        title: "Couldn't open your portal",
+        description: portalDashboardLoadErrorCopy(error),
         variant: "destructive",
       });
     } finally {

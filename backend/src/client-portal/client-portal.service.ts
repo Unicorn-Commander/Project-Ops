@@ -92,6 +92,13 @@ export class ClientPortalService {
         });
 
         if (!contact) {
+          // PO-FIRST-SEEN-BATCH-1: the client sees only the mapped plain
+          // copy (frontend); the fact that this user has no active portal
+          // contact in this workspace is a server-log detail (ids only, no
+          // person data).
+          this.logger.warn(
+            `Portal dashboard: user ${user.id} has no active portal contact in workspace ${workspaceId}`,
+          );
           throw new NotFoundException('Contact profile not found');
         }
 
