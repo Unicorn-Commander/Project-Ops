@@ -63,23 +63,49 @@ test("every non-Office inline view keeps the authenticated blob path", async () 
   }
 });
 
-// Wiring checks (source-level, repo style): the documents page must route
-// through the shared helper and the real presigned fetcher, and the fetcher
-// must read the field the route actually returns ({ url }).
-const page = readFileSync(
-  fileURLToPath(new URL("../app/dashboard/documents/page.tsx", import.meta.url)),
-  "utf8",
-);
+// Wiring checks cover both entry points and the buttons in the viewer.
+function source(path: string) {
+  return readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
+}
+
+const page = source("../app/dashboard/documents/page.tsx");
+const list = source("../components/documents/document-list.tsx");
+const viewer = source("../components/documents/document-viewer-modal.tsx");
+const officeViewer = source("../components/documents/office-viewer.tsx");
+const transfer = source("./document-transfer.ts");
 const uploadService = readFileSync(
   fileURLToPath(new URL("./upload-service.ts", import.meta.url)),
   "utf8",
 );
 
-test("the documents page wires the Office preview to the presigned helper", () => {
-  assert.ok(page.includes("previewUrlForDocument"), "page must route the preview URL through the shared helper");
-  assert.ok(page.includes("presignedUrl: getDownloadUrl"), "the presigned fetcher must be the shared getDownloadUrl");
-  assert.ok(page.includes("responseType: 'blob'"), "the blob path must stay for the other inline views");
-});
+for (const [surface, component, item, selection] of [
+  ["dashboard", page, "doc", "viewingDocument"],
+  ["project", list, "document", "selectedDocument"],
+]) {
+  test(`${surface} download button uses the authenticated attachment route`, () => {
+    assert.ok(component.includes(`onClick={() => handleDownload(${item})}`));
+    assert.ok(component.includes(`await downloadDocument(${item}.id, ${item}.fileName)`));
+    assert.match(transfer, /api\.get<Blob>\(`\/documents\/\$\{encodeURIComponent\(documentId\)\}\/download`, \{\s*responseType: 'blob'/);
+    assert.match(transfer, /link\.download = fileName/);
+    assert.match(transfer, /link\.click\(\)/);
+  });
+
+  test(`${surface} preview button opens the shared viewer on the authenticated inline route`, () => {
+    const setter = `set${selection[0].toUpperCase()}${selection.slice(1)}`;
+    assert.ok(component.includes(`onClick={() => ${setter}(${item})}`));
+    assert.ok(component.includes(`document={${selection}}`));
+    assert.match(viewer, /blobUrl: documentViewUrl/);
+    assert.match(transfer, /api\.get<Blob>\(`\/documents\/\$\{encodeURIComponent\(documentId\)\}\/view`, \{\s*responseType: 'blob'/);
+    assert.match(transfer, /URL\.createObjectURL\(response\.data\)/);
+  });
+
+  test(`${surface} viewer download buttons use the same download handler as the list`, () => {
+    assert.ok(component.includes(`onDownload={() => handleDownload(${selection})}`));
+    assert.equal([...viewer.matchAll(/onClick=\{onDownload\}/g)].length, 2);
+    assert.match(viewer, /<OfficeViewer[^>]*onDownload=\{onDownload\}/);
+    assert.match(officeViewer, /onClick=\{onDownload\}/);
+  });
+}
 
 test("getDownloadUrl reads the url field the route returns", () => {
   assert.match(uploadService, /api\.get<\{ url: string \}>\(`\/documents\/\$\{documentId\}\/download-url`\)/);

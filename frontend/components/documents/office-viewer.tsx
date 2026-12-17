@@ -6,11 +6,11 @@ import { useState, useEffect } from 'react';
 
 interface OfficeViewerProps {
   fileUrl: string;
-  mimeType: string;
   fileName: string;
+  onDownload: () => void;
 }
 
-export function OfficeViewer({ fileUrl, fileName }: OfficeViewerProps) {
+export function OfficeViewer({ fileUrl, fileName, onDownload }: OfficeViewerProps) {
   const [viewerUrl, setViewerUrl] = useState<string>('');
   const [viewerType, setViewerType] = useState<'office' | 'google' | 'none'>('none');
 
@@ -37,16 +37,6 @@ export function OfficeViewer({ fileUrl, fileName }: OfficeViewerProps) {
       setViewerType('google');
     }
   }, [fileUrl, fileName]);
-
-  const handleDownload = () => {
-    const link = window.document.createElement('a');
-    link.href = fileUrl;
-    link.download = fileName;
-    link.target = '_blank';
-    window.document.body.appendChild(link);
-    link.click();
-    window.document.body.removeChild(link);
-  };
 
   const handleOpenInNewTab = () => {
     window.open(viewerUrl, '_blank');
@@ -78,7 +68,7 @@ export function OfficeViewer({ fileUrl, fileName }: OfficeViewerProps) {
               <ExternalLink className="h-4 w-4 mr-2" />
               Open in New Tab
             </Button>
-            <Button onClick={handleDownload} size="sm">
+            <Button onClick={onDownload} size="sm">
               <Download className="h-4 w-4 mr-2" />
               Download
             </Button>
