@@ -185,8 +185,8 @@ export default function ClientPortalDashboard() {
             <PortalEmpty
               icon={ClipboardCheck}
               iconTone="primary"
-              title="Your projects will show up here"
-              body="As soon as we start work together, you'll see every project, its progress, and the documents we share — all in one place."
+              title="No shared projects yet"
+              body="Projects appear here once your team shares them with you. If you expected to see a project, reach out to your project team and they'll add you."
               className="border-dashed"
             />
           </div>
