@@ -158,8 +158,8 @@ const UploadDocumentsModal: React.FC<UploadDocumentsModalProps> = ({
           <DialogTitle>Upload Documents</DialogTitle>
           <DialogDescription>
             {projectId
-              ? "Upload supporting documents for this project. Maximum 10MB per file."
-              : "Upload documents. You can assign them to projects later. Maximum 10MB per file."
+              ? "Upload supporting documents for this project. Maximum 100MB per file."
+              : "Upload documents. You can assign them to projects later. Maximum 100MB per file."
             }
           </DialogDescription>
         </DialogHeader>

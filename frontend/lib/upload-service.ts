@@ -1,4 +1,4 @@
-import axios, { AxiosProgressEvent, AxiosError } from 'axios';
+import type { AxiosError } from 'axios';
 import { api } from './api';
 import { logSafeError } from './log-safe-error';
 
@@ -20,24 +20,6 @@ function storageOffError(error: unknown): Error | null {
   return null;
 }
 
-export interface UploadUrlResponse {
-  uploadUrl: string;  // Backend returns 'uploadUrl'
-  // The upload is a signed POST policy (storage enforces the declared size):
-  // send these fields first, then the file, as multipart/form-data.
-  uploadMethod: 'POST';
-  uploadFields: Record<string, string>;
-  s3Key: string;      // Backend returns 's3Key'
-  documentId: string; // Backend also returns documentId
-}
-
-export interface ConfirmUploadData {
-  projectId?: string;
-  fileName: string;
-  fileSize: number;
-  mimeType: string;
-  storagePath: string;
-}
-
 export interface DocumentResponse {
   id: string;
   fileName: string;
@@ -47,81 +29,6 @@ export interface DocumentResponse {
   projectId?: string;
   uploadedById: string;
   createdAt: string;
-}
-
-/**
- * Request a presigned URL for uploading a file to MinIO
- */
-export async function getUploadUrl(
-  fileName: string,
-  projectId: string | undefined,
-  mimeType: string,
-  fileSize: number
-): Promise<UploadUrlResponse> {
-  try {
-    const payload: any = {
-      fileName,
-      mimeType,
-      fileSize,
-    };
-    if (projectId) {
-      payload.projectId = projectId;
-    }
-    const response = await api.post<UploadUrlResponse>('/documents/generate-upload-url', payload);
-    return response.data;
-  } catch (error) {
-    console.error('Error getting upload URL:', logSafeError(error));
-    const storageOff = storageOffError(error);
-    if (storageOff) throw storageOff;
-    throw new Error('Failed to get upload URL. Please try again.');
-  }
-}
-
-/**
- * Upload file to MinIO with the signed POST policy from getUploadUrl. The
- * policy fields go first and the file part last; storage rejects a file
- * larger than the size declared when the policy was requested.
- */
-export async function uploadToMinIO(
-  file: File,
-  upload: Pick<UploadUrlResponse, 'uploadUrl' | 'uploadFields'>,
-  onProgress?: (percent: number) => void
-): Promise<void> {
-  try {
-    const formData = new FormData();
-    for (const [name, value] of Object.entries(upload.uploadFields)) {
-      formData.append(name, value);
-    }
-    formData.append('file', file);
-    await axios.post(upload.uploadUrl, formData, {
-      onUploadProgress: (progressEvent: AxiosProgressEvent) => {
-        if (onProgress && progressEvent.total) {
-          const percent = Math.round((progressEvent.loaded * 100) / progressEvent.total);
-          onProgress(percent);
-        }
-      },
-    });
-  } catch (error) {
-    console.error('Error uploading to MinIO:', logSafeError(error));
-    const storageOff = storageOffError(error);
-    if (storageOff) throw storageOff;
-    throw new Error('Failed to upload file. Please try again.');
-  }
-}
-
-/**
- * Confirm upload to backend after successful MinIO upload
- */
-export async function confirmUpload(data: ConfirmUploadData): Promise<DocumentResponse> {
-  try {
-    const response = await api.post<DocumentResponse>('/documents/confirm-upload', data);
-    return response.data;
-  } catch (error) {
-    console.error('Error confirming upload:', logSafeError(error));
-    const storageOff = storageOffError(error);
-    if (storageOff) throw storageOff;
-    throw new Error('Failed to confirm upload. Please try again.');
-  }
 }
 
 /**
@@ -141,7 +48,7 @@ export async function getDownloadUrl(documentId: string): Promise<string> {
 }
 
 /**
- * Upload file directly through backend proxy (bypasses CORS issues with presigned URLs)
+ * Upload a file through the authenticated backend proxy.
  */
 export async function uploadFile(
   file: File,

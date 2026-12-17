@@ -31,6 +31,26 @@ test("the helper keys on 503 + the stable code", () => {
 
 test("every refusal path funnels through the helper", () => {
   const funnels = [...src.matchAll(/storageOffError\(error\);/g)];
-  // getUploadUrl, uploadToMinIO, confirmUpload, getDownloadUrl, uploadFile
-  assert.equal(funnels.length, 5);
+  // getDownloadUrl and uploadFile
+  assert.equal(funnels.length, 2);
+});
+
+test("the shared upload modal sends a multipart file and optional project through the API", () => {
+  const modal = readFileSync(join(here, "../components/modals/upload-documents-modal.tsx"), "utf8");
+  assert.match(modal, /await uploadFile\(fileItem\.file, projectId,/);
+  assert.match(src, /formData\.append\('file', file\)/);
+  assert.match(src, /if \(projectId\) \{\s*formData\.append\('projectId', projectId\)/);
+  assert.match(src, /api\.post<DocumentResponse>\('\/documents\/upload', formData/);
+  assert.doesNotMatch(src, /generate-upload-url|confirm-upload|uploadToMinIO/);
+});
+
+test("the dashboard and project list both open the shared upload modal", () => {
+  const dashboard = readFileSync(join(here, "../app/dashboard/documents/page.tsx"), "utf8");
+  const project = readFileSync(join(here, "../components/documents/document-list.tsx"), "utf8");
+  assert.match(dashboard, /onClick=\{handleUploadClick\}/);
+  assert.match(dashboard, /<UploadDocumentsModal\s+isOpen=\{uploadModalOpen\}/);
+  assert.match(project, /onClick=\{\(\) => setUploadModalOpen\(true\)\}/);
+  const projectModal = project.split("<UploadDocumentsModal")[1]?.split("/>")[0] ?? "";
+  assert.match(projectModal, /isOpen=\{uploadModalOpen\}/);
+  assert.match(projectModal, /projectId=\{projectId\}/);
 });

@@ -162,8 +162,6 @@ export function InlineUploadExample({ projectId }: { projectId: string }) {
  * 7. ✅ Optional: Refresh document list from API
  *
  * BACKEND API ENDPOINTS REQUIRED:
- * - POST /api/v1/documents/generate-upload-url
- * - POST /api/v1/documents/confirm-upload
- * - GET /api/v1/documents/:id/download-url
+ * - POST /api/v1/documents/upload
  * - GET /api/v1/documents/project/:projectId (to list documents)
  */
