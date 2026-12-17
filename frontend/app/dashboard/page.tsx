@@ -384,7 +384,16 @@ export default function DashboardPage() {
                   icon={CheckSquare}
                   iconTone="emerald"
                   title="Inbox zero"
-                  body="No pending tasks assigned to you. Enjoy the breathing room."
+                  body="Tasks appear here when someone assigns them to you. Create a task from any project, or ask a teammate to assign you your first one."
+                  action={
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => router.push("/dashboard/my-tasks")}
+                    >
+                      Go to My Tasks
+                    </Button>
+                  }
                 />
               ) : (
                 myTasks.slice(0, 5).map((task) => {
