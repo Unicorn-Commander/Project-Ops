@@ -332,6 +332,11 @@ export class BillableRollupService {
               issued.reason,
               externalRef,
             );
+            // PO-FIRST-SEEN-BATCH-1: the raw AO diagnostic stays in the server
+            // log; the client only sees the plain reason copy.
+            this.logger.warn(
+              `issue_invoice failed: user=${user.email} reason=${issued.reason} message=${issued.message}`,
+            );
             return {
               status: 'DRAFT',
               invoice,
@@ -404,7 +409,11 @@ export class BillableRollupService {
         reason,
         externalRef,
       );
-      this.logger.log(`create_billable_draft: user=${user.email} DRAFT_ONLY reason=${reason}`);
+      // PO-FIRST-SEEN-BATCH-1: the raw AO diagnostic stays in the server log;
+      // the client only sees the plain reason copy.
+      this.logger.log(
+        `create_billable_draft: user=${user.email} DRAFT_ONLY reason=${reason} message=${message}`,
+      );
       return {
         status: 'DRAFT_ONLY',
         reason,

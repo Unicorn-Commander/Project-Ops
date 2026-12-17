@@ -47,6 +47,7 @@ import {
   type BillableDraftResult,
 } from "@/lib/time-tracking-api";
 import { isTimeTrackingOffError, TimeTrackingOffState } from "@/lib/time-tracking-off";
+import { draftInvoiceNotIssuedCopy } from "@/lib/draft-invoice-reason";
 import {
   Receipt,
   FileText,
@@ -601,7 +602,8 @@ export default function BillingPage() {
                     {!isInvoiced && (
                       <p className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
                         <PlugZap className="h-3.5 w-3.5" />
-                        {result.message} — connect Accounting-Ops to issue this invoice.
+                        {draftInvoiceNotIssuedCopy(result.reason)} Connect
+                        Accounting-Ops to issue this invoice.
                       </p>
                     )}
 
