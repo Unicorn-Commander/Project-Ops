@@ -39,16 +39,11 @@ export function WorkspaceNamePrompt() {
       await refreshWorkspaces();
       toast({ title: "Workspace named", description: `This workspace is now ${renamed.displayName}.` });
     } catch (e: unknown) {
-      // PO-FIRST-SEEN-BATCH-1: never echo the backend message verbatim (e.g.
-      // the minimum-role refusal when access changed before the save). Mapped
-      // name-specific copy in the toast; raw detail in the console log.
-      const detail = (e as { response?: { data?: { message?: unknown } } })
-        ?.response?.data?.message;
-      logger.error(
-        "workspace rename failed: " +
-          logSafeError(e) +
-          (typeof detail === "string" && detail ? ` (server detail: ${detail})` : ""),
-      );
+      // PO-FIRST-SEEN-BATCH-1 (FS1-1): never echo the backend message
+      // verbatim (e.g. the minimum-role refusal when access changed before
+      // the save), and never log it either: the console line carries only
+      // what logSafeError allows (message + HTTP status).
+      logger.error("workspace rename failed: " + logSafeError(e));
       toast({
         title: "Could not rename the workspace",
         description: workspaceRenameFailureCopy(e),

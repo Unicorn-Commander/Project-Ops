@@ -83,16 +83,11 @@ export default function ClientPortalDashboard() {
       const response = await api.get("/client-portal/dashboard");
       setData(response.data);
     } catch (error: unknown) {
-      // PO-FIRST-SEEN-BATCH-1: never echo the API's raw `message` (e.g.
-      // "Contact profile not found") to a client. Plain mapped copy in the
-      // toast; the raw detail stays in the console log (log-safe).
-      const detail = (error as { response?: { data?: { message?: unknown } } })
-        ?.response?.data?.message;
-      logger.error(
-        "client portal dashboard load failed: " +
-          logSafeError(error) +
-          (typeof detail === "string" && detail ? ` (server detail: ${detail})` : ""),
-      );
+      // PO-FIRST-SEEN-BATCH-1 (FS1-1): never echo the API's raw `message`
+      // (e.g. "Contact profile not found") to a client, and never log it
+      // either: the console line carries only what logSafeError allows
+      // (message + HTTP status), not the server's message text.
+      logger.error("client portal dashboard load failed: " + logSafeError(error));
       toast({
         title: "Couldn't open your portal",
         description: portalDashboardLoadErrorCopy(error),

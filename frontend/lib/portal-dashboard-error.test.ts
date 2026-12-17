@@ -66,16 +66,24 @@ test("the dashboard toast uses the mapper, not the raw API message", () => {
   );
 });
 
-test("the raw detail is kept in the console log (log-safe)", () => {
+test("the console log carries only logSafeError output, not the server text", () => {
   const catchAt = page.indexOf("catch (error: unknown)");
   ok(catchAt !== -1, "expected the loadDashboard catch block");
   const catchBlock = page.slice(catchAt, page.indexOf("} finally {", catchAt));
   ok(
     catchBlock.includes("logSafeError(error)"),
-    "the catch must log the error through logSafeError (no tokens/URLs)",
+    "the catch must log the error through logSafeError (message + status only)",
   );
   ok(
     catchBlock.includes("logger.error("),
-    "the failure detail must reach the console log",
+    "the failure must reach the console log",
+  );
+  ok(
+    !catchBlock.includes("response?.data?.message"),
+    "FS1-1: the log must not read response.data.message (the server's text)",
+  );
+  ok(
+    !catchBlock.includes("server detail"),
+    "FS1-1: the log must not append the server detail",
   );
 });
