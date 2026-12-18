@@ -2527,6 +2527,24 @@ export class ProjectOpsTools {
     return organization;
   }
 
+  private async projectOrganizationId(
+    tx: WorkspaceTxClient,
+    user: User,
+    value: string,
+    workspaceId: string,
+  ): Promise<string> {
+    const id = await this.resolveOrganizationId(tx, user, value, workspaceId);
+    // Non-UUID identifiers may pass through the resolver verbatim.
+    const org =
+      id &&
+      (await tx.organization.findFirst({
+        where: { id, workspaceId },
+        select: { id: true },
+      }));
+    if (!org) throw new ToolError(`Organization '${value}' not found.`);
+    return org.id;
+  }
+
   async createProject(
     user: User,
     args: {
@@ -2554,6 +2572,10 @@ export class ProjectOpsTools {
     // project and cannot collide with a concurrent create. ProjectsService is
     // REQUIRED (PO-155-G3): the old unlocked P- max+1 fallback is gone.
     const project = await this.runScoped(user, async (tx, workspaceId) => {
+      const organizationId =
+        args.organizationId === undefined
+          ? undefined
+          : await this.projectOrganizationId(tx, user, args.organizationId, workspaceId);
       const projectNumber = await this.projects.nextProjectNumber(tx);
       const metadata = await this.resolveProjectMetadata(tx, workspaceId, {}, args.customFields);
       await this.assertAssignee(tx, workspaceId, args.assignedToId);
@@ -2564,7 +2586,7 @@ export class ProjectOpsTools {
           title: args.title,
           description: args.description,
           clientName: args.clientName,
-          organizationId: args.organizationId,
+          organizationId,
           customerOpsCustomerId: args.customerOpsCustomerId,
           contactOpsContactId: args.contactOpsContactId,
           priority: (args.priority as any) ?? 'MEDIUM',
@@ -2683,11 +2705,6 @@ export class ProjectOpsTools {
     if (args.title !== undefined) data.title = args.title;
     if (args.description !== undefined) data.description = args.description;
     if (args.clientName !== undefined) data.clientName = args.clientName;
-    if (args.organizationId !== undefined) {
-      data.organization = args.organizationId
-        ? { connect: { id: args.organizationId } }
-        : { disconnect: true };
-    }
     if (args.priority !== undefined) data.priority = args.priority as any;
     if (args.dueDate !== undefined) {
       data.dueDate = args.dueDate ? coerceDateOnly(args.dueDate) : null;
@@ -2717,19 +2734,14 @@ export class ProjectOpsTools {
       }
       await this.assertAssignee(tx, workspaceId, args.assignedToId, found.assignedToId);
 
-      if (args.organizationId) {
-        const orgId = await this.resolveOrganizationId(tx, user, args.organizationId, workspaceId);
-        if (!orgId) {
-          throw new ToolError(`Organization '${args.organizationId}' not found.`);
-        }
-        data.organization = { connect: { id: orgId } };
-        const org = await tx.organization.findFirst({
-          where: { id: orgId, workspaceId },
-          select: { id: true },
-        });
-        if (!org) {
-          throw new ToolError(`Organization '${args.organizationId}' not found.`);
-        }
+      if (args.organizationId !== undefined) {
+        data.organization = args.organizationId
+          ? {
+              connect: {
+                id: await this.projectOrganizationId(tx, user, args.organizationId, workspaceId),
+              },
+            }
+          : { disconnect: true };
       }
 
       if (args.customFields !== undefined) {

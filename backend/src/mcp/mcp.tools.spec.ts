@@ -160,7 +160,7 @@ describe('ProjectOpsTools — PO-MCPSCOPE-FU-1 foreign organizationId 404s proje
     const projectFindMany = jest.fn(async () => []);
     const orgFindFirst = jest.fn(async () => orgRow);
     const tx = {
-      project: { findMany: projectFindMany },
+      project: { findMany: projectFindMany, create: jest.fn() },
       organization: { findFirst: orgFindFirst },
     };
     const workspace = {
@@ -177,8 +177,27 @@ describe('ProjectOpsTools — PO-MCPSCOPE-FU-1 foreign organizationId 404s proje
       null,
       workspace,
     );
-    return { tools, projectFindMany, orgFindFirst };
+    return { tools, projectFindMany, orgFindFirst, create: tx.project.create };
   }
+
+  it('checks the organization in the addressed workspace before creating a project', async () => {
+    const staff = baseUser({});
+    const input = { title: 'Launch', clientName: 'Example' };
+    const foreign = makeTools(null);
+    await expect(
+      foreign.tools.createProject(staff, { ...input, organizationId: FOREIGN }),
+    ).rejects.toThrow(/Organization.*not found/);
+    expect(foreign.orgFindFirst).toHaveBeenCalledWith({
+      where: { id: FOREIGN, workspaceId: WS_ID },
+      select: { id: true },
+    });
+    expect(foreign.create).not.toHaveBeenCalled();
+
+    const local = makeTools({ id: LOCAL });
+    local.create.mockResolvedValue({ projectNumber: 'P-00001' });
+    await local.tools.createProject(staff, { ...input, organizationId: LOCAL });
+    expect(local.create.mock.calls[0][0].data.organizationId).toBe(LOCAL);
+  });
 
   it('list_my_projects narrows by a local organizationId and 404s on a foreign id', async () => {
     const local = makeTools({ id: LOCAL, workspaceId: WS_ID });
