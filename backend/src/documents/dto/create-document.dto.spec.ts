@@ -1,5 +1,10 @@
 import 'reflect-metadata';
-import { ArgumentMetadata, BadRequestException, INestApplication, ValidationPipe } from '@nestjs/common';
+import {
+  ArgumentMetadata,
+  BadRequestException,
+  INestApplication,
+  ValidationPipe,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { CreateDocumentDto } from './create-document.dto';
@@ -71,9 +76,7 @@ describe('CreateDocumentDto under the production ValidationPipe (F87-145-DTO)', 
       { fileSize: 999999999 },
       { mimeType: 'text/html' },
     ]) {
-      await expect(runPipe(extra, UpdateDocumentDto)).rejects.toBeInstanceOf(
-        BadRequestException,
-      );
+      await expect(runPipe(extra, UpdateDocumentDto)).rejects.toBeInstanceOf(BadRequestException);
     }
   });
 });
@@ -130,7 +133,7 @@ describe('POST /documents stores neither the status nor the fake size (F87-145-D
       .send({ projectId: 'p1', fileName: 'deliverable.pdf', description: 'ok' })
       .expect(201);
     expect(service.create).toHaveBeenCalledTimes(1);
-    const passed = service.create.mock.calls[0][2] as Record<string, unknown>;
+    const passed = service.create.mock.calls[0][2] as unknown as Record<string, unknown>;
     expect(passed.fileName).toBe('deliverable.pdf');
     expect(passed).not.toHaveProperty('status');
     expect(passed).not.toHaveProperty('fileSize');
