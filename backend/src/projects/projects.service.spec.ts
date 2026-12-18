@@ -1078,6 +1078,16 @@ describe('PO-IDOR-B ProjectsService contactId must be in-workspace', () => {
 describe('Project payment writes', () => {
   const payment = { paymentStatus: 'PAID', amountPaid: 0 } as const;
 
+  it('ignores uninitialized payment properties but refuses explicit clears', async () => {
+    const update = jest.fn().mockResolvedValue({ id: 'p1' });
+    const { svc } = makeService({ tx: { project: { update } } });
+    const input = { title: 'Launch', amountPaid: undefined };
+    await svc.update('ws1', user, 'p1', input);
+    const clear = { title: 'Launch', amountPaid: null };
+    await expect(svc.update('ws1', user, 'p1', clear)).rejects.toBeInstanceOf(BadRequestException);
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects extra payment properties even when an internal caller skips validation', async () => {
     const { svc } = makeService();
     const input = { title: 'Launch', clientName: 'Example', ...payment };

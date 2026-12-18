@@ -365,7 +365,7 @@ export class ProjectsService {
       throw new ForbiddenException('Only ADMIN or MANAGER can edit project billing');
     }
     const fields = ['amountPaid', 'paymentStatus', 'paymentDueDate', 'paymentReceivedDate'];
-    if (fields.some((field) => field in input)) {
+    if (fields.some((field) => input[field] !== undefined)) {
       throw new BadRequestException('Use the project billing endpoint for payment fields');
     }
   }
