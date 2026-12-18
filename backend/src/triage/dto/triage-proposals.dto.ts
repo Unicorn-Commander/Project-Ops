@@ -1,5 +1,7 @@
+import { ProjectPriority } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
+  ValidateIf,
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
@@ -130,8 +132,12 @@ export class CreateTriageProjectDto extends PickType(CreateProjectDto, [
   'title',
   'clientName',
   'description',
-  'priority',
 ] as const) {
+  @ApiPropertyOptional({ enum: ProjectPriority })
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsEnum(ProjectPriority)
+  priority?: ProjectPriority;
+
   @ApiProperty({ type: [String], minItems: 1, maxItems: MAX_PROJECT_PROPOSALS })
   @IsArray()
   @ArrayMinSize(1)

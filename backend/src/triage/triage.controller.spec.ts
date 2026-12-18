@@ -199,6 +199,7 @@ describe('POST /triage/create-project (MA-1)', () => {
     { budgetAmount: 50 },
     { roundingMode: 'UP' },
     { completedAt: foreign.flatFeeInvoicedAt },
+    { priority: null },
     { priority: 'unknown' },
   ])('refuses %j before project creation', async (extra) => {
     const createProjectFromUnassigned = jest.fn();
@@ -212,6 +213,7 @@ describe('POST /triage/create-project (MA-1)', () => {
   });
 
   it('accepts the project fields used by the triage modal', async () => {
+    await expect(pipe.transform(valid, { type: 'body', metatype })).resolves.toEqual(valid);
     const body = { ...valid, description: 'First release', priority: 'HIGH' };
     await expect(pipe.transform(body, { type: 'body', metatype })).resolves.toEqual(body);
   });
