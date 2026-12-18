@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffectiveRole } from "@/hooks/use-effective-role";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -83,6 +84,8 @@ export function EditProjectModal({
   onClose,
   onSuccess,
 }: EditProjectModalProps) {
+  const role = useEffectiveRole();
+  const canBill = role === "ADMIN" || role === "MANAGER";
   const [formData, setFormData] = useState({
     clientId: "",
     title: "",
@@ -217,11 +220,16 @@ export function EditProjectModal({
 
     setLoading(true);
     try {
-      const { clientId, ...projectFields } = formData;
+      const {
+        clientId, invoiceNumber, billingAmount, flatFeeAmount, billingDate, billingNotes,
+        ...projectFields
+      } = formData;
       const payload = {
         ...projectFields,
         contactId: clientId || undefined,
-        billingDate: formData.billingDate || null,
+        ...(canBill && {
+          invoiceNumber, billingAmount, flatFeeAmount, billingDate: billingDate || null, billingNotes,
+        }),
         dueDate: formData.dueDate || null,
         // Always send so clearing the recurrence ("") is persisted.
         recurrenceRule,
@@ -561,8 +569,7 @@ export function EditProjectModal({
             </div>
           </div>
 
-          {/* Billing & Invoicing Section */}
-          <div className="pt-4 border-t">
+          {canBill && <div className="pt-4 border-t">
             <h3 className="text-lg font-semibold mb-4">Billing & Invoicing</h3>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -662,7 +669,7 @@ export function EditProjectModal({
                 />
               </div>
             </div>
-          </div>
+          </div>}
 
           {/* Recurrence */}
           <div className="pt-4 border-t">

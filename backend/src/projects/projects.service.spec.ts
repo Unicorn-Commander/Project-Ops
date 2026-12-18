@@ -1085,6 +1085,22 @@ describe('Project payment writes', () => {
     await expect(svc.update('ws1', user, 'p1', input)).rejects.toBeInstanceOf(BadRequestException);
   });
 
+  it.each([
+    { invoiceNumber: 'INV-1' },
+    { billingAmount: 0 },
+    { billingDate: '2026-12-01' },
+    { billingNotes: '' },
+    { flatFeeAmount: 0 },
+    { customerOpsCustomerId: null },
+    { contactOpsContactId: null },
+  ])('denies STAFF billing changes %j on generic create and update', async (fields) => {
+    const { svc } = makeService();
+    const staff = { ...user, role: 'STAFF' };
+    const input = { title: 'Launch', clientName: 'Example', ...fields };
+    await expect(svc.create('ws1', staff, input)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(svc.update('ws1', staff, 'p1', input)).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
   it('blocks STAFF on the dedicated billing path', async () => {
     const { svc } = makeService();
     await expect(

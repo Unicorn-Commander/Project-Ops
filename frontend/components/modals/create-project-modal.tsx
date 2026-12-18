@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffectiveRole } from "@/hooks/use-effective-role";
 import { useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -144,6 +145,8 @@ export function CreateProjectModal({
   onSuccess,
   preselectedClientId,
 }: CreateProjectModalProps) {
+  const role = useEffectiveRole();
+  const canBill = role === "ADMIN" || role === "MANAGER";
   const [loading, setLoading] = useState(false);
   const [clients, setClients] = useState<Contact[]>([]);
   // PO-SILENT-1 (S5): the client picker is optional (the form submits without
@@ -302,12 +305,13 @@ export function CreateProjectModal({
         tags: data.tags && data.tags.length > 0 ? data.tags : undefined,
         dueDate: data.dueDate || undefined,
         description: data.description,
-        // Billing fields
-        invoiceNumber: data.invoiceNumber || undefined,
-        billingAmount: data.billingAmount || undefined,
-        flatFeeAmount: data.flatFeeAmount || undefined,
-        billingDate: data.billingDate || undefined,
-        billingNotes: data.billingNotes || undefined,
+        ...(canBill && {
+          invoiceNumber: data.invoiceNumber || undefined,
+          billingAmount: data.billingAmount || undefined,
+          flatFeeAmount: data.flatFeeAmount || undefined,
+          billingDate: data.billingDate || undefined,
+          billingNotes: data.billingNotes || undefined,
+        }),
         recurrenceRule: recurrenceRule || undefined,
         customFields: Object.keys(customFields).length
           ? customFields
@@ -709,8 +713,7 @@ export function CreateProjectModal({
             </div>
           </div>
 
-          {/* Billing & Invoicing Section */}
-          <div>
+          {canBill && <div>
             <h3 className="text-lg font-semibold text-foreground mb-4 border-b pb-2">
               Billing & Invoicing
             </h3>
@@ -818,7 +821,7 @@ export function CreateProjectModal({
                 </div>
               </div>
             </div>
-          </div>
+          </div>}
 
           {/* Recurrence */}
           <div>

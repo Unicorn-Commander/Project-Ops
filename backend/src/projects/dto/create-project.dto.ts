@@ -165,3 +165,15 @@ export class CreateProjectDto {
   @IsOptional()
   customFields?: Record<string, any>;
 }
+
+export function hasProjectBillingFields(input: Partial<CreateProjectDto>): boolean {
+  return [
+    input.invoiceNumber,
+    input.billingAmount,
+    input.flatFeeAmount,
+    input.customerOpsCustomerId,
+    input.contactOpsContactId,
+    input.billingDate,
+    input.billingNotes,
+  ].some((value) => value !== undefined);
+}

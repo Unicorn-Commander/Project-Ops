@@ -24,7 +24,7 @@ import {
   assertAssigneeInWorkspace,
   assigneeCheckEnforced,
 } from '../common/workspace/assignee-membership';
-import { CreateProjectDto } from './dto/create-project.dto';
+import { CreateProjectDto, hasProjectBillingFields } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 import { UpdateProjectBillingDto } from './dto/update-project-billing.dto';
 import { AssignProjectDto } from './dto/assign-project.dto';
@@ -360,7 +360,10 @@ export class ProjectsService {
   }
 
   // Internal callers can supply wider objects without passing through the HTTP pipe.
-  private rejectPaymentFields(input: CreateProjectDto | UpdateProjectDto): void {
+  private checkProjectFields(user: User, input: CreateProjectDto | UpdateProjectDto): void {
+    if (hasProjectBillingFields(input) && !isEffectiveManagerOrAdmin(user)) {
+      throw new ForbiddenException('Only ADMIN or MANAGER can edit project billing');
+    }
     const fields = ['amountPaid', 'paymentStatus', 'paymentDueDate', 'paymentReceivedDate'];
     if (fields.some((field) => field in input)) {
       throw new BadRequestException('Use the project billing endpoint for payment fields');
@@ -474,7 +477,7 @@ export class ProjectsService {
     user: User,
     createProjectDto: CreateProjectDto,
   ): Promise<Project> {
-    this.rejectPaymentFields(createProjectDto);
+    this.checkProjectFields(user, createProjectDto);
     const projectNumber = await this.generateProjectNumber(tx);
 
     // Extract the non-column DTO fields. `projectType` and `customFields` are
@@ -1411,7 +1414,7 @@ export class ProjectsService {
     id: string,
     updateProjectDto: UpdateProjectDto,
   ): Promise<Project> {
-    this.rejectPaymentFields(updateProjectDto);
+    this.checkProjectFields(user, updateProjectDto);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {

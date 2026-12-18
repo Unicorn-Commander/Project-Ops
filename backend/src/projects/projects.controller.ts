@@ -1,5 +1,6 @@
 import {
   Controller,
+  ExecutionContext,
   Get,
   Post,
   Body,
@@ -12,7 +13,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { ProjectsService } from './projects.service';
-import { CreateProjectDto } from './dto/create-project.dto';
+import { CreateProjectDto, hasProjectBillingFields } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 import { UpdateProjectBillingDto } from './dto/update-project-billing.dto';
 import { AssignProjectDto } from './dto/assign-project.dto';
@@ -20,6 +21,7 @@ import { UpdateProjectStatusDto } from './dto/update-status.dto';
 import { ListProjectsDto } from './dto/list-projects.dto';
 import { CloneProjectDto } from './dto/clone-project.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { assertPatMayCall } from '../auth/guards/pat-scope.guard';
 import { PatScope } from '../auth/guards/pat-scope.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -30,6 +32,17 @@ import { MembershipService } from '../common/workspace/membership.service';
 import { GuestAccess, guestTarget } from '../common/workspace/guest-access.decorator';
 import { clampLimit } from '../common/pagination/clamp';
 import { Prisma, UserRole, ProjectStatus, ProjectPriority, User } from '@prisma/client';
+
+// JwtAuthGuard checks write:projects. A mixed mutation also needs write:billing.
+export class ProjectBillingScopeGuard {
+  canActivate(context: ExecutionContext): boolean {
+    const request = context.switchToHttp().getRequest();
+    if (request.pat && request.body && hasProjectBillingFields(request.body)) {
+      assertPatMayCall(context, request, request.pat, 'billing');
+    }
+    return true;
+  }
+}
 
 /**
  * Suite tenancy (Phase 2, B1): every route resolves the active workspace via
@@ -49,6 +62,7 @@ export class ProjectsController {
   ) {}
 
   @Post()
+  @UseGuards(ProjectBillingScopeGuard)
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @ApiOperation({ summary: 'Create a new project' })
   @ApiResponse({ status: 201, description: 'Project created successfully' })
@@ -220,6 +234,7 @@ export class ProjectsController {
   }
 
   @Patch(':id')
+  @UseGuards(ProjectBillingScopeGuard)
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @ApiOperation({ summary: 'Update project' })
   @ApiResponse({ status: 200, description: 'Project updated successfully' })

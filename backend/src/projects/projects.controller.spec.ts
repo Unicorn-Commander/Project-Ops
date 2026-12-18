@@ -210,7 +210,23 @@ describe('Project payment fields (MA-2)', () => {
       ]) {
         await expect(submit(field)).rejects.toBeInstanceOf(BadRequestException);
       }
-      await expect(submit({ flatFeeAmount: 50 })).resolves.toMatchObject({ flatFeeAmount: 50 });
+      const handler = ProjectsController.prototype[method];
+      const guards = Reflect.getMetadata('__guards__', handler) ?? [];
+      const req = {
+        method: method === 'create' ? 'POST' : 'PATCH',
+        pat: { scopes: ['write:projects'] },
+        body: { flatFeeAmount: 0 },
+      };
+      const check = () =>
+        guards.every((Guard: any) =>
+          new Guard().canActivate({
+            getClass: () => ProjectsController,
+            switchToHttp: () => ({ getRequest: () => req }),
+          }),
+        );
+      expect(check).toThrow(/read-only/);
+      req.pat.scopes.push('write:billing');
+      expect(check()).toBe(true);
     },
   );
 });
