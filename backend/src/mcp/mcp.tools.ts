@@ -63,6 +63,7 @@ import type { ReportsService } from '../time-tracking/reports.service';
 import type { BillableRollupService } from '../time-tracking/billing/billable-rollup.service';
 import { SYNC_NEEDS_BEARER_MESSAGE } from '../time-tracking/billing/accounting-ops.port';
 import type { WorkspaceContextService } from '../common/workspace/workspace-context.service';
+import { isDateString } from 'class-validator';
 import { validPaymentAmount } from '../projects/payment-amount';
 import type { CloneProjectOptions, ProjectsService } from '../projects/projects.service';
 // Wave 2 services (type-only imports — erased at compile time, so no runtime
@@ -4131,14 +4132,16 @@ export class ProjectOpsTools {
     if (args.billingAmount !== undefined) data.billingAmount = args.billingAmount as any;
     if (args.amountPaid !== undefined) data.amountPaid = args.amountPaid as any;
     if (args.paymentStatus !== undefined) data.paymentStatus = args.paymentStatus as any;
-    if (args.billingDate !== undefined)
-      data.billingDate = args.billingDate ? coerceDateOnly(args.billingDate) : null;
-    if (args.paymentDueDate !== undefined)
-      data.paymentDueDate = args.paymentDueDate ? coerceDateOnly(args.paymentDueDate) : null;
-    if (args.paymentReceivedDate !== undefined)
-      data.paymentReceivedDate = args.paymentReceivedDate
-        ? coerceDateOnly(args.paymentReceivedDate)
-        : null;
+    for (const field of ['billingDate', 'paymentDueDate', 'paymentReceivedDate'] as const) {
+      const value = args[field];
+      if (value === undefined) continue;
+      if (value && !isDateString(value, { strict: true })) throw new ToolError(`Invalid ${field}`);
+      try {
+        data[field] = value ? coerceDateOnly(value) : null;
+      } catch {
+        throw new ToolError(`Invalid ${field}`);
+      }
+    }
     if (args.billingNotes !== undefined) data.billingNotes = args.billingNotes;
     if (args.flatFeeAmount !== undefined) data.flatFeeAmount = args.flatFeeAmount as any;
     if (args.customerOpsCustomerId !== undefined) {

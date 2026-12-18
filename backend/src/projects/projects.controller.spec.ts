@@ -183,6 +183,12 @@ describe('Project payment fields (MA-2)', () => {
       'updateBilling',
     ).at(-1);
     const submit = (body: object) => pipe.transform(body, { type: 'body', metatype });
+    for (const field of ['paymentDueDate', 'paymentReceivedDate']) {
+      await expect(submit({ [field]: '2026-02-29' })).rejects.toBeInstanceOf(BadRequestException);
+      await expect(submit({ [field]: '2024-02-29' })).resolves.toMatchObject({
+        [field]: '2024-02-29',
+      });
+    }
     for (const amountPaid of [false, true, '', ' ', '1', -1, 0.001, 100_000_000]) {
       await expect(submit({ amountPaid })).rejects.toBeInstanceOf(BadRequestException);
     }

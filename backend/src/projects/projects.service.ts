@@ -400,7 +400,12 @@ export class ProjectsService {
     for (const field of dateFields) {
       const value = data[field];
       if (typeof value === 'string' && value.length > 0) {
-        (data as Record<string, any>)[field] = coerceDateOnly(value);
+        try {
+          (data as Record<string, any>)[field] = coerceDateOnly(value);
+        } catch (error) {
+          if (error instanceof RangeError) throw new BadRequestException(`Invalid ${field}`);
+          throw error;
+        }
       }
     }
     return data;

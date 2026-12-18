@@ -124,7 +124,7 @@ export class CreateProjectDto {
   contactOpsContactId?: string | null;
 
   @ApiProperty({ example: '2026-01-15T00:00:00Z', required: false })
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   billingDate?: string;
 

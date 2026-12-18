@@ -20,12 +20,12 @@ export class UpdateProjectBillingDto {
   paymentStatus?: PaymentStatus;
 
   @ApiProperty({ example: '2026-02-15T00:00:00Z', required: false })
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   paymentDueDate?: string;
 
   @ApiProperty({ example: '2026-02-10T00:00:00Z', required: false })
-  @IsDateString()
+  @IsDateString({ strict: true })
   @IsOptional()
   paymentReceivedDate?: string;
 }

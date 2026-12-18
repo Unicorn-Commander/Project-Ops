@@ -1510,6 +1510,17 @@ describe('ProjectOpsTools.updateBillingFields', () => {
     );
   });
 
+  it('refuses impossible payment dates before updating', async () => {
+    const { tools, update } = setup();
+    await expect(
+      tools.updateBillingFields(baseUser({ role: UserRole.ADMIN }), {
+        id: 'p1',
+        paymentReceivedDate: '2026-02-29T00:00:00Z',
+      }),
+    ).rejects.toThrow(ToolError);
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('rejects an empty billing patch before the update', async () => {
     const { tools, update } = setup();
     await expect(
