@@ -103,9 +103,19 @@ jobs:
         # this step was ~28 min under 4-run runner load) that kills jest and
         # names the suite in flight if it is still alive, so a hang can never
         # again burn the 60-min job timeout without a culprit.
+        #
+        # PO-UNIT-HEAP-1: --runInBand ran all ~200 suites in ONE Node process,
+        # so every suite's module graph and retained objects piled up until the
+        # 4096MB heap died with "Ineffective mark-compacts near heap limit"
+        # (run 843, both tries; no suite itself failed). Jest now runs on a
+        # BOUNDED pool of 2 workers — not a host-CPU-sized pool, per the note
+        # above — and the jest config's workerIdleMemoryLimit (1GB) restarts
+        # any worker once it goes idle above that, so heap no longer
+        # accumulates across the whole suite list. Every suite still runs;
+        # nothing is skipped.
         env:
           NODE_OPTIONS: --max-old-space-size=4096
-        run: node scripts/run-jest-with-hang-report.js --ci --runInBand --testTimeout 30000 --budget-ms 4500000
+        run: node scripts/run-jest-with-hang-report.js --ci --maxWorkers=2 --testTimeout 30000 --budget-ms 4500000
 
   # ---------------------------------------------------------------------------
   # BACKEND INTEGRATION — the RLS isolation proof against a real Postgres as
