@@ -619,27 +619,16 @@ describe('TriageService review decisions', () => {
     (service as any).projects = {
       createInTx: jest.fn(async () => project),
     };
-    // The shared runForUser tx. approveInTx is spied (not mocked) so the REAL
-    // claim-first logic runs: it re-reads the row, and the conditional claim
-    // matches 0 rows because the proposal was already ruled, so it throws
-    // "already ruled" BEFORE creating a Task. The per-item try/catch in
-    // createProjectFromUnassigned swallows that, and no orphan Task is left.
-    jest.spyOn(service as any, 'approveInTx').mockImplementation(async () => {
-      throw new BadRequestException('proposal is already ruled');
-    });
+    jest
+      .spyOn(service as any, 'approveInTx')
+      .mockRejectedValue(new BadRequestException('proposal is already ruled'));
 
-    const result = await service.createProjectFromUnassigned(
-      'workspace-1',
-      user,
-      ['proposal-cpu'],
-      { title: 'New project', clientName: 'Fictional Inc' },
-    );
-
-    expect(result).toEqual({
-      projectId: 'project-new',
-      projectNumber: 'P-00009',
-      applied: 0,
-    });
+    await expect(
+      service.createProjectFromUnassigned('workspace-1', user, ['proposal-cpu'], {
+        title: 'New project',
+        clientName: 'Fictional Inc',
+      }),
+    ).rejects.toThrow('No selected proposal could be applied');
     expect(tasks.createInTx).not.toHaveBeenCalled();
   });
 

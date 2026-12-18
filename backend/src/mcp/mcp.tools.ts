@@ -30,6 +30,7 @@ import {
   AuditAction,
   CustomFieldEntity,
   CustomFieldType,
+  PaymentStatus,
   Prisma,
   ProjectStatus,
   TaskDependencyType,
@@ -63,6 +64,8 @@ import type { ReportsService } from '../time-tracking/reports.service';
 import type { BillableRollupService } from '../time-tracking/billing/billable-rollup.service';
 import { SYNC_NEEDS_BEARER_MESSAGE } from '../time-tracking/billing/accounting-ops.port';
 import type { WorkspaceContextService } from '../common/workspace/workspace-context.service';
+import { isDateString } from 'class-validator';
+import { checkProjectAmounts, validInvoiceTotal } from '../projects/payment-amount';
 import type { CloneProjectOptions, ProjectsService } from '../projects/projects.service';
 // Wave 2 services (type-only imports — erased at compile time, so no runtime
 // cycle). The MCP tools delegate to these exact services so an agent inherits
@@ -2527,6 +2530,42 @@ export class ProjectOpsTools {
     return organization;
   }
 
+  private async projectOrganizationId(
+    tx: WorkspaceTxClient,
+    user: User,
+    value: string,
+    workspaceId: string,
+  ): Promise<string> {
+    const id = await this.resolveOrganizationId(tx, user, value, workspaceId);
+    // Non-UUID identifiers may pass through the resolver verbatim.
+    const org =
+      id &&
+      (await tx.organization.findFirst({
+        where: { id, workspaceId },
+        select: { id: true },
+      }));
+    if (!org) throw new ToolError(`Organization '${value}' not found.`);
+    return org.id;
+  }
+
+  private projectBillingLinks(
+    user: User,
+    {
+      customerOpsCustomerId,
+      contactOpsContactId,
+    }: {
+      customerOpsCustomerId?: string | null;
+      contactOpsContactId?: string | null;
+    },
+  ) {
+    if (customerOpsCustomerId === undefined && contactOpsContactId === undefined) return;
+    this.assertManagerOrAdmin(user, 'change project billing links');
+    return {
+      ...(customerOpsCustomerId !== undefined && { customerOpsCustomerId }),
+      ...(contactOpsContactId !== undefined && { contactOpsContactId }),
+    };
+  }
+
   async createProject(
     user: User,
     args: {
@@ -2554,19 +2593,23 @@ export class ProjectOpsTools {
     // project and cannot collide with a concurrent create. ProjectsService is
     // REQUIRED (PO-155-G3): the old unlocked P- max+1 fallback is gone.
     const project = await this.runScoped(user, async (tx, workspaceId) => {
+      const links = this.projectBillingLinks(user, args);
+      const organizationId =
+        args.organizationId === undefined
+          ? undefined
+          : await this.projectOrganizationId(tx, user, args.organizationId, workspaceId);
       const projectNumber = await this.projects.nextProjectNumber(tx);
       const metadata = await this.resolveProjectMetadata(tx, workspaceId, {}, args.customFields);
       await this.assertAssignee(tx, workspaceId, args.assignedToId);
-      return tx.project.create({
+      const created = await tx.project.create({
         data: {
           workspaceId,
           projectNumber,
           title: args.title,
           description: args.description,
           clientName: args.clientName,
-          organizationId: args.organizationId,
-          customerOpsCustomerId: args.customerOpsCustomerId,
-          contactOpsContactId: args.contactOpsContactId,
+          organizationId,
+          ...links,
           priority: (args.priority as any) ?? 'MEDIUM',
           dueDate: args.dueDate ? coerceDateOnly(args.dueDate) : null,
           ...(args.recurrenceRule !== undefined ? { recurrenceRule: args.recurrenceRule } : {}),
@@ -2585,6 +2628,17 @@ export class ProjectOpsTools {
           metadata: true,
         },
       });
+      if (links) {
+        await this.projects.auditBillingChange(
+          tx,
+          workspaceId,
+          user.id,
+          created.id,
+          links,
+          'CREATE',
+        );
+      }
+      return created;
     });
     this.logger.log(`MCP create_project: user=${user.email} project=${project.projectNumber}`);
     return project;
@@ -2683,11 +2737,6 @@ export class ProjectOpsTools {
     if (args.title !== undefined) data.title = args.title;
     if (args.description !== undefined) data.description = args.description;
     if (args.clientName !== undefined) data.clientName = args.clientName;
-    if (args.organizationId !== undefined) {
-      data.organization = args.organizationId
-        ? { connect: { id: args.organizationId } }
-        : { disconnect: true };
-    }
     if (args.priority !== undefined) data.priority = args.priority as any;
     if (args.dueDate !== undefined) {
       data.dueDate = args.dueDate ? coerceDateOnly(args.dueDate) : null;
@@ -2695,15 +2744,10 @@ export class ProjectOpsTools {
     if (args.assignedToId !== undefined) {
       data.assignedTo = { connect: { id: args.assignedToId } };
     }
-    if (args.customerOpsCustomerId !== undefined) {
-      data.customerOpsCustomerId = args.customerOpsCustomerId;
-    }
-    if (args.contactOpsContactId !== undefined) {
-      data.contactOpsContactId = args.contactOpsContactId;
-    }
     if (args.recurrenceRule !== undefined) data.recurrenceRule = args.recurrenceRule;
 
     const updated = await this.runScoped(user, async (tx, workspaceId) => {
+      const links = this.projectBillingLinks(user, args);
       const where = await this.exclusiveProjectWhere(tx, user, args);
       if (!where) {
         throw new ToolError('Project not found or no access');
@@ -2717,19 +2761,14 @@ export class ProjectOpsTools {
       }
       await this.assertAssignee(tx, workspaceId, args.assignedToId, found.assignedToId);
 
-      if (args.organizationId) {
-        const orgId = await this.resolveOrganizationId(tx, user, args.organizationId, workspaceId);
-        if (!orgId) {
-          throw new ToolError(`Organization '${args.organizationId}' not found.`);
-        }
-        data.organization = { connect: { id: orgId } };
-        const org = await tx.organization.findFirst({
-          where: { id: orgId, workspaceId },
-          select: { id: true },
-        });
-        if (!org) {
-          throw new ToolError(`Organization '${args.organizationId}' not found.`);
-        }
+      if (args.organizationId !== undefined) {
+        data.organization = args.organizationId
+          ? {
+              connect: {
+                id: await this.projectOrganizationId(tx, user, args.organizationId, workspaceId),
+              },
+            }
+          : { disconnect: true };
       }
 
       if (args.customFields !== undefined) {
@@ -2744,7 +2783,7 @@ export class ProjectOpsTools {
 
       const saved = await tx.project.update({
         where: { id: found.id },
-        data,
+        data: { ...data, ...links },
         select: {
           id: true,
           projectNumber: true,
@@ -2759,6 +2798,9 @@ export class ProjectOpsTools {
           assignedTo: { select: { id: true, firstName: true, lastName: true } },
         },
       });
+      if (links) {
+        await this.projects.auditBillingChange(tx, workspaceId, user.id, found.id, links);
+      }
       return { ...saved, organization: sameWorkspaceOrNull(saved.organization, workspaceId) };
     });
     this.logger.log(`MCP update_project: user=${user.email} project=${updated.projectNumber}`);
@@ -4090,7 +4132,7 @@ export class ProjectOpsTools {
       projectNumber?: string;
       invoiceNumber?: string;
       billingAmount?: number;
-      amountPaid?: number;
+      amountPaid?: number | null;
       paymentStatus?: string;
       billingDate?: string;
       paymentDueDate?: string;
@@ -4109,17 +4151,26 @@ export class ProjectOpsTools {
     // column so an empty PATCH doesn't blank out fields by accident.
     const data: Prisma.ProjectUpdateInput = {};
     if (args.invoiceNumber !== undefined) data.invoiceNumber = args.invoiceNumber;
-    if (args.billingAmount !== undefined) data.billingAmount = args.billingAmount as any;
+    if (args.billingAmount !== undefined) {
+      if (!validInvoiceTotal(args.billingAmount)) throw new ToolError('Invalid billingAmount');
+      data.billingAmount = args.billingAmount as any;
+    }
     if (args.amountPaid !== undefined) data.amountPaid = args.amountPaid as any;
-    if (args.paymentStatus !== undefined) data.paymentStatus = args.paymentStatus as any;
-    if (args.billingDate !== undefined)
-      data.billingDate = args.billingDate ? coerceDateOnly(args.billingDate) : null;
-    if (args.paymentDueDate !== undefined)
-      data.paymentDueDate = args.paymentDueDate ? coerceDateOnly(args.paymentDueDate) : null;
-    if (args.paymentReceivedDate !== undefined)
-      data.paymentReceivedDate = args.paymentReceivedDate
-        ? coerceDateOnly(args.paymentReceivedDate)
-        : null;
+    if (args.paymentStatus !== undefined) {
+      const status = Object.values(PaymentStatus).find((value) => value === args.paymentStatus);
+      if (!status) throw new ToolError('Invalid paymentStatus');
+      data.paymentStatus = status;
+    }
+    for (const field of ['billingDate', 'paymentDueDate', 'paymentReceivedDate'] as const) {
+      const value = args[field];
+      if (value === undefined) continue;
+      if (value && !isDateString(value, { strict: true })) throw new ToolError(`Invalid ${field}`);
+      try {
+        data[field] = value ? coerceDateOnly(value) : null;
+      } catch {
+        throw new ToolError(`Invalid ${field}`);
+      }
+    }
     if (args.billingNotes !== undefined) data.billingNotes = args.billingNotes;
     if (args.flatFeeAmount !== undefined) data.flatFeeAmount = args.flatFeeAmount as any;
     if (args.customerOpsCustomerId !== undefined) {
@@ -4127,7 +4178,10 @@ export class ProjectOpsTools {
     }
     if (args.contactOpsContactId !== undefined) data.contactOpsContactId = args.contactOpsContactId;
 
-    const updated = await this.runScoped(user, async (tx) => {
+    const updated = await this.runScoped(user, async (tx, workspaceId) => {
+      // Resolve the effective role in the addressed workspace before any project lookup.
+      this.assertManagerOrAdmin(user, 'update project billing');
+      if (!Object.keys(data).length) throw new ToolError('Supply at least one billing field');
       const where = await this.exclusiveProjectWhere(tx, user, args);
       if (!where) {
         throw new ToolError('Project not found or no access');
@@ -4144,6 +4198,11 @@ export class ProjectOpsTools {
       if (!found) {
         throw new ToolError('Project not found or no access');
       }
+      const amounts = await checkProjectAmounts(tx, found.id, workspaceId, args);
+      if (amounts === 'missing') throw new ToolError('Project not found or no access');
+      if (amounts === 'invalid') {
+        throw new ToolError('Invalid payment amount or amount exceeds the invoice total');
+      }
       if (args.flatFeeAmount !== undefined && found.flatFeeInvoicedAt) {
         const next = args.flatFeeAmount == null ? null : new Decimal(args.flatFeeAmount).toFixed(2);
         const previous =
@@ -4152,8 +4211,8 @@ export class ProjectOpsTools {
           throw new ToolError('This project flat fee was already invoiced and cannot be changed');
         }
       }
-      return tx.project.update({
-        where: { id: found.id },
+      const result = await tx.project.update({
+        where: { id: found.id, workspaceId },
         data,
         select: {
           id: true,
@@ -4172,6 +4231,8 @@ export class ProjectOpsTools {
           contactOpsContactId: true,
         },
       });
+      await this.projects.auditBillingChange(tx, workspaceId, user.id, found.id, data);
+      return result;
     });
     this.logger.log(
       `MCP update_billing_fields: user=${user.email} project=${updated.projectNumber}`,

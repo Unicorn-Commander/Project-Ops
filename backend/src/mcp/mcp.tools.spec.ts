@@ -36,6 +36,7 @@ import {
   CLIENT_MASKED_PROJECT_FIELDS,
 } from './mcp.tools';
 import { ProjectCaller } from '../common/workspace/project-visibility';
+import { ProjectsService } from '../projects/projects.service';
 import { ReportingService } from '../reporting/reporting.service';
 import { ToolError } from './tool-error';
 
@@ -160,7 +161,7 @@ describe('ProjectOpsTools — PO-MCPSCOPE-FU-1 foreign organizationId 404s proje
     const projectFindMany = jest.fn(async () => []);
     const orgFindFirst = jest.fn(async () => orgRow);
     const tx = {
-      project: { findMany: projectFindMany },
+      project: { findMany: projectFindMany, create: jest.fn() },
       organization: { findFirst: orgFindFirst },
     };
     const workspace = {
@@ -177,8 +178,27 @@ describe('ProjectOpsTools — PO-MCPSCOPE-FU-1 foreign organizationId 404s proje
       null,
       workspace,
     );
-    return { tools, projectFindMany, orgFindFirst };
+    return { tools, projectFindMany, orgFindFirst, create: tx.project.create };
   }
+
+  it('checks the organization in the addressed workspace before creating a project', async () => {
+    const staff = baseUser({});
+    const input = { title: 'Launch', clientName: 'Example' };
+    const foreign = makeTools(null);
+    await expect(
+      foreign.tools.createProject(staff, { ...input, organizationId: FOREIGN }),
+    ).rejects.toThrow(/Organization.*not found/);
+    expect(foreign.orgFindFirst).toHaveBeenCalledWith({
+      where: { id: FOREIGN, workspaceId: WS_ID },
+      select: { id: true },
+    });
+    expect(foreign.create).not.toHaveBeenCalled();
+
+    const local = makeTools({ id: LOCAL });
+    local.create.mockResolvedValue({ projectNumber: 'P-00001' });
+    await local.tools.createProject(staff, { ...input, organizationId: LOCAL });
+    expect(local.create.mock.calls[0][0].data.organizationId).toBe(LOCAL);
+  });
 
   it('list_my_projects narrows by a local organizationId and 404s on a foreign id', async () => {
     const local = makeTools({ id: LOCAL, workspaceId: WS_ID });
@@ -1404,14 +1424,17 @@ describe('ProjectOpsTools — triage review tools', () => {
   });
 });
 
-describe('ProjectOpsTools.updateBillingFields — invoiced flat-fee immutability', () => {
-  it('rejects changing an invoiced project flat fee inside the workspace tx', async () => {
+describe('ProjectOpsTools.updateBillingFields', () => {
+  function setup() {
     const update = jest.fn(async () => ({ id: 'p1' }));
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ billingAmount: '25.00' }]),
       project: {
+        create: jest.fn().mockResolvedValue({ id: 'p1' }),
         findFirst: jest.fn(async () => ({
           id: 'p1',
           projectNumber: 'P-1',
+          billingAmount: '25.00',
           flatFeeAmount: '1250.00',
           flatFeeInvoicedAt: new Date('2026-09-30T12:00:00Z'),
         })),
@@ -1422,17 +1445,197 @@ describe('ProjectOpsTools.updateBillingFields — invoiced flat-fee immutability
       resolveAuthorized: jest.fn(async () => 'ws-1'),
       runForUser: jest.fn(async (_user: any, fn: (scopedTx: any) => any) => fn(tx)),
     };
+    const audit = { log: jest.fn() };
+    const projects = new ProjectsService({} as any, audit as any, workspace as any, {} as any);
+    jest.spyOn(projects, 'nextProjectNumber').mockResolvedValue('P-1');
     const tools = new ProjectOpsTools(
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
-      { nextProjectNumber: async () => 'P-00001' } as any,
+      projects,
       undefined,
       undefined,
       null,
       workspace as any,
     );
 
+    return { tools, update, audit, tx, find: tx.project.findFirst };
+  }
+
+  it('audits only supplied billing links on generic project creation and update', async () => {
+    const { tools, tx, audit } = setup();
+    const admin = baseUser({ role: UserRole.ADMIN });
+    const customerOpsCustomerId = '550e8400-e29b-41d4-a716-446655440000';
+    const target = {
+      workspaceId: 'ws-1',
+      userId: admin.id,
+      projectId: 'p1',
+      resource: 'Project',
+      resourceId: 'p1',
+    };
+    await tools.createProject(admin, {
+      title: 'Launch',
+      clientName: 'Example',
+      customerOpsCustomerId,
+    });
+    expect(audit.log).toHaveBeenCalledWith(
+      { ...target, action: 'CREATE', details: { customerOpsCustomerId } },
+      tx,
+    );
+    await tools.updateProject(admin, { id: 'p1', title: 'Start', contactOpsContactId: null });
+    expect(audit.log).toHaveBeenCalledWith(
+      { ...target, action: 'UPDATE', details: { contactOpsContactId: null } },
+      tx,
+    );
+    await tools.updateProject(admin, { id: 'p1', title: 'Finish' });
+    expect(audit.log).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { customerOpsCustomerId: '550e8400-e29b-41d4-a716-446655440000' },
+    { contactOpsContactId: null },
+  ])('blocks STAFF from setting or clearing billing links %j', async (links) => {
+    const { tools, find } = setup();
+    const staff = baseUser({});
+    await expect(
+      tools.createProject(staff, { title: 'Launch', clientName: 'Example', ...links }),
+    ).rejects.toThrow(/ADMIN or MANAGER/);
+    await expect(tools.updateProject(staff, { id: 'p1', ...links })).rejects.toThrow(
+      /ADMIN or MANAGER/,
+    );
+    expect(find).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { amountPaid: -1 },
+    { amountPaid: 0.001 },
+    { amountPaid: 100_000_000 },
+    { amountPaid: 25.01 },
+    { billingAmount: 5, amountPaid: 6 },
+  ])('refuses invalid MCP payment %j', async (payment) => {
+    const { tools, update } = setup();
+    await expect(
+      tools.updateBillingFields(baseUser({ role: UserRole.ADMIN }), { id: 'p1', ...payment }),
+    ).rejects.toThrow(/payment amount/);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('uses the resulting payment for total edits and permits unrelated legacy edits', async () => {
+    const { tools, tx, update } = setup();
+    const admin = baseUser({ role: UserRole.ADMIN });
+    tx.$queryRaw.mockResolvedValue([{ billingAmount: '10.00', amountPaid: '12.00' }]);
+    await expect(tools.updateBillingFields(admin, { id: 'p1', billingAmount: 9 })).rejects.toThrow(
+      /payment amount/,
+    );
+    expect(update).not.toHaveBeenCalled();
+    await tools.updateBillingFields(admin, { id: 'p1', paymentStatus: 'PAID' });
+    await tools.updateBillingFields(admin, { id: 'p1', billingAmount: 9, amountPaid: 9 });
+    await tools.updateBillingFields(admin, { id: 'p1', billingAmount: 0, amountPaid: null });
+    expect(update).toHaveBeenCalledTimes(3);
+  });
+
+  it('checks the locked total when a refresh lowered it after lookup', async () => {
+    const { tools, tx, update, audit } = setup();
+    tx.$queryRaw.mockResolvedValue([{ billingAmount: '5.00' }]);
+    await expect(
+      tools.updateBillingFields(baseUser({ role: UserRole.ADMIN }), { id: 'p1', amountPaid: 10 }),
+    ).rejects.toThrow(/payment amount/);
+    expect(tx.$queryRaw).toHaveBeenCalledWith(expect.anything(), 'p1', 'ws-1');
+    expect(update).not.toHaveBeenCalled();
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+
+  it('persists the MCP payment audit in the project transaction and propagates failures', async () => {
+    const { tools, tx, audit } = setup();
+    audit.log.mockRejectedValue(new Error('audit failed'));
+    const admin = baseUser({ role: UserRole.ADMIN });
+    await expect(tools.updateBillingFields(admin, { id: 'p1', amountPaid: 10 })).rejects.toThrow(
+      'audit failed',
+    );
+    expect(tx.project.update).toHaveBeenCalledTimes(1);
+    expect(audit.log).toHaveBeenCalledWith(
+      {
+        workspaceId: 'ws-1',
+        userId: admin.id,
+        action: 'UPDATE',
+        resource: 'Project',
+        projectId: 'p1',
+        resourceId: 'p1',
+        details: { amountPaid: 10 },
+      },
+      tx,
+    );
+  });
+
+  it('MA4-2: refuses a sub-cent invoice total before the payment comparison', async () => {
+    const { tools, tx, find, update } = setup();
+    await expect(
+      tools.updateBillingFields(baseUser({ role: UserRole.ADMIN }), {
+        id: 'p1',
+        billingAmount: 49.999,
+      }),
+    ).rejects.toThrow(/billingAmount/);
+    expect(find).not.toHaveBeenCalled();
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unknown paymentStatus before looking up the project', async () => {
+    const { tools, find, update } = setup();
+    await expect(
+      tools.updateBillingFields(baseUser({ role: UserRole.ADMIN }), {
+        id: 'p1',
+        paymentStatus: 'UNKNOWN',
+      }),
+    ).rejects.toThrow(/paymentStatus/);
+    expect(find).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('refuses impossible payment dates before updating', async () => {
+    const { tools, update } = setup();
+    await expect(
+      tools.updateBillingFields(baseUser({ role: UserRole.ADMIN }), {
+        id: 'p1',
+        paymentReceivedDate: '2026-02-29T00:00:00Z',
+      }),
+    ).rejects.toThrow(ToolError);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('rejects an empty billing patch before the update', async () => {
+    const { tools, update } = setup();
+    await expect(
+      tools.updateBillingFields(baseUser({ role: UserRole.ADMIN }), { id: 'p1' }),
+    ).rejects.toThrow(/at least one/);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('denies a STAFF caller even with billing scope before looking up the project', async () => {
+    const { tools, update, find } = setup();
+    expect(MCP_TOOL_SCOPE_MAP.update_billing_fields).toBe('write:billing');
+    await expect(
+      tools.updateBillingFields(baseUser({ role: UserRole.STAFF }), {
+        id: 'p1',
+        paymentStatus: 'PAID',
+        amountPaid: 0,
+      }),
+    ).rejects.toThrow(/ADMIN or MANAGER/);
+    expect(find).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it.each([UserRole.ADMIN, UserRole.MANAGER])('allows %s to record a payment', async (role) => {
+    const { tools, update } = setup();
+    const payment = { paymentStatus: 'PAID', amountPaid: 25 };
+    await tools.updateBillingFields(baseUser({ role }), { id: 'p1', ...payment });
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'p1', workspaceId: 'ws-1' }, data: payment }),
+    );
+  });
+
+  it('rejects changing an invoiced project flat fee inside the workspace tx', async () => {
+    const { tools, update } = setup();
     await expect(
       tools.updateBillingFields(baseUser({ role: UserRole.ADMIN }), {
         id: 'p1',

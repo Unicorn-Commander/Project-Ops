@@ -25,6 +25,8 @@ function makeService(opts: {
   });
 
   const tx = {
+    organization: { findFirst: jest.fn().mockResolvedValue({ id: 'org1' }) },
+    contact: { findFirst: jest.fn().mockResolvedValue({ id: 'c1' }) },
     project: {
       findMany: jest.fn(async () => opts.templates ?? []),
       findFirst: projectFindFirst,
@@ -94,6 +96,7 @@ describe('ProjectsRecurrenceService.materializeForWorkspace', () => {
     expect(created).toBe(1);
     expect(projects.nextProjectNumber).toHaveBeenCalled();
     const data = projectCreate.mock.calls[0][0].data;
+    expect(data.organizationId).toBe('org1');
     expect(data.recurrenceParentId).toBe('tmpl1');
     expect(data.recurrenceRule).toBeNull();
     expect(data.status).toBeUndefined(); // defaults to NEW
@@ -106,6 +109,17 @@ describe('ProjectsRecurrenceService.materializeForWorkspace', () => {
     expect(data.createdById).toBe('u-creator');
     expect(data.workspaceId).toBe('ws1');
     expect(data.metadata).toEqual({ foo: 'bar' });
+  });
+
+  it('does not propagate a foreign organization into a new instance', async () => {
+    const { svc, tx, projectCreate } = makeService({ templates: [baseTemplate] });
+    tx.organization.findFirst.mockResolvedValue(null);
+    await svc.materializeForWorkspace('ws1', new Date('2026-06-08T09:00:00.000Z'));
+    expect(tx.organization.findFirst).toHaveBeenCalledWith({
+      where: { id: 'org1', workspaceId: 'ws1' },
+      select: { id: true },
+    });
+    expect(projectCreate.mock.calls[0][0].data.organizationId).toBeNull();
   });
 
   it('is idempotent: skips when an instance already exists at the occurrence', async () => {

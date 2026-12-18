@@ -1,3 +1,4 @@
+import { validInvoiceTotal, validPaymentAmount } from '../projects/payment-amount';
 import { InternalApprovalsService } from '../internal-approvals/internal-approvals.service';
 import { getApiPrefix } from '../config/api-prefix';
 import { publicMcpUserPayload } from '../common/serialization/public-user';
@@ -17,6 +18,7 @@ import { HttpException, Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
   AgentVia,
+  PaymentStatus,
   TaskDependencyType,
   TaskPriority,
   TaskStatus,
@@ -307,6 +309,14 @@ export class McpService {
           return scopeDenied(name, undefined, [...(grantedSet ?? [])]);
         }
         if (grantedSet) {
+          if (
+            (name === 'create_project' || name === 'update_project') &&
+            (args.customerOpsCustomerId !== undefined || args.contactOpsContactId !== undefined) &&
+            !grantedSet.has('write:billing')
+          ) {
+            recordMcpToolCall(name, 'denied', 0);
+            return scopeDenied(name, 'write:billing', [...grantedSet]);
+          }
           const required = MCP_TOOL_SCOPE_MAP[name] ?? MCP_TOOL_SCOPE_OVERRIDES[name];
           if (!required) {
             this.logger.warn(
@@ -914,7 +924,7 @@ export class McpService {
           'CLIENT-role users cannot call this. Optional customFields (object ' +
           'keyed by the workspace PROJECT custom-field key - validated + stored ' +
           'under metadata.customFields) and recurrenceRule (RRULE subset). ' +
-          'customerOpsCustomerId and contactOpsContactId must be UUIDs when supplied.',
+          'Billing links require ADMIN or MANAGER and write:billing for scoped callers. customerOpsCustomerId and contactOpsContactId must be UUIDs when supplied.',
         inputSchema: {
           title: z.string().min(1).max(200),
           description: z.string().optional(),
@@ -980,7 +990,7 @@ export class McpService {
           'cannot call this. Optional customFields (object keyed by the workspace ' +
           'PROJECT custom-field key - validated + merged into metadata.customFields, ' +
           'preserving other metadata) and recurrenceRule (RRULE subset; null clears it). ' +
-          'customerOpsCustomerId and contactOpsContactId must be UUIDs; null clears them. ' +
+          'Billing links require ADMIN or MANAGER and write:billing for scoped callers. customerOpsCustomerId and contactOpsContactId must be UUIDs; null clears them. ' +
           MCP_ID_PREFIX_HINT,
         inputSchema: {
           id: z.string().optional(),
@@ -1343,15 +1353,24 @@ export class McpService {
           'CANCELLED), billingDate, paymentDueDate, paymentReceivedDate, ' +
           'billingNotes, flatFeeAmount (the project flat fee; not billingAmount), ' +
           'customerOpsCustomerId and contactOpsContactId (both UUIDs; null clears them). ' +
-          'Only the fields you pass are updated. CLIENT-role users cannot call this. ' +
+          'Only the fields you pass are updated. Requires ADMIN or MANAGER. ' +
           MCP_ID_PREFIX_HINT,
         inputSchema: {
           id: z.string().optional(),
           projectNumber: z.string().optional(),
           invoiceNumber: z.string().optional(),
-          billingAmount: z.number().optional(),
-          amountPaid: z.number().optional(),
-          paymentStatus: z.string().optional(),
+          billingAmount: z
+            .number()
+            .refine((value) => validInvoiceTotal(value), {
+              message: 'must have at most two decimal places',
+            })
+            .optional(),
+          amountPaid: z
+            .number()
+            .refine((value) => validPaymentAmount(value))
+            .nullable()
+            .optional(),
+          paymentStatus: z.enum(PaymentStatus).optional(),
           billingDate: z.string().optional(),
           paymentDueDate: z.string().optional(),
           paymentReceivedDate: z.string().optional(),

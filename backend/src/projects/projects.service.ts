@@ -24,8 +24,10 @@ import {
   assertAssigneeInWorkspace,
   assigneeCheckEnforced,
 } from '../common/workspace/assignee-membership';
-import { CreateProjectDto } from './dto/create-project.dto';
+import { CreateProjectDto, hasProjectBillingFields } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
+import { checkProjectAmounts } from './payment-amount';
+import { UpdateProjectBillingDto } from './dto/update-project-billing.dto';
 import { AssignProjectDto } from './dto/assign-project.dto';
 import {
   CustomFieldEntity,
@@ -150,7 +152,24 @@ export interface CloneProjectResult {
  * narrow: invoice state, completion state, recurrence links, and timestamps
  * belong to the new row, not to the template copy.
  */
-export function projectTemplateFields(project: Project): Record<string, any> {
+export async function projectTemplateFields(
+  tx: WorkspaceTxClient,
+  workspaceId: string,
+  project: Project,
+): Promise<Record<string, any>> {
+  // An id-only FK can already be corrupt, even when copying within one workspace.
+  const contact =
+    project.contactId &&
+    (await tx.contact.findFirst({
+      where: { id: project.contactId, workspaceId },
+      select: { id: true },
+    }));
+  const organization =
+    project.organizationId &&
+    (await tx.organization.findFirst({
+      where: { id: project.organizationId, workspaceId },
+      select: { id: true },
+    }));
   return {
     title: project.title,
     description: project.description,
@@ -160,8 +179,8 @@ export function projectTemplateFields(project: Project): Record<string, any> {
     clientName: project.clientName,
     clientEmail: project.clientEmail,
     clientPhone: project.clientPhone,
-    contactId: project.contactId,
-    organizationId: project.organizationId,
+    contactId: contact ? contact.id : null,
+    organizationId: organization ? organization.id : null,
     assignedToId: project.assignedToId,
     billByDefault: project.billByDefault,
     defaultBillRate: project.defaultBillRate,
@@ -358,6 +377,17 @@ export class ProjectsService {
     return { ...base, customFields: normalized };
   }
 
+  // Internal callers can supply wider objects without passing through the HTTP pipe.
+  private checkProjectFields(user: User, input: CreateProjectDto | UpdateProjectDto): void {
+    if (hasProjectBillingFields(input) && !isEffectiveManagerOrAdmin(user)) {
+      throw new ForbiddenException('Only ADMIN or MANAGER can edit project billing');
+    }
+    const fields = ['amountPaid', 'paymentStatus', 'paymentDueDate', 'paymentReceivedDate'];
+    if (fields.some((field) => input[field] !== undefined)) {
+      throw new BadRequestException('Use the project billing endpoint for payment fields');
+    }
+  }
+
   /**
    * Coerce ISO date *strings* (e.g. "2026-06-01" from an <input type="date">)
    * into Date objects before they reach Prisma. The DTOs validate these with
@@ -370,7 +400,12 @@ export class ProjectsService {
     for (const field of dateFields) {
       const value = data[field];
       if (typeof value === 'string' && value.length > 0) {
-        (data as Record<string, any>)[field] = coerceDateOnly(value);
+        try {
+          (data as Record<string, any>)[field] = coerceDateOnly(value);
+        } catch (error) {
+          if (error instanceof RangeError) throw new BadRequestException(`Invalid ${field}`);
+          throw error;
+        }
       }
     }
     return data;
@@ -465,6 +500,7 @@ export class ProjectsService {
     user: User,
     createProjectDto: CreateProjectDto,
   ): Promise<Project> {
+    this.checkProjectFields(user, createProjectDto);
     const projectNumber = await this.generateProjectNumber(tx);
 
     // Extract the non-column DTO fields. `projectType` and `customFields` are
@@ -653,27 +689,13 @@ export class ProjectsService {
           skipped.assignees += 1;
         }
 
-        const projectFields = projectTemplateFields(source.project);
+        const projectFields = await projectTemplateFields(tx, targetWorkspace, source.project);
         projectFields.title = options.title?.trim() || `${source.project.title} (copy)`;
         projectFields.assignedToId = projectAssignedToId
           ? allowedAssigneeIds.has(projectAssignedToId)
             ? projectAssignedToId
             : null
           : null;
-        projectFields.contactId = await this.relationIdForTarget(
-          tx,
-          'contact',
-          source.project.contactId,
-          sourceWorkspace,
-          targetWorkspace,
-        );
-        projectFields.organizationId = await this.relationIdForTarget(
-          tx,
-          'organization',
-          source.project.organizationId,
-          sourceWorkspace,
-          targetWorkspace,
-        );
 
         const projectMetadataSkipped = { value: 0 };
         const projectMetadata = copyMetadataWithCustomFieldFilter(
@@ -987,23 +1009,6 @@ export class ProjectsService {
     return new Set(
       uniqueIds.filter((id) => allowedKeys.has(keysById.get(id) ?? id) || allowedKeys.has(id)),
     );
-  }
-
-  private async relationIdForTarget(
-    tx: WorkspaceTxClient,
-    relation: 'contact' | 'organization',
-    id: string | null | undefined,
-    sourceWorkspaceId: string,
-    targetWorkspaceId: string,
-  ): Promise<string | null> {
-    if (!id || sourceWorkspaceId === targetWorkspaceId) return id ?? null;
-    const delegate = (tx as any)[relation];
-    if (!delegate?.findUnique) return null;
-    const targetRow = await delegate.findUnique({
-      where: { id },
-      select: { id: true, workspaceId: true },
-    });
-    return targetRow?.workspaceId === targetWorkspaceId ? id : null;
   }
 
   /**
@@ -1401,6 +1406,7 @@ export class ProjectsService {
     id: string,
     updateProjectDto: UpdateProjectDto,
   ): Promise<Project> {
+    this.checkProjectFields(user, updateProjectDto);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
@@ -1458,6 +1464,7 @@ export class ProjectsService {
         }
 
         await this.assertContactInWorkspace(tx, workspaceId, projectDataFields.contactId);
+        await this.validateAmounts(tx, id, workspaceId, projectDataFields);
 
         const projectData = await tx.project.update({
           where: { id },
@@ -1502,6 +1509,88 @@ export class ProjectsService {
           `Project updated: ${projectData.projectNumber} by user ${user.id} ws=${workspaceId}`,
         );
         return projectData;
+      },
+      workspaceId,
+    );
+  }
+
+  private async validateAmounts(
+    tx: WorkspaceTxClient,
+    id: string,
+    workspaceId: string,
+    patch: { amountPaid?: number | null; billingAmount?: number | null },
+  ) {
+    const result = await checkProjectAmounts(tx, id, workspaceId, patch);
+    if (result === 'missing') throw new NotFoundException('Project not found');
+    if (result === 'invalid') {
+      throw new BadRequestException('Invalid payment amount or amount exceeds the invoice total');
+    }
+  }
+
+  async auditBillingChange(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    userId: string,
+    projectId: string,
+    details: Prisma.ProjectUpdateInput,
+    action: 'CREATE' | 'UPDATE' = 'UPDATE',
+  ) {
+    await this.auditService.log(
+      {
+        workspaceId,
+        userId,
+        projectId,
+        action,
+        resource: 'Project',
+        resourceId: projectId,
+        details,
+      },
+      tx,
+    );
+  }
+
+  async updateBilling(workspaceId: string, user: User, id: string, dto: UpdateProjectBillingDto) {
+    if (!isEffectiveManagerOrAdmin(user)) {
+      throw new ForbiddenException('Only ADMIN or MANAGER can update project payments');
+    }
+    const { amountPaid, paymentStatus, paymentDueDate, paymentReceivedDate } = dto;
+    if (
+      [amountPaid, paymentStatus, paymentDueDate, paymentReceivedDate].every(
+        (value) => value === undefined,
+      )
+    ) {
+      throw new BadRequestException('Supply at least one payment field');
+    }
+    const data = this.coerceDateFields({
+      amountPaid,
+      paymentStatus,
+      paymentDueDate,
+      paymentReceivedDate,
+    });
+    return this.workspaceContext.runForUser(
+      user,
+      async (tx) => {
+        await this.validateAmounts(tx, id, workspaceId, { amountPaid });
+        const result = await tx.project
+          .update({
+            where: { id, workspaceId },
+            data,
+            select: {
+              id: true,
+              amountPaid: true,
+              paymentStatus: true,
+              paymentDueDate: true,
+              paymentReceivedDate: true,
+            },
+          })
+          .catch((error: unknown) => {
+            if (error && typeof error === 'object' && 'code' in error && error.code === 'P2025') {
+              throw new NotFoundException('Project not found');
+            }
+            throw error;
+          });
+        await this.auditBillingChange(tx, workspaceId, user.id, id, data);
+        return result;
       },
       workspaceId,
     );

@@ -55,6 +55,8 @@ import {
   TRIAGE_LIST_STATUS_VALUES,
   TriageAction,
   TriageReasonPreset,
+  MAX_PROJECT_PROPOSALS,
+  type CreateTriageProjectDto,
   type TriageListStatus,
 } from './dto/triage-proposals.dto';
 import {
@@ -1199,13 +1201,11 @@ export class TriageService {
     workspaceId: string,
     user: User,
     proposalIds: string[],
-    projectInput: {
-      title: string;
-      clientName: string;
-      description?: string;
-      priority?: string;
-    },
+    projectInput: Omit<CreateTriageProjectDto, 'proposalIds'>,
   ) {
+    if (!proposalIds.length || proposalIds.length > MAX_PROJECT_PROPOSALS) {
+      throw new BadRequestException(`Select between 1 and ${MAX_PROJECT_PROPOSALS} proposals`);
+    }
     const created: CreatedTask[] = [];
     const result = await this.workspaceContext.runForUser(
       user,
@@ -1214,7 +1214,13 @@ export class TriageService {
         // tx-accepting variant, so the new Project (and its project-number
         // sequence) is scoped to the active workspace and shares the single
         // runForUser/membership authorization with the proposals applied below.
-        const project = await this.projects.createInTx(tx, workspaceId, user, projectInput as any);
+        const { title, clientName, description, priority } = projectInput;
+        const project = await this.projects.createInTx(tx, workspaceId, user, {
+          title,
+          clientName,
+          description,
+          priority,
+        });
         const applied: string[] = [];
         for (const id of proposalIds) {
           // PO-TRIAGE-CTX-R8: every item runs in its own SAVEPOINT. Without it,
@@ -1237,9 +1243,13 @@ export class TriageService {
             this.logger.warn(`apply ${id} -> new project failed: ${(e as Error).message}`);
           }
         }
+        if (!applied.length) {
+          // Fail inside runForUser so the project and its sequence allocation roll back together.
+          throw new BadRequestException('No selected proposal could be applied');
+        }
         return {
           projectId: project.id,
-          projectNumber: (project as any).projectNumber,
+          projectNumber: project.projectNumber,
           applied: applied.length,
         };
       },

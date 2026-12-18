@@ -633,6 +633,8 @@ describe('ProjectsService.clone', () => {
     };
     const targetTaskCreates: any[] = [];
     const targetTx = {
+      organization: { findFirst: jest.fn().mockResolvedValue(null) },
+      contact: { findFirst: jest.fn().mockResolvedValue(null) },
       $executeRaw: jest.fn(async () => 1),
       $queryRaw: jest.fn(async () => [{ id: overrides.targetWorkspace ?? 'workspace-a' }]),
       project: {
@@ -697,6 +699,17 @@ describe('ProjectsService.clone', () => {
     );
     return { svc, sourceTx, targetTx, targetTaskCreates, workspaceContext, emit, auditService };
   }
+
+  it('drops corrupt organization and contact links even on same-workspace clones', async () => {
+    const { svc, targetTx } = makeCloneHarness({
+      sourceProject: { ...sourceProject, organizationId: 'foreign', contactId: 'foreign' },
+    });
+    await svc.clone(cloneUser, sourceProject.id, {}, 'workspace-a');
+    expect(targetTx.project.create.mock.calls[0][0].data).toMatchObject({
+      organizationId: null,
+      contactId: null,
+    });
+  });
 
   describe('F87: clone() itself checks the caller can read the source workspace', () => {
     it('tenancy ON, no membership of the source workspace: 403, source never read', async () => {
@@ -1073,4 +1086,139 @@ describe('PO-IDOR-B ProjectsService contactId must be in-workspace', () => {
       expect.objectContaining({ where: expect.objectContaining({ workspaceId: 'ws1' }) }),
     );
   });
+});
+
+describe('Project payment writes', () => {
+  const payment = { paymentStatus: 'PAID', amountPaid: 0 } as const;
+
+  it('ignores uninitialized payment properties but refuses explicit clears', async () => {
+    const update = jest.fn().mockResolvedValue({ id: 'p1' });
+    const { svc } = makeService({ tx: { project: { update } } });
+    const input = { title: 'Launch', amountPaid: undefined };
+    await svc.update('ws1', user, 'p1', input);
+    const clear = { title: 'Launch', amountPaid: null };
+    await expect(svc.update('ws1', user, 'p1', clear)).rejects.toBeInstanceOf(BadRequestException);
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects extra payment properties even when an internal caller skips validation', async () => {
+    const { svc } = makeService();
+    const input = { title: 'Launch', clientName: 'Example', ...payment };
+    await expect(svc.create('ws1', user, input)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(svc.update('ws1', user, 'p1', input)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it.each([
+    { invoiceNumber: 'INV-1' },
+    { billingAmount: 0 },
+    { billingDate: '2026-12-01' },
+    { billingNotes: '' },
+    { flatFeeAmount: 0 },
+    { customerOpsCustomerId: null },
+    { contactOpsContactId: null },
+  ])('denies STAFF billing changes %j on generic create and update', async (fields) => {
+    const { svc } = makeService();
+    const staff = { ...user, role: 'STAFF' };
+    const input = { title: 'Launch', clientName: 'Example', ...fields };
+    await expect(svc.create('ws1', staff, input)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(svc.update('ws1', staff, 'p1', input)).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('returns 404 for a missing or out-of-scope billing target without auditing', async () => {
+    const update = jest.fn().mockRejectedValue({ code: 'P2025' });
+    const { svc, auditService } = makeService({ tx: { project: { update } } });
+    await expect(
+      svc.updateBilling('ws1', user, 'foreign', { paymentStatus: 'PAID' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(auditService.log).not.toHaveBeenCalled();
+  });
+
+  it('rejects an empty payment patch without a write or audit', async () => {
+    const update = jest.fn();
+    const { svc, auditService } = makeService({ tx: { project: { update } } });
+    await expect(svc.updateBilling('ws1', user, 'p1', {})).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(update).not.toHaveBeenCalled();
+    expect(auditService.log).not.toHaveBeenCalled();
+  });
+
+  it('checks the payment against the scoped invoice total before writing', async () => {
+    const project = {
+      findFirst: jest.fn().mockResolvedValue({ billingAmount: '10.00' }),
+      update: jest.fn(),
+    };
+    const lock = jest.fn().mockResolvedValue([{ billingAmount: '10.00' }]);
+    const { svc } = makeService({ tx: { project, $queryRaw: lock } });
+    await expect(
+      svc.updateBilling('ws1', user, 'p1', { amountPaid: 10.01 }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(lock).toHaveBeenCalledWith(expect.anything(), 'p1', 'ws1');
+    expect(lock.mock.calls[0][0].join('?')).toMatch(/FROM "projects".*FOR UPDATE/s);
+    expect(project.update).not.toHaveBeenCalled();
+  });
+
+  it('checks deliberate invoice edits against the locked payment only', async () => {
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ amountPaid: '12.00', billingAmount: '5.00' }]),
+      project: { update: jest.fn().mockResolvedValue({ id: 'p1' }) },
+    };
+    const { svc, auditService } = makeService({ tx });
+    await expect(svc.update('ws1', user, 'p1', { billingAmount: 0 })).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(tx.project.update).not.toHaveBeenCalled();
+    expect(auditService.log).not.toHaveBeenCalled();
+    await svc.update('ws1', user, 'p1', { title: 'Launch' });
+    await svc.update('ws1', user, 'p1', { billingAmount: 12 });
+    expect(tx.project.update).toHaveBeenCalledTimes(2);
+  });
+
+  it('MA4-2: refuses an invoice total the column would round before comparing it', async () => {
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ amountPaid: '50.00', billingAmount: '60.00' }]),
+      project: { update: jest.fn().mockResolvedValue({ id: 'p1' }) },
+    };
+    const { svc } = makeService({ tx });
+    await expect(svc.update('ws1', user, 'p1', { billingAmount: 50.001 })).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+    expect(tx.project.update).not.toHaveBeenCalled();
+  });
+
+  it('blocks STAFF on the dedicated billing path', async () => {
+    const { svc } = makeService();
+    await expect(
+      svc.updateBilling('ws1', { ...user, role: 'STAFF' }, 'p1', payment),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it.each(['ADMIN', 'MANAGER'])(
+    'scopes and audits a %s payment in one transaction',
+    async (role) => {
+      const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([{ billingAmount: 10 }]),
+        project: {
+          update: jest.fn().mockResolvedValue(payment),
+        },
+      };
+      const { svc, auditService } = makeService({ tx });
+      const input = { ...payment, paymentReceivedDate: '2026-12-01', organizationId: 'foreign' };
+      await svc.updateBilling('ws1', { ...user, role }, 'p1', input);
+      expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.project.update.mock.invocationCallOrder[0],
+      );
+      expect(tx.project.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'p1', workspaceId: 'ws1' },
+          data: { ...payment, paymentReceivedDate: new Date('2026-12-01') },
+        }),
+      );
+      expect(auditService.log).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: 'ws1', projectId: 'p1' }),
+        tx,
+      );
+    },
+  );
 });

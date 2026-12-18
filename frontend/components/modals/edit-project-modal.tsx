@@ -1,5 +1,7 @@
 "use client";
 
+import { invoiceForm, projectChanges, projectContactId } from "@/lib/project-edit";
+import { useEffectiveRole } from "@/hooks/use-effective-role";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,7 +38,8 @@ interface Project {
   projectNumber: string;
   title: string;
   description: string;
-  clientId?: string | null;
+  contactId?: string | null;
+  contact?: { id: string } | null;
   clientName: string;
   clientEmail: string;
   clientPhone: string;
@@ -49,11 +52,7 @@ interface Project {
   invoiceNumber?: string | null;
   billingAmount?: number | null;
   flatFeeAmount?: number | null;
-  amountPaid?: number | null;
-  paymentStatus?: string | null;
   billingDate?: string | null;
-  paymentDueDate?: string | null;
-  paymentReceivedDate?: string | null;
   billingNotes?: string | null;
   recurrenceRule?: string | null;
   metadata?: { customFields?: Record<string, any>; [key: string]: any } | null;
@@ -81,20 +80,14 @@ const PRIORITIES = [
   { value: "URGENT", label: "Urgent" },
 ];
 
-const PAYMENT_STATUSES = [
-  { value: "UNPAID", label: "Unpaid" },
-  { value: "PARTIALLY_PAID", label: "Partially Paid" },
-  { value: "PAID", label: "Paid" },
-  { value: "OVERDUE", label: "Overdue" },
-  { value: "CANCELLED", label: "Cancelled" },
-];
-
 export function EditProjectModal({
   projectData,
   isOpen,
   onClose,
   onSuccess,
 }: EditProjectModalProps) {
+  const role = useEffectiveRole();
+  const canBill = role === "ADMIN" || role === "MANAGER";
   const [formData, setFormData] = useState({
     clientId: "",
     title: "",
@@ -110,11 +103,7 @@ export function EditProjectModal({
     invoiceNumber: "",
     billingAmount: null as number | null,
     flatFeeAmount: null as number | null,
-    amountPaid: null as number | null,
-    paymentStatus: "UNPAID",
     billingDate: "",
-    paymentDueDate: "",
-    paymentReceivedDate: "",
     billingNotes: "",
   });
   const [loading, setLoading] = useState(false);
@@ -152,7 +141,7 @@ export function EditProjectModal({
       try {
         const response = await getContacts({ take: 100, isActive: true });
         setClients(response.data);
-      } catch (error) {
+      } catch {
         // Silent error - clients optional
       }
     };
@@ -164,7 +153,7 @@ export function EditProjectModal({
   useEffect(() => {
     if (projectData) {
       setFormData({
-        clientId: projectData.clientId || "",
+        clientId: projectContactId(projectData),
         title: projectData.title,
         description: projectData.description,
         clientName: projectData.clientName,
@@ -175,19 +164,7 @@ export function EditProjectModal({
         category: projectData.category || "",
         tags: Array.isArray(projectData.tags) ? projectData.tags : [],
         dueDate: projectData.dueDate ? dateOnlyValue(projectData.dueDate) ?? "" : "",
-        invoiceNumber: projectData.invoiceNumber || "",
-        billingAmount: projectData.billingAmount || null,
-        flatFeeAmount: projectData.flatFeeAmount || null,
-        amountPaid: projectData.amountPaid || null,
-        paymentStatus: projectData.paymentStatus || "UNPAID",
-        billingDate: projectData.billingDate ? dateOnlyValue(projectData.billingDate) ?? "" : "",
-        paymentDueDate: projectData.paymentDueDate
-          ? dateOnlyValue(projectData.paymentDueDate) ?? ""
-          : "",
-        paymentReceivedDate: projectData.paymentReceivedDate
-          ? dateOnlyValue(projectData.paymentReceivedDate) ?? ""
-          : "",
-        billingNotes: projectData.billingNotes || "",
+        ...invoiceForm(projectData),
       });
       setCustomFields(projectData.metadata?.customFields ?? {});
       setRecurrenceRule(projectData.recurrenceRule ?? "");
@@ -239,24 +216,12 @@ export function EditProjectModal({
       return;
     }
 
-    // Validate amount paid does not exceed billing amount
-    if (
-      formData.amountPaid &&
-      formData.billingAmount &&
-      formData.amountPaid > formData.billingAmount
-    ) {
-      toast({
-        title: "Validation Error",
-        description: "Amount paid cannot exceed billing amount",
-        variant: "destructive",
-      });
-      return;
-    }
-
     setLoading(true);
     try {
+      const { clientId, ...fields } = formData;
       const payload = {
-        ...formData,
+        ...projectChanges(projectData, fields, canBill),
+        contactId: clientId === projectContactId(projectData) ? undefined : clientId || null,
         dueDate: formData.dueDate || null,
         // Always send so clearing the recurrence ("") is persisted.
         recurrenceRule,
@@ -596,8 +561,7 @@ export function EditProjectModal({
             </div>
           </div>
 
-          {/* Billing & Invoicing Section */}
-          <div className="pt-4 border-t">
+          {canBill && <div className="pt-4 border-t">
             <h3 className="text-lg font-semibold mb-4">Billing & Invoicing</h3>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -612,36 +576,6 @@ export function EditProjectModal({
                   }
                   placeholder="INV-2025-001"
                 />
-              </div>
-
-              {/* Payment Status */}
-              <div>
-                <Label htmlFor="paymentStatus">
-                  Payment Status
-                  <FieldHint
-                    learnMore={{ category: "time-billing", article: "billing" }}
-                  >
-                    Where this project's invoice stands — Unpaid, Partially
-                    paid, Paid, Overdue, or Cancelled.
-                  </FieldHint>
-                </Label>
-                <Select
-                  value={formData.paymentStatus}
-                  onValueChange={(value) =>
-                    setFormData({ ...formData, paymentStatus: value })
-                  }
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {PAYMENT_STATUSES.map((status) => (
-                      <SelectItem key={status.value} value={status.value}>
-                        {status.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
               </div>
 
               {/* Billing Amount */}
@@ -700,26 +634,6 @@ export function EditProjectModal({
                 />
               </div>
 
-              {/* Amount Paid */}
-              <div>
-                <Label htmlFor="amountPaid">Amount Paid</Label>
-                <Input
-                  id="amountPaid"
-                  type="number"
-                  step="0.01"
-                  value={formData.amountPaid ?? ""}
-                  onChange={(e) =>
-                    setFormData({
-                      ...formData,
-                      amountPaid: e.target.value
-                        ? Number(e.target.value)
-                        : null,
-                    })
-                  }
-                  placeholder="0.00"
-                />
-              </div>
-
               {/* Billing Date */}
               <div>
                 <Label htmlFor="billingDate">Billing Date</Label>
@@ -729,37 +643,6 @@ export function EditProjectModal({
                   value={formData.billingDate}
                   onChange={(e) =>
                     setFormData({ ...formData, billingDate: e.target.value })
-                  }
-                />
-              </div>
-
-              {/* Payment Due Date */}
-              <div>
-                <Label htmlFor="paymentDueDate">Payment Due Date</Label>
-                <Input
-                  id="paymentDueDate"
-                  type="date"
-                  value={formData.paymentDueDate}
-                  onChange={(e) =>
-                    setFormData({ ...formData, paymentDueDate: e.target.value })
-                  }
-                />
-              </div>
-
-              {/* Payment Received Date */}
-              <div>
-                <Label htmlFor="paymentReceivedDate">
-                  Payment Received Date
-                </Label>
-                <Input
-                  id="paymentReceivedDate"
-                  type="date"
-                  value={formData.paymentReceivedDate}
-                  onChange={(e) =>
-                    setFormData({
-                      ...formData,
-                      paymentReceivedDate: e.target.value,
-                    })
                   }
                 />
               </div>
@@ -778,7 +661,7 @@ export function EditProjectModal({
                 />
               </div>
             </div>
-          </div>
+          </div>}
 
           {/* Recurrence */}
           <div className="pt-4 border-t">

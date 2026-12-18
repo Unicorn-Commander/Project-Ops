@@ -74,6 +74,33 @@ function mapPaymentStatus(aoStatus?: string | null): PaymentStatus {
   }
 }
 
+/**
+ * PO-MASSASSIGN MA4-1: the payment state of a newly mirrored invoice. The paid
+ * amount comes from Accounting-Ops (total minus balance due, kept within
+ * 0..total); without a balance only a PAID invoice counts as fully paid. The
+ * previous invoice's due and received dates do not carry over.
+ */
+export function newInvoicePayment(
+  invoiceTotal: unknown,
+  balanceDue: unknown,
+  paymentStatus: PaymentStatus,
+  businessDate: Date,
+) {
+  const total = parseAoMoney(invoiceTotal);
+  const balance = parseAoMoney(balanceDue);
+  let amountPaid = new Decimal(0);
+  if (total !== null && balance !== null) {
+    amountPaid = Decimal.min(total, Decimal.max(0, new Decimal(total).minus(balance)));
+  } else if (total !== null && paymentStatus === PaymentStatus.PAID) {
+    amountPaid = new Decimal(total);
+  }
+  return {
+    amountPaid,
+    paymentDueDate: null,
+    paymentReceivedDate: paymentStatus === PaymentStatus.PAID ? businessDate : null,
+  };
+}
+
 /** PO-CDX30-B-R2-C5: money equality against the priced snapshot (2 dp, like fixed-fee money()). */
 function sameMoney(db: unknown, priced: Decimal): boolean {
   try {
@@ -1735,13 +1762,17 @@ export class BillableRollupService {
         }
 
         if (singleProjectId) {
+          const billingAmount = invoice.total ?? total;
           await tx.project.update({
             where: { id: singleProjectId },
             data: {
               invoiceNumber: invoice.invoiceNumber ?? invoice.id,
-              billingAmount: invoice.total ?? total,
+              billingAmount,
               paymentStatus,
               billingDate: businessDate,
+              // PO-MASSASSIGN MA4-1: the payment fields describe the invoice
+              // mirrored above, never the one it replaces.
+              ...newInvoicePayment(billingAmount, invoice.balanceDue, paymentStatus, businessDate),
             },
           });
         } else {
