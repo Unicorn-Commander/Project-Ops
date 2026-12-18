@@ -24,15 +24,16 @@ export function ProjectPaymentDialog({
   project: ProjectPayment;
   onSaved: () => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [initial, setInitial] = useState<ProjectPayment | null>(null);
   const [saving, setSaving] = useState(false);
   const { toast } = useToast();
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!initial || initial.id !== project.id) return;
     let changes;
     try {
-      changes = paymentChanges(project, new FormData(event.currentTarget));
+      changes = paymentChanges(project, new FormData(event.currentTarget), initial);
     } catch (error) {
       toast({
         title: error instanceof Error ? error.message : "Invalid amount",
@@ -41,13 +42,13 @@ export function ProjectPaymentDialog({
       return;
     }
     if (!Object.keys(changes).length) {
-      setOpen(false);
+      setInitial(null);
       return;
     }
     setSaving(true);
     try {
       await api.patch(`/projects/${project.id}/billing`, changes);
-      setOpen(false);
+      setInitial(null);
       toast({ title: "Payment updated" });
       onSaved();
     } catch {
@@ -58,7 +59,10 @@ export function ProjectPaymentDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog
+      open={initial?.id === project.id}
+      onOpenChange={(open) => setInitial(open ? { ...project } : null)}
+    >
       <DialogTrigger asChild>
         <Button variant="outline" size="sm" className="ml-auto">
           Edit payment
@@ -73,7 +77,7 @@ export function ProjectPaymentDialog({
           <select
             id="paymentStatus"
             name="paymentStatus"
-            defaultValue={project.paymentStatus ?? ""}
+            defaultValue={initial?.paymentStatus ?? ""}
             className="rounded-md border bg-background px-3 py-2 text-sm"
           >
             <option value="" disabled>
@@ -91,21 +95,21 @@ export function ProjectPaymentDialog({
             name="amountPaid"
             type="number"
             step="any"
-            defaultValue={project.amountPaid ?? ""}
+            defaultValue={initial?.amountPaid ?? ""}
           />
           <Label htmlFor="paymentDueDate">Payment due date</Label>
           <Input
             id="paymentDueDate"
             name="paymentDueDate"
             type="date"
-            defaultValue={dateOnlyValue(project.paymentDueDate) ?? ""}
+            defaultValue={dateOnlyValue(initial?.paymentDueDate) ?? ""}
           />
           <Label htmlFor="paymentReceivedDate">Payment received date</Label>
           <Input
             id="paymentReceivedDate"
             name="paymentReceivedDate"
             type="date"
-            defaultValue={dateOnlyValue(project.paymentReceivedDate) ?? ""}
+            defaultValue={dateOnlyValue(initial?.paymentReceivedDate) ?? ""}
           />
           <DialogFooter>
             <Button type="submit" disabled={saving}>

@@ -44,3 +44,23 @@ test("validate only changed amounts, including for legacy overpayments", () => {
     throws(() => paymentChanges(legacy, form), RangeError);
   }
 });
+
+test("refreshing the open dialog keeps untouched fields out of a date edit", () => {
+  const refreshed = {
+    ...project,
+    paymentStatus: "PARTIALLY_PAID",
+    amountPaid: "10.00",
+    billingAmount: "15.00",
+    paymentDueDate: "2026-01-04",
+  };
+  const form = new FormData();
+  form.set("amountPaid", "42");
+  form.set("paymentStatus", "PAID");
+  form.set("paymentDueDate", "2026-01-01");
+  form.set("paymentReceivedDate", "2026-01-02");
+  deepEqual(paymentChanges(refreshed, form, project), {
+    paymentReceivedDate: "2026-01-02",
+  });
+  form.set("amountPaid", "20");
+  throws(() => paymentChanges(refreshed, form, project), RangeError);
+});

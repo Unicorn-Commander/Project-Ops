@@ -11,12 +11,17 @@ export interface ProjectPayment {
 
 // Only send deliberate edits. A date change must not overwrite a payment
 // recorded by invoice sync while the dialog was open.
-export function paymentChanges(project: ProjectPayment, form: FormData) {
+// Compare with the defaults at open, but enforce the latest invoice cap.
+export function paymentChanges(
+  project: ProjectPayment,
+  form: FormData,
+  initial: ProjectPayment = project,
+) {
   const patch: Partial<Omit<ProjectPayment, "id" | "billingAmount">> = {};
   const amount = form.get("amountPaid");
   if (typeof amount === "string") {
     const value = amount === "" ? null : Number(amount);
-    const previous = project.amountPaid == null ? null : Number(project.amountPaid);
+    const previous = initial.amountPaid == null ? null : Number(initial.amountPaid);
     if (value !== previous) {
       if (
         value !== null &&
@@ -34,12 +39,12 @@ export function paymentChanges(project: ProjectPayment, form: FormData) {
     }
   }
   const status = form.get("paymentStatus");
-  if (typeof status === "string" && status && status !== project.paymentStatus) {
+  if (typeof status === "string" && status && status !== initial.paymentStatus) {
     patch.paymentStatus = status;
   }
   for (const field of ["paymentDueDate", "paymentReceivedDate"] as const) {
     const value = form.get(field);
-    if (typeof value === "string" && value !== (dateOnlyValue(project[field]) ?? "")) {
+    if (typeof value === "string" && value !== (dateOnlyValue(initial[field]) ?? "")) {
       patch[field] = value || null;
     }
   }
