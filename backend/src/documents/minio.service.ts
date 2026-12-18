@@ -2,7 +2,7 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as Minio from 'minio';
 import { redactError } from '../common/logging/redact-error';
-import { isInlineType } from './document-keys';
+import { isInlineType, MAX_FILE_SIZE } from './document-keys';
 import { ObjectStorageNotConfiguredException } from './object-storage.exception';
 
 /** A signed browser upload: POST multipart/form-data, `fields` then the file. */
@@ -13,6 +13,14 @@ export interface PresignedUploadPost {
 
 /** MinIO's well-known default credential, used by the client when a key is unset. */
 export const MINIO_DEFAULT_CREDENTIAL = 'minioadmin';
+
+// This MinioService client is shared by document, invoice, quote and MCP
+// callers. Keep its multipart threshold above the 100 MiB document cap so
+// accepted documents use a single PUT. minio-js 8.0.7 has an off-by-one part
+// numbering bug in its default multipart path (https://github.com/minio/minio-js/issues/1482).
+// This workaround does not make uploads stream end to end: FileInterceptor
+// holds the request in memory. Follow-up PO-UPLOAD-STREAM-1 should stream the
+// request body through to object storage and remove whole-body buffering.
 
 export interface MinioCredentials {
   /** Undefined in production with no key set: no default credential there. */
@@ -96,6 +104,7 @@ export class MinioService implements OnModuleInit {
       useSSL: internalUseSSL,
       accessKey: creds.accessKey,
       secretKey: creds.secretKey,
+      partSize: MAX_FILE_SIZE + 1,
     });
 
     this.bucketName = this.configService.get('MINIO_BUCKET_NAME', 'project-ops-documents');
