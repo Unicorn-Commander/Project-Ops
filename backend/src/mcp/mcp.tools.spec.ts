@@ -1455,6 +1455,21 @@ describe('ProjectOpsTools.updateBillingFields', () => {
     return { tools, update, find: tx.project.findFirst };
   }
 
+  it.each([
+    { customerOpsCustomerId: '550e8400-e29b-41d4-a716-446655440000' },
+    { contactOpsContactId: null },
+  ])('blocks STAFF from setting or clearing billing links %j', async (links) => {
+    const { tools, find } = setup();
+    const staff = baseUser({});
+    await expect(
+      tools.createProject(staff, { title: 'Launch', clientName: 'Example', ...links }),
+    ).rejects.toThrow(/ADMIN or MANAGER/);
+    await expect(tools.updateProject(staff, { id: 'p1', ...links })).rejects.toThrow(
+      /ADMIN or MANAGER/,
+    );
+    expect(find).not.toHaveBeenCalled();
+  });
+
   it('denies a STAFF caller even with billing scope before looking up the project', async () => {
     const { tools, update, find } = setup();
     expect(MCP_TOOL_SCOPE_MAP.update_billing_fields).toBe('write:billing');

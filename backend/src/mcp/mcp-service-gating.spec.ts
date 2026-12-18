@@ -101,6 +101,18 @@ describe('McpService tool gating (RBAC + workspace)', () => {
     resetMcpMetricsForTests();
   });
 
+  it.each(['create_project', 'update_project'])(
+    'requires write:billing for links on %s',
+    async (name) => {
+      await makeService('ws-1').createServerForUser(adminUser(), ['write:projects'], null, null);
+      const result = await registered.get(name)!({ contactOpsContactId: null });
+      expect(payload(result)).toMatchObject({
+        error: 'scope_denied',
+        required_scope: 'write:billing',
+      });
+    },
+  );
+
   it('registers the clone and open project tasks tools in the complete surface', async () => {
     const previous = process.env.TIME_TRACKING_ENABLED;
     process.env.TIME_TRACKING_ENABLED = 'true';

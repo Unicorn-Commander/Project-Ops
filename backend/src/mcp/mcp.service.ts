@@ -307,6 +307,14 @@ export class McpService {
           return scopeDenied(name, undefined, [...(grantedSet ?? [])]);
         }
         if (grantedSet) {
+          if (
+            (name === 'create_project' || name === 'update_project') &&
+            (args.customerOpsCustomerId !== undefined || args.contactOpsContactId !== undefined) &&
+            !grantedSet.has('write:billing')
+          ) {
+            recordMcpToolCall(name, 'denied', 0);
+            return scopeDenied(name, 'write:billing', [...grantedSet]);
+          }
           const required = MCP_TOOL_SCOPE_MAP[name] ?? MCP_TOOL_SCOPE_OVERRIDES[name];
           if (!required) {
             this.logger.warn(
@@ -914,7 +922,7 @@ export class McpService {
           'CLIENT-role users cannot call this. Optional customFields (object ' +
           'keyed by the workspace PROJECT custom-field key - validated + stored ' +
           'under metadata.customFields) and recurrenceRule (RRULE subset). ' +
-          'customerOpsCustomerId and contactOpsContactId must be UUIDs when supplied.',
+          'Billing links require ADMIN or MANAGER and write:billing for scoped callers. customerOpsCustomerId and contactOpsContactId must be UUIDs when supplied.',
         inputSchema: {
           title: z.string().min(1).max(200),
           description: z.string().optional(),
@@ -980,7 +988,7 @@ export class McpService {
           'cannot call this. Optional customFields (object keyed by the workspace ' +
           'PROJECT custom-field key - validated + merged into metadata.customFields, ' +
           'preserving other metadata) and recurrenceRule (RRULE subset; null clears it). ' +
-          'customerOpsCustomerId and contactOpsContactId must be UUIDs; null clears them. ' +
+          'Billing links require ADMIN or MANAGER and write:billing for scoped callers. customerOpsCustomerId and contactOpsContactId must be UUIDs; null clears them. ' +
           MCP_ID_PREFIX_HINT,
         inputSchema: {
           id: z.string().optional(),

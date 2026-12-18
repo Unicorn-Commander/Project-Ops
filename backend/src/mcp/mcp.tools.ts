@@ -2572,6 +2572,9 @@ export class ProjectOpsTools {
     // project and cannot collide with a concurrent create. ProjectsService is
     // REQUIRED (PO-155-G3): the old unlocked P- max+1 fallback is gone.
     const project = await this.runScoped(user, async (tx, workspaceId) => {
+      if (args.customerOpsCustomerId !== undefined || args.contactOpsContactId !== undefined) {
+        this.assertManagerOrAdmin(user, 'change project billing links');
+      }
       const organizationId =
         args.organizationId === undefined
           ? undefined
@@ -2721,6 +2724,9 @@ export class ProjectOpsTools {
     if (args.recurrenceRule !== undefined) data.recurrenceRule = args.recurrenceRule;
 
     const updated = await this.runScoped(user, async (tx, workspaceId) => {
+      if (args.customerOpsCustomerId !== undefined || args.contactOpsContactId !== undefined) {
+        this.assertManagerOrAdmin(user, 'change project billing links');
+      }
       const where = await this.exclusiveProjectWhere(tx, user, args);
       if (!where) {
         throw new ToolError('Project not found or no access');
