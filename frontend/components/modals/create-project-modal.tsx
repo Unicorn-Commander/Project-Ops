@@ -5,7 +5,12 @@ import { useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
-import { createInvoiceAmount, createInvoiceFields } from "@/lib/project-create";
+import {
+  createFlatFeeAmount,
+  createInvoiceAmount,
+  createInvoiceFields,
+  moneyInputValue,
+} from "@/lib/project-create";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -114,11 +119,7 @@ const createProjectSchema = z
     // Billing & Invoicing Fields
     invoiceNumber: z.string().optional().or(z.literal("")),
     billingAmount: createInvoiceAmount,
-    flatFeeAmount: z
-      .number()
-      .min(0, "Flat fee cannot be negative")
-      .optional()
-      .nullable(),
+    flatFeeAmount: createFlatFeeAmount,
     billingDate: z.string().optional().or(z.literal("")),
     billingNotes: z
       .string()
@@ -743,9 +744,7 @@ export function CreateProjectModal({
                   type="number"
                   step="0.01"
                   placeholder="2500.00"
-                  {...register("billingAmount", {
-                    setValueAs: (value) => value === "" || value == null ? null : Number(value),
-                  })}
+                  {...register("billingAmount", { setValueAs: moneyInputValue })}
                   className={errors.billingAmount ? "border-red-500" : ""}
                 />
                 {errors.billingAmount && (
@@ -770,8 +769,14 @@ export function CreateProjectModal({
                   type="number"
                   step="0.01"
                   placeholder="2500.00"
-                  {...register("flatFeeAmount", { valueAsNumber: true })}
+                  {...register("flatFeeAmount", { setValueAs: moneyInputValue })}
+                  className={errors.flatFeeAmount ? "border-red-500" : ""}
                 />
+                {errors.flatFeeAmount && (
+                  <p className="text-sm text-red-500 mt-1">
+                    {errors.flatFeeAmount.message}
+                  </p>
+                )}
               </div>
 
               {/* Billing Date */}
