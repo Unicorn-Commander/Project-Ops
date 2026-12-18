@@ -1,4 +1,4 @@
-import axios, { AxiosProgressEvent, AxiosError } from 'axios';
+import type { AxiosError } from 'axios';
 import { api } from './api';
 import { logSafeError } from './log-safe-error';
 
@@ -11,6 +11,11 @@ export const STORAGE_OFF_CODE = 'OBJECT_STORAGE_NOT_CONFIGURED';
 export const STORAGE_OFF_MESSAGE =
   'Document storage is not configured on this instance, so files cannot be uploaded or downloaded here.';
 
+// Matches MAX_FILE_SIZE in backend/src/documents/document-keys.ts.
+const MEBIBYTE = 1024 * 1024;
+const DOCUMENT_UPLOAD_LIMIT_MB = 100;
+export const DOCUMENT_UPLOAD_LIMIT_LABEL = `${DOCUMENT_UPLOAD_LIMIT_MB} MB`;
+
 function storageOffError(error: unknown): Error | null {
   const status = (error as AxiosError)?.response?.status;
   const code = (error as AxiosError<{ code?: string }>)?.response?.data?.code;
@@ -18,24 +23,6 @@ function storageOffError(error: unknown): Error | null {
     return new Error(STORAGE_OFF_MESSAGE);
   }
   return null;
-}
-
-export interface UploadUrlResponse {
-  uploadUrl: string;  // Backend returns 'uploadUrl'
-  // The upload is a signed POST policy (storage enforces the declared size):
-  // send these fields first, then the file, as multipart/form-data.
-  uploadMethod: 'POST';
-  uploadFields: Record<string, string>;
-  s3Key: string;      // Backend returns 's3Key'
-  documentId: string; // Backend also returns documentId
-}
-
-export interface ConfirmUploadData {
-  projectId?: string;
-  fileName: string;
-  fileSize: number;
-  mimeType: string;
-  storagePath: string;
 }
 
 export interface DocumentResponse {
@@ -50,98 +37,7 @@ export interface DocumentResponse {
 }
 
 /**
- * Request a presigned URL for uploading a file to MinIO
- */
-export async function getUploadUrl(
-  fileName: string,
-  projectId: string | undefined,
-  mimeType: string,
-  fileSize: number
-): Promise<UploadUrlResponse> {
-  try {
-    const payload: any = {
-      fileName,
-      mimeType,
-      fileSize,
-    };
-    if (projectId) {
-      payload.projectId = projectId;
-    }
-    const response = await api.post<UploadUrlResponse>('/documents/generate-upload-url', payload);
-    return response.data;
-  } catch (error) {
-    console.error('Error getting upload URL:', logSafeError(error));
-    const storageOff = storageOffError(error);
-    if (storageOff) throw storageOff;
-    throw new Error('Failed to get upload URL. Please try again.');
-  }
-}
-
-/**
- * Upload file to MinIO with the signed POST policy from getUploadUrl. The
- * policy fields go first and the file part last; storage rejects a file
- * larger than the size declared when the policy was requested.
- */
-export async function uploadToMinIO(
-  file: File,
-  upload: Pick<UploadUrlResponse, 'uploadUrl' | 'uploadFields'>,
-  onProgress?: (percent: number) => void
-): Promise<void> {
-  try {
-    const formData = new FormData();
-    for (const [name, value] of Object.entries(upload.uploadFields)) {
-      formData.append(name, value);
-    }
-    formData.append('file', file);
-    await axios.post(upload.uploadUrl, formData, {
-      onUploadProgress: (progressEvent: AxiosProgressEvent) => {
-        if (onProgress && progressEvent.total) {
-          const percent = Math.round((progressEvent.loaded * 100) / progressEvent.total);
-          onProgress(percent);
-        }
-      },
-    });
-  } catch (error) {
-    console.error('Error uploading to MinIO:', logSafeError(error));
-    const storageOff = storageOffError(error);
-    if (storageOff) throw storageOff;
-    throw new Error('Failed to upload file. Please try again.');
-  }
-}
-
-/**
- * Confirm upload to backend after successful MinIO upload
- */
-export async function confirmUpload(data: ConfirmUploadData): Promise<DocumentResponse> {
-  try {
-    const response = await api.post<DocumentResponse>('/documents/confirm-upload', data);
-    return response.data;
-  } catch (error) {
-    console.error('Error confirming upload:', logSafeError(error));
-    const storageOff = storageOffError(error);
-    if (storageOff) throw storageOff;
-    throw new Error('Failed to confirm upload. Please try again.');
-  }
-}
-
-/**
- * Get the presigned download URL for a document. The route returns { url }
- * (backend documents.controller.ts), same shape document-list.tsx consumes.
- */
-export async function getDownloadUrl(documentId: string): Promise<string> {
-  try {
-    const response = await api.get<{ url: string }>(`/documents/${documentId}/download-url`);
-    return response.data.url;
-  } catch (error) {
-    console.error('Error getting download URL:', logSafeError(error));
-    const storageOff = storageOffError(error);
-    if (storageOff) throw storageOff;
-    throw new Error('Failed to get download URL. Please try again.');
-  }
-}
-
-/**
- * Upload file directly through backend proxy (bypasses CORS issues with presigned URLs)
+ * Upload a file through the authenticated backend proxy.
  */
 export async function uploadFile(
   file: File,
@@ -180,7 +76,6 @@ export async function uploadFile(
  * Validate file before upload
  */
 export function validateFile(file: File): { valid: boolean; error?: string } {
-  const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB
   const ALLOWED_TYPES = [
     'application/pdf',
     'application/msword',
@@ -193,10 +88,10 @@ export function validateFile(file: File): { valid: boolean; error?: string } {
     'text/csv',
   ];
 
-  if (file.size > MAX_FILE_SIZE) {
+  if (file.size > DOCUMENT_UPLOAD_LIMIT_MB * MEBIBYTE) {
     return {
       valid: false,
-      error: `File size exceeds 100MB limit. Your file is ${(file.size / 1024 / 1024).toFixed(2)}MB.`,
+      error: `File size exceeds the ${DOCUMENT_UPLOAD_LIMIT_LABEL} limit. Your file is ${(file.size / MEBIBYTE).toFixed(2)} MB.`,
     };
   }
 

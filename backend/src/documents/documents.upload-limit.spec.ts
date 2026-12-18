@@ -50,11 +50,11 @@ describe('POST /documents/upload size limit (D3)', () => {
     expect(service.uploadFileProxy).not.toHaveBeenCalled();
   }, 60_000);
 
-  it('accepts a file under the cap', async () => {
+  it('accepts a file at the cap', async () => {
     const res = await request(app.getHttpServer())
       .post('/documents/upload')
-      .attach('file', Buffer.alloc(512, 1), 'small.pdf')
+      .attach('file', Buffer.alloc(MAX_FILE_SIZE, 1), 'small.pdf')
       .expect(201);
-    expect(res.body.size).toBe(512);
-  });
+    expect(res.body.size).toBe(MAX_FILE_SIZE);
+  }, 60_000);
 });

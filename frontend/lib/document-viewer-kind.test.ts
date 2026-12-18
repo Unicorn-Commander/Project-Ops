@@ -9,10 +9,10 @@ test("script-capable types are never shown inline", () => {
   equal(viewerKind("text/html", "page.html"), "download");
   equal(viewerKind("application/xhtml+xml", "page.xhtml"), "download");
   equal(viewerKind("image/svg+xml", "logo.svg"), "download");
+  equal(viewerKind("Text/HTML; charset=utf-8", "deck.pptx"), "download");
 });
 
 test("a text/html upload resolves to the download card, not an iframe", () => {
-  // 'download' is the only branch that renders no iframe.
   equal(viewerKind("text/html", "report.html"), "download");
 });
 

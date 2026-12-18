@@ -12,7 +12,9 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
  * per call, so we don't need to track sessions on our side.
  */
 
-import { All, Controller, Logger, Req, Res, UseGuards } from '@nestjs/common';
+import { All, Controller, Logger, Optional, Req, Res, UseGuards } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { resolvePublicOrigin } from '../auth/oauth-discovery/oauth-discovery.service';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { Request, Response } from 'express';
@@ -22,6 +24,7 @@ import { McpService } from './mcp.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { readDelegationHeader } from '../common/workspace/federation-delegation';
 import { THROTTLER_MCP } from '../config/throttler.config';
+import { getApiPrefix } from '../config/api-prefix';
 import { UserRole, PersonalAccessToken } from '@prisma/client';
 
 @ApiTags('mcp')
@@ -42,6 +45,7 @@ export class McpController {
   constructor(
     private readonly mcp: McpService,
     private readonly workspace: WorkspaceContextService,
+    @Optional() private readonly config?: ConfigService,
   ) {}
 
   @All()
@@ -130,6 +134,9 @@ export class McpController {
     }
 
     try {
+      const apiOrigin = resolvePublicOrigin(req, this.config);
+      const apiPrefix = getApiPrefix(this.config);
+      const apiBaseUrl = apiPrefix ? `${apiOrigin}/${apiPrefix}` : apiOrigin;
       const server =
         delegation.kind === 'delegated'
           ? await this.mcp.createServerForUser(
@@ -142,6 +149,7 @@ export class McpController {
                 name: `${delegation.actor} on behalf of ${delegation.user.email}`,
               },
               delegation.workspaceId,
+              apiBaseUrl,
             )
           : await this.mcp.createServerForUser(
               user,
@@ -150,6 +158,7 @@ export class McpController {
               patWorkspaceId,
               undefined, // patIdentity — unchanged (label enrichment not wired here)
               requestWorkspaceId,
+              apiBaseUrl,
             );
       await server.connect(transport);
       // body has already been parsed by express.json — pass it through.

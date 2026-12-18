@@ -31,8 +31,7 @@ import { BulkActionBar, BulkActionButton, useBulkRunner } from "@/components/ui/
 import { CheckSquare as CheckSquareIcon } from "lucide-react";
 import { ExportCsvButton } from "@/components/ui/export-csv-button";
 import { logSafeError } from '@/lib/log-safe-error';
-import { getDownloadUrl } from "@/lib/upload-service";
-import { previewUrlForDocument } from "@/lib/document-preview-url";
+import { downloadDocument } from "@/lib/document-transfer";
 
 const TYPE_OPTIONS: FilterOption[] = [
   { value: "ALL", label: "All file types" },
@@ -78,9 +77,7 @@ export default function DocumentsPage() {
   const [filterProject, setFilterProject] = useState("ALL");
   const [sortBy, setSortBy] = useState("uploadedAt-desc");
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
-  const [viewerOpen, setViewerOpen] = useState(false);
   const [viewingDocument, setViewingDocument] = useState<Document | null>(null);
-  const [viewingDocumentUrl, setViewingDocumentUrl] = useState<string | null>(null);
   const { toast } = useToast();
 
   useEffect(() => {
@@ -110,20 +107,7 @@ export default function DocumentsPage() {
 
   const handleDownload = async (doc: Document) => {
     try {
-      // Use direct download endpoint instead of presigned URL
-      const response = await api.get(`/documents/${doc.id}/download`, {
-        responseType: 'blob',
-      });
-
-      const blob = response.data;
-      const url = window.URL.createObjectURL(blob);
-      const link = window.document.createElement('a');
-      link.href = url;
-      link.download = doc.fileName;
-      window.document.body.appendChild(link);
-      link.click();
-      window.document.body.removeChild(link);
-      window.URL.revokeObjectURL(url);
+      await downloadDocument(doc.id, doc.fileName);
 
       toast({
         title: "Success",
@@ -136,47 +120,6 @@ export default function DocumentsPage() {
         description: "Failed to download document",
         variant: "destructive",
       });
-    }
-  };
-
-  const handleView = async (doc: Document) => {
-    try {
-      // PO-OFFICE-PREVIEW-1: Office/Google preview needs the presigned https
-      // URL (the external viewer fetches the file itself and cannot reach a
-      // blob: URL); every other inline view keeps the authenticated blob path.
-      const url = await previewUrlForDocument(doc, {
-        presignedUrl: getDownloadUrl,
-        blobUrl: async (id) => {
-          const response = await api.get(`/documents/${id}/view`, {
-            responseType: 'blob',
-          });
-          return window.URL.createObjectURL(response.data);
-        },
-      });
-
-      setViewingDocument(doc);
-      setViewingDocumentUrl(url);
-      setViewerOpen(true);
-    } catch (error) {
-      console.error('Failed to view document:', logSafeError(error));
-      toast({
-        title: "Error",
-        description: "Failed to view document",
-        variant: "destructive",
-      });
-    }
-  };
-
-  const handleCloseViewer = () => {
-    setViewerOpen(false);
-    // Clean up blob URL after modal closes (a presigned https URL from the
-    // Office preview path is not an object URL and must not be revoked).
-    if (viewingDocumentUrl && viewingDocumentUrl.startsWith("blob:")) {
-      setTimeout(() => {
-        window.URL.revokeObjectURL(viewingDocumentUrl);
-        setViewingDocumentUrl(null);
-        setViewingDocument(null);
-      }, 100);
     }
   };
 
@@ -564,7 +507,7 @@ export default function DocumentsPage() {
                         <Button
                           variant="outline"
                           size="sm"
-                          onClick={() => handleView(doc)}
+                          onClick={() => setViewingDocument(doc)}
                           title="View document"
                           aria-label={`View ${doc.fileName}`}
                         >
@@ -634,12 +577,14 @@ export default function DocumentsPage() {
       />
 
       {/* Document Viewer Modal */}
-      <DocumentViewerModal
-        document={viewingDocument}
-        fileUrl={viewingDocumentUrl}
-        isOpen={viewerOpen}
-        onClose={handleCloseViewer}
-      />
+      {viewingDocument && (
+        <DocumentViewerModal
+          key={viewingDocument.id}
+          document={viewingDocument}
+          onDownload={() => handleDownload(viewingDocument)}
+          onClose={() => setViewingDocument(null)}
+        />
+      )}
 
       {/* Bulk-action bar (v1.6.41) */}
       <BulkActionBar

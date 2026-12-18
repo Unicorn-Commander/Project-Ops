@@ -15,6 +15,7 @@ import type {
  */
 
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
+import { getApiPrefix } from '../config/api-prefix';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   BadRequestException,
@@ -3621,10 +3622,9 @@ export class ProjectOpsTools {
   /**
    * Fetch a document's bytes from MinIO and return text content when the mime
    * type is text-friendly. For PDFs we attempt `pdf-parse` (lazy require so a
-   * missing dep degrades gracefully) and fall back to a presigned download
-   * URL if extraction fails or the dep isn't installed. Binary mime types
-   * always return `{ supported: false, downloadUrl }` so the LLM hands the
-   * user a link instead of trying to render.
+   * missing dep degrades gracefully). If extraction fails or the type is
+   * binary, return `{ supported: false, downloadUrl }` for authenticated
+   * retrieval through the backend.
    *
    * Output cap: 50KB of text, then truncated marker. Visibility is enforced
    * via buildVisibilityFilter on the parent project; orphan documents (no
@@ -3633,6 +3633,7 @@ export class ProjectOpsTools {
   async getDocumentContent(
     user: User,
     args: { documentId?: string; fileName?: string; projectNumber?: string },
+    apiBaseUrl = `/${getApiPrefix()}`,
   ) {
     this.assertCanWrite(user); // Internal documents: clients use the curated portal.
     const TEXT_CAP = 50 * 1024;
@@ -3709,16 +3710,9 @@ export class ProjectOpsTools {
       );
     }
 
-    // The presigned-GET helper forces attachment + the server-safe type
-    // (default application/octet-stream), so the URL below never serves the
-    // stored (client-chosen) Content-Type: same-site storage must not render
-    // the object inline, and for text extraction the served type is
-    // irrelevant to the agent (it reads the bytes through the stream).
-    const downloadUrl = await this.minio.getPresignedDownloadUrl(
-      document.s3Key,
-      3600,
-      document.fileName,
-    );
+    const downloadUrl = `${apiBaseUrl}/documents/${encodeURIComponent(document.id)}/download`;
+    const downloadNote =
+      'Call downloadUrl with your own Authorization header in the same workspace.';
 
     const mime = (document.mimeType || '').toLowerCase();
 
@@ -3730,7 +3724,7 @@ export class ProjectOpsTools {
         fileSize: document.fileSize,
         supported: false,
         downloadUrl,
-        note: 'Mime type is not text-friendly - hand the user the downloadUrl.',
+        note: `Text extraction is unavailable for this file type. ${downloadNote}`,
       };
     }
 
@@ -3748,7 +3742,7 @@ export class ProjectOpsTools {
         mimeType: document.mimeType,
         supported: false,
         downloadUrl,
-        note: 'Failed to read object from storage - use downloadUrl.',
+        note: `Failed to read object from storage. ${downloadNote}`,
       };
     }
 
@@ -3774,7 +3768,7 @@ export class ProjectOpsTools {
           fileSize: document.fileSize,
           supported: false,
           downloadUrl,
-          note: 'PDF text extraction unavailable - raw bytes available, use downloadUrl.',
+          note: `PDF text extraction is unavailable. ${downloadNote}`,
         };
       }
     } else if (mime.startsWith('text/') || mime === 'application/json') {
@@ -3805,6 +3799,7 @@ export class ProjectOpsTools {
       contentLength: content.length,
       content,
       downloadUrl,
+      note: downloadNote,
     };
   }
 

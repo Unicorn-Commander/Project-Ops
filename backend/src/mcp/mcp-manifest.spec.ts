@@ -62,6 +62,17 @@ function makeService(): McpService {
 }
 
 describe('MCP manifest (frontend/public/.well-known/mcps.json) vs registry', () => {
+  it('documents that the caller authorizes its own download in the same workspace', () => {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    const contentTool = manifest.tools.find(
+      (tool: { name: string }) => tool.name === 'get_document_content',
+    );
+    expect(contentTool.description).toContain(
+      "The backend download URL requires the caller's own authorization in the same workspace.",
+    );
+    expect(contentTool.description).not.toMatch(/hand the user a link|presigned/i);
+  });
+
   it('lists exactly the tools registered in mcp.service.ts (names only)', async () => {
     const previous = process.env.TIME_TRACKING_ENABLED;
     process.env.TIME_TRACKING_ENABLED = 'true';

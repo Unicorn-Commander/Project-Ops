@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
 import DropZone from '@/components/file-upload/drop-zone';
 import FileList, { FileItem } from '@/components/file-upload/file-list';
 import UploadProgress from '@/components/file-upload/upload-progress';
-import { uploadFile, DocumentResponse } from '@/lib/upload-service';
+import { DOCUMENT_UPLOAD_LIMIT_LABEL, uploadFile, DocumentResponse } from '@/lib/upload-service';
 import { useToast } from '@/components/ui/use-toast';
 
 export interface UploadDocumentsModalProps {
@@ -158,9 +158,10 @@ const UploadDocumentsModal: React.FC<UploadDocumentsModalProps> = ({
           <DialogTitle>Upload Documents</DialogTitle>
           <DialogDescription>
             {projectId
-              ? "Upload supporting documents for this project. Maximum 10MB per file."
-              : "Upload documents. You can assign them to projects later. Maximum 10MB per file."
+              ? "Upload supporting documents for this project."
+              : "Upload documents. You can assign them to projects later."
             }
+            {' '}Maximum {DOCUMENT_UPLOAD_LIMIT_LABEL} per file.
           </DialogDescription>
         </DialogHeader>
 

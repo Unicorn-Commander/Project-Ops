@@ -3,30 +3,17 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { previewUrlForDocument } from "./document-preview-url.ts";
+import { viewerKind } from "./document-viewer-kind.ts";
 
-// PO-OFFICE-PREVIEW-1: the external Office/Google viewer fetches the file
-// itself, so an Office preview must receive the short-lived presigned https
-// URL from GET /documents/:id/download-url, never a blob: URL the remote
-// viewer cannot reach. The fetchers are mocked here (the real ones live in
-// upload-service.ts / page.tsx and need a DOM).
-const PRESIGNED = "https://storage.example.com/documents/doc-1?X-Amz-Signature=abc";
 const BLOB = "blob:https://app.example.com/6f8b3c2e-0000-4000-8000-000000000001";
 
-function mockedFetchers() {
+function mockBlobFetcher() {
   const calls: string[] = [];
-  return {
-    calls,
-    fetchers: {
-      presignedUrl: async (id: string) => {
-        calls.push(`presigned:${id}`);
-        return PRESIGNED;
-      },
-      blobUrl: async (id: string) => {
-        calls.push(`blob:${id}`);
-        return BLOB;
-      },
-    },
-  };
+  async function fetchBlobUrl(id: string) {
+    calls.push(id);
+    return BLOB;
+  }
+  return { calls, fetchBlobUrl };
 }
 
 const OFFICE_DOCS = [
@@ -35,15 +22,20 @@ const OFFICE_DOCS = [
   { fileName: "sheet.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
   { fileName: "budget.xls", mimeType: "application/vnd.ms-excel" },
   { fileName: "deck.pptx", mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation" },
+  { fileName: "legacy.ppt", mimeType: "application/vnd.ms-powerpoint" },
+  // DocumentsService.confirmUpload persists generic MIME metadata for PowerPoint.
+  { fileName: "confirmed-deck.pptx", mimeType: "application/octet-stream" },
+  { fileName: "confirmed-deck.PPT", mimeType: "application/octet-stream" },
+  { fileName: "legacy.docx", mimeType: "application/octet-stream" },
+  { fileName: "legacy.xlsm", mimeType: "" },
 ];
 
-test("an Office document preview gets the presigned https URL, never a blob: URL", async () => {
+test("Office files offer Download without fetching a preview", async () => {
   for (const doc of OFFICE_DOCS) {
-    const { calls, fetchers } = mockedFetchers();
-    const url = await previewUrlForDocument({ id: "doc-1", ...doc }, fetchers);
-    assert.equal(url, PRESIGNED, `${doc.fileName} must get the presigned URL`);
-    assert.ok(!url.startsWith("blob:"), `${doc.fileName} must never get a blob: URL`);
-    assert.deepEqual(calls, ["presigned:doc-1"], `${doc.fileName} must not touch the blob path`);
+    const { calls, fetchBlobUrl } = mockBlobFetcher();
+    assert.equal(viewerKind(doc.mimeType, doc.fileName), "office", doc.fileName);
+    assert.equal(await previewUrlForDocument({ id: "doc-1", ...doc }, fetchBlobUrl), null, doc.fileName);
+    assert.deepEqual(calls, [], doc.fileName);
   }
 });
 
@@ -52,37 +44,79 @@ test("every non-Office inline view keeps the authenticated blob path", async () 
     { fileName: "scan.pdf", mimeType: "application/pdf" },
     { fileName: "photo.png", mimeType: "image/png" },
     { fileName: "notes.md", mimeType: "text/markdown" },
-    { fileName: "data.csv", mimeType: "text/csv" },
-    { fileName: "archive.zip", mimeType: "application/zip" },
+    { fileName: "notes.txt", mimeType: "text/plain" },
   ];
   for (const doc of others) {
-    const { calls, fetchers } = mockedFetchers();
-    const url = await previewUrlForDocument({ id: "doc-2", ...doc }, fetchers);
+    const { calls, fetchBlobUrl } = mockBlobFetcher();
+    const url = await previewUrlForDocument({ id: "doc-2", ...doc }, fetchBlobUrl);
     assert.equal(url, BLOB, `${doc.fileName} must keep the blob URL`);
-    assert.deepEqual(calls, ["blob:doc-2"], `${doc.fileName} must not request a presigned URL`);
+    assert.deepEqual(calls, ["doc-2"], doc.fileName);
   }
 });
 
-// Wiring checks (source-level, repo style): the documents page must route
-// through the shared helper and the real presigned fetcher, and the fetcher
-// must read the field the route actually returns ({ url }).
-const page = readFileSync(
-  fileURLToPath(new URL("../app/dashboard/documents/page.tsx", import.meta.url)),
-  "utf8",
-);
-const uploadService = readFileSync(
-  fileURLToPath(new URL("./upload-service.ts", import.meta.url)),
-  "utf8",
-);
-
-test("the documents page wires the Office preview to the presigned helper", () => {
-  assert.ok(page.includes("previewUrlForDocument"), "page must route the preview URL through the shared helper");
-  assert.ok(page.includes("presignedUrl: getDownloadUrl"), "the presigned fetcher must be the shared getDownloadUrl");
-  assert.ok(page.includes("responseType: 'blob'"), "the blob path must stay for the other inline views");
+test("CSV attachments show the plain Download fallback without requesting /view", async () => {
+  for (const mimeType of ["text/csv", "application/octet-stream", "text/plain"]) {
+    const doc = { id: "d1", fileName: "data.CSV", mimeType };
+    const { calls, fetchBlobUrl } = mockBlobFetcher();
+    assert.equal(viewerKind(doc.mimeType, doc.fileName), "csv");
+    assert.equal(await previewUrlForDocument(doc, fetchBlobUrl), null);
+    assert.deepEqual(calls, []);
+  }
 });
 
-test("getDownloadUrl reads the url field the route returns", () => {
-  assert.match(uploadService, /api\.get<\{ url: string \}>\(`\/documents\/\$\{documentId\}\/download-url`\)/);
-  assert.match(uploadService, /return response\.data\.url;/);
-  assert.doesNotMatch(uploadService, /downloadUrl/);
+test("download-only file types open the fallback without fetching a preview", async () => {
+  const { calls, fetchBlobUrl } = mockBlobFetcher();
+  const doc = { id: "doc-1", fileName: "archive.zip", mimeType: "application/zip" };
+  assert.equal(await previewUrlForDocument(doc, fetchBlobUrl), null);
+  assert.deepEqual(calls, []);
+});
+
+// Wiring checks cover both entry points and the buttons in the viewer.
+function source(path: string) {
+  return readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
+}
+
+const page = source("../app/dashboard/documents/page.tsx");
+const list = source("../components/documents/document-list.tsx");
+const viewer = source("../components/documents/document-viewer-modal.tsx");
+const transfer = source("./document-transfer.ts");
+
+for (const [surface, component, item, selection] of [
+  ["dashboard", page, "doc", "viewingDocument"],
+  ["project", list, "document", "selectedDocument"],
+]) {
+  test(`${surface} download button uses the authenticated attachment route`, () => {
+    assert.ok(component.includes(`onClick={() => handleDownload(${item})}`));
+    assert.ok(component.includes(`await downloadDocument(${item}.id, ${item}.fileName)`));
+    assert.match(transfer, /api\.get<Blob>\(`\/documents\/\$\{encodeURIComponent\(documentId\)\}\/download`, \{\s*responseType: 'blob'/);
+    assert.match(transfer, /link\.download = fileName/);
+    assert.match(transfer, /link\.click\(\)/);
+  });
+
+  test(`${surface} preview button opens the shared viewer on the authenticated inline route`, () => {
+    const setter = `set${selection[0].toUpperCase()}${selection.slice(1)}`;
+    assert.ok(component.includes(`onClick={() => ${setter}(${item})}`));
+    assert.ok(component.includes(`document={${selection}}`));
+    assert.match(viewer, /previewUrlForDocument\(document, documentViewUrl\)/);
+    assert.match(transfer, /api\.get<Blob>\(`\/documents\/\$\{encodeURIComponent\(documentId\)\}\/view`, \{\s*responseType: 'blob'/);
+    assert.match(transfer, /URL\.createObjectURL\(response\.data\)/);
+  });
+
+  test(`${surface} viewer download buttons use the same download handler as the list`, () => {
+    assert.ok(component.includes(`onDownload={() => handleDownload(${selection})}`));
+    assert.equal([...viewer.matchAll(/onClick=\{onDownload\}/g)].length, 2);
+  });
+}
+
+test("Office and CSV use the same plain text fallback with the shared Download button", () => {
+  assert.match(viewer, /const showPlainFallback = kind === 'office' \|\| kind === 'csv'/);
+  assert.match(viewer, /showPlainFallback && \(\s*<p[^>]*>\s*Preview is not available for this file type\.\s*<\/p>\s*\)/);
+  assert.match(viewer, /<Button[^>]*onClick=\{onDownload\}>\s*<Download[^>]*\/>\s*Download\s*<\/Button>/);
+  assert.doesNotMatch(viewer, /OfficeViewer|NEXT_PUBLIC_DOCUMENT_PREVIEW_ORIGIN|officeapps\.live\.com|docs\.google\.com/);
+  assert.doesNotMatch(source("./upload-service.ts"), /getDownloadUrl|download-url/);
+});
+
+test("the PDF iframe uses the blob from the authenticated view request", () => {
+  assert.match(viewer, /fileUrl && kind === 'pdf' && <PDFViewer fileUrl=\{fileUrl\}/);
+  assert.match(source("../components/documents/pdf-viewer.tsx"), /<iframe\s+src=\{fileUrl\}/);
 });

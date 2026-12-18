@@ -1,5 +1,8 @@
 import 'reflect-metadata';
-import { Readable } from 'stream';
+import { Readable, Writable } from 'stream';
+import { finished } from 'node:stream/promises';
+import { User } from '@prisma/client';
+import type { Response } from 'express';
 import { Test } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
@@ -97,6 +100,39 @@ describe('GET /documents/:id/view and /download headers (D2)', () => {
     expect(res.headers['content-type']).toBe('image/png');
     expect(res.headers['x-content-type-options']).toBe('nosniff');
     expect(Buffer.compare(res.body, PNG)).toBe(0);
+  });
+
+  it('serves CSV bytes as an octet-stream attachment with nosniff', async () => {
+    current = {
+      fileName: 'data.CSV',
+      mimeType: 'text/csv',
+      bytes: Buffer.from('name,count\nExample,1\n'),
+    };
+    const chunks: Buffer[] = [];
+    const response = Object.assign(
+      new Writable({
+        write(chunk: Buffer, _encoding, done) {
+          chunks.push(chunk);
+          done();
+        },
+      }),
+      { set: jest.fn() },
+    );
+    const controller = app.get(DocumentsController);
+    await controller.viewFile(
+      'ws-a',
+      { id: 'u-staff' } as User,
+      'd1',
+      response as unknown as Response,
+    );
+    await finished(response);
+    expect(response.set).toHaveBeenCalledWith({
+      'Content-Type': 'application/octet-stream',
+      'Content-Disposition': 'attachment; filename="data.CSV"',
+      'Content-Length': current.bytes.length,
+      'X-Content-Type-Options': 'nosniff',
+    });
+    expect(Buffer.concat(chunks)).toEqual(current.bytes);
   });
 
   it('a .txt is inline as text/plain whatever the client claimed', async () => {

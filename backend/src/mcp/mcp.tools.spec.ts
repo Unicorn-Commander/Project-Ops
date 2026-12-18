@@ -3501,14 +3501,24 @@ describe('ProjectOpsTools.getDocumentContent — PENDING / oversize refusal', ()
     expect(out.content).toBe('A'.repeat(10));
   });
 
-  it('returns a presigned GET that forces attachment + safe type (not the stored Content-Type)', async () => {
-    const { tools, minio } = makeGdcTools(row({}), 10);
-    const out: any = await tools.getDocumentContent(staff, { documentId: 'doc-gdc' });
-    expect(minio.getPresignedDownloadUrl).toHaveBeenCalledWith(KEY, 3600, 'notes.txt');
-    // The URL the tool hands the LLM/user is the attachment-forced one:
-    // same-site storage must never serve the stored (client-chosen) type inline.
-    expect(out.downloadUrl).toContain('attachment');
-  });
+  it.each(['text/plain', 'image/png', 'application/pdf'])(
+    'returns the authenticated API download URL for %s without presigning',
+    async (mimeType) => {
+      const { tools, minio } = makeGdcTools(row({ mimeType }), 10);
+      const out = await tools.getDocumentContent(
+        staff,
+        { documentId: 'doc-gdc' },
+        'https://api.example.com/api/v2',
+      );
+      expect(out.downloadUrl).toBe('https://api.example.com/api/v2/documents/doc-gdc/download');
+      expect(out.note).toMatch(/your own Authorization header in the same workspace/);
+      expect(minio.getPresignedDownloadUrl).not.toHaveBeenCalled();
+      if (mimeType === 'image/png') {
+        expect(out.supported).toBe(false);
+        expect(minio.getObjectStream).not.toHaveBeenCalled();
+      }
+    },
+  );
 });
 
 describe('parsePdfWithTimeout (PO-UP-2: wall-clock timeout + page cap)', () => {

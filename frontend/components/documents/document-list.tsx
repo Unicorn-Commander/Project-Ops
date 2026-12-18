@@ -29,6 +29,7 @@ import { api } from '@/lib/api';
 import { toast } from '@/components/ui/use-toast';
 import { DocumentViewerModal } from './document-viewer-modal';
 import UploadDocumentsModal from '../modals/upload-documents-modal';
+import { downloadDocument } from '@/lib/document-transfer';
 import { logSafeError } from '@/lib/log-safe-error';
 
 interface Document {
@@ -50,8 +51,6 @@ export function DocumentList({ projectId }: DocumentListProps) {
   const [documents, setDocuments] = useState<Document[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedDocument, setSelectedDocument] = useState<Document | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [showViewer, setShowViewer] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [documentToDelete, setDocumentToDelete] = useState<string | null>(null);
   const [userRole, setUserRole] = useState('');
@@ -97,27 +96,9 @@ export function DocumentList({ projectId }: DocumentListProps) {
     });
   };
 
-  const handlePreview = async (document: Document) => {
-    try {
-      const response = await api.get(`/documents/${document.id}/download-url`);
-      setSelectedDocument(document);
-      setPreviewUrl(response.data.url);
-      setShowViewer(true);
-    } catch (error) {
-      console.error('Failed to get preview URL:', logSafeError(error));
-      toast({ title: 'Failed to preview document', variant: 'destructive' });
-    }
-  };
-
   const handleDownload = async (document: Document) => {
     try {
-      const response = await api.get(`/documents/${document.id}/download-url`);
-      const link = window.document.createElement('a');
-      link.href = response.data.url;
-      link.download = document.fileName;
-      window.document.body.appendChild(link);
-      link.click();
-      window.document.body.removeChild(link);
+      await downloadDocument(document.id, document.fileName);
       toast({ title: 'Download started', variant: 'success' });
     } catch (error) {
       console.error('Failed to download document:', logSafeError(error));
@@ -209,7 +190,7 @@ export function DocumentList({ projectId }: DocumentListProps) {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => handlePreview(document)}
+                  onClick={() => setSelectedDocument(document)}
                   aria-label={`Preview ${document.fileName}`}
                 >
                   <Eye className="h-4 w-4" />
@@ -252,16 +233,14 @@ export function DocumentList({ projectId }: DocumentListProps) {
         }}
       />
 
-      <DocumentViewerModal
-        document={selectedDocument}
-        fileUrl={previewUrl}
-        isOpen={showViewer}
-        onClose={() => {
-          setShowViewer(false);
-          setSelectedDocument(null);
-          setPreviewUrl(null);
-        }}
-      />
+      {selectedDocument && (
+        <DocumentViewerModal
+          key={selectedDocument.id}
+          document={selectedDocument}
+          onDownload={() => handleDownload(selectedDocument)}
+          onClose={() => setSelectedDocument(null)}
+        />
+      )}
 
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
         <AlertDialogContent>
