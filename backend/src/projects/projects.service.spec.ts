@@ -1158,6 +1158,22 @@ describe('Project payment writes', () => {
     expect(project.update).not.toHaveBeenCalled();
   });
 
+  it('checks deliberate invoice edits against the locked payment only', async () => {
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ amountPaid: '12.00', billingAmount: '5.00' }]),
+      project: { update: jest.fn().mockResolvedValue({ id: 'p1' }) },
+    };
+    const { svc, auditService } = makeService({ tx });
+    await expect(svc.update('ws1', user, 'p1', { billingAmount: 0 })).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(tx.project.update).not.toHaveBeenCalled();
+    expect(auditService.log).not.toHaveBeenCalled();
+    await svc.update('ws1', user, 'p1', { title: 'Launch' });
+    await svc.update('ws1', user, 'p1', { billingAmount: 12 });
+    expect(tx.project.update).toHaveBeenCalledTimes(2);
+  });
+
   it('blocks STAFF on the dedicated billing path', async () => {
     const { svc } = makeService();
     await expect(

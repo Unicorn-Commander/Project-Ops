@@ -1489,6 +1489,20 @@ describe('ProjectOpsTools.updateBillingFields', () => {
     expect(update).not.toHaveBeenCalled();
   });
 
+  it('uses the resulting payment for total edits and permits unrelated legacy edits', async () => {
+    const { tools, tx, update } = setup();
+    const admin = baseUser({ role: UserRole.ADMIN });
+    tx.$queryRaw.mockResolvedValue([{ billingAmount: '10.00', amountPaid: '12.00' }]);
+    await expect(tools.updateBillingFields(admin, { id: 'p1', billingAmount: 9 })).rejects.toThrow(
+      /payment amount/,
+    );
+    expect(update).not.toHaveBeenCalled();
+    await tools.updateBillingFields(admin, { id: 'p1', paymentStatus: 'PAID' });
+    await tools.updateBillingFields(admin, { id: 'p1', billingAmount: 9, amountPaid: 9 });
+    await tools.updateBillingFields(admin, { id: 'p1', billingAmount: 0, amountPaid: null });
+    expect(update).toHaveBeenCalledTimes(3);
+  });
+
   it('checks the locked total when a refresh lowered it after lookup', async () => {
     const { tools, tx, update, audit } = setup();
     tx.$queryRaw.mockResolvedValue([{ billingAmount: '5.00' }]);

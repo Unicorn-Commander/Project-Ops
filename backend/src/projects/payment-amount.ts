@@ -16,13 +16,31 @@ export function validPaymentAmount(amount: unknown, total?: Decimal | number | n
   );
 }
 
-// Hold the row through the write so invoice refreshes cannot change the cap
-// between validation and persistence. Always read in the caller's workspace tx.
-export async function lockProjectAmounts(tx: WorkspaceTxClient, id: string, workspaceId: string) {
-  const [project] = await tx.$queryRaw<{ billingAmount: Decimal | null }[]>`
-    SELECT "billingAmount" FROM "projects"
-    WHERE "id" = ${id} AND "workspaceId" = ${workspaceId}
-    FOR UPDATE
-  `;
-  return project;
+// Hold the row through the write whenever one side of the comparison comes
+// from storage. Status/date edits must remain possible on legacy overpayments.
+export async function checkProjectAmounts(
+  tx: WorkspaceTxClient,
+  id: string,
+  workspaceId: string,
+  patch: { amountPaid?: number | null; billingAmount?: number | null },
+): Promise<'ok' | 'missing' | 'invalid'> {
+  const { amountPaid, billingAmount } = patch;
+  if (amountPaid === null || (amountPaid === undefined && billingAmount == null)) return 'ok';
+  if (amountPaid === undefined || billingAmount === undefined) {
+    const [project] = await tx.$queryRaw<
+      { billingAmount: Decimal | null; amountPaid: Decimal | null }[]
+    >`
+      SELECT "billingAmount", "amountPaid" FROM "projects"
+      WHERE "id" = ${id} AND "workspaceId" = ${workspaceId}
+      FOR UPDATE
+    `;
+    if (!project) return 'missing';
+    if (amountPaid === undefined && billingAmount != null) {
+      return project.amountPaid != null && new Decimal(project.amountPaid).gt(billingAmount)
+        ? 'invalid'
+        : 'ok';
+    }
+    return validPaymentAmount(amountPaid, project.billingAmount) ? 'ok' : 'invalid';
+  }
+  return validPaymentAmount(amountPaid, billingAmount) ? 'ok' : 'invalid';
 }

@@ -26,7 +26,7 @@ import {
 } from '../common/workspace/assignee-membership';
 import { CreateProjectDto, hasProjectBillingFields } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
-import { lockProjectAmounts, validPaymentAmount } from './payment-amount';
+import { checkProjectAmounts } from './payment-amount';
 import { UpdateProjectBillingDto } from './dto/update-project-billing.dto';
 import { AssignProjectDto } from './dto/assign-project.dto';
 import {
@@ -1464,6 +1464,7 @@ export class ProjectsService {
         }
 
         await this.assertContactInWorkspace(tx, workspaceId, projectDataFields.contactId);
+        await this.validateAmounts(tx, id, workspaceId, projectDataFields);
 
         const projectData = await tx.project.update({
           where: { id },
@@ -1513,6 +1514,19 @@ export class ProjectsService {
     );
   }
 
+  private async validateAmounts(
+    tx: WorkspaceTxClient,
+    id: string,
+    workspaceId: string,
+    patch: { amountPaid?: number | null; billingAmount?: number | null },
+  ) {
+    const result = await checkProjectAmounts(tx, id, workspaceId, patch);
+    if (result === 'missing') throw new NotFoundException('Project not found');
+    if (result === 'invalid') {
+      throw new BadRequestException('Invalid payment amount or amount exceeds the invoice total');
+    }
+  }
+
   async auditBillingUpdate(
     tx: WorkspaceTxClient,
     workspaceId: string,
@@ -1555,15 +1569,7 @@ export class ProjectsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        if (amountPaid != null) {
-          const project = await lockProjectAmounts(tx, id, workspaceId);
-          if (!project) throw new NotFoundException('Project not found');
-          if (!validPaymentAmount(amountPaid, project.billingAmount)) {
-            throw new BadRequestException(
-              'Invalid payment amount or amount exceeds the invoice total',
-            );
-          }
-        }
+        await this.validateAmounts(tx, id, workspaceId, { amountPaid });
         const result = await tx.project
           .update({
             where: { id, workspaceId },
