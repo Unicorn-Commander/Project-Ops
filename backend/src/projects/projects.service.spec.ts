@@ -633,6 +633,8 @@ describe('ProjectsService.clone', () => {
     };
     const targetTaskCreates: any[] = [];
     const targetTx = {
+      organization: { findFirst: jest.fn().mockResolvedValue(null) },
+      contact: { findFirst: jest.fn().mockResolvedValue(null) },
       $executeRaw: jest.fn(async () => 1),
       $queryRaw: jest.fn(async () => [{ id: overrides.targetWorkspace ?? 'workspace-a' }]),
       project: {
@@ -697,6 +699,17 @@ describe('ProjectsService.clone', () => {
     );
     return { svc, sourceTx, targetTx, targetTaskCreates, workspaceContext, emit, auditService };
   }
+
+  it('drops corrupt organization and contact links even on same-workspace clones', async () => {
+    const { svc, targetTx } = makeCloneHarness({
+      sourceProject: { ...sourceProject, organizationId: 'foreign', contactId: 'foreign' },
+    });
+    await svc.clone(cloneUser, sourceProject.id, {}, 'workspace-a');
+    expect(targetTx.project.create.mock.calls[0][0].data).toMatchObject({
+      organizationId: null,
+      contactId: null,
+    });
+  });
 
   describe('F87: clone() itself checks the caller can read the source workspace', () => {
     it('tenancy ON, no membership of the source workspace: 403, source never read', async () => {

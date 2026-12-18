@@ -151,7 +151,24 @@ export interface CloneProjectResult {
  * narrow: invoice state, completion state, recurrence links, and timestamps
  * belong to the new row, not to the template copy.
  */
-export function projectTemplateFields(project: Project): Record<string, any> {
+export async function projectTemplateFields(
+  tx: WorkspaceTxClient,
+  workspaceId: string,
+  project: Project,
+): Promise<Record<string, any>> {
+  // An id-only FK can already be corrupt, even when copying within one workspace.
+  const contact =
+    project.contactId &&
+    (await tx.contact.findFirst({
+      where: { id: project.contactId, workspaceId },
+      select: { id: true },
+    }));
+  const organization =
+    project.organizationId &&
+    (await tx.organization.findFirst({
+      where: { id: project.organizationId, workspaceId },
+      select: { id: true },
+    }));
   return {
     title: project.title,
     description: project.description,
@@ -161,8 +178,8 @@ export function projectTemplateFields(project: Project): Record<string, any> {
     clientName: project.clientName,
     clientEmail: project.clientEmail,
     clientPhone: project.clientPhone,
-    contactId: project.contactId,
-    organizationId: project.organizationId,
+    contactId: contact ? contact.id : null,
+    organizationId: organization ? organization.id : null,
     assignedToId: project.assignedToId,
     billByDefault: project.billByDefault,
     defaultBillRate: project.defaultBillRate,
@@ -666,27 +683,13 @@ export class ProjectsService {
           skipped.assignees += 1;
         }
 
-        const projectFields = projectTemplateFields(source.project);
+        const projectFields = await projectTemplateFields(tx, targetWorkspace, source.project);
         projectFields.title = options.title?.trim() || `${source.project.title} (copy)`;
         projectFields.assignedToId = projectAssignedToId
           ? allowedAssigneeIds.has(projectAssignedToId)
             ? projectAssignedToId
             : null
           : null;
-        projectFields.contactId = await this.relationIdForTarget(
-          tx,
-          'contact',
-          source.project.contactId,
-          sourceWorkspace,
-          targetWorkspace,
-        );
-        projectFields.organizationId = await this.relationIdForTarget(
-          tx,
-          'organization',
-          source.project.organizationId,
-          sourceWorkspace,
-          targetWorkspace,
-        );
 
         const projectMetadataSkipped = { value: 0 };
         const projectMetadata = copyMetadataWithCustomFieldFilter(
@@ -1000,23 +1003,6 @@ export class ProjectsService {
     return new Set(
       uniqueIds.filter((id) => allowedKeys.has(keysById.get(id) ?? id) || allowedKeys.has(id)),
     );
-  }
-
-  private async relationIdForTarget(
-    tx: WorkspaceTxClient,
-    relation: 'contact' | 'organization',
-    id: string | null | undefined,
-    sourceWorkspaceId: string,
-    targetWorkspaceId: string,
-  ): Promise<string | null> {
-    if (!id || sourceWorkspaceId === targetWorkspaceId) return id ?? null;
-    const delegate = (tx as any)[relation];
-    if (!delegate?.findUnique) return null;
-    const targetRow = await delegate.findUnique({
-      where: { id },
-      select: { id: true, workspaceId: true },
-    });
-    return targetRow?.workspaceId === targetWorkspaceId ? id : null;
   }
 
   /**

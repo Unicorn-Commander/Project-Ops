@@ -195,7 +195,7 @@ export class ProjectsRecurrenceService {
         projectNumber,
         // Copy the descriptive + classification + billing-policy fields; the
         // instance is a concrete, NON-template project.
-        ...projectTemplateFields(template),
+        ...(await projectTemplateFields(tx, workspaceId, template)),
         // status defaults to NEW; the instance is a fresh, open project.
         createdById: template.createdById,
         // Instance-specific:
