@@ -1526,6 +1526,13 @@ export class ProjectsService {
       throw new ForbiddenException('Only ADMIN or MANAGER can update project payments');
     }
     const { amountPaid, paymentStatus, paymentDueDate, paymentReceivedDate } = dto;
+    if (
+      [amountPaid, paymentStatus, paymentDueDate, paymentReceivedDate].every(
+        (value) => value === undefined,
+      )
+    ) {
+      throw new BadRequestException('Supply at least one payment field');
+    }
     const data = this.coerceDateFields({
       amountPaid,
       paymentStatus,

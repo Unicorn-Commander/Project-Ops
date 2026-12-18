@@ -1470,6 +1470,14 @@ describe('ProjectOpsTools.updateBillingFields', () => {
     expect(find).not.toHaveBeenCalled();
   });
 
+  it('rejects an empty billing patch before the update', async () => {
+    const { tools, update } = setup();
+    await expect(
+      tools.updateBillingFields(baseUser({ role: UserRole.ADMIN }), { id: 'p1' }),
+    ).rejects.toThrow(/at least one/);
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('denies a STAFF caller even with billing scope before looking up the project', async () => {
     const { tools, update, find } = setup();
     expect(MCP_TOOL_SCOPE_MAP.update_billing_fields).toBe('write:billing');

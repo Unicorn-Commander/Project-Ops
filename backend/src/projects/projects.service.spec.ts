@@ -1110,6 +1110,16 @@ describe('Project payment writes', () => {
     expect(auditService.log).not.toHaveBeenCalled();
   });
 
+  it('rejects an empty payment patch without a write or audit', async () => {
+    const update = jest.fn();
+    const { svc, auditService } = makeService({ tx: { project: { update } } });
+    await expect(svc.updateBilling('ws1', user, 'p1', {})).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(update).not.toHaveBeenCalled();
+    expect(auditService.log).not.toHaveBeenCalled();
+  });
+
   it('blocks STAFF on the dedicated billing path', async () => {
     const { svc } = makeService();
     await expect(

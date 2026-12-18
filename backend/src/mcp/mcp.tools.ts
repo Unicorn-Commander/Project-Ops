@@ -4148,6 +4148,7 @@ export class ProjectOpsTools {
     const updated = await this.runScoped(user, async (tx) => {
       // Resolve the effective role in the addressed workspace before any project lookup.
       this.assertManagerOrAdmin(user, 'update project billing');
+      if (!Object.keys(data).length) throw new ToolError('Supply at least one billing field');
       const where = await this.exclusiveProjectWhere(tx, user, args);
       if (!where) {
         throw new ToolError('Project not found or no access');
