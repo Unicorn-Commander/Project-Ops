@@ -201,6 +201,23 @@ const floodWithLateMarker = async (logger: winston.Logger, out: StdioCapture): P
   await waitFor(() => out.text().includes(LATE_MARKER));
 };
 
+/**
+ * End the logger and await 'finish'. Winston's Logger `_final` ends every
+ * transport and the File transport's `_final` ends its underlying fs
+ * stream, so this releases the sinks' file descriptors; the timeout guard
+ * keeps a misbehaving stream from hanging the suite.
+ */
+const endLogger = async (logger: winston.Logger): Promise<void> => {
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 5000);
+    logger.once('finish', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    logger.end();
+  });
+};
+
 const assertStdoutAliveWithExactlyOneWarning = (outText: string, errText: string): void => {
   // stdout stayed alive: both lines went through the Console transport.
   expect(outText).toContain(PROBE_LINE);
@@ -396,9 +413,10 @@ describe('createLogger with a writable log directory (regression)', () => {
     process.chdir(sandbox);
     let outText = '';
     let errText = '';
+    let logger: winston.Logger | undefined;
     try {
       await withCapturedStdio(async (out, err) => {
-        const logger = winston.createLogger(createLogger());
+        logger = winston.createLogger(createLogger());
         logger.info('PO-LOG-DIR-1 combined probe');
         logger.error('PO-LOG-DIR-1 error probe');
         // File transports write through streams; wait until both sinks hold
@@ -419,6 +437,12 @@ describe('createLogger with a writable log directory (regression)', () => {
       });
     } finally {
       process.chdir(originalCwd);
+      // P3: release the sinks' file descriptors even when an assertion below
+      // fails, so the in-band Jest worker does not carry open fds into the
+      // sandbox deletion in afterAll.
+      if (logger) {
+        await endLogger(logger);
+      }
     }
 
     // No warning: the sinks were usable.
