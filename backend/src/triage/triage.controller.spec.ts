@@ -166,3 +166,52 @@ describe('TriageController ingest DTO under the production ValidationPipe', () =
     await expect400(body, /text/);
   });
 });
+
+describe('POST /triage/create-project (MA-1)', () => {
+  const pipe = new ValidationPipe(globalValidationPipeOptions);
+  // Read the actual route type so replacing the DTO with an inline type fails this test.
+  const metatype = Reflect.getMetadata(
+    'design:paramtypes',
+    TriageController.prototype,
+    'createProject',
+  )[2];
+  const valid = {
+    title: 'Launch',
+    clientName: 'Example',
+    proposalIds: ['44d1c364-e6ba-4b27-ae7f-434677bfffbc'],
+  };
+  const foreign = {
+    organizationId: '15ea07ef-a149-4564-b070-d40b36239bbc',
+    flatFeeInvoicedAt: '2020-01-01T00:00:00Z',
+  };
+
+  it.each([
+    { ...foreign, proposalIds: [] },
+    { proposalIds: [] },
+    { proposalIds: ['invalid'] },
+    { organizationId: foreign.organizationId },
+    { flatFeeInvoicedAt: foreign.flatFeeInvoicedAt },
+    { id: 'pinned' },
+    { billByDefault: true },
+    { defaultBillRate: 100 },
+    { budgetHours: 12 },
+    { budgetAmount: 50 },
+    { roundingMode: 'UP' },
+    { completedAt: foreign.flatFeeInvoicedAt },
+    { priority: 'unknown' },
+  ])('refuses %j before project creation', async (extra) => {
+    const createProjectFromUnassigned = jest.fn();
+    const controller = new TriageController({ createProjectFromUnassigned } as any, {} as any);
+    const submit = async () => {
+      const dto = await pipe.transform({ ...valid, ...extra }, { type: 'body', metatype });
+      return controller.createProject('ws', { role: UserRole.STAFF } as any, dto);
+    };
+    await expect(submit()).rejects.toBeInstanceOf(BadRequestException);
+    expect(createProjectFromUnassigned).not.toHaveBeenCalled();
+  });
+
+  it('accepts the project fields used by the triage modal', async () => {
+    const body = { ...valid, description: 'First release', priority: 'HIGH' };
+    await expect(pipe.transform(body, { type: 'body', metatype })).resolves.toEqual(body);
+  });
+});

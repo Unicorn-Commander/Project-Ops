@@ -66,15 +66,31 @@ describe('triage approval emits task.created (PO-TRIAGE-CTX-7)', () => {
         if (opts.emitThrows) throw new Error('listener blew up');
       }),
     };
+    const projects = {
+      createInTx: jest.fn(async () => ({ id: 'proj-new', projectNumber: 'P-00009' })),
+    };
     const service = new TriageService(
       { get: jest.fn() } as any,
       {} as any,
       workspaceContext,
-      { createInTx: jest.fn(async () => ({ id: 'proj-new', projectNumber: 'P-00009' })) } as any,
+      projects as any,
       tasks as any,
     );
-    return { service, tasks, events };
+    return { service, tasks, events, projects };
   }
+
+  it('only forwards triage project fields even for unvalidated service input', async () => {
+    const { service, projects } = setup();
+    const allowed = {
+      title: 'Launch',
+      clientName: 'Example',
+      description: 'Release',
+      priority: 'HIGH',
+    } as const;
+    const input = { ...allowed, organizationId: 'foreign', flatFeeInvoicedAt: new Date() };
+    await service.createProjectFromUnassigned('ws-1', user, ['p2'], input);
+    expect(projects.createInTx).toHaveBeenCalledWith(expect.anything(), 'ws-1', user, allowed);
+  });
 
   it('emits once, after the transaction committed, with the created task', async () => {
     const { service, tasks, events } = setup();

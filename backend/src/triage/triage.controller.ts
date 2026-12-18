@@ -17,6 +17,7 @@ import { User, UserRole } from '@prisma/client';
 import {
   ApproveTriageProposalDto,
   BulkTriageProposalsDto,
+  CreateTriageProjectDto,
   ListTriageProposalsDto,
   RejectTriageProposalDto,
 } from './dto/triage-proposals.dto';
@@ -24,8 +25,7 @@ import {
 /**
  * Approval surface for the PO-owned triage agent. Everything is propose-then-
  * approve: ingest creates proposals, nothing becomes a Task until a human acts.
- * Bodies are class DTOs (ingest: IngestCandidatesDto) so the global
- * ValidationPipe checks them; the other bodies are typed inline.
+ * All request bodies use class DTOs checked by the global ValidationPipe.
  *
  * Suite tenancy (Phase 2, B9): every route resolves the active workspace via
  * @CurrentWorkspace + WorkspaceMembershipGuard and passes (workspaceId, user)
@@ -162,21 +162,8 @@ export class TriageController {
   createProject(
     @CurrentWorkspace() workspaceId: string,
     @CurrentUser() user: User,
-    @Body()
-    body: {
-      proposalIds: string[];
-      title: string;
-      clientName: string;
-      description?: string;
-      priority?: string;
-    },
+    @Body() body: CreateTriageProjectDto,
   ) {
-    const { proposalIds, ...projectInput } = body;
-    return this.triage.createProjectFromUnassigned(
-      workspaceId,
-      user,
-      proposalIds ?? [],
-      projectInput,
-    );
+    return this.triage.createProjectFromUnassigned(workspaceId, user, body.proposalIds, body);
   }
 }

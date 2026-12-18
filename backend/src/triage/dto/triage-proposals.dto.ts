@@ -13,7 +13,8 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, PickType } from '@nestjs/swagger';
+import { CreateProjectDto } from '../../projects/dto/create-project.dto';
 
 export enum TriageAction {
   APPROVE = 'approve',
@@ -121,6 +122,19 @@ export class BulkTriageProposalsDto {
   @IsUUID()
   @IsOptional()
   duplicateOfTaskId?: string;
+}
+
+export class CreateTriageProjectDto extends PickType(CreateProjectDto, [
+  'title',
+  'clientName',
+  'description',
+  'priority',
+] as const) {
+  @ApiProperty({ type: [String], minItems: 1 })
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsUUID('all', { each: true })
+  proposalIds: string[];
 }
 
 export class ApproveTriageProposalDto {
