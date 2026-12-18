@@ -1343,7 +1343,7 @@ export class McpService {
           'CANCELLED), billingDate, paymentDueDate, paymentReceivedDate, ' +
           'billingNotes, flatFeeAmount (the project flat fee; not billingAmount), ' +
           'customerOpsCustomerId and contactOpsContactId (both UUIDs; null clears them). ' +
-          'Only the fields you pass are updated. CLIENT-role users cannot call this. ' +
+          'Only the fields you pass are updated. Requires ADMIN or MANAGER. ' +
           MCP_ID_PREFIX_HINT,
         inputSchema: {
           id: z.string().optional(),

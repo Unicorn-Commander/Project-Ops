@@ -11,7 +11,7 @@ import {
   IsUUID,
 } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
-import { ProjectStatus, ProjectPriority, PaymentStatus } from '@prisma/client';
+import { ProjectStatus, ProjectPriority } from '@prisma/client';
 import { Type } from 'class-transformer';
 
 export class CreateProjectDto {
@@ -123,31 +123,10 @@ export class CreateProjectDto {
   @IsUUID()
   contactOpsContactId?: string | null;
 
-  @ApiProperty({ example: 0.0, required: false })
-  @IsNumber()
-  @IsOptional()
-  @Type(() => Number)
-  amountPaid?: number;
-
-  @ApiProperty({ enum: PaymentStatus, example: PaymentStatus.UNPAID, required: false })
-  @IsEnum(PaymentStatus)
-  @IsOptional()
-  paymentStatus?: PaymentStatus;
-
   @ApiProperty({ example: '2026-01-15T00:00:00Z', required: false })
   @IsDateString()
   @IsOptional()
   billingDate?: string;
-
-  @ApiProperty({ example: '2026-02-15T00:00:00Z', required: false })
-  @IsDateString()
-  @IsOptional()
-  paymentDueDate?: string;
-
-  @ApiProperty({ example: '2026-02-10T00:00:00Z', required: false })
-  @IsDateString()
-  @IsOptional()
-  paymentReceivedDate?: string;
 
   @ApiProperty({ example: 'Payment via check #1234', required: false })
   @IsString()

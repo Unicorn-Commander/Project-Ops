@@ -1,5 +1,6 @@
 "use client";
 
+import { ProjectPaymentDialog } from "@/components/project/project-payment-dialog";
 import { ProjectDescription } from '@/components/project/project-description';
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -376,6 +377,8 @@ export default function ProjectDetailPage() {
     );
   };
 
+  const canEditPayment = workspaceCanWrite && (userRole === "ADMIN" || userRole === "MANAGER");
+
   const canAssignProject = () => {
     return userRole === "ADMIN" || userRole === "MANAGER";
   };
@@ -657,11 +660,14 @@ export default function ProjectDetailPage() {
           <QuotePanel endpoint={`/projects/${projectId}/quote`} variant="staff" />
 
           {/* Billing Information */}
-          {(projectData.invoiceNumber || projectData.billingAmount || projectData.paymentStatus) && (
+          {(canEditPayment || projectData.invoiceNumber || projectData.billingAmount || projectData.paymentStatus) && (
             <Card className="p-6">
               <div className="flex items-center gap-2 mb-4">
                 <DollarSign className="h-5 w-5 text-primary" />
                 <h2 className="text-lg font-semibold">Billing & Invoicing</h2>
+                {canEditPayment && (
+                  <ProjectPaymentDialog project={projectData} onSaved={fetchProjectDetails} />
+                )}
               </div>
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-4">

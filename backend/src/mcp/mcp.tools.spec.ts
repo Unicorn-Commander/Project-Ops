@@ -1404,8 +1404,8 @@ describe('ProjectOpsTools — triage review tools', () => {
   });
 });
 
-describe('ProjectOpsTools.updateBillingFields — invoiced flat-fee immutability', () => {
-  it('rejects changing an invoiced project flat fee inside the workspace tx', async () => {
+describe('ProjectOpsTools.updateBillingFields', () => {
+  function setup() {
     const update = jest.fn(async () => ({ id: 'p1' }));
     const tx = {
       project: {
@@ -1433,6 +1433,34 @@ describe('ProjectOpsTools.updateBillingFields — invoiced flat-fee immutability
       workspace as any,
     );
 
+    return { tools, update, find: tx.project.findFirst };
+  }
+
+  it('denies a STAFF caller even with billing scope before looking up the project', async () => {
+    const { tools, update, find } = setup();
+    expect(MCP_TOOL_SCOPE_MAP.update_billing_fields).toBe('write:billing');
+    await expect(
+      tools.updateBillingFields(baseUser({ role: UserRole.STAFF }), {
+        id: 'p1',
+        paymentStatus: 'PAID',
+        amountPaid: 0,
+      }),
+    ).rejects.toThrow(/ADMIN or MANAGER/);
+    expect(find).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it.each([UserRole.ADMIN, UserRole.MANAGER])('allows %s to record a payment', async (role) => {
+    const { tools, update } = setup();
+    const payment = { paymentStatus: 'PAID', amountPaid: 25 };
+    await tools.updateBillingFields(baseUser({ role }), { id: 'p1', ...payment });
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'p1' }, data: payment }),
+    );
+  });
+
+  it('rejects changing an invoiced project flat fee inside the workspace tx', async () => {
+    const { tools, update } = setup();
     await expect(
       tools.updateBillingFields(baseUser({ role: UserRole.ADMIN }), {
         id: 'p1',

@@ -4128,6 +4128,8 @@ export class ProjectOpsTools {
     if (args.contactOpsContactId !== undefined) data.contactOpsContactId = args.contactOpsContactId;
 
     const updated = await this.runScoped(user, async (tx) => {
+      // Resolve the effective role in the addressed workspace before any project lookup.
+      this.assertManagerOrAdmin(user, 'update project billing');
       const where = await this.exclusiveProjectWhere(tx, user, args);
       if (!where) {
         throw new ToolError('Project not found or no access');

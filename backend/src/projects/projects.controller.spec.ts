@@ -1,5 +1,8 @@
 import 'reflect-metadata';
+import { BadRequestException, ValidationPipe } from '@nestjs/common';
+import { globalValidationPipeOptions } from '../common/http/validation-pipe-options';
 import { ProjectsController } from './projects.controller';
+import { PAT_RESOURCE_KEY } from '../auth/guards/pat-scope.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
@@ -54,7 +57,7 @@ describe('ProjectsController item route role gates', () => {
   const routes = ['findOne', 'getBudget', 'update', 'updateStatus', 'clone'] as const;
   const requiredRoles = [UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF];
 
-  function canActivate(method: (typeof routes)[number], role: UserRole): boolean {
+  function canActivate(method: (typeof routes)[number] | 'updateBilling', role: UserRole): boolean {
     const reflector = {
       getAllAndOverride: (key: string, targets: unknown[]) => {
         const [handler, controller] = targets as [object, object];
@@ -68,6 +71,16 @@ describe('ProjectsController item route role gates', () => {
     } as any;
     return new RolesGuard(reflector).canActivate(context);
   }
+
+  it('requires billing scope for PATs and an ADMIN or MANAGER role for payment edits', () => {
+    expect(Reflect.getMetadata(PAT_RESOURCE_KEY, ProjectsController.prototype.updateBilling)).toBe(
+      'billing',
+    );
+    expect(canActivate('updateBilling', UserRole.STAFF)).toBe(false);
+    expect(canActivate('updateBilling', UserRole.CLIENT)).toBe(false);
+    expect(canActivate('updateBilling', UserRole.ADMIN)).toBe(true);
+    expect(canActivate('updateBilling', UserRole.MANAGER)).toBe(true);
+  });
 
   it.each(routes)('requires ADMIN/MANAGER/STAFF on %s', (method) => {
     expect(Reflect.getMetadata(ROLES_KEY, ProjectsController.prototype[method])).toEqual(
@@ -157,4 +170,47 @@ describe('RolesGuard on POST /projects create', () => {
       expect(guard().canActivate(contextFor(role))).toBe(true);
     }
   });
+});
+
+describe('Project payment fields (MA-2)', () => {
+  const pipe = new ValidationPipe(globalValidationPipeOptions);
+  const payment = { paymentStatus: 'PAID', amountPaid: 0 };
+
+  it('allows only payment fields on the billing route', async () => {
+    const metatype = Reflect.getMetadata(
+      'design:paramtypes',
+      ProjectsController.prototype,
+      'updateBilling',
+    ).at(-1);
+    const submit = (body: object) => pipe.transform(body, { type: 'body', metatype });
+    await expect(submit(payment)).resolves.toMatchObject(payment);
+    await expect(submit({ ...payment, flatFeeInvoicedAt: null })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(submit({ paymentStatus: 'INVALID' })).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it.each(['create', 'update'] as const)(
+    'rejects payment fields on generic %s for every role',
+    async (method) => {
+      const metatype = Reflect.getMetadata(
+        'design:paramtypes',
+        ProjectsController.prototype,
+        method,
+      ).at(-1);
+      const fields = method === 'create' ? { title: 'Launch', clientName: 'Example' } : {};
+      const submit = (body: object) =>
+        pipe.transform({ ...fields, ...body }, { type: 'body', metatype });
+      await expect(submit(payment)).rejects.toBeInstanceOf(BadRequestException);
+      for (const field of [
+        { amountPaid: 0 },
+        { paymentStatus: 'PAID' },
+        { paymentDueDate: null },
+        { paymentReceivedDate: null },
+      ]) {
+        await expect(submit(field)).rejects.toBeInstanceOf(BadRequestException);
+      }
+      await expect(submit({ flatFeeAmount: 50 })).resolves.toMatchObject({ flatFeeAmount: 50 });
+    },
+  );
 });

@@ -121,34 +121,13 @@ const createProjectSchema = z
       .min(0, "Flat fee cannot be negative")
       .optional()
       .nullable(),
-    amountPaid: z
-      .number()
-      .min(0, "Amount paid cannot be negative")
-      .optional()
-      .nullable(),
-    paymentStatus: z.string().optional().or(z.literal("")),
     billingDate: z.string().optional().or(z.literal("")),
-    paymentDueDate: z.string().optional().or(z.literal("")),
-    paymentReceivedDate: z.string().optional().or(z.literal("")),
     billingNotes: z
       .string()
       .max(500, "Notes must not exceed 500 characters")
       .optional()
       .or(z.literal("")),
-  })
-  .refine(
-    (data) => {
-      // Validate that amount paid does not exceed billing amount
-      if (data.amountPaid && data.billingAmount) {
-        return data.amountPaid <= data.billingAmount;
-      }
-      return true;
-    },
-    {
-      message: "Amount paid cannot exceed billing amount",
-      path: ["amountPaid"],
-    },
-  );
+  });
 
 type CreateProjectFormData = z.infer<typeof createProjectSchema>;
 
@@ -201,11 +180,7 @@ export function CreateProjectModal({
       invoiceNumber: "",
       billingAmount: null,
       flatFeeAmount: null,
-      amountPaid: null,
-      paymentStatus: "UNPAID",
       billingDate: "",
-      paymentDueDate: "",
-      paymentReceivedDate: "",
       billingNotes: "",
     },
   });
@@ -235,7 +210,6 @@ export function CreateProjectModal({
       (watch("tags") ?? []).filter((t) => t !== value),
     );
   };
-  const paymentStatus = watch("paymentStatus");
   const billingNotes = watch("billingNotes");
   const contactId = watch("contactId");
 
@@ -332,11 +306,7 @@ export function CreateProjectModal({
         invoiceNumber: data.invoiceNumber || undefined,
         billingAmount: data.billingAmount || undefined,
         flatFeeAmount: data.flatFeeAmount || undefined,
-        amountPaid: data.amountPaid || undefined,
-        paymentStatus: data.paymentStatus || undefined,
         billingDate: data.billingDate || undefined,
-        paymentDueDate: data.paymentDueDate || undefined,
-        paymentReceivedDate: data.paymentReceivedDate || undefined,
         billingNotes: data.billingNotes || undefined,
         recurrenceRule: recurrenceRule || undefined,
         customFields: Object.keys(customFields).length
@@ -762,41 +732,6 @@ export function CreateProjectModal({
                 )}
               </div>
 
-              {/* Payment Status */}
-              <div>
-                <Label htmlFor="paymentStatus">
-                  Payment Status
-                  <FieldHint
-                    learnMore={{ category: "time-billing", article: "billing" }}
-                  >
-                    Where this project's invoice stands — Unpaid, Partially
-                    paid, Paid, Overdue, or Cancelled.
-                  </FieldHint>
-                </Label>
-                <Select
-                  value={paymentStatus}
-                  onValueChange={(value) => setValue("paymentStatus", value)}
-                >
-                  <SelectTrigger id="paymentStatus">
-                    <SelectValue placeholder="Select payment status" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="UNPAID">Unpaid</SelectItem>
-                    <SelectItem value="PARTIALLY_PAID">
-                      Partially Paid
-                    </SelectItem>
-                    <SelectItem value="PAID">Paid</SelectItem>
-                    <SelectItem value="OVERDUE">Overdue</SelectItem>
-                    <SelectItem value="CANCELLED">Cancelled</SelectItem>
-                  </SelectContent>
-                </Select>
-                {errors.paymentStatus && (
-                  <p className="text-sm text-red-500 mt-1">
-                    {errors.paymentStatus.message}
-                  </p>
-                )}
-              </div>
-
               {/* Billing Amount */}
               <div>
                 <Label htmlFor="billingAmount">
@@ -843,24 +778,6 @@ export function CreateProjectModal({
                 />
               </div>
 
-              {/* Amount Paid */}
-              <div>
-                <Label htmlFor="amountPaid">Amount Paid</Label>
-                <Input
-                  id="amountPaid"
-                  type="number"
-                  step="0.01"
-                  placeholder="0.00"
-                  {...register("amountPaid", { valueAsNumber: true })}
-                  className={errors.amountPaid ? "border-red-500" : ""}
-                />
-                {errors.amountPaid && (
-                  <p className="text-sm text-red-500 mt-1">
-                    {errors.amountPaid.message}
-                  </p>
-                )}
-              </div>
-
               {/* Billing Date */}
               <div>
                 <Label htmlFor="billingDate">Billing Date</Label>
@@ -873,40 +790,6 @@ export function CreateProjectModal({
                 {errors.billingDate && (
                   <p className="text-sm text-red-500 mt-1">
                     {errors.billingDate.message}
-                  </p>
-                )}
-              </div>
-
-              {/* Payment Due Date */}
-              <div>
-                <Label htmlFor="paymentDueDate">Payment Due Date</Label>
-                <Input
-                  id="paymentDueDate"
-                  type="date"
-                  {...register("paymentDueDate")}
-                  className={errors.paymentDueDate ? "border-red-500" : ""}
-                />
-                {errors.paymentDueDate && (
-                  <p className="text-sm text-red-500 mt-1">
-                    {errors.paymentDueDate.message}
-                  </p>
-                )}
-              </div>
-
-              {/* Payment Received Date */}
-              <div>
-                <Label htmlFor="paymentReceivedDate">
-                  Payment Received Date
-                </Label>
-                <Input
-                  id="paymentReceivedDate"
-                  type="date"
-                  {...register("paymentReceivedDate")}
-                  className={errors.paymentReceivedDate ? "border-red-500" : ""}
-                />
-                {errors.paymentReceivedDate && (
-                  <p className="text-sm text-red-500 mt-1">
-                    {errors.paymentReceivedDate.message}
                   </p>
                 )}
               </div>

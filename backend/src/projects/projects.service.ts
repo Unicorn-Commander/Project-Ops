@@ -26,6 +26,7 @@ import {
 } from '../common/workspace/assignee-membership';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
+import { UpdateProjectBillingDto } from './dto/update-project-billing.dto';
 import { AssignProjectDto } from './dto/assign-project.dto';
 import {
   CustomFieldEntity,
@@ -358,6 +359,14 @@ export class ProjectsService {
     return { ...base, customFields: normalized };
   }
 
+  // Internal callers can supply wider objects without passing through the HTTP pipe.
+  private rejectPaymentFields(input: CreateProjectDto | UpdateProjectDto): void {
+    const fields = ['amountPaid', 'paymentStatus', 'paymentDueDate', 'paymentReceivedDate'];
+    if (fields.some((field) => field in input)) {
+      throw new BadRequestException('Use the project billing endpoint for payment fields');
+    }
+  }
+
   /**
    * Coerce ISO date *strings* (e.g. "2026-06-01" from an <input type="date">)
    * into Date objects before they reach Prisma. The DTOs validate these with
@@ -465,6 +474,7 @@ export class ProjectsService {
     user: User,
     createProjectDto: CreateProjectDto,
   ): Promise<Project> {
+    this.rejectPaymentFields(createProjectDto);
     const projectNumber = await this.generateProjectNumber(tx);
 
     // Extract the non-column DTO fields. `projectType` and `customFields` are
@@ -1401,6 +1411,7 @@ export class ProjectsService {
     id: string,
     updateProjectDto: UpdateProjectDto,
   ): Promise<Project> {
+    this.rejectPaymentFields(updateProjectDto);
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
@@ -1502,6 +1513,49 @@ export class ProjectsService {
           `Project updated: ${projectData.projectNumber} by user ${user.id} ws=${workspaceId}`,
         );
         return projectData;
+      },
+      workspaceId,
+    );
+  }
+
+  async updateBilling(workspaceId: string, user: User, id: string, dto: UpdateProjectBillingDto) {
+    if (!isEffectiveManagerOrAdmin(user)) {
+      throw new ForbiddenException('Only ADMIN or MANAGER can update project payments');
+    }
+    const { amountPaid, paymentStatus, paymentDueDate, paymentReceivedDate } = dto;
+    const data = this.coerceDateFields({
+      amountPaid,
+      paymentStatus,
+      paymentDueDate,
+      paymentReceivedDate,
+    });
+    return this.workspaceContext.runForUser(
+      user,
+      async (tx) => {
+        const result = await tx.project.update({
+          where: { id, workspaceId },
+          data,
+          select: {
+            id: true,
+            amountPaid: true,
+            paymentStatus: true,
+            paymentDueDate: true,
+            paymentReceivedDate: true,
+          },
+        });
+        await this.auditService.log(
+          {
+            workspaceId,
+            userId: user.id,
+            projectId: id,
+            action: 'UPDATE',
+            resource: 'Project',
+            resourceId: id,
+            details: data,
+          },
+          tx,
+        );
+        return result;
       },
       workspaceId,
     );

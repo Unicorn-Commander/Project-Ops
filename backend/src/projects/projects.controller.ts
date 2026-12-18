@@ -14,6 +14,7 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@ne
 import { ProjectsService } from './projects.service';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
+import { UpdateProjectBillingDto } from './dto/update-project-billing.dto';
 import { AssignProjectDto } from './dto/assign-project.dto';
 import { UpdateProjectStatusDto } from './dto/update-status.dto';
 import { ListProjectsDto } from './dto/list-projects.dto';
@@ -230,6 +231,19 @@ export class ProjectsController {
     @Body() updateProjectDto: UpdateProjectDto,
   ) {
     return this.projectsService.update(workspaceId, user, id, updateProjectDto);
+  }
+
+  @Patch(':id/billing')
+  @PatScope('billing')
+  @Roles(UserRole.ADMIN, UserRole.MANAGER)
+  @ApiOperation({ summary: 'Update project payment status, amount and dates' })
+  updateBilling(
+    @CurrentWorkspace() workspaceId: string,
+    @CurrentUser() user: User,
+    @Param('id') id: string,
+    @Body() dto: UpdateProjectBillingDto,
+  ) {
+    return this.projectsService.updateBilling(workspaceId, user, id, dto);
   }
 
   @Patch(':id/status')

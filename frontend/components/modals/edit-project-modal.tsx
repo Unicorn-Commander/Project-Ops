@@ -49,11 +49,7 @@ interface Project {
   invoiceNumber?: string | null;
   billingAmount?: number | null;
   flatFeeAmount?: number | null;
-  amountPaid?: number | null;
-  paymentStatus?: string | null;
   billingDate?: string | null;
-  paymentDueDate?: string | null;
-  paymentReceivedDate?: string | null;
   billingNotes?: string | null;
   recurrenceRule?: string | null;
   metadata?: { customFields?: Record<string, any>; [key: string]: any } | null;
@@ -81,14 +77,6 @@ const PRIORITIES = [
   { value: "URGENT", label: "Urgent" },
 ];
 
-const PAYMENT_STATUSES = [
-  { value: "UNPAID", label: "Unpaid" },
-  { value: "PARTIALLY_PAID", label: "Partially Paid" },
-  { value: "PAID", label: "Paid" },
-  { value: "OVERDUE", label: "Overdue" },
-  { value: "CANCELLED", label: "Cancelled" },
-];
-
 export function EditProjectModal({
   projectData,
   isOpen,
@@ -110,11 +98,7 @@ export function EditProjectModal({
     invoiceNumber: "",
     billingAmount: null as number | null,
     flatFeeAmount: null as number | null,
-    amountPaid: null as number | null,
-    paymentStatus: "UNPAID",
     billingDate: "",
-    paymentDueDate: "",
-    paymentReceivedDate: "",
     billingNotes: "",
   });
   const [loading, setLoading] = useState(false);
@@ -152,7 +136,7 @@ export function EditProjectModal({
       try {
         const response = await getContacts({ take: 100, isActive: true });
         setClients(response.data);
-      } catch (error) {
+      } catch {
         // Silent error - clients optional
       }
     };
@@ -178,15 +162,7 @@ export function EditProjectModal({
         invoiceNumber: projectData.invoiceNumber || "",
         billingAmount: projectData.billingAmount || null,
         flatFeeAmount: projectData.flatFeeAmount || null,
-        amountPaid: projectData.amountPaid || null,
-        paymentStatus: projectData.paymentStatus || "UNPAID",
         billingDate: projectData.billingDate ? dateOnlyValue(projectData.billingDate) ?? "" : "",
-        paymentDueDate: projectData.paymentDueDate
-          ? dateOnlyValue(projectData.paymentDueDate) ?? ""
-          : "",
-        paymentReceivedDate: projectData.paymentReceivedDate
-          ? dateOnlyValue(projectData.paymentReceivedDate) ?? ""
-          : "",
         billingNotes: projectData.billingNotes || "",
       });
       setCustomFields(projectData.metadata?.customFields ?? {});
@@ -239,24 +215,13 @@ export function EditProjectModal({
       return;
     }
 
-    // Validate amount paid does not exceed billing amount
-    if (
-      formData.amountPaid &&
-      formData.billingAmount &&
-      formData.amountPaid > formData.billingAmount
-    ) {
-      toast({
-        title: "Validation Error",
-        description: "Amount paid cannot exceed billing amount",
-        variant: "destructive",
-      });
-      return;
-    }
-
     setLoading(true);
     try {
+      const { clientId, ...projectFields } = formData;
       const payload = {
-        ...formData,
+        ...projectFields,
+        contactId: clientId || undefined,
+        billingDate: formData.billingDate || null,
         dueDate: formData.dueDate || null,
         // Always send so clearing the recurrence ("") is persisted.
         recurrenceRule,
@@ -614,36 +579,6 @@ export function EditProjectModal({
                 />
               </div>
 
-              {/* Payment Status */}
-              <div>
-                <Label htmlFor="paymentStatus">
-                  Payment Status
-                  <FieldHint
-                    learnMore={{ category: "time-billing", article: "billing" }}
-                  >
-                    Where this project's invoice stands — Unpaid, Partially
-                    paid, Paid, Overdue, or Cancelled.
-                  </FieldHint>
-                </Label>
-                <Select
-                  value={formData.paymentStatus}
-                  onValueChange={(value) =>
-                    setFormData({ ...formData, paymentStatus: value })
-                  }
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {PAYMENT_STATUSES.map((status) => (
-                      <SelectItem key={status.value} value={status.value}>
-                        {status.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
               {/* Billing Amount */}
               <div>
                 <Label htmlFor="billingAmount">
@@ -700,26 +635,6 @@ export function EditProjectModal({
                 />
               </div>
 
-              {/* Amount Paid */}
-              <div>
-                <Label htmlFor="amountPaid">Amount Paid</Label>
-                <Input
-                  id="amountPaid"
-                  type="number"
-                  step="0.01"
-                  value={formData.amountPaid ?? ""}
-                  onChange={(e) =>
-                    setFormData({
-                      ...formData,
-                      amountPaid: e.target.value
-                        ? Number(e.target.value)
-                        : null,
-                    })
-                  }
-                  placeholder="0.00"
-                />
-              </div>
-
               {/* Billing Date */}
               <div>
                 <Label htmlFor="billingDate">Billing Date</Label>
@@ -729,37 +644,6 @@ export function EditProjectModal({
                   value={formData.billingDate}
                   onChange={(e) =>
                     setFormData({ ...formData, billingDate: e.target.value })
-                  }
-                />
-              </div>
-
-              {/* Payment Due Date */}
-              <div>
-                <Label htmlFor="paymentDueDate">Payment Due Date</Label>
-                <Input
-                  id="paymentDueDate"
-                  type="date"
-                  value={formData.paymentDueDate}
-                  onChange={(e) =>
-                    setFormData({ ...formData, paymentDueDate: e.target.value })
-                  }
-                />
-              </div>
-
-              {/* Payment Received Date */}
-              <div>
-                <Label htmlFor="paymentReceivedDate">
-                  Payment Received Date
-                </Label>
-                <Input
-                  id="paymentReceivedDate"
-                  type="date"
-                  value={formData.paymentReceivedDate}
-                  onChange={(e) =>
-                    setFormData({
-                      ...formData,
-                      paymentReceivedDate: e.target.value,
-                    })
                   }
                 />
               </div>

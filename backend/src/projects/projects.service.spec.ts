@@ -1074,3 +1074,41 @@ describe('PO-IDOR-B ProjectsService contactId must be in-workspace', () => {
     );
   });
 });
+
+describe('Project payment writes', () => {
+  const payment = { paymentStatus: 'PAID', amountPaid: 0 } as const;
+
+  it('rejects extra payment properties even when an internal caller skips validation', async () => {
+    const { svc } = makeService();
+    const input = { title: 'Launch', clientName: 'Example', ...payment };
+    await expect(svc.create('ws1', user, input)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(svc.update('ws1', user, 'p1', input)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('blocks STAFF on the dedicated billing path', async () => {
+    const { svc } = makeService();
+    await expect(
+      svc.updateBilling('ws1', { ...user, role: 'STAFF' }, 'p1', payment),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it.each(['ADMIN', 'MANAGER'])(
+    'scopes and audits a %s payment in one transaction',
+    async (role) => {
+      const tx = { project: { update: jest.fn().mockResolvedValue(payment) } };
+      const { svc, auditService } = makeService({ tx });
+      const input = { ...payment, paymentReceivedDate: '2026-12-01', organizationId: 'foreign' };
+      await svc.updateBilling('ws1', { ...user, role }, 'p1', input);
+      expect(tx.project.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'p1', workspaceId: 'ws1' },
+          data: { ...payment, paymentReceivedDate: new Date('2026-12-01') },
+        }),
+      );
+      expect(auditService.log).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: 'ws1', projectId: 'p1' }),
+        tx,
+      );
+    },
+  );
+});
