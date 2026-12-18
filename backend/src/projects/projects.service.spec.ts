@@ -1101,6 +1101,15 @@ describe('Project payment writes', () => {
     await expect(svc.update('ws1', staff, 'p1', input)).rejects.toBeInstanceOf(ForbiddenException);
   });
 
+  it('returns 404 for a missing or out-of-scope billing target without auditing', async () => {
+    const update = jest.fn().mockRejectedValue({ code: 'P2025' });
+    const { svc, auditService } = makeService({ tx: { project: { update } } });
+    await expect(svc.updateBilling('ws1', user, 'foreign', payment)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(auditService.log).not.toHaveBeenCalled();
+  });
+
   it('blocks STAFF on the dedicated billing path', async () => {
     const { svc } = makeService();
     await expect(

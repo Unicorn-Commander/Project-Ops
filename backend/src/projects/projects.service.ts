@@ -1535,17 +1535,24 @@ export class ProjectsService {
     return this.workspaceContext.runForUser(
       user,
       async (tx) => {
-        const result = await tx.project.update({
-          where: { id, workspaceId },
-          data,
-          select: {
-            id: true,
-            amountPaid: true,
-            paymentStatus: true,
-            paymentDueDate: true,
-            paymentReceivedDate: true,
-          },
-        });
+        const result = await tx.project
+          .update({
+            where: { id, workspaceId },
+            data,
+            select: {
+              id: true,
+              amountPaid: true,
+              paymentStatus: true,
+              paymentDueDate: true,
+              paymentReceivedDate: true,
+            },
+          })
+          .catch((error: unknown) => {
+            if (error && typeof error === 'object' && 'code' in error && error.code === 'P2025') {
+              throw new NotFoundException('Project not found');
+            }
+            throw error;
+          });
         await this.auditService.log(
           {
             workspaceId,
