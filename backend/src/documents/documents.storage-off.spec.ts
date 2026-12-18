@@ -148,33 +148,6 @@ describe('Documents HTTP: storage-off answers 503 + stable code (PO-SEAT-3)', ()
   let app: INestApplication;
   let minio: MinioService;
   const serviceStub = {
-    generatePresignedUploadUrl: async (
-      ws: string,
-      user: any,
-      projectId: string | undefined,
-      fileName: string,
-      fileSize: number,
-    ) => {
-      // Mirror the service's refusal order: refuse guests, then storage.
-      // With storage off the 503 wins; the stub delegates to the real check.
-      minio.assertConfiguredOrThrow();
-      return {
-        uploadUrl: 'https://minio.example.com/b',
-        uploadMethod: 'POST',
-        uploadFields: {},
-        documentId: 'd1',
-        s3Key: `documents/${ws}/${fileName}`,
-        fileSize,
-      };
-    },
-    confirmUpload: async () => {
-      minio.assertConfiguredOrThrow();
-      return {};
-    },
-    generatePresignedDownloadUrl: async () => {
-      minio.assertConfiguredOrThrow();
-      return 'https://minio.example.com/x';
-    },
     downloadFileProxy: async () => {
       minio.assertConfiguredOrThrow();
       throw new Error('unreachable');
@@ -209,16 +182,15 @@ describe('Documents HTTP: storage-off answers 503 + stable code (PO-SEAT-3)', ()
   });
   afterAll(() => app.close());
 
-  it('POST /documents/generate-upload-url is 503 with the stable code', async () => {
+  it('POST /documents/generate-upload-url is 410 Gone naming the backend upload route', async () => {
     const res = await request(app.getHttpServer())
       .post('/documents/generate-upload-url')
       .send({ fileName: 'x.pdf', fileSize: 10 })
-      .expect(503);
-    expect(res.body.code).toBe(STORAGE_OFF.code);
-    expect(res.body.message).toBe(STORAGE_OFF.message);
+      .expect(410);
+    expect(res.body).toEqual({ error: 'gone', detail: 'use POST /documents/upload' });
   });
 
-  it('POST /documents/confirm-upload is 503 with the stable code', async () => {
+  it('POST /documents/confirm-upload is 410 Gone naming the backend upload route', async () => {
     const res = await request(app.getHttpServer())
       .post('/documents/confirm-upload')
       .send({
@@ -227,14 +199,13 @@ describe('Documents HTTP: storage-off answers 503 + stable code (PO-SEAT-3)', ()
         fileSize: 10,
         storagePath: 'documents/ws-a/x.pdf',
       })
-      .expect(503);
-    expect(res.body.code).toBe(STORAGE_OFF.code);
+      .expect(410);
+    expect(res.body).toEqual({ error: 'gone', detail: 'use POST /documents/upload' });
   });
 
-  it('GET /documents/:id/download-url is 503 with the stable code', async () => {
-    const res = await request(app.getHttpServer()).get('/documents/d1/download-url').expect(503);
-    expect(res.body.code).toBe(STORAGE_OFF.code);
-    expect(res.body.message).toBe(STORAGE_OFF.message);
+  it('GET /documents/:id/download-url is 410 Gone naming the backend download route', async () => {
+    const res = await request(app.getHttpServer()).get('/documents/d1/download-url').expect(410);
+    expect(res.body).toEqual({ error: 'gone', detail: 'use GET /documents/:id/download' });
   });
 
   it('GET /documents/:id/view is 503 with the stable code', async () => {

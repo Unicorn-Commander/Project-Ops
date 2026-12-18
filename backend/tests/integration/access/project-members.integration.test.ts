@@ -475,8 +475,9 @@ suite('project members: one project for a guest, real HTTP/PostgreSQL', () => {
         expectGuestSafe(one.body);
 
         const url = await get(user, f.ws, `/documents/${f.ownDocument.id}/download-url`);
-        expect(url.status).toBe(200);
-        expect(url.body.url).toContain('files.fixture.example');
+        expect(url.status).toBe(410);
+        expect(url.body).toEqual({ error: 'gone', detail: 'use GET /documents/:id/download' });
+        expectGuestSafe(url.body);
 
         for (const hidden of [f.otherDocument, f.orphanDocument]) {
           for (const suffix of ['', '/download-url', '/download', '/view']) {

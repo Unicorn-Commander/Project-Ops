@@ -11,9 +11,7 @@ import {
   ParseIntPipe,
   DefaultValuePipe,
   BadRequestException,
-  InternalServerErrorException,
-  HttpException,
-  Logger,
+  GoneException,
   UseInterceptors,
   UploadedFile,
   Res,
@@ -34,8 +32,6 @@ import {
 import { DocumentsService } from './documents.service';
 import { CreateDocumentDto } from './dto/create-document.dto';
 import { UpdateDocumentDto } from './dto/update-document.dto';
-import { GenerateUploadUrlDto } from './dto/generate-upload-url.dto';
-import { ConfirmUploadDto } from './dto/confirm-upload.dto';
 import {
   MAX_FILE_SIZE,
   dispositionFileName,
@@ -50,8 +46,6 @@ import { CurrentWorkspace } from '../common/workspace/current-workspace.decorato
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
 import { GuestAccess, guestTarget } from '../common/workspace/guest-access.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
-import { redactError } from '../common/logging/redact-error';
-import { ObjectStorageNotConfiguredException } from './object-storage.exception';
 import { UserRole, User, DocumentStatus } from '@prisma/client';
 
 /**
@@ -66,85 +60,28 @@ import { UserRole, User, DocumentStatus } from '@prisma/client';
 @ApiBearerAuth('JWT-auth')
 @PatScope('documents')
 export class DocumentsController {
-  private readonly logger = new Logger(DocumentsController.name);
-
   constructor(private readonly documentsService: DocumentsService) {}
 
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Post('generate-upload-url')
-  @ApiOperation({ summary: 'Generate presigned URL for document upload' })
-  @ApiResponse({ status: 200, description: 'Returns presigned upload URL' })
-  @ApiResponse({ status: 400, description: 'File size exceeds limit or invalid parameters' })
-  @ApiResponse({ status: 500, description: 'Failed to generate upload URL' })
-  @ApiResponse({ status: 503, description: 'Object storage is not configured' })
-  async generateUploadUrl(
-    @CurrentWorkspace() workspaceId: string,
-    @CurrentUser() user: User,
-    @Body() generateUploadUrlDto: GenerateUploadUrlDto,
-  ) {
-    try {
-      return await this.documentsService.generatePresignedUploadUrl(
-        workspaceId,
-        user,
-        generateUploadUrlDto.projectId,
-        generateUploadUrlDto.fileName,
-        generateUploadUrlDto.fileSize,
-        generateUploadUrlDto.mimeType,
-      );
-    } catch (error) {
-      // Re-throw every HTTP exception (e.g. the 403 a guest gets from
-      // refuseGuest) so it keeps its own status; only non-HTTP failures are
-      // wrapped below.
-      if (error instanceof HttpException) {
-        throw error;
-      }
-      // Never echo the raw error to the caller: a MinIO presign failure can carry
-      // a presigned URL with a live signature. Fixed message out, redacted detail
-      // to the log only.
-      this.logger.error(`generateUploadUrl failed: ${redactError(error)}`);
-      if (error instanceof ObjectStorageNotConfiguredException) {
-        throw error; // 503 + stable code; the UI can recognize "storage off"
-      }
-      throw new InternalServerErrorException('upload could not be prepared');
-    }
+  @ApiOperation({ summary: 'Retired presigned upload step: upload through the backend instead' })
+  @ApiResponse({ status: 410, description: 'Gone: use POST /documents/upload' })
+  generateUploadUrl() {
+    throw new GoneException({
+      error: 'gone',
+      detail: 'use POST /documents/upload',
+    });
   }
 
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
   @Post('confirm-upload')
-  @ApiOperation({ summary: 'Confirm document upload completion' })
-  @ApiResponse({ status: 200, description: 'Document upload confirmed' })
-  @ApiResponse({ status: 400, description: 'Invalid upload data or file size exceeds limit' })
-  @ApiResponse({ status: 403, description: 'Upload key was not issued for this workspace' })
-  @ApiResponse({ status: 500, description: 'Failed to confirm upload' })
-  @ApiResponse({ status: 503, description: 'Object storage is not configured' })
-  async confirmUpload(
-    @CurrentWorkspace() workspaceId: string,
-    @CurrentUser() user: User,
-    @Body() confirmUploadDto: ConfirmUploadDto,
-  ) {
-    try {
-      return await this.documentsService.confirmUpload(
-        workspaceId,
-        user,
-        confirmUploadDto.projectId,
-        confirmUploadDto.fileName,
-        confirmUploadDto.fileSize,
-        confirmUploadDto.mimeType,
-        confirmUploadDto.storagePath,
-      );
-    } catch (error) {
-      // Re-throw if already an HTTP exception (403 for a key not issued here)
-      if (error instanceof HttpException) {
-        throw error;
-      }
-      // Fixed message out; the raw error (which can carry a presigned URL with a
-      // signature) goes to the log through the redact helper only.
-      this.logger.error(`confirmUpload failed: ${redactError(error)}`);
-      if (error instanceof ObjectStorageNotConfiguredException) {
-        throw error; // 503 + stable code; the UI can recognize "storage off"
-      }
-      throw new InternalServerErrorException('upload could not be confirmed');
-    }
+  @ApiOperation({ summary: 'Retired presigned upload step: upload through the backend instead' })
+  @ApiResponse({ status: 410, description: 'Gone: use POST /documents/upload' })
+  confirmUpload() {
+    throw new GoneException({
+      error: 'gone',
+      detail: 'use POST /documents/upload',
+    });
   }
 
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.STAFF)
@@ -188,16 +125,15 @@ export class DocumentsController {
 
   @GuestAccess('project', { target: guestTarget.documentParam('id') })
   @Get(':id/download-url')
-  @ApiOperation({ summary: 'Generate presigned URL for document download' })
-  @ApiResponse({ status: 200, description: 'Returns presigned download URL' })
-  @ApiResponse({ status: 503, description: 'Object storage is not configured' })
-  async generateDownloadUrl(
-    @CurrentWorkspace() workspaceId: string,
-    @CurrentUser() user: User,
-    @Param('id') id: string,
-  ) {
-    const url = await this.documentsService.generatePresignedDownloadUrl(workspaceId, user, id);
-    return { url }; // Return as 'url' not 'downloadUrl' to match frontend expectation
+  @ApiOperation({
+    summary: 'Retired presigned download step: download through the backend instead',
+  })
+  @ApiResponse({ status: 410, description: 'Gone: use GET /documents/:id/download' })
+  generateDownloadUrl() {
+    throw new GoneException({
+      error: 'gone',
+      detail: 'use GET /documents/:id/download',
+    });
   }
 
   @GuestAccess('project', { target: guestTarget.documentParam('id') })
