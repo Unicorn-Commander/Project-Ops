@@ -1567,6 +1567,19 @@ describe('ProjectOpsTools.updateBillingFields', () => {
     );
   });
 
+  it('MA4-2: refuses a sub-cent invoice total before the payment comparison', async () => {
+    const { tools, tx, find, update } = setup();
+    await expect(
+      tools.updateBillingFields(baseUser({ role: UserRole.ADMIN }), {
+        id: 'p1',
+        billingAmount: 49.999,
+      }),
+    ).rejects.toThrow(/billingAmount/);
+    expect(find).not.toHaveBeenCalled();
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('refuses an unknown paymentStatus before looking up the project', async () => {
     const { tools, find, update } = setup();
     await expect(

@@ -1,4 +1,4 @@
-import { validPaymentAmount } from '../projects/payment-amount';
+import { validInvoiceTotal, validPaymentAmount } from '../projects/payment-amount';
 import { InternalApprovalsService } from '../internal-approvals/internal-approvals.service';
 import { getApiPrefix } from '../config/api-prefix';
 import { publicMcpUserPayload } from '../common/serialization/public-user';
@@ -1359,7 +1359,12 @@ export class McpService {
           id: z.string().optional(),
           projectNumber: z.string().optional(),
           invoiceNumber: z.string().optional(),
-          billingAmount: z.number().optional(),
+          billingAmount: z
+            .number()
+            .refine((value) => validInvoiceTotal(value), {
+              message: 'must have at most two decimal places',
+            })
+            .optional(),
           amountPaid: z
             .number()
             .refine((value) => validPaymentAmount(value))

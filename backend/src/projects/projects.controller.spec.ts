@@ -246,6 +246,26 @@ describe('Project payment fields (MA-2)', () => {
   });
 
   it.each(['create', 'update'] as const)(
+    'MA4-2: generic %s accepts an invoice total only at two decimals',
+    async (method) => {
+      const metatype = Reflect.getMetadata(
+        'design:paramtypes',
+        ProjectsController.prototype,
+        method,
+      ).at(-1);
+      const fields = method === 'create' ? { title: 'Launch', clientName: 'Example' } : {};
+      const submit = (billingAmount: number) =>
+        pipe.transform({ ...fields, billingAmount }, { type: 'body', metatype });
+      for (const billingAmount of [49.999, 1e-7]) {
+        await expect(submit(billingAmount)).rejects.toBeInstanceOf(BadRequestException);
+      }
+      for (const billingAmount of [0, 49.99, 50]) {
+        await expect(submit(billingAmount)).resolves.toMatchObject({ billingAmount });
+      }
+    },
+  );
+
+  it.each(['create', 'update'] as const)(
     'rejects payment fields on generic %s for every role',
     async (method) => {
       const metatype = Reflect.getMetadata(

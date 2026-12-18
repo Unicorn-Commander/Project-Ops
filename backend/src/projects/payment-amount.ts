@@ -16,6 +16,16 @@ export function validPaymentAmount(amount: unknown, total?: Decimal | number | n
   );
 }
 
+// PO-MASSASSIGN MA4-2: billingAmount is Decimal(10,2) too. A total with more
+// than two decimals is refused at every boundary, so the value compared with
+// the paid amount is exactly the value PostgreSQL stores.
+export function validInvoiceTotal(total: unknown): boolean {
+  if (total == null) return true;
+  return (
+    typeof total === 'number' && Number.isFinite(total) && new Decimal(total).decimalPlaces() <= 2
+  );
+}
+
 // Hold the row through the write whenever one side of the comparison comes
 // from storage. Status/date edits must remain possible on legacy overpayments.
 export async function checkProjectAmounts(
@@ -25,6 +35,7 @@ export async function checkProjectAmounts(
   patch: { amountPaid?: number | null; billingAmount?: number | null },
 ): Promise<'ok' | 'missing' | 'invalid'> {
   const { amountPaid, billingAmount } = patch;
+  if (!validInvoiceTotal(billingAmount)) return 'invalid';
   if (amountPaid === null || (amountPaid === undefined && billingAmount == null)) return 'ok';
   if (amountPaid === undefined || billingAmount === undefined) {
     const [project] = await tx.$queryRaw<

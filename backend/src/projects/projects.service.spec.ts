@@ -1174,6 +1174,19 @@ describe('Project payment writes', () => {
     expect(tx.project.update).toHaveBeenCalledTimes(2);
   });
 
+  it('MA4-2: refuses an invoice total the column would round before comparing it', async () => {
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ amountPaid: '50.00', billingAmount: '60.00' }]),
+      project: { update: jest.fn().mockResolvedValue({ id: 'p1' }) },
+    };
+    const { svc } = makeService({ tx });
+    await expect(svc.update('ws1', user, 'p1', { billingAmount: 50.001 })).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+    expect(tx.project.update).not.toHaveBeenCalled();
+  });
+
   it('blocks STAFF on the dedicated billing path', async () => {
     const { svc } = makeService();
     await expect(

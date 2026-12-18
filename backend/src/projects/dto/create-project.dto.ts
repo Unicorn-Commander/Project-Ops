@@ -9,10 +9,12 @@ import {
   IsNumber,
   Min,
   IsUUID,
+  ValidateBy,
 } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 import { ProjectStatus, ProjectPriority } from '@prisma/client';
 import { Type } from 'class-transformer';
+import { validInvoiceTotal } from '../payment-amount';
 
 export class CreateProjectDto {
   @ApiProperty({ example: 'Website Redesign Q1 2026' })
@@ -87,6 +89,13 @@ export class CreateProjectDto {
 
   @ApiProperty({ example: 2500.0, required: false })
   @IsNumber()
+  @ValidateBy({
+    name: 'invoiceTotal',
+    validator: {
+      validate: (value: unknown) => validInvoiceTotal(value),
+      defaultMessage: () => 'billingAmount must have at most two decimals',
+    },
+  })
   @IsOptional()
   @Type(() => Number)
   billingAmount?: number;

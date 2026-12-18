@@ -310,6 +310,18 @@ describe('McpService tool gating (RBAC + workspace)', () => {
     if (!result.success) expect(result.error.issues[0].path).toEqual(['paymentStatus']);
   });
 
+  it('MA4-2: refuses an invoice total with more than two decimals at the MCP boundary', async () => {
+    await makeService('ws-1').createServerForUser(adminUser(), null, null, null);
+    const schema = z.object(registeredSchemas.get('update_billing_fields').inputSchema);
+    for (const billingAmount of [49.999, 1e-7]) {
+      const result = schema.safeParse({ id: 'p1', billingAmount });
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.error.issues[0].path).toEqual(['billingAmount']);
+    }
+    expect(schema.safeParse({ id: 'p1', billingAmount: 50 }).success).toBe(true);
+    expect(schema.safeParse({ id: 'p1', billingAmount: 49.99 }).success).toBe(true);
+  });
+
   it('limits new MCP fee inputs to non-negative cents', async () => {
     const svc = makeService('ws-1');
     await svc.createServerForUser(adminUser(), null, null, null);

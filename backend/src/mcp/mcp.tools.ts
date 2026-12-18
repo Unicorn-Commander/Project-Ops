@@ -65,7 +65,7 @@ import type { BillableRollupService } from '../time-tracking/billing/billable-ro
 import { SYNC_NEEDS_BEARER_MESSAGE } from '../time-tracking/billing/accounting-ops.port';
 import type { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { isDateString } from 'class-validator';
-import { checkProjectAmounts } from '../projects/payment-amount';
+import { checkProjectAmounts, validInvoiceTotal } from '../projects/payment-amount';
 import type { CloneProjectOptions, ProjectsService } from '../projects/projects.service';
 // Wave 2 services (type-only imports — erased at compile time, so no runtime
 // cycle). The MCP tools delegate to these exact services so an agent inherits
@@ -4151,7 +4151,10 @@ export class ProjectOpsTools {
     // column so an empty PATCH doesn't blank out fields by accident.
     const data: Prisma.ProjectUpdateInput = {};
     if (args.invoiceNumber !== undefined) data.invoiceNumber = args.invoiceNumber;
-    if (args.billingAmount !== undefined) data.billingAmount = args.billingAmount as any;
+    if (args.billingAmount !== undefined) {
+      if (!validInvoiceTotal(args.billingAmount)) throw new ToolError('Invalid billingAmount');
+      data.billingAmount = args.billingAmount as any;
+    }
     if (args.amountPaid !== undefined) data.amountPaid = args.amountPaid as any;
     if (args.paymentStatus !== undefined) {
       const status = Object.values(PaymentStatus).find((value) => value === args.paymentStatus);
