@@ -30,6 +30,7 @@ import {
   AuditAction,
   CustomFieldEntity,
   CustomFieldType,
+  PaymentStatus,
   Prisma,
   ProjectStatus,
   TaskDependencyType,
@@ -4152,7 +4153,11 @@ export class ProjectOpsTools {
     if (args.invoiceNumber !== undefined) data.invoiceNumber = args.invoiceNumber;
     if (args.billingAmount !== undefined) data.billingAmount = args.billingAmount as any;
     if (args.amountPaid !== undefined) data.amountPaid = args.amountPaid as any;
-    if (args.paymentStatus !== undefined) data.paymentStatus = args.paymentStatus as any;
+    if (args.paymentStatus !== undefined) {
+      const status = Object.values(PaymentStatus).find((value) => value === args.paymentStatus);
+      if (!status) throw new ToolError('Invalid paymentStatus');
+      data.paymentStatus = status;
+    }
     for (const field of ['billingDate', 'paymentDueDate', 'paymentReceivedDate'] as const) {
       const value = args[field];
       if (value === undefined) continue;

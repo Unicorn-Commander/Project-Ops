@@ -18,6 +18,7 @@ import { HttpException, Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
   AgentVia,
+  PaymentStatus,
   TaskDependencyType,
   TaskPriority,
   TaskStatus,
@@ -1364,7 +1365,7 @@ export class McpService {
             .refine((value) => validPaymentAmount(value))
             .nullable()
             .optional(),
-          paymentStatus: z.string().optional(),
+          paymentStatus: z.enum(PaymentStatus).optional(),
           billingDate: z.string().optional(),
           paymentDueDate: z.string().optional(),
           paymentReceivedDate: z.string().optional(),

@@ -1567,6 +1567,18 @@ describe('ProjectOpsTools.updateBillingFields', () => {
     );
   });
 
+  it('refuses an unknown paymentStatus before looking up the project', async () => {
+    const { tools, find, update } = setup();
+    await expect(
+      tools.updateBillingFields(baseUser({ role: UserRole.ADMIN }), {
+        id: 'p1',
+        paymentStatus: 'UNKNOWN',
+      }),
+    ).rejects.toThrow(/paymentStatus/);
+    expect(find).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('refuses impossible payment dates before updating', async () => {
     const { tools, update } = setup();
     await expect(

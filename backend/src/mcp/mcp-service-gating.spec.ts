@@ -20,7 +20,7 @@ const registeredSchemas = new Map<string, any>();
 
 import { Logger } from '@nestjs/common';
 import { ProjectsService } from '../projects/projects.service';
-import { UserRole, WorkspaceRole } from '@prisma/client';
+import { PaymentStatus, UserRole, WorkspaceRole } from '@prisma/client';
 import { z } from 'zod';
 import { setMcpToolRegistration } from '../test-compat/mcp';
 import { McpService } from './mcp.service';
@@ -297,6 +297,17 @@ describe('McpService tool gating (RBAC + workspace)', () => {
     expect(registeredSchemas.get('get_project_open_tasks').description).toContain(
       'BACKLOG is filed work and is left out',
     );
+  });
+
+  it('validates paymentStatus against the payment enum at the MCP boundary', async () => {
+    await makeService('ws-1').createServerForUser(adminUser(), null, null, null);
+    const schema = z.object(registeredSchemas.get('update_billing_fields').inputSchema);
+    for (const paymentStatus of Object.values(PaymentStatus)) {
+      expect(schema.safeParse({ id: 'p1', paymentStatus }).success).toBe(true);
+    }
+    const result = schema.safeParse({ id: 'p1', paymentStatus: 'UNKNOWN' });
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.issues[0].path).toEqual(['paymentStatus']);
   });
 
   it('limits new MCP fee inputs to non-negative cents', async () => {
