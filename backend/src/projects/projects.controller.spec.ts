@@ -8,7 +8,8 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { WorkspaceMembershipGuard } from '../common/workspace/workspace-membership.guard';
 import { ROLES_KEY } from '../common/decorators/roles.decorator';
 import { Reflector } from '@nestjs/core';
-import { UserRole } from '@prisma/client';
+import { PAT_PREFIX } from '../auth/pat/pat.constants';
+import { UserRole, WorkspaceRole } from '@prisma/client';
 
 const unsupportedViewerRole = 'VIEWER' as UserRole;
 
@@ -71,6 +72,48 @@ describe('ProjectsController item route role gates', () => {
     } as any;
     return new RolesGuard(reflector).canActivate(context);
   }
+
+  it('runs PAT, membership and role guards on a workspace-addressed billing request', async () => {
+    const reflector = new Reflector();
+    const membership = new WorkspaceMembershipGuard(
+      {
+        resolveAndAuthorize: async (_user: unknown, id: string) => id,
+        assertWorkspaceOpen: jest.fn(),
+        assertCanWrite: jest.fn(),
+        projectCaller: async (_user: unknown, id: string) => ({
+          workspaceActive: true,
+          workspaceRole: id === 'managed' ? WorkspaceRole.MANAGER : WorkspaceRole.MEMBER,
+        }),
+      } as any,
+      reflector,
+    );
+    async function authorize(workspaceId: string, scopes: string[]) {
+      const req = {
+        method: 'PATCH',
+        headers: { authorization: `Bearer ${PAT_PREFIX}fixture`, 'x-workspace-id': workspaceId },
+      };
+      const context = {
+        getType: () => 'http',
+        getClass: () => ProjectsController,
+        getHandler: () => ProjectsController.prototype.updateBilling,
+        switchToHttp: () => ({ getRequest: () => req }),
+      } as any;
+      const pats = {
+        findByPlaintext: async () => ({
+          user: { id: 'staff', role: UserRole.STAFF },
+          workspaceId,
+          token: { scopes },
+        }),
+      };
+      const auth = new JwtAuthGuard(reflector, { get: () => pats } as any);
+      await auth.canActivate(context);
+      await membership.canActivate(context);
+      return new RolesGuard(reflector).canActivate(context);
+    }
+    await expect(authorize('managed', ['write:projects'])).rejects.toThrow(/read-only/);
+    await expect(authorize('managed', ['write:billing'])).resolves.toBe(true);
+    await expect(authorize('ordinary', ['write:billing'])).resolves.toBe(false);
+  });
 
   it('requires billing scope for PATs and an ADMIN or MANAGER role for payment edits', () => {
     expect(Reflect.getMetadata(PAT_RESOURCE_KEY, ProjectsController.prototype.updateBilling)).toBe(

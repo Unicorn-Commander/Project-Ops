@@ -19,7 +19,8 @@ const registered = new Map<string, (args: any) => Promise<any> | any>();
 const registeredSchemas = new Map<string, any>();
 
 import { Logger } from '@nestjs/common';
-import { UserRole } from '@prisma/client';
+import { ProjectsService } from '../projects/projects.service';
+import { UserRole, WorkspaceRole } from '@prisma/client';
 import { z } from 'zod';
 import { setMcpToolRegistration } from '../test-compat/mcp';
 import { McpService } from './mcp.service';
@@ -41,13 +42,17 @@ const adminUser = () =>
  * with these stubs but its methods are not invoked by the gate tests (the gate
  * runs BEFORE the tool body); a denied call returns before touching them.
  */
-function makeService(resolvedWorkspace: string): McpService {
+function makeService(
+  resolvedWorkspace: string,
+  overrides: { workspace?: object; projects?: ProjectsService } = {},
+): McpService {
   const noop = {} as any;
   const workspace = {
     // resolve() is what the workspace-drift gate consults.
     resolve: () => resolvedWorkspace,
     resolveAuthorized: async () => resolvedWorkspace,
     assertCanWrite: async () => undefined,
+    ...overrides.workspace,
   } as any;
   const svc = new McpService(
     noop,
@@ -81,7 +86,7 @@ function makeService(resolvedWorkspace: string): McpService {
     noop,
     // approvals (Wave 2)
     noop,
-    { nextProjectNumber: async () => 'P-00001' } as any,
+    overrides.projects ?? ({ nextProjectNumber: async () => 'P-00001' } as any),
     // workspaceAdmin (member mgmt) — gate denies before the tool body
   );
   // Silence the service logger.
@@ -112,6 +117,43 @@ describe('McpService tool gating (RBAC + workspace)', () => {
       });
     },
   );
+
+  it('checks scoped billing calls against membership of the addressed workspace', async () => {
+    const user = { ...adminUser(), role: UserRole.STAFF };
+    const project = {
+      findFirst: jest.fn().mockResolvedValue({ id: 'p1' }),
+      update: jest.fn().mockResolvedValue({ id: 'p1' }),
+    };
+    const audit = { log: jest.fn() };
+    const workspace = {
+      resolveAuthorized: async (_user: unknown, id: string) => id,
+      projectCaller: async (_user: unknown, id: string) => ({
+        ...user,
+        userKey: user.id,
+        workspaceActive: true,
+        workspaceRole: id === 'managed' ? WorkspaceRole.MANAGER : WorkspaceRole.MEMBER,
+      }),
+      runForUser: async (_user: unknown, fn: (tx: unknown) => unknown) => fn({ project }),
+    };
+    const projects = new ProjectsService({} as any, audit as any, workspace as any, {} as any);
+    const svc = makeService('default', { workspace, projects });
+    async function call(id: string, scopes: string[]) {
+      await svc.createServerForUser(user, scopes, null, null, null, id);
+      return registered.get('update_billing_fields')!({ id: 'p1', paymentStatus: 'PAID' });
+    }
+    expect(payload(await call('managed', ['write:projects']))).toMatchObject({
+      error: 'scope_denied',
+      required_scope: 'write:billing',
+    });
+    await expect(call('ordinary', ['write:billing'])).rejects.toThrow(/ADMIN or MANAGER/);
+    expect(project.findFirst).not.toHaveBeenCalled();
+    expect(payload(await call('managed', ['write:billing']))).toMatchObject({ id: 'p1' });
+    expect(project.update).toHaveBeenCalledTimes(1);
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceId: 'managed', projectId: 'p1' }),
+      { project },
+    );
+  });
 
   it('registers the clone and open project tasks tools in the complete surface', async () => {
     const previous = process.env.TIME_TRACKING_ENABLED;
