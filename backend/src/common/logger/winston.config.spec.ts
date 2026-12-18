@@ -1,14 +1,21 @@
 /**
- * PO-LOG-DIR-1: the logger must never go silent when the file sink fails.
+ * PO-LOG-DIR-1: the logger must never go silent when a file sink fails.
  *
- * The file sinks are pointed at an UNWRITABLE `logs/` directory (the exact
- * production shape: a root-owned 755 directory over the image's, seen by the
- * runtime user uid 1001). The logger must then (1) keep writing every line
- * to stdout, and (2) emit EXACTLY ONE warning line saying the file sinks are
- * unavailable. On main the sink failure is invisible: winston swallows the
- * stream error (or, for a directory it cannot stat, turns it into an
- * uncaught exception) and no warning is ever emitted — so this suite fails
- * on main.
+ * The probe (and the logger) are exercised against three broken sink
+ * shapes, all seen by the runtime user (uid 1001) in production:
+ *
+ *  - an UNWRITABLE `logs/` directory (a root-owned 755 bind mount over the
+ *    image's directory);
+ *  - a WRITABLE `logs/` holding a pre-existing log file the user cannot
+ *    append to (a root-owned 0644 file — the P1 shape);
+ *  - a regular FILE named `logs` (the P2 shape; it passes any permission
+ *    check, so only a directory check can catch it).
+ *
+ * For each, the logger must (1) keep writing every line to stdout and
+ * (2) emit EXACTLY ONE warning line saying the file sinks are unavailable.
+ * On main the sink failure is invisible: winston swallows the stream error
+ * (or turns it into an uncaught exception that kills the process — and with
+ * it stdout), and no warning is ever emitted — so this suite fails on main.
  *
  * UID-INDEPENDENCE: the CI unit job runs as root inside the node:20-bookworm
  * container, and root ignores directory permission bits — chmod 0555/0200
