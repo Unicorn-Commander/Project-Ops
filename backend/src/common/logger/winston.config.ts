@@ -18,8 +18,13 @@
  * transports. The probe mirrors exactly what the transports need:
  *
  * 1. create the log directory if it is missing;
- * 2. require W_OK (create files) and X_OK (stat inside the directory);
- * 3. for EACH log file that already exists (combined.log, error.log), open
+ * 2. require the path to be a DIRECTORY (PO-LOG-DIR-1 P2): a writable,
+ *    executable REGULAR FILE named `logs` passes every W_OK/X_OK check,
+ *    so the directory-only probe called it usable — and winston then died
+ *    with an uncaught ENOTDIR statting `logs/error.log`, exit 1 before the
+ *    next log line;
+ * 3. require W_OK (create files) and X_OK (stat inside the directory);
+ * 4. for EACH log file that already exists (combined.log, error.log), open
  *    it O_WRONLY|O_APPEND and close it again. A WRITABLE directory can still
  *    contain a root-owned 0644 file the runtime user cannot append to (PO-LOG-
  *    DIR-1 P1); a File transport on such a file buffers every message while
@@ -38,13 +43,14 @@
  * only opens and closes the pre-existing files — it never writes, truncates
  * or creates a log file.
  *
- * The fs surface the probe touches (existsSync/mkdirSync/accessSync/
- * openSync/closeSync) is injectable (LogDirFs) so tests can force an EACCES
- * probe failure deterministically: the CI unit job runs as root inside the
- * node:20-bookworm container, and root ignores file permission bits, so a
- * chmod-based "unwritable" case cannot be produced there.
+ * The fs surface the probe touches (existsSync/mkdirSync/statSync/
+ * accessSync/openSync/closeSync) is injectable (LogDirFs) so tests can
+ * force an EACCES/ENOTDIR probe failure deterministically: the CI unit job
+ * runs as root inside the node:20-bookworm container, and root ignores file
+ * permission bits, so a chmod-based "unwritable" case cannot be produced
+ * there.
  */
-import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync } from 'fs';
+import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, statSync } from 'fs';
 import { join } from 'path';
 import * as winston from 'winston';
 
@@ -62,25 +68,30 @@ export interface LogDirProbe {
 export interface LogDirFs {
   existsSync(path: string): boolean;
   mkdirSync(path: string, options?: { recursive?: boolean }): void;
+  statSync(path: string): { isDirectory(): boolean };
   accessSync(path: string, mode?: number): void;
   openSync(path: string, flags: number): number;
   closeSync(fd: number): void;
 }
 
-const nodeFs: LogDirFs = { existsSync, mkdirSync, accessSync, openSync, closeSync };
+const nodeFs: LogDirFs = { existsSync, mkdirSync, statSync, accessSync, openSync, closeSync };
 
 /**
- * True when `logDir` exists (created when missing), the runtime user can
- * create files in it (W_OK + X_OK — the exact access the winston File
- * transports need), and every log file that ALREADY exists inside it can be
- * opened for append. A pre-existing file that cannot be appended to makes
- * the whole sink set unusable: the transport would buffer and then stall the
- * shared logger, silencing stdout.
+ * True when `logDir` is a directory (created when missing), the runtime
+ * user can create files in it (W_OK + X_OK — the exact access the winston
+ * File transports need), and every log file that ALREADY exists inside it
+ * can be opened for append. A path that is not a directory, or a
+ * pre-existing file that cannot be appended to, makes the whole sink set
+ * unusable: the transports would crash with ENOTDIR or buffer and then
+ * stall the shared logger, silencing stdout.
  */
 export const probeLogDir = (logDir: string, fs: LogDirFs = nodeFs): LogDirProbe => {
   try {
     if (!fs.existsSync(logDir)) {
       fs.mkdirSync(logDir, { recursive: true });
+    }
+    if (!fs.statSync(logDir).isDirectory()) {
+      return { usable: false, code: 'ENOTDIR' };
     }
     fs.accessSync(logDir, constants.W_OK | constants.X_OK);
     for (const name of LOG_FILES) {

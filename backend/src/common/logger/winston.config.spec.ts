@@ -137,6 +137,7 @@ const failingFs = (mode: number): LogDirFs => ({
   mkdirSync: () => {
     /* unreachable: existsSync is true, the probe never mkdirs */
   },
+  statSync: () => ({ isDirectory: () => true }),
   accessSync: accessDenied(mode),
   openSync: () => {
     throw new Error('unreachable: the directory access already denied');
@@ -156,6 +157,7 @@ const filesUnappendable = (): LogDirFs => ({
   mkdirSync: () => {
     /* unreachable: the directory exists */
   },
+  statSync: () => ({ isDirectory: () => true }),
   accessSync: () => {
     /* allowed: the directory itself is writable */
   },
@@ -296,6 +298,45 @@ describe('createLogger with a writable log dir but an unappendable pre-existing 
   );
 });
 
+describe('createLogger with a regular file named logs (PO-LOG-DIR-1 P2)', () => {
+  let sandbox: string;
+
+  beforeAll(() => {
+    sandbox = mkdtempSync(join(tmpdir(), 'po-log-dir-notadir-'));
+    // The P2 shape: a writable, executable REGULAR FILE where the log
+    // directory should be. It passes any permission check, so only the
+    // directory check can catch it — and it does so under any uid, root
+    // included (unlike the chmod cases).
+    writeFileSync(join(sandbox, 'logs'), 'a regular file, not a directory');
+    chmodSync(join(sandbox, 'logs'), 0o700);
+  });
+
+  afterAll(() => {
+    process.chdir(originalCwd);
+    rmSync(sandbox, { recursive: true, force: true });
+  });
+
+  it('falls back to stdout with exactly ONE warning, no ENOTDIR crash (real fs, any uid)', async () => {
+    process.chdir(sandbox);
+    let outText = '';
+    let errText = '';
+    try {
+      await withCapturedStdio(async (out, err) => {
+        const logger = winston.createLogger(createLogger());
+        logger.info(PROBE_LINE);
+        logger.error(ERROR_LINE);
+        await waitFor(() => out.text().includes(PROBE_LINE) && out.text().includes(ERROR_LINE));
+        outText = out.text();
+        errText = err.text();
+      });
+    } finally {
+      process.chdir(originalCwd);
+    }
+
+    assertStdoutAliveWithExactlyOneWarning(outText, errText);
+  });
+});
+
 describe('createLogger with a writable log directory (regression)', () => {
   let sandbox: string;
 
@@ -376,6 +417,7 @@ describe('probeLogDir', () => {
       mkdirSync: (path, options) => {
         mkdirCalls.push({ path, options });
       },
+      statSync: () => ({ isDirectory: () => true }),
       accessSync: () => {
         /* allowed */
       },
@@ -399,6 +441,37 @@ describe('probeLogDir', () => {
       usable: false,
       code: 'EACCES',
     });
+  });
+
+  it('reports a regular file named logs unusable with ENOTDIR (real fs, any uid)', () => {
+    // P2: a 0700 regular file passes every W_OK/X_OK check, so the
+    // directory-only probe called it usable; winston then died with an
+    // uncaught ENOTDIR statting logs/error.log. ENOTDIR is structural, not
+    // a permissions issue, so this runs under ANY uid, including CI's root.
+    const target = join(sandbox, 'notadir');
+    writeFileSync(target, 'a regular file, not a directory');
+    chmodSync(target, 0o700);
+    expect(probeLogDir(target)).toEqual({ usable: false, code: 'ENOTDIR' });
+  });
+
+  it('reports a non-directory logs path unusable with ENOTDIR (injected fs)', () => {
+    const fs: LogDirFs = {
+      existsSync: () => true,
+      mkdirSync: () => {
+        throw new Error('unreachable: the path exists, the probe never mkdirs');
+      },
+      statSync: () => ({ isDirectory: () => false }),
+      accessSync: () => {
+        throw new Error('unreachable: the path is not a directory');
+      },
+      openSync: () => {
+        throw new Error('unreachable: the path is not a directory');
+      },
+      closeSync: () => {
+        /* unreachable */
+      },
+    };
+    expect(probeLogDir('logs', fs)).toEqual({ usable: false, code: 'ENOTDIR' });
   });
 
   it('reports an unwritable directory unusable with its errno (injected fs)', () => {
