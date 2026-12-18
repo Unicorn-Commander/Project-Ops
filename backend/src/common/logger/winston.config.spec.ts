@@ -10,6 +10,21 @@
  * uncaught exception) and no warning is ever emitted — so this suite fails
  * on main.
  *
+ * UID-INDEPENDENCE: the CI unit job runs as root inside the node:20-bookworm
+ * container, and root ignores directory permission bits — chmod 0555/0200
+ * denies NOTHING there, so a chmod-based "unwritable directory" test passes
+ * on a normal user's machine but fails in CI. Every failure-path test is
+ * therefore written TWICE:
+ *  - the primary version injects a failing LogDirFs (probeLogDir / createLogger
+ *    accept it) whose accessSync throws an EACCES errno — deterministic under
+ *    any uid, including root;
+ *  - the real-fs chmod version, kept as proof against the actual kernel
+ *    behaviour, guarded so it only runs as a non-root user:
+ *      const itNonRoot = process.getuid && process.getuid() === 0 ? it.skip : it;
+ *    IN ADDITION to the injected version, never instead of it.
+ * The happy path stays a single REAL-filesystem test (a writable tmp dir
+ * works under any uid).
+ *
  * Capturing output in this repo's jest-ESM setup is treacherous, so each
  * channel is observed at the stream level, where it is robust:
  *  - log lines: winston's Console transport writes to `console._stdout`, so
@@ -21,11 +36,12 @@
  *    echo the source line and break an "exactly one" count.
  * Both originals are always restored.
  */
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from 'fs';
+import { chmodSync, constants, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { Writable } from 'stream';
 import * as winston from 'winston';
+import type { LogDirFs } from './winston.config';
 import { createLogger, probeLogDir } from './winston.config';
 
 const PROBE_LINE = 'PO-LOG-DIR-1 after-boot probe line';
@@ -34,6 +50,11 @@ const WARNING_MARKER = 'file sinks unavailable';
 
 // Captured at module load, before any test chdirs away.
 const originalCwd = process.cwd();
+
+// The CI unit job runs as root (node:20-bookworm container), where chmod
+// cannot deny access to a directory. Real-fs chmod tests run as non-root
+// users only, always in addition to the injected-fs version of the same test.
+const itNonRoot = process.getuid && process.getuid() === 0 ? it.skip : it;
 
 const waitFor = async (condition: () => boolean, timeoutMs = 4000): Promise<void> => {
   const deadline = Date.now() + timeoutMs;
@@ -84,6 +105,42 @@ const withCapturedStdio = async (
   }
 };
 
+/**
+ * An accessSync that denies the probe exactly when the requested mode
+ * includes `mode` — e.g. W_OK alone fails a directory without write
+ * permission, X_OK alone fails a write-without-execute directory. Throws the
+ * same EACCES errno node:fs throws, so probeLogDir's code extraction is
+ * exercised identically to the real-filesystem path.
+ */
+const accessDenied =
+  (mode: number): LogDirFs['accessSync'] =>
+  (path, requested) => {
+    if (((requested ?? 0) & mode) !== 0) {
+      const err = new Error(`EACCES: permission denied, access '${path}'`) as NodeJS.ErrnoException;
+      err.code = 'EACCES';
+      throw err;
+    }
+  };
+
+/** A LogDirFs standing in for an existing directory whose probe must fail. */
+const failingFs = (mode: number): LogDirFs => ({
+  existsSync: () => true,
+  mkdirSync: () => {
+    /* unreachable: existsSync is true, the probe never mkdirs */
+  },
+  accessSync: accessDenied(mode),
+});
+
+const assertStdoutAliveWithExactlyOneWarning = (outText: string, errText: string): void => {
+  // stdout stayed alive: both lines went through the Console transport.
+  expect(outText).toContain(PROBE_LINE);
+  expect(outText).toContain(ERROR_LINE);
+  // EXACTLY ONE warning line, on stderr, never from the dead sinks.
+  expect(errText.split(WARNING_MARKER).length - 1).toBe(1);
+  expect(errText).toContain(`log directory 'logs'`);
+  expect(errText).toContain('stdout');
+};
+
 describe('createLogger with an unwritable log directory (PO-LOG-DIR-1)', () => {
   let sandbox: string;
 
@@ -101,34 +158,45 @@ describe('createLogger with an unwritable log directory (PO-LOG-DIR-1)', () => {
     rmSync(sandbox, { recursive: true, force: true });
   });
 
-  it('keeps writing to stdout and emits exactly ONE warning', async () => {
-    process.chdir(sandbox);
+  it('keeps writing to stdout and emits exactly ONE warning (injected fs, any uid)', async () => {
     let outText = '';
     let errText = '';
-    try {
-      await withCapturedStdio(async (out, err) => {
-        const logger = winston.createLogger(createLogger());
-        logger.info(PROBE_LINE);
-        logger.error(ERROR_LINE);
-        // The Console transport dispatches through the Logger transform stream;
-        // wait until both lines are on stdout.
-        await waitFor(() => out.text().includes(PROBE_LINE) && out.text().includes(ERROR_LINE));
-        outText = out.text();
-        errText = err.text();
-      });
-    } finally {
-      process.chdir(originalCwd);
-    }
+    await withCapturedStdio(async (out, err) => {
+      const logger = winston.createLogger(createLogger({ fs: failingFs(constants.W_OK) }));
+      logger.info(PROBE_LINE);
+      logger.error(ERROR_LINE);
+      // The Console transport dispatches through the Logger transform stream;
+      // wait until both lines are on stdout.
+      await waitFor(() => out.text().includes(PROBE_LINE) && out.text().includes(ERROR_LINE));
+      outText = out.text();
+      errText = err.text();
+    });
 
-    // stdout stayed alive: both lines went through the Console transport.
-    expect(outText).toContain(PROBE_LINE);
-    expect(outText).toContain(ERROR_LINE);
-
-    // EXACTLY ONE warning line, on stderr, never from the dead sinks.
-    expect(errText.split(WARNING_MARKER).length - 1).toBe(1);
-    expect(errText).toContain(`log directory 'logs'`);
-    expect(errText).toContain('stdout');
+    assertStdoutAliveWithExactlyOneWarning(outText, errText);
   });
+
+  itNonRoot(
+    'keeps writing to stdout and emits exactly ONE warning (real fs, chmod 0555)',
+    async () => {
+      process.chdir(sandbox);
+      let outText = '';
+      let errText = '';
+      try {
+        await withCapturedStdio(async (out, err) => {
+          const logger = winston.createLogger(createLogger());
+          logger.info(PROBE_LINE);
+          logger.error(ERROR_LINE);
+          await waitFor(() => out.text().includes(PROBE_LINE) && out.text().includes(ERROR_LINE));
+          outText = out.text();
+          errText = err.text();
+        });
+      } finally {
+        process.chdir(originalCwd);
+      }
+
+      assertStdoutAliveWithExactlyOneWarning(outText, errText);
+    },
+  );
 });
 
 describe('createLogger with a writable log directory (regression)', () => {
@@ -197,14 +265,40 @@ describe('probeLogDir', () => {
     rmSync(sandbox, { recursive: true, force: true });
   });
 
-  it('creates a missing directory and reports it usable', () => {
+  it('creates a missing directory and reports it usable (real fs)', () => {
     const target = join(sandbox, 'fresh', 'nested', 'logs');
     const probe = probeLogDir(target);
     expect(probe).toEqual({ usable: true });
     expect(existsSync(target)).toBe(true);
   });
 
-  it('reports an unwritable directory unusable with its errno', () => {
+  it('creates a missing directory before probing (injected fs)', () => {
+    const mkdirCalls: Array<{ path: string; options?: { recursive?: boolean } }> = [];
+    const fs: LogDirFs = {
+      existsSync: () => false,
+      mkdirSync: (path, options) => {
+        mkdirCalls.push({ path, options });
+      },
+      accessSync: () => {
+        /* allowed */
+      },
+    };
+    expect(probeLogDir('logs', fs)).toEqual({ usable: true });
+    expect(mkdirCalls).toEqual([{ path: 'logs', options: { recursive: true } }]);
+  });
+
+  it('reports an unwritable directory unusable with its errno (injected fs)', () => {
+    // Pure injected-fs path: the fake fs never touches disk, so the target
+    // need not exist.
+    const target = join(sandbox, 'injected-unwritable');
+    // Denies W_OK: exactly the failure a non-root uid sees on a 0555 dir.
+    expect(probeLogDir(target, failingFs(constants.W_OK))).toEqual({
+      usable: false,
+      code: 'EACCES',
+    });
+  });
+
+  itNonRoot('reports an unwritable directory unusable with its errno (real fs, chmod 0555)', () => {
     const target = join(sandbox, 'unwritable');
     mkdirSync(target);
     chmodSync(target, 0o555);
@@ -212,12 +306,19 @@ describe('probeLogDir', () => {
     chmodSync(target, 0o755);
   });
 
-  it('reports a write-without-execute directory unusable (winston would crash stat)', () => {
+  it('reports a write-without-execute directory unusable (injected fs)', () => {
+    // Pure injected-fs path: the fake fs never touches disk, so the target
+    // need not exist.
+    const target = join(sandbox, 'injected-w-only');
+    // Denies X_OK: the File transport could stat neither the directory's
+    // contents nor open a file there, and winston would crash on the error.
+    expect(probeLogDir(target, failingFs(constants.X_OK)).usable).toBe(false);
+  });
+
+  itNonRoot('reports a write-without-execute directory unusable (real fs, chmod 0200)', () => {
     const target = join(sandbox, 'w-only');
     mkdirSync(target);
     chmodSync(target, 0o200);
-    // X_OK fails: the File transport could stat neither the directory's
-    // contents nor open a file there.
     expect(probeLogDir(target).usable).toBe(false);
     chmodSync(target, 0o755);
   });

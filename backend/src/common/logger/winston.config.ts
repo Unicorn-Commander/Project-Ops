@@ -24,6 +24,12 @@
  *
  * The probe runs once at boot; a directory that passes it cannot make the
  * transports emit 'error' at construction time.
+ *
+ * The fs surface the probe touches (existsSync/mkdirSync/accessSync) is
+ * injectable (LogDirFs) so tests can force an EACCES probe failure
+ * deterministically: the CI unit job runs as root inside the
+ * node:20-bookworm container, and root ignores directory permission bits,
+ * so a chmod-based "unwritable directory" cannot be produced there.
  */
 import { accessSync, constants, existsSync, mkdirSync } from 'fs';
 import * as winston from 'winston';
@@ -36,24 +42,41 @@ export interface LogDirProbe {
   code?: string;
 }
 
+/** The fs surface probeLogDir touches; inject a failing one in tests. */
+export interface LogDirFs {
+  existsSync(path: string): boolean;
+  mkdirSync(path: string, options?: { recursive?: boolean }): void;
+  accessSync(path: string, mode?: number): void;
+}
+
+const nodeFs: LogDirFs = { existsSync, mkdirSync, accessSync };
+
 /**
  * True when `logDir` exists (created when missing) and the runtime user can
  * stat inside it and create files in it — the exact access the winston File
  * transports need (stat needs X, opening the file needs W+X).
  */
-export const probeLogDir = (logDir: string): LogDirProbe => {
+export const probeLogDir = (logDir: string, fs: LogDirFs = nodeFs): LogDirProbe => {
   try {
-    if (!existsSync(logDir)) {
-      mkdirSync(logDir, { recursive: true });
+    if (!fs.existsSync(logDir)) {
+      fs.mkdirSync(logDir, { recursive: true });
     }
-    accessSync(logDir, constants.W_OK | constants.X_OK);
+    fs.accessSync(logDir, constants.W_OK | constants.X_OK);
     return { usable: true };
   } catch (err) {
     return { usable: false, code: (err as NodeJS.ErrnoException).code ?? 'UNKNOWN' };
   }
 };
 
-export const createLogger = () => {
+export interface LoggerOptions {
+  /** Log directory to probe; defaults to 'logs'. */
+  logDir?: string;
+  /** fs surface for the probe; defaults to node:fs. */
+  fs?: LogDirFs;
+}
+
+export const createLogger = (options: LoggerOptions = {}) => {
+  const logDir = options.logDir ?? LOG_DIR;
   const { combine, timestamp, printf, colorize, errors } = winston.format;
 
   const logFormat = printf(({ level, message, timestamp, stack, context }) => {
@@ -75,16 +98,16 @@ export const createLogger = () => {
 
   const transports: winston.transport[] = [consoleTransport];
 
-  const probe = probeLogDir(LOG_DIR);
+  const probe = probeLogDir(logDir, options.fs ?? nodeFs);
   if (probe.usable) {
     transports.push(
       new winston.transports.File({
-        filename: `${LOG_DIR}/error.log`,
+        filename: `${logDir}/error.log`,
         level: 'error',
         format: combine(timestamp(), errors({ stack: true }), winston.format.json()),
       }),
       new winston.transports.File({
-        filename: `${LOG_DIR}/combined.log`,
+        filename: `${logDir}/combined.log`,
         format: combine(timestamp(), winston.format.json()),
       }),
     );
@@ -94,7 +117,7 @@ export const createLogger = () => {
     // Written directly to process.stderr: one deterministic line, no TTY
     // colour, and observable in tests via the shared `process` handle.
     process.stderr.write(
-      `winston file sinks unavailable: cannot write to log directory '${LOG_DIR}' ` +
+      `winston file sinks unavailable: cannot write to log directory '${logDir}' ` +
         `(${probe.code ?? 'UNKNOWN'}); all log lines go to stdout/stderr only\n`,
     );
   }
