@@ -8,7 +8,7 @@ describe('MinioService upload client configuration', () => {
         key === 'MINIO_ACCESS_KEY' || key === 'MINIO_SECRET_KEY' ? 'test-credential' : fallback,
     } as any;
     const service = new MinioService(config);
-    expect((service as any).minioClient.partSize).toBeGreaterThan(MAX_FILE_SIZE);
+    expect((service as any).minioClient.partSize).toBe(MAX_FILE_SIZE + 1);
 
     const putObject = jest
       .spyOn((service as any).minioClient, 'putObject')

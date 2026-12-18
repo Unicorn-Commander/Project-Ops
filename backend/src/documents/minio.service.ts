@@ -2,7 +2,7 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as Minio from 'minio';
 import { redactError } from '../common/logging/redact-error';
-import { isInlineType } from './document-keys';
+import { isInlineType, MAX_FILE_SIZE } from './document-keys';
 import { ObjectStorageNotConfiguredException } from './object-storage.exception';
 
 /** A signed browser upload: POST multipart/form-data, `fields` then the file. */
@@ -17,7 +17,6 @@ export const MINIO_DEFAULT_CREDENTIAL = 'minioadmin';
 // Document uploads are capped at 100 MiB. Keep MinIO's multipart threshold
 // above that cap so accepted document uploads use a single PUT. minio-js 8.0.7
 // misnumbers the first part when its default 64 MiB multipart path is used.
-const DOCUMENT_UPLOAD_MAX_BYTES = 100 * 1024 * 1024;
 
 export interface MinioCredentials {
   /** Undefined in production with no key set: no default credential there. */
@@ -101,7 +100,7 @@ export class MinioService implements OnModuleInit {
       useSSL: internalUseSSL,
       accessKey: creds.accessKey,
       secretKey: creds.secretKey,
-      partSize: DOCUMENT_UPLOAD_MAX_BYTES + 1,
+      partSize: MAX_FILE_SIZE + 1,
     });
 
     this.bucketName = this.configService.get('MINIO_BUCKET_NAME', 'project-ops-documents');
