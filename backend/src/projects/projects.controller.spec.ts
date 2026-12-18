@@ -183,6 +183,12 @@ describe('Project payment fields (MA-2)', () => {
       'updateBilling',
     ).at(-1);
     const submit = (body: object) => pipe.transform(body, { type: 'body', metatype });
+    for (const amountPaid of [false, true, '', ' ', '1', -1, 0.001, 100_000_000]) {
+      await expect(submit({ amountPaid })).rejects.toBeInstanceOf(BadRequestException);
+    }
+    await expect(submit({ amountPaid: 99_999_999.99 })).resolves.toMatchObject({
+      amountPaid: 99_999_999.99,
+    });
     await expect(submit(payment)).resolves.toMatchObject(payment);
     await expect(submit({ ...payment, flatFeeInvoicedAt: null })).rejects.toBeInstanceOf(
       BadRequestException,

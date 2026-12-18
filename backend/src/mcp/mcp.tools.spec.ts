@@ -1431,6 +1431,7 @@ describe('ProjectOpsTools.updateBillingFields', () => {
         findFirst: jest.fn(async () => ({
           id: 'p1',
           projectNumber: 'P-1',
+          billingAmount: '25.00',
           flatFeeAmount: '1250.00',
           flatFeeInvoicedAt: new Date('2026-09-30T12:00:00Z'),
         })),
@@ -1468,6 +1469,20 @@ describe('ProjectOpsTools.updateBillingFields', () => {
       /ADMIN or MANAGER/,
     );
     expect(find).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { amountPaid: -1 },
+    { amountPaid: 0.001 },
+    { amountPaid: 100_000_000 },
+    { amountPaid: 25.01 },
+    { billingAmount: 5, amountPaid: 6 },
+  ])('refuses invalid MCP payment %j', async (payment) => {
+    const { tools, update } = setup();
+    await expect(
+      tools.updateBillingFields(baseUser({ role: UserRole.ADMIN }), { id: 'p1', ...payment }),
+    ).rejects.toThrow(/payment amount/);
+    expect(update).not.toHaveBeenCalled();
   });
 
   it('rejects an empty billing patch before the update', async () => {

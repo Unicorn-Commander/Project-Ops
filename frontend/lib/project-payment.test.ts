@@ -1,4 +1,4 @@
-import { deepEqual } from "node:assert/strict";
+import { deepEqual, throws } from "node:assert/strict";
 import { test } from "node:test";
 import { paymentChanges } from "./project-payment.ts";
 
@@ -31,4 +31,16 @@ test("an explicit zero or cleared date survives the billing patch", () => {
     paymentStatus: "UNPAID",
     paymentDueDate: null,
   });
+});
+
+test("validate only changed amounts, including for legacy overpayments", () => {
+  const form = new FormData();
+  const legacy = { ...project, billingAmount: 10 };
+  form.set("amountPaid", "42");
+  form.set("paymentStatus", "OVERDUE");
+  deepEqual(paymentChanges(legacy, form), { paymentStatus: "OVERDUE" });
+  for (const amount of ["10.01", "-1", "0.001", "100000000"]) {
+    form.set("amountPaid", amount);
+    throws(() => paymentChanges(legacy, form), RangeError);
+  }
 });

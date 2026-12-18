@@ -21,7 +21,7 @@ export function ProjectPaymentDialog({
   project,
   onSaved,
 }: {
-  project: ProjectPayment & { billingAmount?: number | null };
+  project: ProjectPayment;
   onSaved: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -30,7 +30,16 @@ export function ProjectPaymentDialog({
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const changes = paymentChanges(project, new FormData(event.currentTarget));
+    let changes;
+    try {
+      changes = paymentChanges(project, new FormData(event.currentTarget));
+    } catch (error) {
+      toast({
+        title: error instanceof Error ? error.message : "Invalid amount",
+        variant: "destructive",
+      });
+      return;
+    }
     if (!Object.keys(changes).length) {
       setOpen(false);
       return;
@@ -81,9 +90,7 @@ export function ProjectPaymentDialog({
             id="amountPaid"
             name="amountPaid"
             type="number"
-            min="0"
-            step="0.01"
-            max={project.billingAmount ?? undefined}
+            step="any"
             defaultValue={project.amountPaid ?? ""}
           />
           <Label htmlFor="paymentDueDate">Payment due date</Label>

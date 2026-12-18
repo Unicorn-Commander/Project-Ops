@@ -1127,9 +1127,9 @@ describe('Project payment writes', () => {
   it('returns 404 for a missing or out-of-scope billing target without auditing', async () => {
     const update = jest.fn().mockRejectedValue({ code: 'P2025' });
     const { svc, auditService } = makeService({ tx: { project: { update } } });
-    await expect(svc.updateBilling('ws1', user, 'foreign', payment)).rejects.toBeInstanceOf(
-      NotFoundException,
-    );
+    await expect(
+      svc.updateBilling('ws1', user, 'foreign', { paymentStatus: 'PAID' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
     expect(auditService.log).not.toHaveBeenCalled();
   });
 
@@ -1143,6 +1143,22 @@ describe('Project payment writes', () => {
     expect(auditService.log).not.toHaveBeenCalled();
   });
 
+  it('checks the payment against the scoped invoice total before writing', async () => {
+    const project = {
+      findFirst: jest.fn().mockResolvedValue({ billingAmount: '10.00' }),
+      update: jest.fn(),
+    };
+    const { svc } = makeService({ tx: { project } });
+    await expect(
+      svc.updateBilling('ws1', user, 'p1', { amountPaid: 10.01 }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(project.findFirst).toHaveBeenCalledWith({
+      where: { id: 'p1', workspaceId: 'ws1' },
+      select: { billingAmount: true },
+    });
+    expect(project.update).not.toHaveBeenCalled();
+  });
+
   it('blocks STAFF on the dedicated billing path', async () => {
     const { svc } = makeService();
     await expect(
@@ -1153,7 +1169,12 @@ describe('Project payment writes', () => {
   it.each(['ADMIN', 'MANAGER'])(
     'scopes and audits a %s payment in one transaction',
     async (role) => {
-      const tx = { project: { update: jest.fn().mockResolvedValue(payment) } };
+      const tx = {
+        project: {
+          findFirst: jest.fn().mockResolvedValue({ billingAmount: 10 }),
+          update: jest.fn().mockResolvedValue(payment),
+        },
+      };
       const { svc, auditService } = makeService({ tx });
       const input = { ...payment, paymentReceivedDate: '2026-12-01', organizationId: 'foreign' };
       await svc.updateBilling('ws1', { ...user, role }, 'p1', input);

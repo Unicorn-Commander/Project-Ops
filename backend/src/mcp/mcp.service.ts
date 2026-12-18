@@ -1,3 +1,4 @@
+import { validPaymentAmount } from '../projects/payment-amount';
 import { InternalApprovalsService } from '../internal-approvals/internal-approvals.service';
 import { getApiPrefix } from '../config/api-prefix';
 import { publicMcpUserPayload } from '../common/serialization/public-user';
@@ -1358,7 +1359,11 @@ export class McpService {
           projectNumber: z.string().optional(),
           invoiceNumber: z.string().optional(),
           billingAmount: z.number().optional(),
-          amountPaid: z.number().optional(),
+          amountPaid: z
+            .number()
+            .refine((value) => validPaymentAmount(value))
+            .nullable()
+            .optional(),
           paymentStatus: z.string().optional(),
           billingDate: z.string().optional(),
           paymentDueDate: z.string().optional(),
