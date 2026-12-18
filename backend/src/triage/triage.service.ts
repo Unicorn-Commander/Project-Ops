@@ -55,6 +55,7 @@ import {
   TRIAGE_LIST_STATUS_VALUES,
   TriageAction,
   TriageReasonPreset,
+  MAX_PROJECT_PROPOSALS,
   type CreateTriageProjectDto,
   type TriageListStatus,
 } from './dto/triage-proposals.dto';
@@ -1202,7 +1203,9 @@ export class TriageService {
     proposalIds: string[],
     projectInput: Omit<CreateTriageProjectDto, 'proposalIds'>,
   ) {
-    if (!proposalIds.length) throw new BadRequestException('Select at least one proposal');
+    if (!proposalIds.length || proposalIds.length > MAX_PROJECT_PROPOSALS) {
+      throw new BadRequestException(`Select between 1 and ${MAX_PROJECT_PROPOSALS} proposals`);
+    }
     const created: CreatedTask[] = [];
     const result = await this.workspaceContext.runForUser(
       user,
@@ -1239,6 +1242,10 @@ export class TriageService {
             await tx.$executeRaw`RELEASE SAVEPOINT triage_apply_item`;
             this.logger.warn(`apply ${id} -> new project failed: ${(e as Error).message}`);
           }
+        }
+        if (!applied.length) {
+          // Fail inside runForUser so the project and its sequence allocation roll back together.
+          throw new BadRequestException('No selected proposal could be applied');
         }
         return {
           projectId: project.id,

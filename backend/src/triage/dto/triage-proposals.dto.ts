@@ -124,15 +124,18 @@ export class BulkTriageProposalsDto {
   duplicateOfTaskId?: string;
 }
 
+export const MAX_PROJECT_PROPOSALS = 200;
+
 export class CreateTriageProjectDto extends PickType(CreateProjectDto, [
   'title',
   'clientName',
   'description',
   'priority',
 ] as const) {
-  @ApiProperty({ type: [String], minItems: 1 })
+  @ApiProperty({ type: [String], minItems: 1, maxItems: MAX_PROJECT_PROPOSALS })
   @IsArray()
   @ArrayMinSize(1)
+  @ArrayMaxSize(MAX_PROJECT_PROPOSALS)
   @IsUUID('all', { each: true })
   proposalIds: string[];
 }

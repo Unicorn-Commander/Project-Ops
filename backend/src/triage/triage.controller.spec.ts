@@ -188,6 +188,7 @@ describe('POST /triage/create-project (MA-1)', () => {
   it.each([
     { ...foreign, proposalIds: [] },
     { proposalIds: [] },
+    { proposalIds: Array(201).fill(valid.proposalIds[0]) },
     { proposalIds: ['invalid'] },
     { organizationId: foreign.organizationId },
     { flatFeeInvoicedAt: foreign.flatFeeInvoicedAt },
