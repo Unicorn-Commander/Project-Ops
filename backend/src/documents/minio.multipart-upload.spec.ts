@@ -29,6 +29,5 @@ describe('MinioService upload client configuration', () => {
       size,
       undefined,
     );
-    putObject.mockClear();
   });
 });
