@@ -706,11 +706,11 @@ describe('Documents HTTP: client cannot set storage fields (D1)', () => {
   });
   afterAll(() => app.close());
 
+  // F87-145-DTO: fileSize/mimeType left the create DTO — the server sets
+  // them — so the well-formed body is now just projectId + fileName.
   const body = {
     projectId: 'pa',
     fileName: 'n.pdf',
-    fileSize: 5,
-    mimeType: 'application/pdf',
   };
 
   it('POST /documents with s3Key is 400 and writes nothing', async () => {

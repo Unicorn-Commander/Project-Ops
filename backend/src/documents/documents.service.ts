@@ -528,8 +528,14 @@ export class DocumentsService {
           data: {
             ...DocumentsService.metadataOnly(createDocumentDto),
             fileName: createDocumentDto.fileName,
-            fileSize: createDocumentDto.fileSize,
-            mimeType: createDocumentDto.mimeType,
+            // F87-145-DTO: server-set, never client-set. This metadata-only
+            // record has no object behind it yet, so the size is 0 and the
+            // type is derived from the name — exactly the presigned-flow
+            // PENDING row. The real values land at upload/confirm time, and
+            // the flow (not the client) owns the status.
+            fileSize: 0,
+            mimeType: this.getMimeType(safeExtension(createDocumentDto.fileName)),
+            status: 'PENDING',
             // The server owns the key; a metadata-only record points at a fresh
             // key under this workspace's prefix with no object behind it.
             s3Key: newDocumentKey(workspaceId, createDocumentDto.fileName),
@@ -829,10 +835,22 @@ export class DocumentsService {
    * Strip storage fields from a client DTO. The ValidationPipe already rejects
    * them (whitelist + forbidNonWhitelisted, and the DTOs no longer declare
    * them); this keeps the service safe for any other caller too.
+   * F87-145-DTO: status/fileSize/mimeType are server-owned here as well (the
+   * create flow sets them itself; a PATCH DTO must never move a document
+   * through the approval states or fake its size/type).
    */
   private static metadataOnly<T extends object>(dto: T): Partial<T> {
     const out: Record<string, unknown> = { ...(dto as Record<string, unknown>) };
-    for (const field of ['s3Key', 's3Bucket', 'storagePath', 'workspaceId', 'uploadedById']) {
+    for (const field of [
+      's3Key',
+      's3Bucket',
+      'storagePath',
+      'workspaceId',
+      'uploadedById',
+      'status',
+      'fileSize',
+      'mimeType',
+    ]) {
       delete out[field];
     }
     return out as Partial<T>;

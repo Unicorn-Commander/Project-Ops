@@ -1,12 +1,17 @@
-import { IsString, IsNotEmpty, IsInt, IsEnum, IsOptional, IsArray } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsArray } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
-import { DocumentStatus } from '@prisma/client';
 
 /**
  * Metadata-only document record. Storage fields (s3Key, s3Bucket) are owned by
  * the server and are deliberately NOT declared here, so the global
  * ValidationPipe (whitelist + forbidNonWhitelisted) rejects them with 400 on
  * POST and, via PartialType, on PATCH.
+ *
+ * F87-145-DTO: status, fileSize and mimeType left the DTO too. Status comes
+ * from the flow (this record has no object behind it, so the server writes
+ * PENDING; upload flows write UPLOADED themselves) and the real size and type
+ * come from the stored object once one exists. A client-sent value for any of
+ * them is refused by the same whitelist pipe.
  */
 export class CreateDocumentDto {
   @ApiProperty({ example: 'project-uuid' })
@@ -18,21 +23,6 @@ export class CreateDocumentDto {
   @IsString()
   @IsNotEmpty()
   fileName: string;
-
-  @ApiProperty({ example: 1024000 })
-  @IsInt()
-  @IsNotEmpty()
-  fileSize: number;
-
-  @ApiProperty({ example: 'application/pdf' })
-  @IsString()
-  @IsNotEmpty()
-  mimeType: string;
-
-  @ApiProperty({ enum: DocumentStatus, required: false })
-  @IsEnum(DocumentStatus)
-  @IsOptional()
-  status?: DocumentStatus;
 
   @ApiProperty({ required: false })
   @IsString()
