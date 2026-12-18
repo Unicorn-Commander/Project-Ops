@@ -5,7 +5,7 @@
  * React. The modal maps each kind to exactly one branch.
  */
 
-export type ViewerKind = 'pdf' | 'image' | 'office' | 'markdown' | 'text' | 'download';
+export type ViewerKind = 'pdf' | 'image' | 'office' | 'csv' | 'markdown' | 'text' | 'download';
 
 const WORD = [
   'application/msword',
@@ -33,6 +33,8 @@ export function viewerKind(mimeType: string, fileName: string): ViewerKind {
   const mime = String(mimeType ?? '').split(';')[0].trim().toLowerCase();
   const name = String(fileName ?? '');
   if (SCRIPTABLE.has(mime)) return 'download';
+  // The backend serves CSV as an octet-stream attachment.
+  if (mime === 'text/csv' || /\.csv$/i.test(name)) return 'csv';
   if (mime === 'application/pdf') return 'pdf';
   if (mime.startsWith('image/')) return 'image';
   if (WORD.includes(mime) || EXCEL.includes(mime) || POWERPOINT.includes(mime)) return 'office';

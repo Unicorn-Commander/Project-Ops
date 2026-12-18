@@ -68,6 +68,7 @@ export function DocumentViewerModal({
   // render a script-capable type (text/html, xhtml, svg) inline — those fall
   // through to the download card. See lib/document-viewer-kind.ts.
   const kind = viewerKind(document.mimeType, document.fileName);
+  const showPlainFallback = kind === 'office' || kind === 'csv';
 
   return (
     <Dialog open onOpenChange={onClose}>
@@ -90,12 +91,12 @@ export function DocumentViewerModal({
         </DialogHeader>
 
         <div className="flex-1 overflow-hidden min-h-0">
-          {kind === 'office' && (
+          {showPlainFallback && (
             <p className="p-6 text-center text-muted-foreground">
               Preview is not available for this file type.
             </p>
           )}
-          {kind !== 'office' && kind !== 'download' && fileUrl === undefined && (
+          {!showPlainFallback && kind !== 'download' && fileUrl === undefined && (
             <p role="status" className="p-6 text-center text-muted-foreground">
               {failed ? 'Preview unavailable. Download the document to view it.' : 'Loading preview…'}
             </p>

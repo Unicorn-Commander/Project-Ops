@@ -44,13 +44,23 @@ test("every non-Office inline view keeps the authenticated blob path", async () 
     { fileName: "scan.pdf", mimeType: "application/pdf" },
     { fileName: "photo.png", mimeType: "image/png" },
     { fileName: "notes.md", mimeType: "text/markdown" },
-    { fileName: "data.csv", mimeType: "text/csv" },
+    { fileName: "notes.txt", mimeType: "text/plain" },
   ];
   for (const doc of others) {
     const { calls, fetchBlobUrl } = mockBlobFetcher();
     const url = await previewUrlForDocument({ id: "doc-2", ...doc }, fetchBlobUrl);
     assert.equal(url, BLOB, `${doc.fileName} must keep the blob URL`);
     assert.deepEqual(calls, ["doc-2"], doc.fileName);
+  }
+});
+
+test("CSV attachments show the plain Download fallback without requesting /view", async () => {
+  for (const mimeType of ["text/csv", "application/octet-stream", "text/plain"]) {
+    const doc = { id: "d1", fileName: "data.CSV", mimeType };
+    const { calls, fetchBlobUrl } = mockBlobFetcher();
+    assert.equal(viewerKind(doc.mimeType, doc.fileName), "csv");
+    assert.equal(await previewUrlForDocument(doc, fetchBlobUrl), null);
+    assert.deepEqual(calls, []);
   }
 });
 
@@ -98,8 +108,9 @@ for (const [surface, component, item, selection] of [
   });
 }
 
-test("the Office preview branch is plain text with the shared Download button", () => {
-  assert.match(viewer, /kind === 'office' && \(\s*<p[^>]*>\s*Preview is not available for this file type\.\s*<\/p>\s*\)/);
+test("Office and CSV use the same plain text fallback with the shared Download button", () => {
+  assert.match(viewer, /const showPlainFallback = kind === 'office' \|\| kind === 'csv'/);
+  assert.match(viewer, /showPlainFallback && \(\s*<p[^>]*>\s*Preview is not available for this file type\.\s*<\/p>\s*\)/);
   assert.match(viewer, /<Button[^>]*onClick=\{onDownload\}>\s*<Download[^>]*\/>\s*Download\s*<\/Button>/);
   assert.doesNotMatch(viewer, /OfficeViewer|NEXT_PUBLIC_DOCUMENT_PREVIEW_ORIGIN|officeapps\.live\.com|docs\.google\.com/);
   assert.doesNotMatch(source("./upload-service.ts"), /getDownloadUrl|download-url/);

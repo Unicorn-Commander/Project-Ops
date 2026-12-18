@@ -11,6 +11,6 @@ export async function previewUrlForDocument(
   fetchBlobUrl: (documentId: string) => Promise<string>,
 ): Promise<string | null> {
   const kind = viewerKind(doc.mimeType, doc.fileName);
-  if (kind === 'download' || kind === 'office') return null;
+  if (kind === 'download' || kind === 'office' || kind === 'csv') return null;
   return fetchBlobUrl(doc.id);
 }
