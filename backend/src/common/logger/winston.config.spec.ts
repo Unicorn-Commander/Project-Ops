@@ -1,7 +1,7 @@
 /**
  * PO-LOG-DIR-1: the logger must never go silent when a file sink fails.
  *
- * The probe (and the logger) are exercised against four broken sink
+ * The probe (and the logger) are exercised against five broken sink
  * shapes, all seen by the runtime user (uid 1001) in production:
  *
  *  - an UNWRITABLE `logs/` directory (a root-owned 755 bind mount over the
@@ -12,7 +12,11 @@
  *    check, so only a directory check can catch it);
  *  - a FIFO (named pipe) where a log file should be (the LD3-1 shape; a
  *    write-open of it with no reader blocks boot forever, so the probe must
- *    reject it BEFORE opening anything).
+ *    reject it BEFORE opening anything);
+ *  - a SYMLINK to a log file whose target is broken, inaccessible or
+ *    non-regular (the LD3-2 shape; existsSync() follows the link and
+ *    reports a missing/inaccessible target as "absent", so the probe must
+ *    lstat and verify the resolved target).
  *
  * For each, the logger must (1) keep writing every line to stdout and
  * (2) emit EXACTLY ONE warning line saying the file sinks are unavailable.
@@ -51,10 +55,12 @@ import {
   chmodSync,
   constants,
   existsSync,
+  lstatSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
@@ -148,13 +154,23 @@ const accessDenied =
     }
   };
 
+/** An errno-throwing function, for fake fs surfaces. */
+const errno = (code: string, path: string): NodeJS.ErrnoException => {
+  const err = new Error(`${code}: ${path}`) as NodeJS.ErrnoException;
+  err.code = code;
+  return err;
+};
+
 /** A LogDirFs standing in for an existing directory whose probe must fail. */
 const failingFs = (mode: number): LogDirFs => ({
   existsSync: () => true,
   mkdirSync: () => {
     /* unreachable: existsSync is true, the probe never mkdirs */
   },
-  statSync: () => ({ isDirectory: () => true, isFile: () => false }),
+  statSync: () => ({ isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false }),
+  lstatSync: () => {
+    throw new Error('unreachable: the directory access already denied');
+  },
   accessSync: accessDenied(mode),
   openSync: () => {
     throw new Error('unreachable: the directory access already denied');
@@ -174,12 +190,16 @@ const filesUnappendable = (logDir = 'logs'): LogDirFs => ({
   mkdirSync: () => {
     /* unreachable: the directory exists */
   },
-  // The probe stats the directory AND each pre-existing file; the files are
-  // regular files that refuse the append open below.
+  // The probe stats the directory AND lstats each pre-existing entry; the
+  // entries are regular files (not links) that refuse the append open below.
   statSync: (path) =>
     path === logDir
-      ? { isDirectory: () => true, isFile: () => false }
-      : { isDirectory: () => false, isFile: () => true },
+      ? { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false }
+      : { isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false },
+  lstatSync: (path) =>
+    path === logDir
+      ? { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false }
+      : { isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false },
   accessSync: () => {
     /* allowed: the directory itself is writable */
   },
@@ -418,6 +438,50 @@ describe('createLogger with a FIFO named combined.log (PO-LOG-DIR-1 LD3-1)', () 
   });
 });
 
+describe('createLogger with a dangling error.log symlink (PO-LOG-DIR-1 LD3-2)', () => {
+  let sandbox: string;
+
+  beforeAll(() => {
+    sandbox = mkdtempSync(join(tmpdir(), 'po-log-dir-symlink-'));
+    mkdirSync(join(sandbox, 'logs'));
+    // A broken link where error.log should be: existsSync() follows it and
+    // returns false, so the pre-fix probe SKIPPED the entry and attached
+    // both File transports — winston then failed the stream with no
+    // fallback warning (reproduced: unhandled ENOENT/EACCES, or a failed
+    // transport left attached to stall stdout). Broken links are structural,
+    // so this runs under ANY uid, root included.
+    writeFileSync(join(sandbox, 'logs', 'combined.log'), 'pre-existing line\n');
+    symlinkSync(join(sandbox, 'missing-error'), join(sandbox, 'logs', 'error.log'));
+  });
+
+  afterAll(() => {
+    process.chdir(originalCwd);
+    rmSync(sandbox, { recursive: true, force: true });
+  });
+
+  it('falls back to stdout with exactly ONE warning (real fs, any uid)', async () => {
+    process.chdir(sandbox);
+    let outText = '';
+    let errText = '';
+    try {
+      await withCapturedStdio(async (out, err) => {
+        const config = createLogger();
+        assertConsoleOnlyConfig(config);
+        const logger = winston.createLogger(config);
+        logger.info(PROBE_LINE);
+        logger.error(ERROR_LINE);
+        await floodWithLateMarker(logger, out);
+        outText = out.text();
+        errText = err.text();
+      });
+    } finally {
+      process.chdir(originalCwd);
+    }
+
+    assertStdoutAliveWithExactlyOneWarning(outText, errText);
+  });
+});
+
 describe('createLogger with a regular file named logs (PO-LOG-DIR-1 P2)', () => {
   let sandbox: string;
 
@@ -546,7 +610,15 @@ describe('probeLogDir', () => {
       mkdirSync: (path, options) => {
         mkdirCalls.push({ path, options });
       },
-      statSync: () => ({ isDirectory: () => true, isFile: () => false }),
+      statSync: () => ({
+        isDirectory: () => true,
+        isFile: () => false,
+        isSymbolicLink: () => false,
+      }),
+      // No log entry exists: lstat throws the ENOENT the probe must skip.
+      lstatSync: (path) => {
+        throw errno('ENOENT', path);
+      },
       accessSync: () => {
         /* allowed */
       },
@@ -605,10 +677,17 @@ describe('probeLogDir', () => {
       mkdirSync: () => {
         throw new Error('unreachable: the directory exists');
       },
+      // The entries are non-regular (e.g. FIFOs) but NOT links: lstat
+      // itself must reject them, before the probe even tries to follow
+      // anything.
+      lstatSync: (path) =>
+        path === 'logs'
+          ? { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false }
+          : { isDirectory: () => false, isFile: () => false, isSymbolicLink: () => false },
       statSync: (path) =>
         path === 'logs'
-          ? { isDirectory: () => true, isFile: () => false }
-          : { isDirectory: () => false, isFile: () => false },
+          ? { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false }
+          : { isDirectory: () => false, isFile: () => false, isSymbolicLink: () => false },
       accessSync: () => {
         /* allowed: the directory itself is writable */
       },
@@ -622,13 +701,115 @@ describe('probeLogDir', () => {
     expect(probeLogDir('logs', fs)).toEqual({ usable: false, code: 'ENOTREG' });
   });
 
+  it('reports a dangling combined.log symlink unusable with ENOENT, not usable (real fs, any uid)', () => {
+    // LD3-2: existsSync() follows the link and returns false for the
+    // missing target — the pre-fix probe SKIPPED the entry and reported the
+    // sink set usable, then winston attached both File transports and died
+    // with an unhandled lookup error. lstat distinguishes "absent" from
+    // "broken link". Structural, so ANY uid, root included.
+    const logs = join(sandbox, 'dangling-combined');
+    mkdirSync(logs);
+    writeFileSync(join(logs, 'error.log'), 'pre-existing line\n');
+    symlinkSync(join(sandbox, 'missing-combined'), join(logs, 'combined.log'));
+    // The trap the pre-fix probe fell into:
+    expect(existsSync(join(logs, 'combined.log'))).toBe(false);
+    expect(lstatSync(join(logs, 'combined.log')).isSymbolicLink()).toBe(true);
+    expect(probeLogDir(logs)).toEqual({ usable: false, code: 'ENOENT' });
+  });
+
+  it('reports a dangling error.log symlink unusable when combined.log is fine (real fs, any uid)', () => {
+    // "Only error.log fails": the FIRST entry (combined.log) passes the
+    // whole check — the second entry must still fail the probe.
+    const logs = join(sandbox, 'dangling-error');
+    mkdirSync(logs);
+    writeFileSync(join(logs, 'combined.log'), 'pre-existing line\n');
+    symlinkSync(join(sandbox, 'missing-error'), join(logs, 'error.log'));
+    expect(probeLogDir(logs)).toEqual({ usable: false, code: 'ENOENT' });
+  });
+
+  it('reports a symlink to a FIFO unusable with ENOTREG, target verified (real fs, any uid)', () => {
+    // The resolved target is non-regular: reject it from the stat, never
+    // open it (a write-open of that FIFO would block boot).
+    const logs = join(sandbox, 'link-to-fifo');
+    mkdirSync(logs);
+    const fifo = join(sandbox, 'fifo-target');
+    const made = spawnSync('mkfifo', [fifo]);
+    if (made.status !== 0) {
+      throw new Error(`mkfifo failed: ${made.stderr?.toString()}`);
+    }
+    symlinkSync(fifo, join(logs, 'combined.log'));
+    expect(probeLogDir(logs)).toEqual({ usable: false, code: 'ENOTREG' });
+  });
+
+  it('reports a symlink through an unsearchable directory unusable with EACCES (injected fs, any uid)', () => {
+    // LD3-2: lstat succeeds (the link itself is visible) but FOLLOWING it
+    // throws EACCES (target directory without search permission). Root
+    // ignores the permission bit, so the shape is injected for CI; the
+    // real-fs version below runs as non-root users in addition.
+    const fs: LogDirFs = {
+      existsSync: () => true,
+      mkdirSync: () => {
+        throw new Error('unreachable: the directory exists');
+      },
+      statSync: (path) => {
+        if (path === 'logs') {
+          return { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
+        }
+        throw errno('EACCES', path);
+      },
+      lstatSync: (path) =>
+        path === 'logs'
+          ? { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false }
+          : { isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true },
+      accessSync: () => {
+        /* allowed: the directory itself is writable */
+      },
+      openSync: () => {
+        throw new Error('unreachable: the link target already failed lookup');
+      },
+      closeSync: () => {
+        /* unreachable: no fd was opened */
+      },
+    };
+    expect(probeLogDir('logs', fs)).toEqual({ usable: false, code: 'EACCES' });
+  });
+
+  itNonRoot(
+    'reports a symlink through an unsearchable directory unusable (real fs, chmod 000)',
+    () => {
+      // Real-fs proof of the injected shape above: root would ignore the 000
+      // directory and reach the (writable) target file, so this one runs only
+      // as a non-root user — in addition to the injected version, never
+      // instead of it.
+      const target = join(sandbox, 'sealed');
+      mkdirSync(join(target, 'inner'), { recursive: true });
+      writeFileSync(join(target, 'inner', 'combined.log'), 'hidden line\n');
+      const logs = join(sandbox, 'sealed-logs');
+      mkdirSync(logs);
+      symlinkSync(join(target, 'inner', 'combined.log'), join(logs, 'combined.log'));
+      chmodSync(target, 0o000);
+      try {
+        expect(probeLogDir(logs)).toEqual({ usable: false, code: 'EACCES' });
+      } finally {
+        chmodSync(target, 0o755);
+      }
+    },
+  );
+
   it('reports a non-directory logs path unusable with ENOTDIR (injected fs)', () => {
     const fs: LogDirFs = {
       existsSync: () => true,
       mkdirSync: () => {
         throw new Error('unreachable: the path exists, the probe never mkdirs');
       },
-      statSync: () => ({ isDirectory: () => false, isFile: () => true }),
+      statSync: () => ({
+        isDirectory: () => false,
+        isFile: () => true,
+        isSymbolicLink: () => false,
+      }),
+      lstatSync: () => {
+        throw new Error('unreachable: the path is not a directory');
+      },
       accessSync: () => {
         throw new Error('unreachable: the path is not a directory');
       },

@@ -24,12 +24,23 @@
  *    with an uncaught ENOTDIR statting `logs/error.log`, exit 1 before the
  *    next log line;
  * 3. require W_OK (create files) and X_OK (stat inside the directory);
- * 4. for EACH log file that already exists (combined.log, error.log), require
- *    it to be a REGULAR file — a FIFO/socket/device named combined.log must
- *    be rejected before any open: a write-open of a FIFO with no reader
- *    blocks forever, so the probe (and with it Nest boot) would hang
- *    indefinitely (PO-LOG-DIR-1 LD3-1);
- * 5. open it O_WRONLY|O_APPEND|O_NONBLOCK and close it again. A WRITABLE
+ * 4. for EACH log file entry (combined.log, error.log), classify it with
+ *    LSTAT, not existsSync. A genuinely missing entry is the only one the
+ *    probe skips (the transport creates it on first write). A SYMLINK must
+ *    be followed and verified: a broken link, an inaccessible target or a
+ *    non-regular target all make the sink set unusable. existsSync()
+ *    follows the link and reports BOTH a missing and an inaccessible target
+ *    as "absent", so on the pre-fix probe a dangling combined.log was
+ *    skipped and both File transports attached — winston then died with an
+ *    unhandled EACCES/ENOENT, or the write stream failed with no fallback
+ *    warning and the failed transport could stall stdout again (PO-LOG-
+ *    DIR-1 LD3-2);
+ * 5. require the entry to be a REGULAR file — a FIFO/socket/device named
+ *    combined.log (directly or through a link) must be rejected before any
+ *    open: a write-open of a FIFO with no reader blocks forever, so the
+ *    probe (and with it Nest boot) would hang indefinitely (PO-LOG-DIR-1
+ *    LD3-1);
+ * 6. open it O_WRONLY|O_APPEND|O_NONBLOCK and close it again. A WRITABLE
  *    directory can still contain a root-owned 0644 file the runtime user
  *    cannot append to (PO-LOG-DIR-1 P1); a File transport on such a file
  *    buffers every message while its open never succeeds, then pauses the
@@ -50,13 +61,22 @@
  * or creates a log file.
  *
  * The fs surface the probe touches (existsSync/mkdirSync/statSync/
- * accessSync/openSync/closeSync) is injectable (LogDirFs) so tests can
- * force an EACCES/ENOTDIR probe failure deterministically: the CI unit job
- * runs as root inside the node:20-bookworm container, and root ignores file
- * permission bits, so a chmod-based "unwritable" case cannot be produced
- * there.
+ * lstatSync/accessSync/openSync/closeSync) is injectable (LogDirFs) so
+ * tests can force an EACCES/ENOENT/ENOTDIR probe failure deterministically:
+ * the CI unit job runs as root inside the node:20-bookworm container, and
+ * root ignores file permission bits, so a chmod-based "unwritable" case
+ * cannot be produced there.
  */
-import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, statSync } from 'fs';
+import {
+  accessSync,
+  closeSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  statSync,
+} from 'fs';
 import { join } from 'path';
 import * as winston from 'winston';
 
@@ -70,26 +90,43 @@ export interface LogDirProbe {
   code?: string;
 }
 
+/** The fs.Stats surface the probe reads; test fakes implement exactly this. */
+export interface LogDirFsStats {
+  isDirectory(): boolean;
+  isFile(): boolean;
+  isSymbolicLink(): boolean;
+}
+
 /** The fs surface probeLogDir touches; inject a failing one in tests. */
 export interface LogDirFs {
   existsSync(path: string): boolean;
   mkdirSync(path: string, options?: { recursive?: boolean }): void;
-  statSync(path: string): { isDirectory(): boolean; isFile(): boolean };
+  statSync(path: string): LogDirFsStats;
+  lstatSync(path: string): LogDirFsStats;
   accessSync(path: string, mode?: number): void;
   openSync(path: string, flags: number): number;
   closeSync(fd: number): void;
 }
 
-const nodeFs: LogDirFs = { existsSync, mkdirSync, statSync, accessSync, openSync, closeSync };
+const nodeFs: LogDirFs = {
+  existsSync,
+  mkdirSync,
+  statSync,
+  lstatSync,
+  accessSync,
+  openSync,
+  closeSync,
+};
 
 /**
  * True when `logDir` is a directory (created when missing), the runtime
  * user can create files in it (W_OK + X_OK — the exact access the winston
- * File transports need), and every log file that ALREADY exists inside it
- * can be opened for append. A path that is not a directory, or a
- * pre-existing file that cannot be appended to, makes the whole sink set
- * unusable: the transports would crash with ENOTDIR or buffer and then
- * stall the shared logger, silencing stdout.
+ * File transports need), and every EXISTING log file entry is a regular
+ * file (or a verified symlink to one) that can be opened for append. A path
+ * that is not a directory, a pre-existing file that cannot be appended to,
+ * or a broken/non-regular symlink entry makes the whole sink set unusable:
+ * the transports would crash with ENOTDIR, buffer and then stall the shared
+ * logger, or emit unhandled lookup errors — silencing stdout either way.
  */
 export const probeLogDir = (logDir: string, fs: LogDirFs = nodeFs): LogDirProbe => {
   try {
@@ -102,12 +139,32 @@ export const probeLogDir = (logDir: string, fs: LogDirFs = nodeFs): LogDirProbe 
     fs.accessSync(logDir, constants.W_OK | constants.X_OK);
     for (const name of LOG_FILES) {
       const file = join(logDir, name);
-      if (!fs.existsSync(file)) {
-        continue;
+      let entry: LogDirFsStats;
+      try {
+        // LSTAT, not existsSync (LD3-2): a broken or inaccessible symlink
+        // must be rejected, not skipped — existsSync follows the link and
+        // reports both a missing and an inaccessible target as "absent", so
+        // the probe would skip the entry and attach a File transport that
+        // winston then crashes on (unhandled EACCES/ENOENT) or stalls.
+        entry = fs.lstatSync(file);
+      } catch (err) {
+        // A genuinely absent entry is the only skip: the transport creates
+        // it on first write. Any other lookup failure falls back.
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+          continue;
+        }
+        throw err;
       }
-      // Reject non-regular destinations BEFORE opening them (LD3-1): a write-
-      // open of a FIFO with no reader blocks forever and would hang boot.
-      if (!fs.statSync(file).isFile()) {
+      if (entry.isSymbolicLink()) {
+        // Follow the link and verify the target: a broken link (ENOENT) or
+        // an inaccessible target (EACCES) throws and falls back; a target
+        // that is not a regular file (e.g. a FIFO) is rejected below.
+        entry = fs.statSync(file);
+      }
+      // Reject non-regular destinations BEFORE opening them (LD3-1): a
+      // write-open of a FIFO with no reader blocks forever and would hang
+      // boot.
+      if (!entry.isFile()) {
         return { usable: false, code: 'ENOTREG' };
       }
       // O_NONBLOCK: if the entry races to a FIFO between the check and the
