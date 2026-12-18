@@ -1,15 +1,20 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { PaymentStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { IsDateString, IsEnum, IsNumber, IsOptional, Max, Min } from 'class-validator';
-import { MAX_PAYMENT } from '../payment-amount';
+import { IsDateString, IsEnum, IsOptional, ValidateBy } from 'class-validator';
+import { validPaymentAmount } from '../payment-amount';
 
 export class UpdateProjectBillingDto {
   @ApiProperty({ example: 0.0, required: false })
-  @IsNumber({ maxDecimalPlaces: 2 })
-  @Min(0)
   @IsOptional()
-  @Max(MAX_PAYMENT)
+  @ValidateBy({
+    name: 'paymentAmount',
+    validator: {
+      validate: (value: unknown) => validPaymentAmount(value),
+      defaultMessage: () =>
+        'amountPaid must be between 0 and 99999999.99 with at most two decimals',
+    },
+  })
   // Keep the raw JSON type despite the global pipe's implicit conversion.
   @Type(() => Object)
   amountPaid?: number | null;

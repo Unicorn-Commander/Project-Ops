@@ -232,7 +232,7 @@ describe('Project payment fields (MA-2)', () => {
         [field]: '2024-02-29',
       });
     }
-    for (const amountPaid of [false, true, '', ' ', '1', -1, 0.001, 100_000_000]) {
+    for (const amountPaid of [false, true, '', ' ', '1', -1, 0.001, 1e-7, 100_000_000]) {
       await expect(submit({ amountPaid })).rejects.toBeInstanceOf(BadRequestException);
     }
     await expect(submit({ amountPaid: 99_999_999.99 })).resolves.toMatchObject({
