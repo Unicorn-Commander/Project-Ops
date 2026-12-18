@@ -1,6 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
-import { UserRole } from '@prisma/client';
-import { BillableRollupService } from './billable-rollup.service';
+import { PaymentStatus, UserRole } from '@prisma/client';
+import { BillableRollupService, newInvoicePayment } from './billable-rollup.service';
 import { HttpAccountingOpsClient } from './http-accounting-ops.client';
 import { ObjectStorageNotConfiguredException } from '../../documents/object-storage.exception';
 import { BillableDraftAssembler } from './billable-draft.assembler';
@@ -193,6 +193,32 @@ describe('BillableRollupService flat-fee issue boundary', () => {
     expect(tx.project.update).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ billingAmount: '12345678.90' }) }),
     );
+  });
+
+  it('MA4-1: a new invoice replaces the previous payment state in the same mirror update', async () => {
+    // The project had $75 recorded against a $100 invoice; the next invoice is $50.
+    const { svc, tx } = makeService({
+      createResult: { ok: true, invoice: { ...draftInvoice.invoice, total: '50.00' } },
+      issueResult: {
+        ok: true,
+        invoice: { ...draftInvoice.invoice, status: 'issued', total: '50.00', balanceDue: '50.00' },
+      },
+    });
+
+    await svc.createBillableDraft('ws-1', user, { projectId: 'p1', issue: true } as any, {
+      bearerToken: 'token',
+    });
+
+    const mirror = (tx.project.update.mock.calls as any[]).find(
+      (c) => c[0].data.invoiceNumber === 'INV-1',
+    );
+    expect(mirror[0].data).toMatchObject({
+      billingAmount: '50.00',
+      paymentStatus: 'UNPAID',
+      paymentDueDate: null,
+      paymentReceivedDate: null,
+    });
+    expect(mirror[0].data.amountPaid.toFixed(2)).toBe('0.00');
   });
 
   it('does not stamp when Accounting-Ops rejects the issue', async () => {
@@ -2040,5 +2066,34 @@ describe('PO-CDX30-B r4 release concurrency', () => {
     ).rejects.toMatchObject({ status: 409 });
     expect(parts.tx.timeEntry.updateMany).not.toHaveBeenCalled();
     expect(parts.audit.log).not.toHaveBeenCalled();
+  });
+});
+
+describe('newInvoicePayment (MA4-1)', () => {
+  const day = new Date('2026-12-18T00:00:00Z');
+
+  it('derives the paid amount from the invoice balance, within 0..total', () => {
+    expect(newInvoicePayment('50.00', '20.00', PaymentStatus.PARTIALLY_PAID, day)).toMatchObject({
+      paymentReceivedDate: null,
+      paymentDueDate: null,
+    });
+    expect(
+      newInvoicePayment('50.00', '20.00', PaymentStatus.PARTIALLY_PAID, day).amountPaid.toFixed(2),
+    ).toBe('30.00');
+    expect(
+      newInvoicePayment('50.00', '80.00', PaymentStatus.UNPAID, day).amountPaid.toFixed(2),
+    ).toBe('0.00');
+    expect(newInvoicePayment('50.00', '-5.00', PaymentStatus.PAID, day).amountPaid.toFixed(2)).toBe(
+      '50.00',
+    );
+  });
+
+  it('without a balance only a PAID invoice is fully paid', () => {
+    const paid = newInvoicePayment('50.00', undefined, PaymentStatus.PAID, day);
+    expect(paid.amountPaid.toFixed(2)).toBe('50.00');
+    expect(paid.paymentReceivedDate).toBe(day);
+    expect(newInvoicePayment('50.00', null, PaymentStatus.UNPAID, day).amountPaid.toFixed(2)).toBe(
+      '0.00',
+    );
   });
 });
