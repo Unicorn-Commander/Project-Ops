@@ -191,6 +191,12 @@ export class DocumentsController {
       'Content-Disposition': `${inlineType ? 'inline' : 'attachment'}; filename="${safeName}"`,
       'Content-Length': size,
       'X-Content-Type-Options': 'nosniff',
+      // F87-145-CSP: the bytes are user content served from the app origin.
+      // Belt after the magic-byte suspenders: even if something inline slips
+      // through, the browser treats this response as an opaque, script-free
+      // resource — no scripts, no same-origin fetches, no form targets.
+      'Content-Security-Policy':
+        "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
     });
 
     body.pipe(res);

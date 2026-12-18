@@ -38,9 +38,10 @@ export class VersionController {
       release: process.env.SENTRY_RELEASE || `project-ops-backend@${PACKAGE_VERSION}`,
       commit: process.env.BUILD_COMMIT || null,
       builtAt: process.env.BUILD_DATE || null,
-      environment: process.env.NODE_ENV || 'production',
-      node: process.version,
-      uptimeSeconds: Math.round(process.uptime()),
+      // PO-VERSION-ANON-1: this endpoint is anonymous. Environment, Node
+      // version and uptime are attacker-reconnaissance material, not build
+      // identity, so they are NOT answered here. The commit field stays
+      // exactly as-is: release tooling reads it.
     };
   }
 }

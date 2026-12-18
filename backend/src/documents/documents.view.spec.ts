@@ -131,6 +131,8 @@ describe('GET /documents/:id/view and /download headers (D2)', () => {
       'Content-Disposition': 'attachment; filename="data.CSV"',
       'Content-Length': current.bytes.length,
       'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy':
+        "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
     });
     expect(Buffer.concat(chunks)).toEqual(current.bytes);
   });
@@ -146,6 +148,15 @@ describe('GET /documents/:id/view and /download headers (D2)', () => {
     current = { fileName: 'a".pdf', mimeType: 'application/pdf', bytes: Buffer.from('%PDF-1.7') };
     const res = await view().expect(200);
     expect(res.headers['content-disposition']).toBe('inline; filename="a_.pdf"');
+  });
+
+  it('the view response carries the F87-145-CSP sandbox policy and nosniff', async () => {
+    current = { fileName: 'cat.png', mimeType: 'image/png', bytes: PNG };
+    const res = await view().expect(200);
+    expect(res.headers['content-security-policy']).toBe(
+      "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
+    );
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
   });
 
   it('/download is always attachment with nosniff', async () => {

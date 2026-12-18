@@ -1,20 +1,16 @@
-import {
-  IsString,
-  IsOptional,
-  IsBoolean,
-  IsNumber,
-  IsDateString,
-  IsEnum,
-  Min,
-} from 'class-validator';
+import { IsString, IsOptional, IsBoolean, IsNumber, IsDateString, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
-import { TimeEntrySource } from '@prisma/client';
 import { StrictBoolean } from '../../common/validation/strict-boolean';
 
 /**
  * Manual time entry. Provide either (startedAt + endedAt) or durationMinutes.
  * If only startedAt + durationMinutes are given, endedAt is derived.
+ *
+ * PO-MA-3: `source` is deliberately NOT a client field. This DTO is the REST
+ * manual path, so the service always writes MANUAL; a client-sent source is
+ * refused by the global whitelist pipe. Integration paths stamp their own
+ * source where they own the create (timer stop writes TIMER directly).
  */
 export class CreateTimeEntryDto {
   @ApiProperty({ required: false, description: 'Project id. Required unless taskId is given.' })
@@ -58,9 +54,4 @@ export class CreateTimeEntryDto {
   @IsBoolean()
   @IsOptional()
   billable?: boolean;
-
-  @ApiProperty({ required: false, enum: TimeEntrySource, default: TimeEntrySource.MANUAL })
-  @IsEnum(TimeEntrySource)
-  @IsOptional()
-  source?: TimeEntrySource;
 }
