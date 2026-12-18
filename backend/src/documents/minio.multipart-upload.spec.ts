@@ -1,12 +1,15 @@
 import { MinioService } from './minio.service';
+import { MAX_FILE_SIZE } from './document-keys';
 
-describe('MinioService large document uploads', () => {
-  it('accepts an upload above the default multipart threshold through the storage client', async () => {
+describe('MinioService upload client configuration', () => {
+  it('keeps accepted document uploads below the MinIO multipart threshold', async () => {
     const config = {
       get: (key: string, fallback?: string) =>
         key === 'MINIO_ACCESS_KEY' || key === 'MINIO_SECRET_KEY' ? 'test-credential' : fallback,
     } as any;
     const service = new MinioService(config);
+    expect((service as any).minioClient.partSize).toBeGreaterThan(MAX_FILE_SIZE);
+
     const putObject = jest
       .spyOn((service as any).minioClient, 'putObject')
       .mockResolvedValue({ etag: 'complete' });
