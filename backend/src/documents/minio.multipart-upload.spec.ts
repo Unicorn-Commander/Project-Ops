@@ -10,17 +10,22 @@ describe('MinioService large document uploads', () => {
     const putObject = jest
       .spyOn((service as any).minioClient, 'putObject')
       .mockResolvedValue({ etag: 'complete' });
-    const bytes = Buffer.alloc(64 * 1024 * 1024 + 1);
+    // The object client receives a small stand-in payload while `size` carries
+    // the multipart-boundary value. This exercises the service's large-object
+    // call path without allocating and retaining a 64 MiB fixture in Jest.
+    const bytes = Buffer.from('generated payload');
+    const size = 64 * 1024 * 1024 + 1;
 
-    await expect(service.uploadObject('large.pdf', bytes, bytes.length)).resolves.toEqual({
+    await expect(service.uploadObject('large.pdf', bytes, size)).resolves.toEqual({
       etag: 'complete',
     });
     expect(putObject).toHaveBeenCalledWith(
       'project-ops-documents',
       'large.pdf',
       bytes,
-      bytes.length,
+      size,
       undefined,
     );
+    putObject.mockClear();
   });
 });
