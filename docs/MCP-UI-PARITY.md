@@ -87,7 +87,7 @@ Ops metrics (this branch): process-local counters + latency buckets + structured
 | UI capability | REST | MCP tool(s) | Parity | RLS / tenancy evidence |
 |---------------|------|-------------|--------|------------------------|
 | List project documents | `GET /documents/project/:projectId` | `list_project_documents` | FULL | `runScoped` `mcp.tools.ts:1240–1266` |
-| View / download | download-url, view, download | `get_document_content` (text extract or presigned URL) | FULL | visibility via project filter `mcp.tools.ts:1295–1320` |
+| View / download | `GET /documents/:id/view`, `GET /documents/:id/download` | `get_document_content` (text extraction and a backend download URL that the caller fetches with its own authorization in the same workspace) | FULL | visibility via project filter `mcp.tools.ts:1295–1320` |
 | Upload (presigned + multipart) | generate-upload-url, confirm, upload | `upload_document` (inline base64/text, 25MB cap) | PARTIAL | access check + create stamp `mcp.tools.ts:1453–1521` |
 | Update metadata | `PATCH /documents/:id` | — | NONE | — |
 | Delete document | `DELETE /documents/:id` | — | NONE | — |
