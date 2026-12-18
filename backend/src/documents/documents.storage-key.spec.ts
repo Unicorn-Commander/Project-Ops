@@ -740,13 +740,13 @@ describe('Documents HTTP: client cannot set storage fields (D1)', () => {
     expect(w.docs.find((d) => d.id === 'd-p')!.s3Key).toBe(`documents/${WS_A}/${UUID}.pdf`);
   });
 
-  it("POST /documents/confirm-upload with another workspace's key is 403", async () => {
+  it('POST /documents/confirm-upload is 410 Gone, even with a foreign key', async () => {
     const key = `documents/${WS_B}/${UUID}.pdf`;
-    w.objects.set(key, 5);
-    await request(app.getHttpServer())
+    const res = await request(app.getHttpServer())
       .post('/documents/confirm-upload')
       .send({ ...body, storagePath: key })
-      .expect(403);
+      .expect(410);
+    expect(res.body).toEqual({ error: 'gone', detail: 'use POST /documents/upload' });
   });
 });
 
