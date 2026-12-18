@@ -1,7 +1,7 @@
 /**
  * PO-LOG-DIR-1: the logger must never go silent when a file sink fails.
  *
- * The probe (and the logger) are exercised against three broken sink
+ * The probe (and the logger) are exercised against four broken sink
  * shapes, all seen by the runtime user (uid 1001) in production:
  *
  *  - an UNWRITABLE `logs/` directory (a root-owned 755 bind mount over the
@@ -9,7 +9,10 @@
  *  - a WRITABLE `logs/` holding a pre-existing log file the user cannot
  *    append to (a root-owned 0644 file — the P1 shape);
  *  - a regular FILE named `logs` (the P2 shape; it passes any permission
- *    check, so only a directory check can catch it).
+ *    check, so only a directory check can catch it);
+ *  - a FIFO (named pipe) where a log file should be (the LD3-1 shape; a
+ *    write-open of it with no reader blocks boot forever, so the probe must
+ *    reject it BEFORE opening anything).
  *
  * For each, the logger must (1) keep writing every line to stdout and
  * (2) emit EXACTLY ONE warning line saying the file sinks are unavailable.
@@ -43,6 +46,7 @@
  *    echo the source line and break an "exactly one" count.
  * Both originals are always restored.
  */
+import { spawnSync } from 'child_process';
 import {
   chmodSync,
   constants,
@@ -150,7 +154,7 @@ const failingFs = (mode: number): LogDirFs => ({
   mkdirSync: () => {
     /* unreachable: existsSync is true, the probe never mkdirs */
   },
-  statSync: () => ({ isDirectory: () => true }),
+  statSync: () => ({ isDirectory: () => true, isFile: () => false }),
   accessSync: accessDenied(mode),
   openSync: () => {
     throw new Error('unreachable: the directory access already denied');
@@ -165,12 +169,17 @@ const failingFs = (mode: number): LogDirFs => ({
  * append open — the P1 shape: a writable bind mount that contains root-owned
  * 0644 files the runtime user cannot append to.
  */
-const filesUnappendable = (): LogDirFs => ({
+const filesUnappendable = (logDir = 'logs'): LogDirFs => ({
   existsSync: () => true,
   mkdirSync: () => {
     /* unreachable: the directory exists */
   },
-  statSync: () => ({ isDirectory: () => true }),
+  // The probe stats the directory AND each pre-existing file; the files are
+  // regular files that refuse the append open below.
+  statSync: (path) =>
+    path === logDir
+      ? { isDirectory: () => true, isFile: () => false }
+      : { isDirectory: () => false, isFile: () => true },
   accessSync: () => {
     /* allowed: the directory itself is writable */
   },
@@ -363,6 +372,52 @@ describe('createLogger with a writable log dir but an unappendable pre-existing 
   );
 });
 
+describe('createLogger with a FIFO named combined.log (PO-LOG-DIR-1 LD3-1)', () => {
+  let sandbox: string;
+
+  beforeAll(() => {
+    sandbox = mkdtempSync(join(tmpdir(), 'po-log-dir-fifo-'));
+    mkdirSync(join(sandbox, 'logs'));
+    // A FIFO where combined.log should be, with NO reader. A write-open of
+    // this entry blocks forever (reproduced on the pre-fix probe: the open
+    // never returned), so an unguarded probe hangs Nest boot instead of
+    // falling back to stdout. Rejecting non-regular entries before any open
+    // (plus the O_NONBLOCK open) keeps boot moving under any uid.
+    const fifo = join(sandbox, 'logs', 'combined.log');
+    const made = spawnSync('mkfifo', [fifo]);
+    if (made.status !== 0) {
+      throw new Error(`mkfifo failed: ${made.stderr?.toString()}`);
+    }
+  });
+
+  afterAll(() => {
+    process.chdir(originalCwd);
+    rmSync(sandbox, { recursive: true, force: true });
+  });
+
+  it('falls back to stdout with exactly ONE warning and never blocks (real fs, any uid)', async () => {
+    process.chdir(sandbox);
+    let outText = '';
+    let errText = '';
+    try {
+      await withCapturedStdio(async (out, err) => {
+        const config = createLogger();
+        assertConsoleOnlyConfig(config);
+        const logger = winston.createLogger(config);
+        logger.info(PROBE_LINE);
+        logger.error(ERROR_LINE);
+        await floodWithLateMarker(logger, out);
+        outText = out.text();
+        errText = err.text();
+      });
+    } finally {
+      process.chdir(originalCwd);
+    }
+
+    assertStdoutAliveWithExactlyOneWarning(outText, errText);
+  });
+});
+
 describe('createLogger with a regular file named logs (PO-LOG-DIR-1 P2)', () => {
   let sandbox: string;
 
@@ -491,7 +546,7 @@ describe('probeLogDir', () => {
       mkdirSync: (path, options) => {
         mkdirCalls.push({ path, options });
       },
-      statSync: () => ({ isDirectory: () => true }),
+      statSync: () => ({ isDirectory: () => true, isFile: () => false }),
       accessSync: () => {
         /* allowed */
       },
@@ -528,13 +583,52 @@ describe('probeLogDir', () => {
     expect(probeLogDir(target)).toEqual({ usable: false, code: 'ENOTDIR' });
   });
 
+  it('reports a FIFO log file unusable with ENOTREG, without opening it (real fs, any uid)', () => {
+    // LD3-1: a FIFO with no reader blocks a write-open forever (reproduced:
+    // the pre-fix probe never returned). The probe must reject the entry
+    // from its type alone, under ANY uid (structure, not permissions), and
+    // never open it.
+    const logs = join(sandbox, 'fifo');
+    mkdirSync(logs);
+    const made = spawnSync('mkfifo', [join(logs, 'combined.log')]);
+    if (made.status !== 0) {
+      throw new Error(`mkfifo failed: ${made.stderr?.toString()}`);
+    }
+    expect(probeLogDir(logs)).toEqual({ usable: false, code: 'ENOTREG' });
+  });
+
+  it('reports a non-regular log file unusable with ENOTREG (injected fs)', () => {
+    // Same shape, injected: the fake never touches disk and never reaches
+    // openSync, which proves the rejection happens BEFORE any open.
+    const fs: LogDirFs = {
+      existsSync: () => true,
+      mkdirSync: () => {
+        throw new Error('unreachable: the directory exists');
+      },
+      statSync: (path) =>
+        path === 'logs'
+          ? { isDirectory: () => true, isFile: () => false }
+          : { isDirectory: () => false, isFile: () => false },
+      accessSync: () => {
+        /* allowed: the directory itself is writable */
+      },
+      openSync: () => {
+        throw new Error('unreachable: non-regular entries are rejected before any open');
+      },
+      closeSync: () => {
+        /* unreachable: no fd was opened */
+      },
+    };
+    expect(probeLogDir('logs', fs)).toEqual({ usable: false, code: 'ENOTREG' });
+  });
+
   it('reports a non-directory logs path unusable with ENOTDIR (injected fs)', () => {
     const fs: LogDirFs = {
       existsSync: () => true,
       mkdirSync: () => {
         throw new Error('unreachable: the path exists, the probe never mkdirs');
       },
-      statSync: () => ({ isDirectory: () => false }),
+      statSync: () => ({ isDirectory: () => false, isFile: () => true }),
       accessSync: () => {
         throw new Error('unreachable: the path is not a directory');
       },

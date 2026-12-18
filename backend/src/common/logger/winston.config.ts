@@ -24,14 +24,20 @@
  *    with an uncaught ENOTDIR statting `logs/error.log`, exit 1 before the
  *    next log line;
  * 3. require W_OK (create files) and X_OK (stat inside the directory);
- * 4. for EACH log file that already exists (combined.log, error.log), open
- *    it O_WRONLY|O_APPEND and close it again. A WRITABLE directory can still
- *    contain a root-owned 0644 file the runtime user cannot append to (PO-LOG-
- *    DIR-1 P1); a File transport on such a file buffers every message while
- *    its open never succeeds, then pauses the SHARED logger once the buffer
- *    fills — stdout goes silent with no error anywhere (reproduced: 71 of
- *    1,025 lines reached stdout, the file stayed empty, the final error
- *    missing).
+ * 4. for EACH log file that already exists (combined.log, error.log), require
+ *    it to be a REGULAR file — a FIFO/socket/device named combined.log must
+ *    be rejected before any open: a write-open of a FIFO with no reader
+ *    blocks forever, so the probe (and with it Nest boot) would hang
+ *    indefinitely (PO-LOG-DIR-1 LD3-1);
+ * 5. open it O_WRONLY|O_APPEND|O_NONBLOCK and close it again. A WRITABLE
+ *    directory can still contain a root-owned 0644 file the runtime user
+ *    cannot append to (PO-LOG-DIR-1 P1); a File transport on such a file
+ *    buffers every message while its open never succeeds, then pauses the
+ *    SHARED logger once the buffer fills — stdout goes silent with no error
+ *    anywhere (reproduced: 71 of 1,025 lines reached stdout, the file stayed
+ *    empty, the final error missing). O_NONBLOCK guards the race where the
+ *    entry turns into a FIFO between the check and the open: even then the
+ *    write-open returns instead of blocking boot.
  *
  * When ANY part of the probe fails the File transports are omitted and
  * EXACTLY ONE warn line is written to stderr; the Console transport is
@@ -68,7 +74,7 @@ export interface LogDirProbe {
 export interface LogDirFs {
   existsSync(path: string): boolean;
   mkdirSync(path: string, options?: { recursive?: boolean }): void;
-  statSync(path: string): { isDirectory(): boolean };
+  statSync(path: string): { isDirectory(): boolean; isFile(): boolean };
   accessSync(path: string, mode?: number): void;
   openSync(path: string, flags: number): number;
   closeSync(fd: number): void;
@@ -99,7 +105,15 @@ export const probeLogDir = (logDir: string, fs: LogDirFs = nodeFs): LogDirProbe 
       if (!fs.existsSync(file)) {
         continue;
       }
-      const fd = fs.openSync(file, constants.O_WRONLY | constants.O_APPEND);
+      // Reject non-regular destinations BEFORE opening them (LD3-1): a write-
+      // open of a FIFO with no reader blocks forever and would hang boot.
+      if (!fs.statSync(file).isFile()) {
+        return { usable: false, code: 'ENOTREG' };
+      }
+      // O_NONBLOCK: if the entry races to a FIFO between the check and the
+      // open, the write-open still returns (on Linux a nonblocking write-open
+      // of a FIFO never waits for a reader) instead of blocking boot.
+      const fd = fs.openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_NONBLOCK);
       fs.closeSync(fd);
     }
     return { usable: true };
