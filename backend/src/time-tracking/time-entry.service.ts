@@ -119,7 +119,13 @@ export class TimeEntryService {
             endedAt,
             durationSeconds: fin.durationSeconds,
             roundingAppliedSeconds: fin.roundingAppliedSeconds,
-            source: dto.source ?? 'MANUAL',
+            // PO-MA-3: source is server-set, never client-set. This is the
+            // REST/manual path, so MANUAL; a client-supplied source is not
+            // even declared on CreateTimeEntryDto (the whitelist pipe 400s
+            // it) and is ignored here if a non-pipe caller passes one.
+            // Integration paths stamp their own source where they own the
+            // create (timer stop writes TIMER in timer.service.ts).
+            source: 'MANUAL',
             billable,
             billRateApplied: fin.billRateApplied ?? undefined,
             costRateApplied: fin.costRateApplied ?? undefined,

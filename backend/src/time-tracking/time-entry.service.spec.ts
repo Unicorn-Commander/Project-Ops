@@ -128,6 +128,21 @@ describe('TimeEntryService immutability + access', () => {
     ).rejects.toThrow(ForbiddenException);
   });
 
+  it('stores MANUAL even when the client body claims another source (PO-MA-3)', async () => {
+    const { svc, created } = makeService({});
+    // The wire shape is whatever the client sent: the global whitelist pipe
+    // already 400s an undeclared source, and a caller that bypasses the pipe
+    // is still ignored — logTime is the REST manual path, so the stored
+    // source is always MANUAL.
+    await svc.logTime('ws', staff, {
+      projectId: 'p1',
+      durationMinutes: 30,
+      source: 'timer-import',
+    } as any);
+    expect(created).toHaveLength(1);
+    expect(created[0].source).toBe('MANUAL');
+  });
+
   it('rejects an overlapping manual entry when overlaps are not allowed', async () => {
     const { svc } = makeService({
       config: { ALLOW_OVERLAPPING_ENTRIES: 'false' },
