@@ -36,7 +36,16 @@
  *    echo the source line and break an "exactly one" count.
  * Both originals are always restored.
  */
-import { chmodSync, constants, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from 'fs';
+import {
+  chmodSync,
+  constants,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { Writable } from 'stream';
@@ -129,6 +138,35 @@ const failingFs = (mode: number): LogDirFs => ({
     /* unreachable: existsSync is true, the probe never mkdirs */
   },
   accessSync: accessDenied(mode),
+  openSync: () => {
+    throw new Error('unreachable: the directory access already denied');
+  },
+  closeSync: () => {
+    /* unreachable: no fd was opened */
+  },
+});
+
+/**
+ * A LogDirFs for a USABLE directory whose pre-existing log files refuse an
+ * append open — the P1 shape: a writable bind mount that contains root-owned
+ * 0644 files the runtime user cannot append to.
+ */
+const filesUnappendable = (): LogDirFs => ({
+  existsSync: () => true,
+  mkdirSync: () => {
+    /* unreachable: the directory exists */
+  },
+  accessSync: () => {
+    /* allowed: the directory itself is writable */
+  },
+  openSync: () => {
+    const err = new Error('EACCES: permission denied, open (append)') as NodeJS.ErrnoException;
+    err.code = 'EACCES';
+    throw err;
+  },
+  closeSync: () => {
+    /* unreachable: openSync throws */
+  },
 });
 
 const assertStdoutAliveWithExactlyOneWarning = (outText: string, errText: string): void => {
@@ -137,7 +175,7 @@ const assertStdoutAliveWithExactlyOneWarning = (outText: string, errText: string
   expect(outText).toContain(ERROR_LINE);
   // EXACTLY ONE warning line, on stderr, never from the dead sinks.
   expect(errText.split(WARNING_MARKER).length - 1).toBe(1);
-  expect(errText).toContain(`log directory 'logs'`);
+  expect(errText).toContain(`log sinks under 'logs'`);
   expect(errText).toContain('stdout');
 };
 
@@ -177,6 +215,65 @@ describe('createLogger with an unwritable log directory (PO-LOG-DIR-1)', () => {
 
   itNonRoot(
     'keeps writing to stdout and emits exactly ONE warning (real fs, chmod 0555)',
+    async () => {
+      process.chdir(sandbox);
+      let outText = '';
+      let errText = '';
+      try {
+        await withCapturedStdio(async (out, err) => {
+          const logger = winston.createLogger(createLogger());
+          logger.info(PROBE_LINE);
+          logger.error(ERROR_LINE);
+          await waitFor(() => out.text().includes(PROBE_LINE) && out.text().includes(ERROR_LINE));
+          outText = out.text();
+          errText = err.text();
+        });
+      } finally {
+        process.chdir(originalCwd);
+      }
+
+      assertStdoutAliveWithExactlyOneWarning(outText, errText);
+    },
+  );
+});
+
+describe('createLogger with a writable log dir but an unappendable pre-existing file (PO-LOG-DIR-1 P1)', () => {
+  let sandbox: string;
+
+  beforeAll(() => {
+    sandbox = mkdtempSync(join(tmpdir(), 'po-log-dir-file-'));
+    mkdirSync(join(sandbox, 'logs'));
+    // The P1 shape: the directory itself is writable, but a pre-existing log
+    // file is not appendable by the runtime user (root-owned 0644 as uid
+    // 1001 sees it). On the directory-only probe this looked usable, so the
+    // File transports were attached and winston stalled the whole logger.
+    writeFileSync(join(sandbox, 'logs', 'combined.log'), 'pre-existing line\n');
+    chmodSync(join(sandbox, 'logs', 'combined.log'), 0o444);
+  });
+
+  afterAll(() => {
+    process.chdir(originalCwd);
+    chmodSync(join(sandbox, 'logs', 'combined.log'), 0o644);
+    rmSync(sandbox, { recursive: true, force: true });
+  });
+
+  it('keeps writing to stdout and emits exactly ONE warning (injected fs, any uid)', async () => {
+    let outText = '';
+    let errText = '';
+    await withCapturedStdio(async (out, err) => {
+      const logger = winston.createLogger(createLogger({ fs: filesUnappendable() }));
+      logger.info(PROBE_LINE);
+      logger.error(ERROR_LINE);
+      await waitFor(() => out.text().includes(PROBE_LINE) && out.text().includes(ERROR_LINE));
+      outText = out.text();
+      errText = err.text();
+    });
+
+    assertStdoutAliveWithExactlyOneWarning(outText, errText);
+  });
+
+  itNonRoot(
+    'keeps writing to stdout and emits exactly ONE warning (real fs, 0444 combined.log)',
     async () => {
       process.chdir(sandbox);
       let outText = '';
@@ -282,9 +379,26 @@ describe('probeLogDir', () => {
       accessSync: () => {
         /* allowed */
       },
+      openSync: () => {
+        throw new Error('unreachable: no log file exists, the probe never opens one');
+      },
+      closeSync: () => {
+        /* unreachable */
+      },
     };
     expect(probeLogDir('logs', fs)).toEqual({ usable: true });
     expect(mkdirCalls).toEqual([{ path: 'logs', options: { recursive: true } }]);
+  });
+
+  it('reports a usable directory with a pre-existing unappendable log file unusable (injected fs)', () => {
+    // P1: the directory itself passes W_OK|X_OK, but a root-owned 0644
+    // combined.log inside it cannot be appended to by the runtime user. The
+    // directory-only probe enabled both File transports here and let winston
+    // stall the shared logger; the probe must catch the file open.
+    expect(probeLogDir('logs', filesUnappendable())).toEqual({
+      usable: false,
+      code: 'EACCES',
+    });
   });
 
   it('reports an unwritable directory unusable with its errno (injected fs)', () => {

@@ -14,27 +14,43 @@
  *   re-emits it on itself, and with no 'error' listener that becomes an
  *   uncaught exception that kills the process — and with it stdout.
  *
- * createLogger() therefore probes the log directory BEFORE adding the File
- * transports. The probe mirrors exactly what the transports need: create the
- * directory if it is missing, then require W_OK (open the file) and X_OK
- * (stat inside the directory). When the probe fails the File transports are
- * omitted and EXACTLY ONE warn line is written to stderr; the Console
- * transport is untouched, so stdout keeps every line. Log levels and formats
- * are unchanged.
+ * createLogger() therefore probes the log sinks BEFORE adding the File
+ * transports. The probe mirrors exactly what the transports need:
  *
- * The probe runs once at boot; a directory that passes it cannot make the
- * transports emit 'error' at construction time.
+ * 1. create the log directory if it is missing;
+ * 2. require W_OK (create files) and X_OK (stat inside the directory);
+ * 3. for EACH log file that already exists (combined.log, error.log), open
+ *    it O_WRONLY|O_APPEND and close it again. A WRITABLE directory can still
+ *    contain a root-owned 0644 file the runtime user cannot append to (PO-LOG-
+ *    DIR-1 P1); a File transport on such a file buffers every message while
+ *    its open never succeeds, then pauses the SHARED logger once the buffer
+ *    fills — stdout goes silent with no error anywhere (reproduced: 71 of
+ *    1,025 lines reached stdout, the file stayed empty, the final error
+ *    missing).
  *
- * The fs surface the probe touches (existsSync/mkdirSync/accessSync) is
- * injectable (LogDirFs) so tests can force an EACCES probe failure
- * deterministically: the CI unit job runs as root inside the
- * node:20-bookworm container, and root ignores directory permission bits,
- * so a chmod-based "unwritable directory" cannot be produced there.
+ * When ANY part of the probe fails the File transports are omitted and
+ * EXACTLY ONE warn line is written to stderr; the Console transport is
+ * untouched, so stdout keeps every line. Log levels and formats are
+ * unchanged.
+ *
+ * The probe runs once at boot; a sink set that passes it cannot make the
+ * transports emit 'error' at construction or first-write time. The probe
+ * only opens and closes the pre-existing files — it never writes, truncates
+ * or creates a log file.
+ *
+ * The fs surface the probe touches (existsSync/mkdirSync/accessSync/
+ * openSync/closeSync) is injectable (LogDirFs) so tests can force an EACCES
+ * probe failure deterministically: the CI unit job runs as root inside the
+ * node:20-bookworm container, and root ignores file permission bits, so a
+ * chmod-based "unwritable" case cannot be produced there.
  */
-import { accessSync, constants, existsSync, mkdirSync } from 'fs';
+import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync } from 'fs';
+import { join } from 'path';
 import * as winston from 'winston';
 
 const LOG_DIR = 'logs';
+/** The two File transport destinations the probe must verify for append. */
+const LOG_FILES = ['combined.log', 'error.log'];
 
 export interface LogDirProbe {
   usable: boolean;
@@ -47,14 +63,19 @@ export interface LogDirFs {
   existsSync(path: string): boolean;
   mkdirSync(path: string, options?: { recursive?: boolean }): void;
   accessSync(path: string, mode?: number): void;
+  openSync(path: string, flags: number): number;
+  closeSync(fd: number): void;
 }
 
-const nodeFs: LogDirFs = { existsSync, mkdirSync, accessSync };
+const nodeFs: LogDirFs = { existsSync, mkdirSync, accessSync, openSync, closeSync };
 
 /**
- * True when `logDir` exists (created when missing) and the runtime user can
- * stat inside it and create files in it — the exact access the winston File
- * transports need (stat needs X, opening the file needs W+X).
+ * True when `logDir` exists (created when missing), the runtime user can
+ * create files in it (W_OK + X_OK — the exact access the winston File
+ * transports need), and every log file that ALREADY exists inside it can be
+ * opened for append. A pre-existing file that cannot be appended to makes
+ * the whole sink set unusable: the transport would buffer and then stall the
+ * shared logger, silencing stdout.
  */
 export const probeLogDir = (logDir: string, fs: LogDirFs = nodeFs): LogDirProbe => {
   try {
@@ -62,6 +83,14 @@ export const probeLogDir = (logDir: string, fs: LogDirFs = nodeFs): LogDirProbe 
       fs.mkdirSync(logDir, { recursive: true });
     }
     fs.accessSync(logDir, constants.W_OK | constants.X_OK);
+    for (const name of LOG_FILES) {
+      const file = join(logDir, name);
+      if (!fs.existsSync(file)) {
+        continue;
+      }
+      const fd = fs.openSync(file, constants.O_WRONLY | constants.O_APPEND);
+      fs.closeSync(fd);
+    }
     return { usable: true };
   } catch (err) {
     return { usable: false, code: (err as NodeJS.ErrnoException).code ?? 'UNKNOWN' };
@@ -117,7 +146,7 @@ export const createLogger = (options: LoggerOptions = {}) => {
     // Written directly to process.stderr: one deterministic line, no TTY
     // colour, and observable in tests via the shared `process` handle.
     process.stderr.write(
-      `winston file sinks unavailable: cannot write to log directory '${logDir}' ` +
+      `winston file sinks unavailable: log sinks under '${logDir}' are not writable ` +
         `(${probe.code ?? 'UNKNOWN'}); all log lines go to stdout/stderr only\n`,
     );
   }
