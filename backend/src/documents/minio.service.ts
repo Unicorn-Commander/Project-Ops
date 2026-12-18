@@ -14,9 +14,10 @@ export interface PresignedUploadPost {
 /** MinIO's well-known default credential, used by the client when a key is unset. */
 export const MINIO_DEFAULT_CREDENTIAL = 'minioadmin';
 
-// Document uploads are capped at 100 MiB. Keep MinIO's multipart threshold
-// above that cap so accepted document uploads use a single PUT. minio-js 8.0.7
-// misnumbers the first part when its default 64 MiB multipart path is used.
+// This MinioService client is shared by document, invoice, quote and MCP
+// callers. Keep its multipart threshold above the 100 MiB document cap so
+// accepted documents use a single PUT. minio-js 8.0.7 has an off-by-one part
+// numbering bug in its default multipart path (https://github.com/minio/minio-js/issues/1482).
 // This workaround does not make uploads stream end to end: FileInterceptor
 // holds the request in memory. Follow-up PO-UPLOAD-STREAM-1 should stream the
 // request body through to object storage and remove whole-body buffering.
