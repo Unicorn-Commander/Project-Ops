@@ -4146,7 +4146,7 @@ export class ProjectOpsTools {
     }
     if (args.contactOpsContactId !== undefined) data.contactOpsContactId = args.contactOpsContactId;
 
-    const updated = await this.runScoped(user, async (tx) => {
+    const updated = await this.runScoped(user, async (tx, workspaceId) => {
       // Resolve the effective role in the addressed workspace before any project lookup.
       this.assertManagerOrAdmin(user, 'update project billing');
       if (!Object.keys(data).length) throw new ToolError('Supply at least one billing field');
@@ -4178,8 +4178,8 @@ export class ProjectOpsTools {
           throw new ToolError('This project flat fee was already invoiced and cannot be changed');
         }
       }
-      return tx.project.update({
-        where: { id: found.id },
+      const result = await tx.project.update({
+        where: { id: found.id, workspaceId },
         data,
         select: {
           id: true,
@@ -4198,6 +4198,8 @@ export class ProjectOpsTools {
           contactOpsContactId: true,
         },
       });
+      await this.projects.auditBillingUpdate(tx, workspaceId, user.id, found.id, data);
+      return result;
     });
     this.logger.log(
       `MCP update_billing_fields: user=${user.email} project=${updated.projectNumber}`,

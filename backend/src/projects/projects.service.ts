@@ -1508,6 +1508,27 @@ export class ProjectsService {
     );
   }
 
+  async auditBillingUpdate(
+    tx: WorkspaceTxClient,
+    workspaceId: string,
+    userId: string,
+    projectId: string,
+    details: Prisma.ProjectUpdateInput,
+  ) {
+    await this.auditService.log(
+      {
+        workspaceId,
+        userId,
+        projectId,
+        action: 'UPDATE',
+        resource: 'Project',
+        resourceId: projectId,
+        details,
+      },
+      tx,
+    );
+  }
+
   async updateBilling(workspaceId: string, user: User, id: string, dto: UpdateProjectBillingDto) {
     if (!isEffectiveManagerOrAdmin(user)) {
       throw new ForbiddenException('Only ADMIN or MANAGER can update project payments');
@@ -1559,18 +1580,7 @@ export class ProjectsService {
             }
             throw error;
           });
-        await this.auditService.log(
-          {
-            workspaceId,
-            userId: user.id,
-            projectId: id,
-            action: 'UPDATE',
-            resource: 'Project',
-            resourceId: id,
-            details: data,
-          },
-          tx,
-        );
+        await this.auditBillingUpdate(tx, workspaceId, user.id, id, data);
         return result;
       },
       workspaceId,

@@ -36,6 +36,7 @@ import {
   CLIENT_MASKED_PROJECT_FIELDS,
 } from './mcp.tools';
 import { ProjectCaller } from '../common/workspace/project-visibility';
+import { ProjectsService } from '../projects/projects.service';
 import { ReportingService } from '../reporting/reporting.service';
 import { ToolError } from './tool-error';
 
@@ -1442,18 +1443,20 @@ describe('ProjectOpsTools.updateBillingFields', () => {
       resolveAuthorized: jest.fn(async () => 'ws-1'),
       runForUser: jest.fn(async (_user: any, fn: (scopedTx: any) => any) => fn(tx)),
     };
+    const audit = { log: jest.fn() };
+    const projects = new ProjectsService({} as any, audit as any, workspace as any, {} as any);
     const tools = new ProjectOpsTools(
       {} as any,
       {} as any,
       { log: () => {}, warn: () => {} },
-      { nextProjectNumber: async () => 'P-00001' } as any,
+      projects,
       undefined,
       undefined,
       null,
       workspace as any,
     );
 
-    return { tools, update, find: tx.project.findFirst };
+    return { tools, update, audit, tx, find: tx.project.findFirst };
   }
 
   it.each([
@@ -1485,6 +1488,28 @@ describe('ProjectOpsTools.updateBillingFields', () => {
     expect(update).not.toHaveBeenCalled();
   });
 
+  it('persists the MCP payment audit in the project transaction and propagates failures', async () => {
+    const { tools, tx, audit } = setup();
+    audit.log.mockRejectedValue(new Error('audit failed'));
+    const admin = baseUser({ role: UserRole.ADMIN });
+    await expect(tools.updateBillingFields(admin, { id: 'p1', amountPaid: 10 })).rejects.toThrow(
+      'audit failed',
+    );
+    expect(tx.project.update).toHaveBeenCalledTimes(1);
+    expect(audit.log).toHaveBeenCalledWith(
+      {
+        workspaceId: 'ws-1',
+        userId: admin.id,
+        action: 'UPDATE',
+        resource: 'Project',
+        projectId: 'p1',
+        resourceId: 'p1',
+        details: { amountPaid: 10 },
+      },
+      tx,
+    );
+  });
+
   it('rejects an empty billing patch before the update', async () => {
     const { tools, update } = setup();
     await expect(
@@ -1512,7 +1537,7 @@ describe('ProjectOpsTools.updateBillingFields', () => {
     const payment = { paymentStatus: 'PAID', amountPaid: 25 };
     await tools.updateBillingFields(baseUser({ role }), { id: 'p1', ...payment });
     expect(update).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'p1' }, data: payment }),
+      expect.objectContaining({ where: { id: 'p1', workspaceId: 'ws-1' }, data: payment }),
     );
   });
 
