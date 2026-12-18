@@ -51,6 +51,7 @@
  * Both originals are always restored.
  */
 import { spawnSync } from 'child_process';
+import { EventEmitter } from 'events';
 import {
   chmodSync,
   constants,
@@ -259,16 +260,38 @@ const floodWithLateMarker = async (logger: winston.Logger, out: StdioCapture): P
 /**
  * End the logger and await 'finish'. Winston's Logger `_final` ends every
  * transport and the File transport's `_final` ends its underlying fs
- * stream, so this releases the sinks' file descriptors; the timeout guard
- * keeps a misbehaving stream from hanging the suite.
+ * stream, so this releases the sinks' file descriptors.
+ *
+ * LD3-4: on timeout the guard REJECTS with a diagnostic and detaches both
+ * listeners. The pre-fix guard RESOLVED the same promise, so a stuck
+ * transport left cleanup running while the test proceeded to sandbox
+ * deletion. An 'error' emitted during end is a rejection too, never an
+ * uncaught exception.
  */
 const endLogger = async (logger: winston.Logger): Promise<void> => {
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, 5000);
-    logger.once('finish', () => {
+  await new Promise<void>((resolve, reject) => {
+    const onFinish = () => {
       clearTimeout(timer);
+      logger.removeListener('error', onError);
       resolve();
-    });
+    };
+    const onError = (err: Error) => {
+      clearTimeout(timer);
+      logger.removeListener('finish', onFinish);
+      reject(new Error(`logger ended with an error: ${err.message}`));
+    };
+    const timer = setTimeout(() => {
+      logger.removeListener('finish', onFinish);
+      logger.removeListener('error', onError);
+      reject(
+        new Error(
+          'logger did not finish within 5000 ms of end(): a transport is still ' +
+            'holding its stream open — refusing to proceed to sandbox deletion',
+        ),
+      );
+    }, 5000);
+    logger.once('finish', onFinish);
+    logger.once('error', onError);
     logger.end();
   });
 };
@@ -606,6 +629,54 @@ describe('createLogger with a writable log directory (regression)', () => {
     expect(readFileSync(join(sandbox, 'logs', 'error.log'), 'utf8')).toContain(
       'PO-LOG-DIR-1 error probe',
     );
+  });
+});
+
+describe('endLogger (PO-LOG-DIR-1 LD3-4)', () => {
+  it('rejects with a diagnostic and detaches its listeners when the logger never finishes', async () => {
+    // A logger whose transport _final never completes. The pre-fix guard
+    // RESOLVED after 5s with no diagnostic and left the 'finish' listener
+    // attached, so the test proceeded to sandbox deletion while cleanup
+    // was still pending (reproduced on the pre-fix helper: silent resolve
+    // at 5001 ms, listenerCount('finish') === 1).
+    const stuck = new EventEmitter() as unknown as winston.Logger;
+    (stuck as unknown as { end: () => void }).end = () => undefined;
+    await expect(endLogger(stuck)).rejects.toThrow('did not finish within 5000 ms');
+    expect(stuck.listenerCount('finish')).toBe(0);
+    expect(stuck.listenerCount('error')).toBe(0);
+  }, 15000);
+
+  it('resolves when a real logger finishes, releasing the sinks', async () => {
+    const sandbox = mkdtempSync(join(tmpdir(), 'po-log-dir-end-'));
+    const original = process.cwd();
+    process.chdir(sandbox);
+    try {
+      const logger = winston.createLogger(createLogger());
+      logger.info('PO-LOG-DIR-1 end probe info');
+      logger.error('PO-LOG-DIR-1 end probe error');
+      await waitFor(
+        () =>
+          existsSync(join(sandbox, 'logs', 'combined.log')) &&
+          existsSync(join(sandbox, 'logs', 'error.log')) &&
+          readFileSync(join(sandbox, 'logs', 'combined.log'), 'utf8').includes(
+            'PO-LOG-DIR-1 end probe error',
+          ) &&
+          readFileSync(join(sandbox, 'logs', 'error.log'), 'utf8').includes(
+            'PO-LOG-DIR-1 end probe error',
+          ),
+      );
+      await endLogger(logger);
+      // The sinks were flushed before the fds were released.
+      expect(readFileSync(join(sandbox, 'logs', 'combined.log'), 'utf8')).toContain(
+        'PO-LOG-DIR-1 end probe info',
+      );
+      expect(readFileSync(join(sandbox, 'logs', 'error.log'), 'utf8')).toContain(
+        'PO-LOG-DIR-1 end probe error',
+      );
+    } finally {
+      process.chdir(original);
+      rmSync(sandbox, { recursive: true, force: true });
+    }
   });
 });
 
