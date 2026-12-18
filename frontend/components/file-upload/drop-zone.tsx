@@ -3,7 +3,7 @@
 import React, { useCallback, useState } from 'react';
 import { Upload, FileText } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { validateFile } from '@/lib/upload-service';
+import { DOCUMENT_UPLOAD_LIMIT_LABEL, validateFile } from '@/lib/upload-service';
 
 export interface DropZoneProps {
   onFilesSelected: (files: File[]) => void;
@@ -148,7 +148,7 @@ const DropZone: React.FC<DropZoneProps> = ({
 
         <div className="text-xs text-muted-foreground space-y-1">
           <p>Supported: PDF, DOC, DOCX, JPG, PNG</p>
-          <p>Maximum size: 10MB per file</p>
+          <p>Maximum size: {DOCUMENT_UPLOAD_LIMIT_LABEL} per file</p>
         </div>
       </div>
     </div>

@@ -52,3 +52,13 @@ test("the dashboard and project list both open the shared upload modal", () => {
   assert.match(projectModal, /isOpen=\{uploadModalOpen\}/);
   assert.match(projectModal, /projectId=\{projectId\}/);
 });
+
+test("both places in the upload dialog use the validator's limit", () => {
+  const modal = readFileSync(join(here, "../components/modals/upload-documents-modal.tsx"), "utf8");
+  const dropZone = readFileSync(join(here, "../components/file-upload/drop-zone.tsx"), "utf8");
+  assert.match(src, /DOCUMENT_UPLOAD_LIMIT_MB = 100\b/);
+  assert.match(src, /DOCUMENT_UPLOAD_LIMIT_LABEL = `\$\{DOCUMENT_UPLOAD_LIMIT_MB\} MB`/);
+  assert.match(src, /file\.size > DOCUMENT_UPLOAD_LIMIT_MB \* MEBIBYTE/);
+  assert.match(dropZone, /Maximum size: \{DOCUMENT_UPLOAD_LIMIT_LABEL\} per file/);
+  assert.match(modal, /Maximum \{DOCUMENT_UPLOAD_LIMIT_LABEL\} per file/);
+});

@@ -11,6 +11,11 @@ export const STORAGE_OFF_CODE = 'OBJECT_STORAGE_NOT_CONFIGURED';
 export const STORAGE_OFF_MESSAGE =
   'Document storage is not configured on this instance, so files cannot be uploaded or downloaded here.';
 
+// Matches MAX_FILE_SIZE in backend/src/documents/document-keys.ts.
+const MEBIBYTE = 1024 * 1024;
+const DOCUMENT_UPLOAD_LIMIT_MB = 100;
+export const DOCUMENT_UPLOAD_LIMIT_LABEL = `${DOCUMENT_UPLOAD_LIMIT_MB} MB`;
+
 function storageOffError(error: unknown): Error | null {
   const status = (error as AxiosError)?.response?.status;
   const code = (error as AxiosError<{ code?: string }>)?.response?.data?.code;
@@ -71,7 +76,6 @@ export async function uploadFile(
  * Validate file before upload
  */
 export function validateFile(file: File): { valid: boolean; error?: string } {
-  const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB
   const ALLOWED_TYPES = [
     'application/pdf',
     'application/msword',
@@ -84,10 +88,10 @@ export function validateFile(file: File): { valid: boolean; error?: string } {
     'text/csv',
   ];
 
-  if (file.size > MAX_FILE_SIZE) {
+  if (file.size > DOCUMENT_UPLOAD_LIMIT_MB * MEBIBYTE) {
     return {
       valid: false,
-      error: `File size exceeds 100MB limit. Your file is ${(file.size / 1024 / 1024).toFixed(2)}MB.`,
+      error: `File size exceeds the ${DOCUMENT_UPLOAD_LIMIT_LABEL} limit. Your file is ${(file.size / MEBIBYTE).toFixed(2)} MB.`,
     };
   }
 
