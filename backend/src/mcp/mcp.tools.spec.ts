@@ -1430,6 +1430,7 @@ describe('ProjectOpsTools.updateBillingFields', () => {
     const tx = {
       $queryRaw: jest.fn().mockResolvedValue([{ billingAmount: '25.00' }]),
       project: {
+        create: jest.fn().mockResolvedValue({ id: 'p1' }),
         findFirst: jest.fn(async () => ({
           id: 'p1',
           projectNumber: 'P-1',
@@ -1446,6 +1447,7 @@ describe('ProjectOpsTools.updateBillingFields', () => {
     };
     const audit = { log: jest.fn() };
     const projects = new ProjectsService({} as any, audit as any, workspace as any, {} as any);
+    jest.spyOn(projects, 'nextProjectNumber').mockResolvedValue('P-1');
     const tools = new ProjectOpsTools(
       {} as any,
       {} as any,
@@ -1459,6 +1461,35 @@ describe('ProjectOpsTools.updateBillingFields', () => {
 
     return { tools, update, audit, tx, find: tx.project.findFirst };
   }
+
+  it('audits only supplied billing links on generic project creation and update', async () => {
+    const { tools, tx, audit } = setup();
+    const admin = baseUser({ role: UserRole.ADMIN });
+    const customerOpsCustomerId = '550e8400-e29b-41d4-a716-446655440000';
+    const target = {
+      workspaceId: 'ws-1',
+      userId: admin.id,
+      projectId: 'p1',
+      resource: 'Project',
+      resourceId: 'p1',
+    };
+    await tools.createProject(admin, {
+      title: 'Launch',
+      clientName: 'Example',
+      customerOpsCustomerId,
+    });
+    expect(audit.log).toHaveBeenCalledWith(
+      { ...target, action: 'CREATE', details: { customerOpsCustomerId } },
+      tx,
+    );
+    await tools.updateProject(admin, { id: 'p1', title: 'Start', contactOpsContactId: null });
+    expect(audit.log).toHaveBeenCalledWith(
+      { ...target, action: 'UPDATE', details: { contactOpsContactId: null } },
+      tx,
+    );
+    await tools.updateProject(admin, { id: 'p1', title: 'Finish' });
+    expect(audit.log).toHaveBeenCalledTimes(2);
+  });
 
   it.each([
     { customerOpsCustomerId: '550e8400-e29b-41d4-a716-446655440000' },

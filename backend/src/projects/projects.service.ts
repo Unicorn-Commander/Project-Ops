@@ -1527,19 +1527,20 @@ export class ProjectsService {
     }
   }
 
-  async auditBillingUpdate(
+  async auditBillingChange(
     tx: WorkspaceTxClient,
     workspaceId: string,
     userId: string,
     projectId: string,
     details: Prisma.ProjectUpdateInput,
+    action: 'CREATE' | 'UPDATE' = 'UPDATE',
   ) {
     await this.auditService.log(
       {
         workspaceId,
         userId,
         projectId,
-        action: 'UPDATE',
+        action,
         resource: 'Project',
         resourceId: projectId,
         details,
@@ -1588,7 +1589,7 @@ export class ProjectsService {
             }
             throw error;
           });
-        await this.auditBillingUpdate(tx, workspaceId, user.id, id, data);
+        await this.auditBillingChange(tx, workspaceId, user.id, id, data);
         return result;
       },
       workspaceId,

@@ -2547,6 +2547,24 @@ export class ProjectOpsTools {
     return org.id;
   }
 
+  private projectBillingLinks(
+    user: User,
+    {
+      customerOpsCustomerId,
+      contactOpsContactId,
+    }: {
+      customerOpsCustomerId?: string | null;
+      contactOpsContactId?: string | null;
+    },
+  ) {
+    if (customerOpsCustomerId === undefined && contactOpsContactId === undefined) return;
+    this.assertManagerOrAdmin(user, 'change project billing links');
+    return {
+      ...(customerOpsCustomerId !== undefined && { customerOpsCustomerId }),
+      ...(contactOpsContactId !== undefined && { contactOpsContactId }),
+    };
+  }
+
   async createProject(
     user: User,
     args: {
@@ -2574,9 +2592,7 @@ export class ProjectOpsTools {
     // project and cannot collide with a concurrent create. ProjectsService is
     // REQUIRED (PO-155-G3): the old unlocked P- max+1 fallback is gone.
     const project = await this.runScoped(user, async (tx, workspaceId) => {
-      if (args.customerOpsCustomerId !== undefined || args.contactOpsContactId !== undefined) {
-        this.assertManagerOrAdmin(user, 'change project billing links');
-      }
+      const links = this.projectBillingLinks(user, args);
       const organizationId =
         args.organizationId === undefined
           ? undefined
@@ -2584,7 +2600,7 @@ export class ProjectOpsTools {
       const projectNumber = await this.projects.nextProjectNumber(tx);
       const metadata = await this.resolveProjectMetadata(tx, workspaceId, {}, args.customFields);
       await this.assertAssignee(tx, workspaceId, args.assignedToId);
-      return tx.project.create({
+      const created = await tx.project.create({
         data: {
           workspaceId,
           projectNumber,
@@ -2592,8 +2608,7 @@ export class ProjectOpsTools {
           description: args.description,
           clientName: args.clientName,
           organizationId,
-          customerOpsCustomerId: args.customerOpsCustomerId,
-          contactOpsContactId: args.contactOpsContactId,
+          ...links,
           priority: (args.priority as any) ?? 'MEDIUM',
           dueDate: args.dueDate ? coerceDateOnly(args.dueDate) : null,
           ...(args.recurrenceRule !== undefined ? { recurrenceRule: args.recurrenceRule } : {}),
@@ -2612,6 +2627,17 @@ export class ProjectOpsTools {
           metadata: true,
         },
       });
+      if (links) {
+        await this.projects.auditBillingChange(
+          tx,
+          workspaceId,
+          user.id,
+          created.id,
+          links,
+          'CREATE',
+        );
+      }
+      return created;
     });
     this.logger.log(`MCP create_project: user=${user.email} project=${project.projectNumber}`);
     return project;
@@ -2717,18 +2743,10 @@ export class ProjectOpsTools {
     if (args.assignedToId !== undefined) {
       data.assignedTo = { connect: { id: args.assignedToId } };
     }
-    if (args.customerOpsCustomerId !== undefined) {
-      data.customerOpsCustomerId = args.customerOpsCustomerId;
-    }
-    if (args.contactOpsContactId !== undefined) {
-      data.contactOpsContactId = args.contactOpsContactId;
-    }
     if (args.recurrenceRule !== undefined) data.recurrenceRule = args.recurrenceRule;
 
     const updated = await this.runScoped(user, async (tx, workspaceId) => {
-      if (args.customerOpsCustomerId !== undefined || args.contactOpsContactId !== undefined) {
-        this.assertManagerOrAdmin(user, 'change project billing links');
-      }
+      const links = this.projectBillingLinks(user, args);
       const where = await this.exclusiveProjectWhere(tx, user, args);
       if (!where) {
         throw new ToolError('Project not found or no access');
@@ -2764,7 +2782,7 @@ export class ProjectOpsTools {
 
       const saved = await tx.project.update({
         where: { id: found.id },
-        data,
+        data: { ...data, ...links },
         select: {
           id: true,
           projectNumber: true,
@@ -2779,6 +2797,9 @@ export class ProjectOpsTools {
           assignedTo: { select: { id: true, firstName: true, lastName: true } },
         },
       });
+      if (links) {
+        await this.projects.auditBillingChange(tx, workspaceId, user.id, found.id, links);
+      }
       return { ...saved, organization: sameWorkspaceOrNull(saved.organization, workspaceId) };
     });
     this.logger.log(`MCP update_project: user=${user.email} project=${updated.projectNumber}`);
@@ -4202,7 +4223,7 @@ export class ProjectOpsTools {
           contactOpsContactId: true,
         },
       });
-      await this.projects.auditBillingUpdate(tx, workspaceId, user.id, found.id, data);
+      await this.projects.auditBillingChange(tx, workspaceId, user.id, found.id, data);
       return result;
     });
     this.logger.log(
