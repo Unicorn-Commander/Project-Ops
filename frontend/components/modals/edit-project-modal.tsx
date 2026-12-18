@@ -1,5 +1,6 @@
 "use client";
 
+import { invoiceForm, projectChanges } from "@/lib/project-edit";
 import { useEffectiveRole } from "@/hooks/use-effective-role";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
@@ -162,11 +163,7 @@ export function EditProjectModal({
         category: projectData.category || "",
         tags: Array.isArray(projectData.tags) ? projectData.tags : [],
         dueDate: projectData.dueDate ? dateOnlyValue(projectData.dueDate) ?? "" : "",
-        invoiceNumber: projectData.invoiceNumber || "",
-        billingAmount: projectData.billingAmount || null,
-        flatFeeAmount: projectData.flatFeeAmount || null,
-        billingDate: projectData.billingDate ? dateOnlyValue(projectData.billingDate) ?? "" : "",
-        billingNotes: projectData.billingNotes || "",
+        ...invoiceForm(projectData),
       });
       setCustomFields(projectData.metadata?.customFields ?? {});
       setRecurrenceRule(projectData.recurrenceRule ?? "");
@@ -220,16 +217,10 @@ export function EditProjectModal({
 
     setLoading(true);
     try {
-      const {
-        clientId, invoiceNumber, billingAmount, flatFeeAmount, billingDate, billingNotes,
-        ...projectFields
-      } = formData;
+      const { clientId, ...fields } = formData;
       const payload = {
-        ...projectFields,
+        ...projectChanges(projectData, fields, canBill),
         contactId: clientId || undefined,
-        ...(canBill && {
-          invoiceNumber, billingAmount, flatFeeAmount, billingDate: billingDate || null, billingNotes,
-        }),
         dueDate: formData.dueDate || null,
         // Always send so clearing the recurrence ("") is persisted.
         recurrenceRule,
