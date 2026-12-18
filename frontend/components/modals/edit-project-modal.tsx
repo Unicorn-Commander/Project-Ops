@@ -1,6 +1,6 @@
 "use client";
 
-import { invoiceForm, projectChanges } from "@/lib/project-edit";
+import { invoiceForm, projectChanges, projectContactId } from "@/lib/project-edit";
 import { useEffectiveRole } from "@/hooks/use-effective-role";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
@@ -38,7 +38,8 @@ interface Project {
   projectNumber: string;
   title: string;
   description: string;
-  clientId?: string | null;
+  contactId?: string | null;
+  contact?: { id: string } | null;
   clientName: string;
   clientEmail: string;
   clientPhone: string;
@@ -152,7 +153,7 @@ export function EditProjectModal({
   useEffect(() => {
     if (projectData) {
       setFormData({
-        clientId: projectData.clientId || "",
+        clientId: projectContactId(projectData),
         title: projectData.title,
         description: projectData.description,
         clientName: projectData.clientName,
@@ -220,7 +221,7 @@ export function EditProjectModal({
       const { clientId, ...fields } = formData;
       const payload = {
         ...projectChanges(projectData, fields, canBill),
-        contactId: clientId || undefined,
+        contactId: clientId === projectContactId(projectData) ? undefined : clientId || null,
         dueDate: formData.dueDate || null,
         // Always send so clearing the recurrence ("") is persisted.
         recurrenceRule,

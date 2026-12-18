@@ -1,5 +1,12 @@
 import { dateOnlyValue } from "./date-only.ts";
 
+export function projectContactId(project: {
+  contactId?: string | null;
+  contact?: { id: string } | null;
+}) {
+  return project.contactId ?? project.contact?.id ?? "";
+}
+
 interface InvoiceFields {
   invoiceNumber?: string | null;
   billingAmount?: number | string | null;
