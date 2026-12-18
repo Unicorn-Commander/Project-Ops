@@ -127,11 +127,11 @@ suite('Document UUID CRUD, workspace RLS and signed object bytes', () => {
       }),
     );
     expect(old).toBeNull();
-    const origin = 'https://api.example.com';
-    const content = await tools.getDocumentContent(owner, { documentId: id }, origin);
+    const apiBaseUrl = 'https://api.example.com/api/v1';
+    const content = await tools.getDocumentContent(owner, { documentId: id }, apiBaseUrl);
     expect(content).toMatchObject({
       content: 'document proof bytes',
-      downloadUrl: `${origin}/api/v1/documents/${id}/download`,
+      downloadUrl: `${apiBaseUrl}/documents/${id}/download`,
       note: expect.stringContaining('your own Authorization header'),
     });
     const download = await documents.downloadFileProxy(a, owner, id);

@@ -24,6 +24,7 @@ import { McpService } from './mcp.service';
 import { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { readDelegationHeader } from '../common/workspace/federation-delegation';
 import { THROTTLER_MCP } from '../config/throttler.config';
+import { getApiPrefix } from '../config/api-prefix';
 import { UserRole, PersonalAccessToken } from '@prisma/client';
 
 @ApiTags('mcp')
@@ -134,6 +135,8 @@ export class McpController {
 
     try {
       const apiOrigin = resolvePublicOrigin(req, this.config);
+      const apiPrefix = getApiPrefix(this.config);
+      const apiBaseUrl = apiPrefix ? `${apiOrigin}/${apiPrefix}` : apiOrigin;
       const server =
         delegation.kind === 'delegated'
           ? await this.mcp.createServerForUser(
@@ -146,7 +149,7 @@ export class McpController {
                 name: `${delegation.actor} on behalf of ${delegation.user.email}`,
               },
               delegation.workspaceId,
-              apiOrigin,
+              apiBaseUrl,
             )
           : await this.mcp.createServerForUser(
               user,
@@ -155,7 +158,7 @@ export class McpController {
               patWorkspaceId,
               undefined, // patIdentity — unchanged (label enrichment not wired here)
               requestWorkspaceId,
-              apiOrigin,
+              apiBaseUrl,
             );
       await server.connect(transport);
       // body has already been parsed by express.json — pass it through.

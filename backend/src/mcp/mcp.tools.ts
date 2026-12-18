@@ -15,6 +15,7 @@ import type {
  */
 
 import { PrismaService, WorkspaceTxClient } from '../prisma/prisma.service';
+import { getApiPrefix } from '../config/api-prefix';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   BadRequestException,
@@ -3632,7 +3633,7 @@ export class ProjectOpsTools {
   async getDocumentContent(
     user: User,
     args: { documentId?: string; fileName?: string; projectNumber?: string },
-    apiOrigin = '',
+    apiBaseUrl = `/${getApiPrefix()}`,
   ) {
     this.assertCanWrite(user); // Internal documents: clients use the curated portal.
     const TEXT_CAP = 50 * 1024;
@@ -3709,7 +3710,7 @@ export class ProjectOpsTools {
       );
     }
 
-    const downloadUrl = `${apiOrigin}/api/v1/documents/${encodeURIComponent(document.id)}/download`;
+    const downloadUrl = `${apiBaseUrl}/documents/${encodeURIComponent(document.id)}/download`;
     const downloadNote =
       'Call downloadUrl with your own Authorization header in the same workspace.';
 

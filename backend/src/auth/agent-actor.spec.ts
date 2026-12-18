@@ -479,8 +479,11 @@ describe('Brigade agent-actor MCP pilot (runtime signed tokens, offline JWKS)', 
     });
     const mcp = { createServerForUser: jest.fn(async () => ({ connect })) };
     const workspace = { resolveFederationDelegation: jest.fn(async () => ({ kind: 'none' })) };
-    const config = { get: jest.fn(() => 'https://api.example.com/') };
-    const controller = new McpController(mcp as any, workspace as any, config as any);
+    const config = new ConfigService({
+      PUBLIC_API_BASE_URL: 'https://api.example.com/ignored-path',
+      API_PREFIX: '/api/v2/',
+    });
+    const controller = new McpController(mcp as any, workspace as any, config);
     const response = { on: jest.fn(), status: jest.fn().mockReturnThis(), json: jest.fn() };
     await controller.handle(
       {
@@ -497,9 +500,8 @@ describe('Brigade agent-actor MCP pilot (runtime signed tokens, offline JWKS)', 
       workspaceId,
       undefined,
       workspaceId,
-      'https://api.example.com',
+      'https://api.example.com/api/v2',
     );
-    expect(config.get).toHaveBeenCalledWith('PUBLIC_API_BASE_URL');
     expect(connect).toHaveBeenCalledTimes(1);
   });
 

@@ -3508,9 +3508,9 @@ describe('ProjectOpsTools.getDocumentContent — PENDING / oversize refusal', ()
       const out = await tools.getDocumentContent(
         staff,
         { documentId: 'doc-gdc' },
-        'https://api.example.com',
+        'https://api.example.com/api/v2',
       );
-      expect(out.downloadUrl).toBe('https://api.example.com/api/v1/documents/doc-gdc/download');
+      expect(out.downloadUrl).toBe('https://api.example.com/api/v2/documents/doc-gdc/download');
       expect(out.note).toMatch(/your own Authorization header in the same workspace/);
       expect(minio.getPresignedDownloadUrl).not.toHaveBeenCalled();
       if (mimeType === 'image/png') {

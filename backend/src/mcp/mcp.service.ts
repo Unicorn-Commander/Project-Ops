@@ -1,4 +1,5 @@
 import { InternalApprovalsService } from '../internal-approvals/internal-approvals.service';
+import { getApiPrefix } from '../config/api-prefix';
 import { publicMcpUserPayload } from '../common/serialization/public-user';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 /**
@@ -194,7 +195,7 @@ export class McpService {
     // X-Workspace-Id from a JWT-auth'd MCP client. Null/undefined preserves
     // the prior behavior (claim → default membership).
     requestWorkspaceId?: string | null,
-    apiOrigin = '',
+    apiBaseUrl = `/${getApiPrefix()}`,
   ) {
     const server = new McpServer(
       {
@@ -1254,7 +1255,7 @@ export class McpService {
         },
       },
       async (args: { documentId?: string; fileName?: string; projectNumber?: string }) =>
-        wrap(await tools.getDocumentContent(user, args, apiOrigin)),
+        wrap(await tools.getDocumentContent(user, args, apiBaseUrl)),
     );
 
     server.registerTool(

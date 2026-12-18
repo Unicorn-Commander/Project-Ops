@@ -18,6 +18,7 @@ import { PublicUserInterceptor } from './common/serialization/public-user.interc
 import { createBodyParserMiddleware } from './common/http/body-limits';
 import { createMcpCorsMiddleware } from './auth/oauth-discovery/mcp-cors';
 import { logProjectOpsControls } from './config/boot-controls';
+import { getApiPrefix } from './config/api-prefix';
 
 async function bootstrap() {
   // Initialize OpenTelemetry
@@ -43,7 +44,7 @@ async function bootstrap() {
   // Body size limits (PO-UP-2): default 1mb for every route; only the routes
   // that genuinely carry a large body (MCP upload_document, federation
   // quote-accepted PDF) keep a larger limit. See common/http/body-limits.ts.
-  const apiPrefix = configService.get('API_PREFIX', 'api/v1');
+  const apiPrefix = getApiPrefix(configService);
   app.use(createBodyParserMiddleware(apiPrefix));
 
   // MCP is a bearer-only browser surface. This middleware runs before Nest's
