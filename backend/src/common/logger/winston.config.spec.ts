@@ -88,12 +88,25 @@ const originalCwd = process.cwd();
 // users only, always in addition to the injected-fs version of the same test.
 const itNonRoot = process.getuid && process.getuid() === 0 ? it.skip : it;
 
-const waitFor = async (condition: () => boolean, timeoutMs = 4000): Promise<void> => {
+/**
+ * Poll `condition` until it holds and THROW when the deadline passes
+ * (LD3-3). A silent resolve-on-timeout is exactly what let a stalled
+ * logger pass the flood test: the reviewer suppressed only the late
+ * marker and the old suite still passed after 4.07s, because the polling
+ * helper swallowed the timeout and the final assertions checked only the
+ * two early messages.
+ */
+const waitFor = async (
+  condition: () => boolean,
+  timeoutMs = 4000,
+  label = 'condition',
+): Promise<void> => {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (condition()) return;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+  throw new Error(`timed out after ${timeoutMs} ms waiting for ${label}`);
 };
 
 interface StdioCapture {
@@ -226,15 +239,21 @@ const assertConsoleOnlyConfig = (config: { transports: winston.transport[] }): v
 
 /**
  * Flood the logger with FLOOD_SIZE info lines, then a late marker, and wait
- * for the marker on stdout. A stalled shared logger (failed File transport
- * attached, buffer full) would never deliver the marker.
+ * for the marker on stdout — FAILING THE TEST if it never arrives (LD3-3).
+ * A stalled shared logger (failed File transport attached, buffer full)
+ * delivers the early lines but never the marker.
  */
 const floodWithLateMarker = async (logger: winston.Logger, out: StdioCapture): Promise<void> => {
   for (let i = 1; i <= FLOOD_SIZE; i += 1) {
     logger.info(`PO-LOG-DIR-1 flood line ${i}`);
   }
   logger.info(LATE_MARKER);
-  await waitFor(() => out.text().includes(LATE_MARKER));
+  await waitFor(
+    () => out.text().includes(LATE_MARKER),
+    8000,
+    'the late marker to reach stdout (a failed File transport is still attached ' +
+      'and stalled the shared logger)',
+  );
 };
 
 /**
@@ -255,9 +274,14 @@ const endLogger = async (logger: winston.Logger): Promise<void> => {
 };
 
 const assertStdoutAliveWithExactlyOneWarning = (outText: string, errText: string): void => {
-  // stdout stayed alive: both lines went through the Console transport.
+  // stdout stayed alive: both lines went through the Console transport, and
+  // the LATE MARKER crossed the flood — the captured text must contain it
+  // (LD3-3): with a failed File transport still attached the buffer fills
+  // and the shared logger pauses, so the early lines arrive but the marker
+  // never does, and the pre-fix assertions could not tell the difference.
   expect(outText).toContain(PROBE_LINE);
   expect(outText).toContain(ERROR_LINE);
+  expect(outText).toContain(LATE_MARKER);
   // EXACTLY ONE warning line, on stderr, never from the dead sinks.
   expect(errText.split(WARNING_MARKER).length - 1).toBe(1);
   expect(errText).toContain(`log sinks under 'logs'`);
