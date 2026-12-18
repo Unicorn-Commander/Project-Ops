@@ -17,6 +17,9 @@ export const MINIO_DEFAULT_CREDENTIAL = 'minioadmin';
 // Document uploads are capped at 100 MiB. Keep MinIO's multipart threshold
 // above that cap so accepted document uploads use a single PUT. minio-js 8.0.7
 // misnumbers the first part when its default 64 MiB multipart path is used.
+// This workaround does not make uploads stream end to end: FileInterceptor
+// holds the request in memory. Follow-up PO-UPLOAD-STREAM-1 should stream the
+// request body through to object storage and remove whole-body buffering.
 
 export interface MinioCredentials {
   /** Undefined in production with no key set: no default credential there. */
