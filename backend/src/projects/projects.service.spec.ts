@@ -1148,14 +1148,13 @@ describe('Project payment writes', () => {
       findFirst: jest.fn().mockResolvedValue({ billingAmount: '10.00' }),
       update: jest.fn(),
     };
-    const { svc } = makeService({ tx: { project } });
+    const lock = jest.fn().mockResolvedValue([{ billingAmount: '10.00' }]);
+    const { svc } = makeService({ tx: { project, $queryRaw: lock } });
     await expect(
       svc.updateBilling('ws1', user, 'p1', { amountPaid: 10.01 }),
     ).rejects.toBeInstanceOf(BadRequestException);
-    expect(project.findFirst).toHaveBeenCalledWith({
-      where: { id: 'p1', workspaceId: 'ws1' },
-      select: { billingAmount: true },
-    });
+    expect(lock).toHaveBeenCalledWith(expect.anything(), 'p1', 'ws1');
+    expect(lock.mock.calls[0][0].join('?')).toMatch(/FROM "projects".*FOR UPDATE/s);
     expect(project.update).not.toHaveBeenCalled();
   });
 
@@ -1170,14 +1169,17 @@ describe('Project payment writes', () => {
     'scopes and audits a %s payment in one transaction',
     async (role) => {
       const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([{ billingAmount: 10 }]),
         project: {
-          findFirst: jest.fn().mockResolvedValue({ billingAmount: 10 }),
           update: jest.fn().mockResolvedValue(payment),
         },
       };
       const { svc, auditService } = makeService({ tx });
       const input = { ...payment, paymentReceivedDate: '2026-12-01', organizationId: 'foreign' };
       await svc.updateBilling('ws1', { ...user, role }, 'p1', input);
+      expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.project.update.mock.invocationCallOrder[0],
+      );
       expect(tx.project.update).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: 'p1', workspaceId: 'ws1' },

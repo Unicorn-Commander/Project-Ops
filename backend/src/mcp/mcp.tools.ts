@@ -64,7 +64,7 @@ import type { BillableRollupService } from '../time-tracking/billing/billable-ro
 import { SYNC_NEEDS_BEARER_MESSAGE } from '../time-tracking/billing/accounting-ops.port';
 import type { WorkspaceContextService } from '../common/workspace/workspace-context.service';
 import { isDateString } from 'class-validator';
-import { validPaymentAmount } from '../projects/payment-amount';
+import { lockProjectAmounts, validPaymentAmount } from '../projects/payment-amount';
 import type { CloneProjectOptions, ProjectsService } from '../projects/projects.service';
 // Wave 2 services (type-only imports — erased at compile time, so no runtime
 // cycle). The MCP tools delegate to these exact services so an agent inherits
@@ -4162,7 +4162,6 @@ export class ProjectOpsTools {
         select: {
           id: true,
           projectNumber: true,
-          billingAmount: true,
           flatFeeAmount: true,
           flatFeeInvoicedAt: true,
         },
@@ -4170,7 +4169,13 @@ export class ProjectOpsTools {
       if (!found) {
         throw new ToolError('Project not found or no access');
       }
-      if (!validPaymentAmount(args.amountPaid, args.billingAmount ?? found.billingAmount)) {
+      let total: Decimal | number | null | undefined = args.billingAmount;
+      if (args.amountPaid != null && total === undefined) {
+        const project = await lockProjectAmounts(tx, found.id, workspaceId);
+        if (!project) throw new ToolError('Project not found or no access');
+        total = project.billingAmount;
+      }
+      if (!validPaymentAmount(args.amountPaid, total)) {
         throw new ToolError('Invalid payment amount or amount exceeds the invoice total');
       }
       if (args.flatFeeAmount !== undefined && found.flatFeeInvoicedAt) {

@@ -1428,6 +1428,7 @@ describe('ProjectOpsTools.updateBillingFields', () => {
   function setup() {
     const update = jest.fn(async () => ({ id: 'p1' }));
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ billingAmount: '25.00' }]),
       project: {
         findFirst: jest.fn(async () => ({
           id: 'p1',
@@ -1486,6 +1487,17 @@ describe('ProjectOpsTools.updateBillingFields', () => {
       tools.updateBillingFields(baseUser({ role: UserRole.ADMIN }), { id: 'p1', ...payment }),
     ).rejects.toThrow(/payment amount/);
     expect(update).not.toHaveBeenCalled();
+  });
+
+  it('checks the locked total when a refresh lowered it after lookup', async () => {
+    const { tools, tx, update, audit } = setup();
+    tx.$queryRaw.mockResolvedValue([{ billingAmount: '5.00' }]);
+    await expect(
+      tools.updateBillingFields(baseUser({ role: UserRole.ADMIN }), { id: 'p1', amountPaid: 10 }),
+    ).rejects.toThrow(/payment amount/);
+    expect(tx.$queryRaw).toHaveBeenCalledWith(expect.anything(), 'p1', 'ws-1');
+    expect(update).not.toHaveBeenCalled();
+    expect(audit.log).not.toHaveBeenCalled();
   });
 
   it('persists the MCP payment audit in the project transaction and propagates failures', async () => {

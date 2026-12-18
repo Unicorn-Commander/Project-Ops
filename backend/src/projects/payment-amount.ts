@@ -1,3 +1,4 @@
+import type { WorkspaceTxClient } from '../prisma/prisma.service';
 import { Decimal } from '@prisma/client/runtime/library';
 
 // Project.amountPaid is nullable Decimal(10,2). A missing invoice has no total to cap against.
@@ -13,4 +14,15 @@ export function validPaymentAmount(amount: unknown, total?: Decimal | number | n
     new Decimal(amount).decimalPlaces() <= 2 &&
     (total == null || new Decimal(amount).lte(total))
   );
+}
+
+// Hold the row through the write so invoice refreshes cannot change the cap
+// between validation and persistence. Always read in the caller's workspace tx.
+export async function lockProjectAmounts(tx: WorkspaceTxClient, id: string, workspaceId: string) {
+  const [project] = await tx.$queryRaw<{ billingAmount: Decimal | null }[]>`
+    SELECT "billingAmount" FROM "projects"
+    WHERE "id" = ${id} AND "workspaceId" = ${workspaceId}
+    FOR UPDATE
+  `;
+  return project;
 }

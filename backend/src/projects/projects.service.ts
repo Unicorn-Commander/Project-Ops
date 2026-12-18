@@ -26,7 +26,7 @@ import {
 } from '../common/workspace/assignee-membership';
 import { CreateProjectDto, hasProjectBillingFields } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
-import { validPaymentAmount } from './payment-amount';
+import { lockProjectAmounts, validPaymentAmount } from './payment-amount';
 import { UpdateProjectBillingDto } from './dto/update-project-billing.dto';
 import { AssignProjectDto } from './dto/assign-project.dto';
 import {
@@ -1556,10 +1556,7 @@ export class ProjectsService {
       user,
       async (tx) => {
         if (amountPaid != null) {
-          const project = await tx.project.findFirst({
-            where: { id, workspaceId },
-            select: { billingAmount: true },
-          });
+          const project = await lockProjectAmounts(tx, id, workspaceId);
           if (!project) throw new NotFoundException('Project not found');
           if (!validPaymentAmount(amountPaid, project.billingAmount)) {
             throw new BadRequestException(
