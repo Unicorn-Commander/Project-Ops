@@ -257,6 +257,28 @@ describe('DocumentsService: presigned URLs are safe on same-site storage', () =>
     expect(w.minio.deleteObject).not.toHaveBeenCalled();
   });
 
+  it('persists confirmed PowerPoint with generic MIME metadata', async () => {
+    const w = makeWorld();
+    const fileName = 'confirmed-deck.pptx';
+    const mimeType = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+    const issued = await w.service.generatePresignedUploadUrl(
+      WS_A,
+      staff,
+      'pa',
+      fileName,
+      100,
+      mimeType,
+    );
+    w.objects.set(issued.s3Key, 100);
+    await w.service.confirmUpload(WS_A, staff, 'pa', fileName, 100, mimeType, issued.s3Key);
+    expect(w.docs[0]).toMatchObject({
+      id: issued.documentId,
+      fileName,
+      status: 'UPLOADED',
+      mimeType: 'application/octet-stream',
+    });
+  });
+
   it('presigned GET forces attachment disposition and a safe server type', async () => {
     const w = makeWorld();
     const issued = await w.service.generatePresignedUploadUrl(WS_A, staff, 'pa', 'Brief.PDF', 2048);

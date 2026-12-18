@@ -19,6 +19,7 @@ const POWERPOINT = [
   'application/vnd.ms-powerpoint',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 ];
+const OFFICE_EXTENSION = /\.(doc[bmx]?|dot[mx]?|xls[bmx]?|xlt[mx]?|xlam?|ppt[mx]?|pot[mx]?|pps[mx]?|ppam?|sld[mx]|thmx)$/i;
 
 /**
  * Types a browser renders as a script-capable document. Storage is a different
@@ -29,12 +30,13 @@ const POWERPOINT = [
 const SCRIPTABLE = new Set(['text/html', 'application/xhtml+xml', 'image/svg+xml']);
 
 export function viewerKind(mimeType: string, fileName: string): ViewerKind {
-  const mime = String(mimeType ?? '');
+  const mime = String(mimeType ?? '').split(';')[0].trim().toLowerCase();
   const name = String(fileName ?? '');
   if (SCRIPTABLE.has(mime)) return 'download';
   if (mime === 'application/pdf') return 'pdf';
   if (mime.startsWith('image/')) return 'image';
   if (WORD.includes(mime) || EXCEL.includes(mime) || POWERPOINT.includes(mime)) return 'office';
+  if ((!mime || mime === 'application/octet-stream') && OFFICE_EXTENSION.test(name)) return 'office';
   if (mime === 'text/markdown' || /\.(md|markdown)$/i.test(name)) return 'markdown';
   if (mime.startsWith('text/')) return 'text';
   return 'download';

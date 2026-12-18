@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { previewUrlForDocument } from "./document-preview-url.ts";
+import { viewerKind } from "./document-viewer-kind.ts";
 
 const BLOB = "blob:https://app.example.com/6f8b3c2e-0000-4000-8000-000000000001";
 
@@ -22,11 +23,17 @@ const OFFICE_DOCS = [
   { fileName: "budget.xls", mimeType: "application/vnd.ms-excel" },
   { fileName: "deck.pptx", mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation" },
   { fileName: "legacy.ppt", mimeType: "application/vnd.ms-powerpoint" },
+  // DocumentsService.confirmUpload persists generic MIME metadata for PowerPoint.
+  { fileName: "confirmed-deck.pptx", mimeType: "application/octet-stream" },
+  { fileName: "confirmed-deck.PPT", mimeType: "application/octet-stream" },
+  { fileName: "legacy.docx", mimeType: "application/octet-stream" },
+  { fileName: "legacy.xlsm", mimeType: "" },
 ];
 
 test("Office files offer Download without fetching a preview", async () => {
   for (const doc of OFFICE_DOCS) {
     const { calls, fetchBlobUrl } = mockBlobFetcher();
+    assert.equal(viewerKind(doc.mimeType, doc.fileName), "office", doc.fileName);
     assert.equal(await previewUrlForDocument({ id: "doc-1", ...doc }, fetchBlobUrl), null, doc.fileName);
     assert.deepEqual(calls, [], doc.fileName);
   }
