@@ -5,6 +5,7 @@ import { useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
+import { createInvoiceAmount, createInvoiceFields } from "@/lib/project-create";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -112,11 +113,7 @@ const createProjectSchema = z
       .max(2000, "Description must not exceed 2000 characters"),
     // Billing & Invoicing Fields
     invoiceNumber: z.string().optional().or(z.literal("")),
-    billingAmount: z
-      .number()
-      .positive("Amount must be positive")
-      .optional()
-      .nullable(),
+    billingAmount: createInvoiceAmount,
     flatFeeAmount: z
       .number()
       .min(0, "Flat fee cannot be negative")
@@ -305,13 +302,7 @@ export function CreateProjectModal({
         tags: data.tags && data.tags.length > 0 ? data.tags : undefined,
         dueDate: data.dueDate || undefined,
         description: data.description,
-        ...(canBill && {
-          invoiceNumber: data.invoiceNumber || undefined,
-          billingAmount: data.billingAmount || undefined,
-          flatFeeAmount: data.flatFeeAmount || undefined,
-          billingDate: data.billingDate || undefined,
-          billingNotes: data.billingNotes || undefined,
-        }),
+        ...(canBill && createInvoiceFields(data)),
         recurrenceRule: recurrenceRule || undefined,
         customFields: Object.keys(customFields).length
           ? customFields
@@ -752,7 +743,9 @@ export function CreateProjectModal({
                   type="number"
                   step="0.01"
                   placeholder="2500.00"
-                  {...register("billingAmount", { valueAsNumber: true })}
+                  {...register("billingAmount", {
+                    setValueAs: (value) => value === "" || value == null ? null : Number(value),
+                  })}
                   className={errors.billingAmount ? "border-red-500" : ""}
                 />
                 {errors.billingAmount && (
