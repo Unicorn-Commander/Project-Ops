@@ -56,6 +56,12 @@ import { createLogger, probeLogDir } from './winston.config';
 const PROBE_LINE = 'PO-LOG-DIR-1 after-boot probe line';
 const ERROR_LINE = 'PO-LOG-DIR-1 after-boot error line';
 const WARNING_MARKER = 'file sinks unavailable';
+// The reviewer's P1 repro: 1,025 lines through a logger with a failed File
+// transport still attached delivered only ~71 to stdout (buffer full -> the
+// shared logger pauses). 1,024 flood lines + a late marker crosses that
+// threshold, so the marker on stdout proves nothing stalled.
+const FLOOD_SIZE = 1024;
+const LATE_MARKER = 'PO-LOG-DIR-1 late marker after the flood';
 
 // Captured at module load, before any test chdirs away.
 const originalCwd = process.cwd();
@@ -171,6 +177,30 @@ const filesUnappendable = (): LogDirFs => ({
   },
 });
 
+/**
+ * The fallback configuration must carry ONLY the Console transport. The
+ * first lines get through even with a failed File transport still attached
+ * (the old test's blind spot), so the two immediate messages cannot prove
+ * the fallback — the transport list can.
+ */
+const assertConsoleOnlyConfig = (config: { transports: winston.transport[] }): void => {
+  expect(config.transports).toHaveLength(1);
+  expect(config.transports[0]).toBeInstanceOf(winston.transports.Console);
+};
+
+/**
+ * Flood the logger with FLOOD_SIZE info lines, then a late marker, and wait
+ * for the marker on stdout. A stalled shared logger (failed File transport
+ * attached, buffer full) would never deliver the marker.
+ */
+const floodWithLateMarker = async (logger: winston.Logger, out: StdioCapture): Promise<void> => {
+  for (let i = 1; i <= FLOOD_SIZE; i += 1) {
+    logger.info(`PO-LOG-DIR-1 flood line ${i}`);
+  }
+  logger.info(LATE_MARKER);
+  await waitFor(() => out.text().includes(LATE_MARKER));
+};
+
 const assertStdoutAliveWithExactlyOneWarning = (outText: string, errText: string): void => {
   // stdout stayed alive: both lines went through the Console transport.
   expect(outText).toContain(PROBE_LINE);
@@ -202,12 +232,14 @@ describe('createLogger with an unwritable log directory (PO-LOG-DIR-1)', () => {
     let outText = '';
     let errText = '';
     await withCapturedStdio(async (out, err) => {
-      const logger = winston.createLogger(createLogger({ fs: failingFs(constants.W_OK) }));
+      const config = createLogger({ fs: failingFs(constants.W_OK) });
+      assertConsoleOnlyConfig(config);
+      const logger = winston.createLogger(config);
       logger.info(PROBE_LINE);
       logger.error(ERROR_LINE);
-      // The Console transport dispatches through the Logger transform stream;
-      // wait until both lines are on stdout.
-      await waitFor(() => out.text().includes(PROBE_LINE) && out.text().includes(ERROR_LINE));
+      // Wait past the point where a failed File transport would have filled
+      // its buffer and paused the shared logger (see floodWithLateMarker).
+      await floodWithLateMarker(logger, out);
       outText = out.text();
       errText = err.text();
     });
@@ -223,10 +255,12 @@ describe('createLogger with an unwritable log directory (PO-LOG-DIR-1)', () => {
       let errText = '';
       try {
         await withCapturedStdio(async (out, err) => {
-          const logger = winston.createLogger(createLogger());
+          const config = createLogger();
+          assertConsoleOnlyConfig(config);
+          const logger = winston.createLogger(config);
           logger.info(PROBE_LINE);
           logger.error(ERROR_LINE);
-          await waitFor(() => out.text().includes(PROBE_LINE) && out.text().includes(ERROR_LINE));
+          await floodWithLateMarker(logger, out);
           outText = out.text();
           errText = err.text();
         });
@@ -263,10 +297,15 @@ describe('createLogger with a writable log dir but an unappendable pre-existing 
     let outText = '';
     let errText = '';
     await withCapturedStdio(async (out, err) => {
-      const logger = winston.createLogger(createLogger({ fs: filesUnappendable() }));
+      const config = createLogger({ fs: filesUnappendable() });
+      assertConsoleOnlyConfig(config);
+      const logger = winston.createLogger(config);
       logger.info(PROBE_LINE);
       logger.error(ERROR_LINE);
-      await waitFor(() => out.text().includes(PROBE_LINE) && out.text().includes(ERROR_LINE));
+      // On eade289 this exact scenario attached both File transports (the
+      // probe never checked the files); the marker past the flood proves the
+      // shared logger did not stall.
+      await floodWithLateMarker(logger, out);
       outText = out.text();
       errText = err.text();
     });
@@ -282,10 +321,12 @@ describe('createLogger with a writable log dir but an unappendable pre-existing 
       let errText = '';
       try {
         await withCapturedStdio(async (out, err) => {
-          const logger = winston.createLogger(createLogger());
+          const config = createLogger();
+          assertConsoleOnlyConfig(config);
+          const logger = winston.createLogger(config);
           logger.info(PROBE_LINE);
           logger.error(ERROR_LINE);
-          await waitFor(() => out.text().includes(PROBE_LINE) && out.text().includes(ERROR_LINE));
+          await floodWithLateMarker(logger, out);
           outText = out.text();
           errText = err.text();
         });
@@ -322,10 +363,12 @@ describe('createLogger with a regular file named logs (PO-LOG-DIR-1 P2)', () => 
     let errText = '';
     try {
       await withCapturedStdio(async (out, err) => {
-        const logger = winston.createLogger(createLogger());
+        const config = createLogger();
+        assertConsoleOnlyConfig(config);
+        const logger = winston.createLogger(config);
         logger.info(PROBE_LINE);
         logger.error(ERROR_LINE);
-        await waitFor(() => out.text().includes(PROBE_LINE) && out.text().includes(ERROR_LINE));
+        await floodWithLateMarker(logger, out);
         outText = out.text();
         errText = err.text();
       });
