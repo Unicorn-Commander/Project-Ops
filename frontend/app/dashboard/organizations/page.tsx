@@ -29,6 +29,7 @@ import api from '@/lib/api';
 import { logSafeError } from '@/lib/log-safe-error';
 import { useEffectiveRole } from '@/hooks/use-effective-role';
 import { isManagerOrAdmin } from '@/lib/effective-role';
+import { actionErrorCopy } from '@/lib/role-refusal';
 
 const TYPE_OPTIONS: FilterOption[] = [
   { value: 'ALL', label: 'All types' },
@@ -64,6 +65,12 @@ export default function OrganizationsPage() {
   // (organizations.controller.ts:42-43), so New Organization is hidden for
   // effective roles below MANAGER instead of offering a guaranteed 403.
   const canManage = isManagerOrAdmin(role);
+  // PO-ROLE-UI-1 R4: PATCH /organizations/:id is ADMIN/MANAGER, DELETE is
+  // ADMIN only (organizations.controller.ts:178-179, :207-208). Row Edit /
+  // Delete and the bulk Activate / Deactivate / Delete actions are hidden
+  // when the EFFECTIVE role cannot perform them; the backend stays the
+  // authority and a late 403 still reads as a sentence (lib/role-refusal).
+  const canDeleteAdmin = role === 'ADMIN';
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [stats, setStats] = useState<OrganizationStats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -171,7 +178,9 @@ export default function OrganizationsPage() {
       await loadData();
     } catch (err) {
       console.error('Failed to delete organization:', logSafeError(err));
-      alert('Failed to delete organization. Please try again.');
+      // PO-ROLE-UI-1 R4: a 403 is a role refusal, not a hiccup - say so,
+      // with no "Please try again" prompt a retry cannot fix.
+      alert(actionErrorCopy(err, 'Failed to delete organization. Please try again.'));
     }
   }
 
@@ -567,22 +576,26 @@ export default function OrganizationsPage() {
                       >
                         <Network className="h-4 w-4" />
                       </button>
-                      <button
-                        onClick={(e) => handleEdit(org, e)}
-                        className="p-2 text-muted-foreground hover:text-primary hover:bg-primary/10 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
-                        title="Edit"
-                        aria-label={`Edit ${org.name}`}
-                      >
-                        <Edit className="h-4 w-4" />
-                      </button>
-                      <button
-                        onClick={(e) => handleDelete(org, e)}
-                        className="p-2 text-muted-foreground hover:text-rose-600 hover:bg-rose-500/10 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
-                        title="Delete"
-                        aria-label={`Delete ${org.name}`}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      {canManage && (
+                        <button
+                          onClick={(e) => handleEdit(org, e)}
+                          className="p-2 text-muted-foreground hover:text-primary hover:bg-primary/10 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+                          title="Edit"
+                          aria-label={`Edit ${org.name}`}
+                        >
+                          <Edit className="h-4 w-4" />
+                        </button>
+                      )}
+                      {canDeleteAdmin && (
+                        <button
+                          onClick={(e) => handleDelete(org, e)}
+                          className="p-2 text-muted-foreground hover:text-rose-600 hover:bg-rose-500/10 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+                          title="Delete"
+                          aria-label={`Delete ${org.name}`}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -622,36 +635,42 @@ export default function OrganizationsPage() {
         entityLabel="organization"
         onClear={() => setSelectedIds(new Set())}
       >
-        <BulkActionButton
-          icon={ToggleRight}
-          pending={bulkActivate.pending}
-          onClick={() => bulkActivate.run([...selectedIds])}
-        >
-          Activate
-        </BulkActionButton>
-        <BulkActionButton
-          icon={ToggleLeft}
-          pending={bulkDeactivate.pending}
-          onClick={() => bulkDeactivate.run([...selectedIds])}
-        >
-          Deactivate
-        </BulkActionButton>
-        <BulkActionButton
-          icon={Trash2}
-          pending={bulkDelete.pending}
-          onClick={() => {
-            if (
-              window.confirm(
-                `Delete ${selectedIds.size} organization${selectedIds.size === 1 ? '' : 's'}? This will deactivate them (soft delete).`,
-              )
-            ) {
-              bulkDelete.run([...selectedIds]);
-            }
-          }}
-          destructive
-        >
-          Delete
-        </BulkActionButton>
+        {canManage && (
+          <BulkActionButton
+            icon={ToggleRight}
+            pending={bulkActivate.pending}
+            onClick={() => bulkActivate.run([...selectedIds])}
+          >
+            Activate
+          </BulkActionButton>
+        )}
+        {canManage && (
+          <BulkActionButton
+            icon={ToggleLeft}
+            pending={bulkDeactivate.pending}
+            onClick={() => bulkDeactivate.run([...selectedIds])}
+          >
+            Deactivate
+          </BulkActionButton>
+        )}
+        {canDeleteAdmin && (
+          <BulkActionButton
+            icon={Trash2}
+            pending={bulkDelete.pending}
+            onClick={() => {
+              if (
+                window.confirm(
+                  `Delete ${selectedIds.size} organization${selectedIds.size === 1 ? '' : 's'}? This will deactivate them (soft delete).`,
+                )
+              ) {
+                bulkDelete.run([...selectedIds]);
+              }
+            }}
+            destructive
+          >
+            Delete
+          </BulkActionButton>
+        )}
       </BulkActionBar>
     </div>
   );
