@@ -5,13 +5,20 @@ import { Card } from "@/components/ui/card";
 import { Skeleton, SkeletonText } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/use-toast";
 import { Gantt, type ScheduleProject } from "@/components/schedule/gantt";
+import { CreateProjectModal } from "@/components/modals/create-project-modal";
 import { HelpHint } from "@/components/guidance";
+import { useWorkspace } from "@/components/workspace-provider";
 import api from "@/lib/api";
 import { formatDateOnly, localDateToDateOnly } from "@/lib/date-only";
 
 export default function SchedulePage() {
   const [projects, setProjects] = useState<ScheduleProject[]>([]);
   const [loading, setLoading] = useState(true);
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const { activeWorkspace, isLoading: workspaceLoading } = useWorkspace();
+  // Same write gate as the projects page (PO-FIRST-RUN-BATCH-1 P4).
+  const workspaceCanWrite = !workspaceLoading &&
+    ["OWNER", "ADMIN", "MANAGER", "MEMBER"].includes(activeWorkspace?.role ?? "");
   const { toast } = useToast();
 
   const fetchProjects = useCallback(async () => {
@@ -104,8 +111,22 @@ export default function SchedulePage() {
           <SkeletonText lines={6} />
         </Card>
       ) : (
-        <Gantt projects={projects} onReschedule={handleReschedule} />
+        <Gantt
+          projects={projects}
+          onReschedule={handleReschedule}
+          onCreateProject={workspaceCanWrite ? () => setCreateModalOpen(true) : undefined}
+        />
       )}
+
+      {/* First-run create from the empty schedule (PO-FIRST-RUN-BATCH-1 P4). */}
+      <CreateProjectModal
+        isOpen={workspaceCanWrite && createModalOpen}
+        onClose={() => setCreateModalOpen(false)}
+        onSuccess={() => {
+          setCreateModalOpen(false);
+          fetchProjects();
+        }}
+      />
     </div>
   );
 }
