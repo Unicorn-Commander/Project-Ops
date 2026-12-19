@@ -27,6 +27,8 @@ import { ExportCsvButton } from '@/components/ui/export-csv-button';
 import { BulkActionBar, BulkActionButton, useBulkRunner } from '@/components/ui/bulk-action-bar';
 import api from '@/lib/api';
 import { logSafeError } from '@/lib/log-safe-error';
+import { useEffectiveRole } from '@/hooks/use-effective-role';
+import { isManagerOrAdmin } from '@/lib/effective-role';
 
 const TYPE_OPTIONS: FilterOption[] = [
   { value: 'ALL', label: 'All types' },
@@ -51,6 +53,13 @@ const SORT_OPTIONS = [
 
 export default function OrganizationsPage() {
   const router = useRouter();
+  // PO-ROLE-UI-1 R2: GET /organizations/stats is ADMIN/MANAGER only
+  // (organizations.controller.ts), while GET /organizations also allows
+  // STAFF. Gate on the EFFECTIVE role (useEffectiveRole, same rule as the
+  // backend RolesGuard): STAFF never requests stats, and a refused stats
+  // call can no longer blank the list.
+  const role = useEffectiveRole();
+  const canSeeStats = isManagerOrAdmin(role);
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [stats, setStats] = useState<OrganizationStats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -112,7 +121,11 @@ export default function OrganizationsPage() {
     try {
       const [orgsData, statsData] = await Promise.all([
         getOrganizations(filters),
-        getOrganizationStats(),
+        // A 403 (or any stats failure) yields null so the list still
+        // renders; only a failing list load blanks the page.
+        canSeeStats
+          ? getOrganizationStats().catch(() => null)
+          : Promise.resolve(null),
       ]);
       setOrganizations(orgsData);
       setStats(statsData);
