@@ -74,6 +74,7 @@ import {
   AlertTriangle,
   CalendarClock,
   Gauge,
+  Plus,
 } from "lucide-react";
 import { projectColorClasses } from "@/lib/project-colors";
 import { cn } from "@/lib/utils";
@@ -126,6 +127,12 @@ interface GanttProps {
    * If omitted, bars are read-only.
    */
   onReschedule?: (projectId: string, newDueDate: Date) => void | Promise<void>;
+  /**
+   * PO-FIRST-RUN-BATCH-1 P4: shown as the CTA of the zero-project first-run
+   * empty state. When omitted (a read-only viewer), the first-run state
+   * still renders without the button.
+   */
+  onCreateProject?: () => void;
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -196,7 +203,7 @@ function progressPctFor(p: ScheduleProject): number {
 
 // ─────────────────────────────────────────────────────────────────────────
 
-export function Gantt({ projects, onReschedule }: GanttProps) {
+export function Gantt({ projects, onReschedule, onCreateProject }: GanttProps) {
   const router = useRouter();
   const [zoom, setZoom] = useState<ZoomKey>("6-months");
   const [anchorMonth, setAnchorMonth] = useState<Date>(() => startOfMonth(new Date()));
@@ -739,15 +746,37 @@ export function Gantt({ projects, onReschedule }: GanttProps) {
 
         {/* Body */}
         {visibleRowCount === 0 ? (
-          <div className="px-6 py-16 text-center text-muted-foreground">
-            <CalendarRange className="h-10 w-10 mx-auto mb-3 opacity-40" />
-            <p className="text-sm font-medium text-foreground mb-1">
-              No projects fit the current window or filters.
-            </p>
-            <p className="text-xs">
-              Use the navigation arrows to move the timeline, or clear the filters.
-            </p>
-          </div>
+          projects.length === 0 ? (
+            // PO-FIRST-RUN-BATCH-1 P4: a zero-project workspace used to get
+            // the filtered-out message with nowhere to go. First-run state
+            // instead: say there are no projects, offer the create action.
+            <div className="px-6 py-16 text-center text-muted-foreground">
+              <CalendarRange className="h-10 w-10 mx-auto mb-3 opacity-40" />
+              <p className="text-sm font-medium text-foreground mb-1">
+                No projects yet
+              </p>
+              <p className="text-xs mb-4">
+                The master schedule plots every project on one timeline.
+                Create your first project and it appears here.
+              </p>
+              {onCreateProject && (
+                <Button onClick={onCreateProject}>
+                  <Plus className="mr-2 h-4 w-4" />
+                  Create your first project
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="px-6 py-16 text-center text-muted-foreground">
+              <CalendarRange className="h-10 w-10 mx-auto mb-3 opacity-40" />
+              <p className="text-sm font-medium text-foreground mb-1">
+                No projects fit the current window or filters.
+              </p>
+              <p className="text-xs">
+                Use the navigation arrows to move the timeline, or clear the filters.
+              </p>
+            </div>
+          )
         ) : (
           <div className="relative" ref={timelineRef}>
             {groups.map((group) => {
