@@ -31,6 +31,8 @@ import { DocumentViewerModal } from './document-viewer-modal';
 import UploadDocumentsModal from '../modals/upload-documents-modal';
 import { downloadDocument } from '@/lib/document-transfer';
 import { logSafeError } from '@/lib/log-safe-error';
+import { useEffectiveRole } from '@/hooks/use-effective-role';
+import { isManagerOrAdmin } from '@/lib/effective-role';
 
 interface Document {
   id: string;
@@ -53,14 +55,21 @@ export function DocumentList({ projectId }: DocumentListProps) {
   const [selectedDocument, setSelectedDocument] = useState<Document | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [documentToDelete, setDocumentToDelete] = useState<string | null>(null);
-  const [userRole, setUserRole] = useState('');
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  // PO-ROLE-UI-1 R1: the global role from localStorage hid these controls
+  // from a buyer (global STAFF, effective ADMIN via workspace OWNER). The
+  // backend RolesGuard judges these calls by the EFFECTIVE role, so gate here
+  // on useEffectiveRole(), the same rule.
+  const role = useEffectiveRole();
 
   useEffect(() => {
-    const role = localStorage.getItem('userRole') || '';
-    setUserRole(role);
     fetchDocuments();
   }, [projectId]);
+
+  const canDelete = (): boolean => isManagerOrAdmin(role);
+
+  const canUpload = (): boolean =>
+    role === 'ADMIN' || role === 'MANAGER' || role === 'STAFF';
 
   const fetchDocuments = async () => {
     try {
@@ -120,14 +129,6 @@ export function DocumentList({ projectId }: DocumentListProps) {
       setDeleteDialogOpen(false);
       setDocumentToDelete(null);
     }
-  };
-
-  const canDelete = () => {
-    return ['ADMIN', 'MANAGER'].includes(userRole);
-  };
-
-  const canUpload = () => {
-    return ['ADMIN', 'MANAGER', 'STAFF'].includes(userRole);
   };
 
   if (loading) {

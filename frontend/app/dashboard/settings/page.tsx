@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuthStore } from "@/lib/store";
+import { useEffectiveRole } from "@/hooks/use-effective-role";
 import { iconWellClass } from "@/lib/badge-styles";
 import api from "@/lib/api";
 import {
@@ -28,6 +29,10 @@ import { GuidanceControlsCard } from "@/components/settings/guidance-controls-ca
 
 export default function SettingsPage() {
   const { user, setUser } = useAuthStore();
+  // PO-ROLE-UI-1 R1: gate on the EFFECTIVE workspace role, not the global
+  // user.role. A buyer is STAFF globally but OWNER -> effective ADMIN here,
+  // and the backend RolesGuard accepts their admin calls (roles.guard.ts).
+  const effectiveRoleValue = useEffectiveRole();
   const { toast } = useToast();
   const [saving, setSaving] = useState(false);
   const [firstName, setFirstName] = useState(user?.firstName ?? "");
@@ -183,7 +188,7 @@ export default function SettingsPage() {
       <GuidanceControlsCard />
 
       {/* Admin Settings */}
-      {user?.role === "ADMIN" && (
+      {effectiveRoleValue === "ADMIN" && (
         <Card className="p-6">
           <div className="flex items-center gap-3 mb-6">
             <div className={`inline-flex h-9 w-9 items-center justify-center rounded-md ${iconWellClass("violet")}`}>
