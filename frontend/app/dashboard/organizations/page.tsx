@@ -124,8 +124,16 @@ export default function OrganizationsPage() {
   });
 
   useEffect(() => {
+    // PO-ROLE-UI-1 P1-b (send-back): on a hard load the FIRST render has no
+    // user yet (role undefined, canSeeStats false), and with deps [filters]
+    // the load ran once with that stale answer (or never ran the stats for
+    // a caller whose role resolves after mount). Depend on the role and skip
+    // until it is known - the same shape profitability-section.tsx uses - so
+    // the stats request is decided by the RESOLVED role. `loading` stays
+    // true meanwhile, so the skeleton holds instead of an empty table.
+    if (role === undefined) return;
     loadData();
-  }, [filters]);
+  }, [filters, role, canSeeStats]);
 
   async function loadData() {
     setLoading(true);

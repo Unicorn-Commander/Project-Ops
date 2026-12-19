@@ -14,10 +14,27 @@ const STUB_DIR = path.join(HOOK_DIR, "stubs");
 const STUBBED = new Map([
   ["next/link", path.join(STUB_DIR, "link.tsx")],
   ["next/navigation", path.join(STUB_DIR, "navigation.ts")],
-  ["@/lib/api", path.join(STUB_DIR, "api.ts")],
-  ["@/components/workspace-provider", path.join(STUB_DIR, "workspace-provider.ts")],
-  ["@/components/client-provider", path.join(STUB_DIR, "client-provider.ts")],
 ]);
+
+// Stubbed by RESOLVED FILE, because the app modules import each other
+// relatively (`import api from './api'`), not only through "@/".
+const FRONTEND_ROOT = path.resolve(HOOK_DIR, "../..");
+const STUBBED_TARGETS = new Map([
+  [path.join(FRONTEND_ROOT, "lib", "api.ts"), path.join(STUB_DIR, "api.ts")],
+  [
+    path.join(FRONTEND_ROOT, "components", "workspace-provider.tsx"),
+    path.join(STUB_DIR, "workspace-provider.ts"),
+  ],
+  [
+    path.join(FRONTEND_ROOT, "components", "client-provider.tsx"),
+    path.join(STUB_DIR, "client-provider.ts"),
+  ],
+]);
+
+function toStub(file) {
+  const target = STUBBED_TARGETS.get(file);
+  return target ? pathToFileURL(target).href : pathToFileURL(file).href;
+}
 
 function resolveFile(base) {
   const candidates = [
@@ -45,20 +62,26 @@ export async function resolve(specifier, context, nextResolve) {
     return { url: pathToFileURL(STUBBED.get(specifier)).href, shortCircuit: true };
   }
   if (specifier.startsWith("@/")) {
-    const root = path.resolve(HOOK_DIR, "../..");
-    const file = resolveFile(path.join(root, specifier.slice(2)));
-    if (file) return { url: pathToFileURL(file).href, shortCircuit: true };
+    const file = resolveFile(path.join(FRONTEND_ROOT, specifier.slice(2)));
+    if (file) return { url: toStub(file), shortCircuit: true };
     return nextResolve(specifier, context);
   }
   if (
     specifier.startsWith(".") &&
-    !/\.[cm]?[jt]sx?$/.test(specifier) &&
-    context.parentURL?.startsWith("file:")
+    context.parentURL?.startsWith("file:") &&
+    !path.dirname(fileURLToPath(context.parentURL)).includes("node_modules")
   ) {
     const parentDir = path.dirname(fileURLToPath(context.parentURL));
-    if (!parentDir.includes("node_modules")) {
+    if (!/\.[cm]?[jt]sx?$/.test(specifier)) {
       const file = resolveFile(path.resolve(parentDir, specifier));
-      if (file) return { url: pathToFileURL(file).href, shortCircuit: true };
+      if (file) return { url: toStub(file), shortCircuit: true };
+    } else {
+      // Extension-full relative import (e.g. "./effective-role.ts"): still
+      // route through the target stubs so './api' with an extension is caught.
+      const direct = path.resolve(parentDir, specifier);
+      if (STUBBED_TARGETS.has(direct)) {
+        return { url: toStub(direct), shortCircuit: true };
+      }
     }
   }
   return nextResolve(specifier, context);
