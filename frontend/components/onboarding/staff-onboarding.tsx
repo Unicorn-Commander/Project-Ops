@@ -45,7 +45,11 @@ export const STAFF_TOUR_KEY = "staff.welcome-tour";
 const WELCOME_TOUR_STEPS: TourStep[] = [
   {
     title: "Welcome to Project Ops",
-    body: "Your workspace for planning work, tracking time, and billing clients — projects, tasks, the schedule, and your CRM all live in one place.",
+    // PO-ROLE-UI-1 R7: this tour opens for every staff role, STAFF
+    // included, and STAFF cannot bill clients. Promise only what STAFF can
+    // do, in words the app already uses (the kit's own example: "Projects,
+    // tasks, time, and CRM live together.").
+    body: "Your workspace for planning work and tracking time. Projects, tasks, the schedule, and your CRM all live in one place.",
   },
   {
     title: "Three views of the same work",
