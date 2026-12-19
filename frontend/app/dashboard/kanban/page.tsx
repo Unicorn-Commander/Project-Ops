@@ -59,6 +59,7 @@ import { HelpHint } from '@/components/guidance';
 import api from '@/lib/api';
 import { dateOnlyDaysFromToday, formatDateOnly } from '@/lib/date-only';
 import { isTaskOverdue } from '@/lib/kanban-overdue';
+import { fetchKanbanFilterData } from '@/lib/kanban-filter-fetch';
 import { TASK_BOARD_COLUMNS } from '@/lib/task-board-columns';
 
 // Interfaces — Organization comes from lib/organizations-api, Task from
@@ -389,22 +390,15 @@ export default function KanbanPage() {
   };
 
   const fetchFilterData = async () => {
-    try {
-      // PO-CLIENT-PICK-1: organizations no longer feed a kanban filter — the
-      // client pick lives in the shared ClientSwitcher (server-side
-      // organizationId narrowing) — so only projects + users are fetched.
-      // Fetch projects
-      const projectsResponse = await api.get('/projects', { params: { page: 1, limit: 1000 } });
-      setProjects(projectsResponse.data.projects || projectsResponse.data.data || projectsResponse.data || []);
-
-      // Fetch users
-      const usersResponse = await api.get('/users', { params: { page: 1, limit: 1000 } });
-      setUsers(usersResponse.data.data || usersResponse.data || []);
-    } catch (error) {
-      // Error handling - reset data on error
-      setProjects([]);
-      setUsers([]);
-    }
+    // PO-CLIENT-PICK-1: organizations no longer feed a kanban filter — the
+    // client pick lives in the shared ClientSwitcher (server-side
+    // organizationId narrowing) — so only projects + users are fetched.
+    // PO-FIRST-RUN-BATCH-1 P3: GET /users is manager-only, so a STAFF member
+    // always sees a 403 there. The shared lib fetches each list in its own
+    // catch, so that 403 no longer empties the project filter as well.
+    const data = await fetchKanbanFilterData((path, config) => api.get(path, config));
+    setProjects(data.projects);
+    setUsers(data.users as UserItem[]);
   };
 
   // Debounced search (implemented client-side)
