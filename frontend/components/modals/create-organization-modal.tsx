@@ -15,6 +15,7 @@ import {
   type Organization,
 } from '@/lib/organizations-api';
 import { logSafeError } from '@/lib/log-safe-error';
+import { actionErrorCopy } from '@/lib/role-refusal';
 
 interface CreateOrganizationModalProps {
   isOpen: boolean;
@@ -100,7 +101,9 @@ export function CreateOrganizationModal({ isOpen, onClose, onSuccess }: CreateOr
       onSuccess();
       resetForm();
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Failed to create organization');
+      // PO-ROLE-UI-1 R3: a 403 body is { statusCode: 403, message:
+      // 'Forbidden' }; show the role sentence, not the raw 'Forbidden'.
+      setError(actionErrorCopy(err, 'Failed to create organization'));
     } finally {
       setLoading(false);
     }

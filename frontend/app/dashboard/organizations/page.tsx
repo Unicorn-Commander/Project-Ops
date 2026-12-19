@@ -60,6 +60,10 @@ export default function OrganizationsPage() {
   // call can no longer blank the list.
   const role = useEffectiveRole();
   const canSeeStats = isManagerOrAdmin(role);
+  // PO-ROLE-UI-1 R3: POST /organizations is ADMIN/MANAGER only
+  // (organizations.controller.ts:42-43), so New Organization is hidden for
+  // effective roles below MANAGER instead of offering a guaranteed 403.
+  const canManage = isManagerOrAdmin(role);
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [stats, setStats] = useState<OrganizationStats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -221,13 +225,15 @@ export default function OrganizationsPage() {
                 : '',
             ]}
           />
-          <button
-            onClick={() => setShowCreateModal(true)}
-            className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition-colors"
-          >
-            <Plus className="h-5 w-5" />
-            New Organization
-          </button>
+          {canManage && (
+            <button
+              onClick={() => setShowCreateModal(true)}
+              className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition-colors"
+            >
+              <Plus className="h-5 w-5" />
+              New Organization
+            </button>
+          )}
         </div>
       </div>
 
@@ -451,12 +457,12 @@ export default function OrganizationsPage() {
                         <Button variant="outline" onClick={clearFilters}>
                           Clear filters
                         </Button>
-                      ) : (
+                      ) : canManage ? (
                         <Button onClick={() => setShowCreateModal(true)}>
                           <Plus className="mr-2 h-4 w-4" />
                           New organization
                         </Button>
-                      )
+                      ) : undefined
                     }
                     className="m-4 border-0"
                   />
