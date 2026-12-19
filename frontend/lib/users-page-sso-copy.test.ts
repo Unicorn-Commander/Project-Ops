@@ -16,9 +16,18 @@ const source = readFileSync(
 const text = source.replace(/<[^>]+>/g, "").replace(/\{" "\}/g, " ").replace(/\s+/g, " ");
 
 test("names the roles SSO actually assigns", () => {
-  ok(text.includes("New SSO users join as STAFF."), text);
-  ok(text.includes("becomes the workspace Owner and everyone else joins as a Member"));
+  // PO-FIRST-RUN-BATCH-1 P2: the copy must keep the two role dimensions
+  // separate (global STAFF account vs workspace Member/Owner) instead of the
+  // old "join as STAFF ... join as a Member" conflation.
+  ok(
+    text.includes(
+      "New SSO users get the global role STAFF and join the workspace as a Member.",
+    ),
+    text,
+  );
+  ok(text.includes("becomes the workspace Owner; adjust their access here."));
   ok(text.includes("The owner of the organization that runs this instance signs in as ADMIN."));
+  ok(!text.includes("New SSO users join as STAFF."), "old conflated wording is gone");
 });
 
 test("does not promise a workspace role change on this page", () => {

@@ -278,9 +278,13 @@ export default function UsersPage() {
             pre-creation step.
           </p>
           <p className="text-muted-foreground text-xs">
-            New SSO users join as <span className="font-semibold">STAFF</span>. Your organization&apos;s owner becomes the workspace{" "}
-            <span className="font-semibold">Owner</span> and everyone else joins as a{" "}
-            <span className="font-semibold">Member</span>; adjust their access here. The owner of the organization that runs this instance signs in as{" "}
+            {/* PO-FIRST-RUN-BATCH-1 P2: name the two role dimensions
+                separately. STAFF is the GLOBAL account role; Member/Owner is
+                the WORKSPACE role. The old copy ("join as STAFF ... join as a
+                Member") read as one dimension. */}
+            New SSO users get the global role <span className="font-semibold">STAFF</span> and join the workspace as a{" "}
+            <span className="font-semibold">Member</span>. Your organization&apos;s owner becomes the workspace{" "}
+            <span className="font-semibold">Owner</span>; adjust their access here. The owner of the organization that runs this instance signs in as{" "}
             <span className="font-semibold">ADMIN</span>.
             The <span className="font-semibold">Add User</span> button is for non-SSO accounts (client-portal users invited via the Contacts page) and for seeding accounts with a specific role before first login.
           </p>
