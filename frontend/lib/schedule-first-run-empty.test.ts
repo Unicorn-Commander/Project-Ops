@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 // PO-FIRST-RUN-BATCH-1 P4: a workspace with ZERO projects opened the master
-// schedule to "No projects fit the current window or filters." — advice for
+// schedule to "No projects fit the current window or filters.": advice for
 // a filter problem that does not exist, with no way forward. The Gantt must
 // render a first-run empty state with a "Create your first project" action,
 // and keep the window/filters message for the filtered case only.

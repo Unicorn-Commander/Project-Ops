@@ -12,7 +12,7 @@ import { fetchKanbanFilterData } from "./kanban-filter-fetch.ts";
 // fail on its own.
 
 function httpError(status: number): Error {
-  return Object.assign(new Error(`Request failed with status code ${status}`), {
+  return Object.assign(new Error("Request failed with status code " + status), {
     response: { status },
   });
 }

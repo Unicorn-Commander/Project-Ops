@@ -390,9 +390,9 @@ export default function KanbanPage() {
   };
 
   const fetchFilterData = async () => {
-    // PO-CLIENT-PICK-1: organizations no longer feed a kanban filter — the
+    // PO-CLIENT-PICK-1: organizations no longer feed a kanban filter: the
     // client pick lives in the shared ClientSwitcher (server-side
-    // organizationId narrowing) — so only projects + users are fetched.
+    // organizationId narrowing), so only projects + users are fetched.
     // PO-FIRST-RUN-BATCH-1 P3: GET /users is manager-only, so a STAFF member
     // always sees a 403 there. The shared lib fetches each list in its own
     // catch, so that 403 no longer empties the project filter as well.
