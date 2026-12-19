@@ -8,6 +8,8 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuthStore } from "@/lib/store";
 import { useEffectiveRole } from "@/hooks/use-effective-role";
+import { useWorkspace } from "@/components/workspace-provider";
+import { isInstanceOperator } from "@/lib/user-admin-requests";
 import { iconWellClass } from "@/lib/badge-styles";
 import api from "@/lib/api";
 import {
@@ -33,6 +35,16 @@ export default function SettingsPage() {
   // user.role. A buyer is STAFF globally but OWNER -> effective ADMIN here,
   // and the backend RolesGuard accepts their admin calls (roles.guard.ts).
   const effectiveRoleValue = useEffectiveRole();
+  // PO-ROLE-UI-1 P1-a (send-back): /dashboard/settings/email is the INSTANCE
+  // email config. Its controller is InstanceOperatorGuard
+  // (backend/src/email/email.controller.ts:36-37) and the page itself checks
+  // the GLOBAL role (settings/email/page.tsx:223), so a buyer (workspace
+  // OWNER, effective ADMIN, global STAFF) gets a 403 there. Show the link
+  // only to a global ADMIN acting in the operator workspace; Custom fields
+  // and Webhooks stay on the effective role (per-tenant, backend allows).
+  const { activeWorkspace } = useWorkspace();
+  const showEmailConfig =
+    user?.role === "ADMIN" && isInstanceOperator(activeWorkspace);
   const { toast } = useToast();
   const [saving, setSaving] = useState(false);
   const [firstName, setFirstName] = useState(user?.firstName ?? "");
@@ -202,6 +214,7 @@ export default function SettingsPage() {
             </div>
           </div>
           <div className="space-y-2">
+            {showEmailConfig && (
             <Link href="/dashboard/settings/email">
               <div className="flex items-center justify-between p-4 rounded-md border hover:bg-muted/50 transition-colors cursor-pointer group">
                 <div className="flex items-center gap-3">
@@ -218,6 +231,7 @@ export default function SettingsPage() {
                 <ChevronRight className="h-5 w-5 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
               </div>
             </Link>
+            )}
             <Link href="/dashboard/settings/custom-fields">
               <div className="flex items-center justify-between p-4 rounded-md border hover:bg-muted/50 transition-colors cursor-pointer group">
                 <div className="flex items-center gap-3">
