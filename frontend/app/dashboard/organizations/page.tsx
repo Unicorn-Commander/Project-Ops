@@ -387,6 +387,11 @@ export default function OrganizationsPage() {
         <table className="w-full">
           <thead className="bg-muted/50 border-b border-border">
             <tr>
+              {/* PO-ROLE-UI-1 P3-a (send-back): effective STAFF has no bulk
+                  action at all (Activate/Deactivate need MANAGER, Delete
+                  needs ADMIN), so the selection column and the bulk bar are
+                  hidden instead of offering checkboxes that do nothing. */}
+              {canManage && (
               <th className="pl-4 pr-2 py-3 w-10">
                 <button
                   type="button"
@@ -410,6 +415,7 @@ export default function OrganizationsPage() {
                     )}
                 </button>
               </th>
+              )}
               <th className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">
                 Organization
               </th>
@@ -437,9 +443,11 @@ export default function OrganizationsPage() {
             {loading ? (
               Array.from({ length: 6 }).map((_, i) => (
                 <tr key={i}>
+                  {canManage && (
                   <td className="pl-4 pr-2 py-4 w-10">
                     <Skeleton className="h-5 w-5 rounded" />
                   </td>
+                  )}
                   <td className="px-6 py-4">
                     <div className="flex items-center gap-3">
                       <Skeleton className="h-9 w-9 rounded-lg shrink-0" />
@@ -470,7 +478,7 @@ export default function OrganizationsPage() {
               ))
             ) : organizations.length === 0 ? (
               <tr>
-                <td colSpan={8} className="p-0">
+                <td colSpan={canManage ? 8 : 7} className="p-0">
                   <EmptyState
                     icon={Building2}
                     iconTone="emerald"
@@ -511,6 +519,7 @@ export default function OrganizationsPage() {
                   onClick={() => handleRowClick(org)}
                   className={`hover:bg-muted/30 cursor-pointer transition-colors ${isSelected ? 'bg-primary/5' : ''}`}
                 >
+                  {canManage && (
                   <td className="pl-4 pr-2 py-4 w-10">
                     <button
                       type="button"
@@ -526,6 +535,7 @@ export default function OrganizationsPage() {
                       )}
                     </button>
                   </td>
+                  )}
                   <td className={`px-6 py-4 border-l-4 ${oc.borderLeft} ${oc.cardWash}`}>
                     <div className="flex items-center gap-3">
                       <button
@@ -649,6 +659,7 @@ export default function OrganizationsPage() {
         />
       )}
 
+      {canManage && (
       <BulkActionBar
         selectedCount={selectedIds.size}
         entityLabel="organization"
@@ -691,6 +702,7 @@ export default function OrganizationsPage() {
           </BulkActionButton>
         )}
       </BulkActionBar>
+      )}
     </div>
   );
 }

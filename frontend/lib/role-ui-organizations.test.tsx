@@ -10,6 +10,7 @@ import {
   setState,
   text,
   byAriaLabel,
+  byAriaLabelPrefix,
   alerts,
   type RenderHandle,
 } from "./test-kit/render.ts";
@@ -199,4 +200,29 @@ test("row Delete with a genuine network failure keeps the retry sentence (effect
     alerts[alerts.length - 1],
     "Failed to delete organization. Please try again.",
   );
+});
+
+// PO-ROLE-UI-1 P3-a (send-back): effective STAFF has no bulk action on
+// this page at all (Activate/Deactivate need MANAGER, Delete needs ADMIN),
+// so the selection column and the bulk bar must be hidden, not left as an
+// empty ritual.
+
+test("effective STAFF: no select-all, no row checkboxes, no bulk bar", async () => {
+  await openPageResolvingRoleTo("STAFF", "MEMBER");
+  const container = handle!.container;
+  ok(text(container).includes("Acme Books LLC"), "the list itself is visible");
+  equal(byAriaLabel(container, "Select all visible"), null, "no select-all box");
+  equal(
+    byAriaLabelPrefix(container, "Select organization").length,
+    0,
+    "no row checkboxes",
+  );
+});
+
+test("effective MANAGER: selection works and selecting shows the bulk bar", async () => {
+  await openPageResolvingRoleTo("STAFF", "MANAGER");
+  const container = handle!.container;
+  ok(byAriaLabel(container, "Select all visible"), "select-all is for MANAGER+");
+  await click(byAriaLabel(container, "Select all visible"), "select all");
+  ok(text(container).includes("selected"), "bulk bar appears once a row is picked");
 });
