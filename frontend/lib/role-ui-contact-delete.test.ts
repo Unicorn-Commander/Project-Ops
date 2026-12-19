@@ -1,14 +1,15 @@
 import { equal, ok } from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { effectiveRole, isManagerOrAdmin } from "./effective-role.ts";
 import { actionErrorCopy } from "./role-refusal.ts";
 
-// PO-ROLE-UI-1 R5: DELETE /contacts/:id is ADMIN/MANAGER
-// (contacts.controller.ts:114-115). An effective STAFF saw the Delete
-// button and a raw "Forbidden" toast on confirm. The button must be hidden
-// below effective MANAGER, and the toast must read as a sentence.
+// PO-ROLE-UI-1 R5 (pure part): DELETE /contacts/:id is ADMIN/MANAGER
+// (contacts.controller.ts), so Delete is hidden below effective MANAGER and
+// the refusal maps to a sentence.
+// BEHAVIOR: role-ui-contact-page.test.tsx renders the real ContactsPage per
+// role (STAFF has no row Delete; MANAGER does) and drives the confirm dialog
+// into a 403, asserting the toast reads "Only managers and admins can do
+// this." and never the raw "Forbidden".
 
 function axiosLike(status: number | undefined, message: string) {
   return {
@@ -17,24 +18,10 @@ function axiosLike(status: number | undefined, message: string) {
   };
 }
 
-const contactsSource = readFileSync(
-  fileURLToPath(new URL("../app/dashboard/contacts/page.tsx", import.meta.url)),
-  "utf8",
-);
-
 test("effective STAFF loses Delete; effective MANAGER and ADMIN keep it", () => {
   equal(isManagerOrAdmin(effectiveRole("STAFF", "MEMBER")), false); // hidden
   equal(isManagerOrAdmin(effectiveRole("STAFF", "MANAGER")), true);
   equal(isManagerOrAdmin(effectiveRole("STAFF", "OWNER")), true); // buyer
-});
-
-test("the row Delete button sits behind the effective-role gate", () => {
-  ok(contactsSource.includes("const canDelete = isManagerOrAdmin(role)"));
-  const gate = contactsSource.indexOf(
-    "{canDelete && (\n                            <Button",
-  );
-  ok(gate > -1, "Delete button must be wrapped in {canDelete && (...)}");
-  ok(contactsSource.slice(gate, gate + 700).includes("handleDeleteClick"));
 });
 
 test("a 403 on delete becomes the role sentence; other failures unchanged", () => {
@@ -49,5 +36,4 @@ test("a 403 on delete becomes the role sentence; other failures unchanged", () =
     actionErrorCopy({ message: "Network Error" }, "Failed to delete contact"),
     "Failed to delete contact",
   );
-  ok(contactsSource.includes('actionErrorCopy(error, "Failed to delete contact")'));
 });

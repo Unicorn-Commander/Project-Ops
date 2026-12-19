@@ -41,4 +41,5 @@ const api = {
   interceptors: { request: { use: () => 0 }, response: { use: () => 0 } },
 };
 
+export { api };
 export default api;

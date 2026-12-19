@@ -2,13 +2,16 @@ import { after, before, beforeEach, test } from "node:test";
 import type { ComponentType } from "react";
 import { equal, ok } from "node:assert/strict";
 import {
+  enableRenderStubs,
   click,
   flush,
   installDom,
   render,
   resetDomState,
   setState,
+  bodyText,
   text,
+  typeText,
   byAriaLabel,
   byAriaLabelPrefix,
   alerts,
@@ -25,6 +28,9 @@ import { apiStub, type ApiCall } from "./test-kit/stubs/api.ts";
 // GET /organizations and see the stats cards; effective STAFF gets the
 // list only, never a stats request, and no blank page.
 
+// Route @/lib/api and the two providers to the test-kit stubs (see
+// test-kit/hooks.mjs); called BEFORE any component import.
+enableRenderStubs();
 installDom();
 
 type PageModule = { default: ComponentType };
@@ -225,4 +231,66 @@ test("effective MANAGER: selection works and selecting shows the bulk bar", asyn
   ok(byAriaLabel(container, "Select all visible"), "select-all is for MANAGER+");
   await click(byAriaLabel(container, "Select all visible"), "select all");
   ok(text(container).includes("selected"), "bulk bar appears once a row is picked");
+});
+
+// PO-ROLE-UI-1 R3/R4 as BEHAVIOR (P3-b send-back): the row buttons and the
+// New Organization button follow the effective role, and a 403 inside the
+// create modal reads as the manager/admin sentence, never "Forbidden".
+
+test("row actions by role: STAFF none, MANAGER Edit only, buyer (effective ADMIN) Edit + Delete", async () => {
+  const cases = [
+    { role: "MEMBER", global: "STAFF" as const, edit: false, del: false, create: false },
+    { role: "MANAGER", global: "STAFF" as const, edit: true, del: false, create: true },
+    { role: "OWNER", global: "STAFF" as const, edit: true, del: true, create: true },
+  ];
+  for (const c of cases) {
+    if (handle) {
+      await handle.unmount();
+      handle = null;
+    }
+    resetDomState();
+    setTestWorkspace({ id: "ws-1", name: "Acme Books LLC", role: c.role });
+    signIn(c.global);
+    handle = await render(<OrganizationsPage />);
+    await flush();
+    const container = handle.container;
+    equal(
+      byAriaLabel(container, "Edit Acme Books LLC") !== null,
+      c.edit,
+      `Edit for ${c.role}`,
+    );
+    equal(
+      byAriaLabel(container, "Delete Acme Books LLC") !== null,
+      c.del,
+      `Delete for ${c.role}`,
+    );
+    equal(text(container).includes("New Organization"), c.create, `New Organization for ${c.role}`);
+  }
+});
+
+test("create modal: a 403 from POST /organizations reads as the role sentence, not Forbidden", async () => {
+  setTestWorkspace({ id: "ws-1", name: "Acme Books LLC", role: "MANAGER" });
+  signIn("STAFF");
+  apiStub.handler = async (method: string, url: string) => {
+    if (method === "POST" && url.startsWith("/organizations")) {
+      throw httpError(403, "Forbidden");
+    }
+    if (url.startsWith("/organizations/stats")) {
+      return { data: { total: 0, active: 0, byType: { agency: 0, business: 0, individual: 0 } } };
+    }
+    return { data: [] };
+  };
+  handle = await render(<OrganizationsPage />);
+  await flush();
+  const button = Array.from(handle.container.querySelectorAll("button")).find((b) =>
+    (b.textContent ?? "").includes("New Organization"),
+  );
+  await click(button, "New Organization");
+  const nameInput = document.querySelector('input[placeholder*="Acme"]');
+  await typeText(nameInput, "Beacon Paper Co", "organization name");
+  const submit = document.querySelector("button[type='submit']");
+  await click(submit, "Create Organization submit");
+  await flush();
+  ok(bodyText().includes("Only managers and admins can do this."), "modal shows the sentence");
+  ok(!bodyText().includes("Forbidden"), "never the raw Forbidden");
 });

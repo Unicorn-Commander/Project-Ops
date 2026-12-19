@@ -6,8 +6,22 @@
 // (what the API answers), alerts (what window.alert received), click /
 // text / byAria (what the page shows). No network is possible: @/lib/api is
 // stubbed at the import seam (see register.mjs).
+import { writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { JSDOM } from "jsdom";
 import type { ReactNode } from "react";
+
+/**
+ * Opt this test process into the import-seam stubs (api, workspace and
+ * client providers) that test-kit/hooks.mjs serves. Call at the top of a
+ * render test, BEFORE any component import: the loader hook sees a marker
+ * file keyed by PID (the hook thread only gets an env snapshot; each test
+ * file is its own process, so the marker is per-file and dies with it).
+ */
+export function enableRenderStubs() {
+  writeFileSync(path.join(os.tmpdir(), `po-render-stubs-${process.pid}`), "");
+}
 
 const g = globalThis as Record<string, unknown>;
 
@@ -32,6 +46,8 @@ const GLOBAL_KEYS = [
   "SVGSVGElement",
   "Element",
   "Node",
+  "NodeFilter",
+  "Range",
   "TextNode",
   "DocumentFragment",
   "Event",
@@ -49,6 +65,30 @@ const GLOBAL_KEYS = [
   "MutationObserver",
 ];
 
+/**
+ * Long-lived app timers (the toast kit schedules a 1e6 ms removal timer)
+ * would keep `node --test` alive after the last assertion. Every global
+ * setTimeout scheduled after installDom() is tracked so tests can clear
+ * them in their `after` hook.
+ */
+// The repo type-checks against both DOM and Node timer typings; keep the
+// tracked ids opaque and cast at the seam.
+const trackedTimers = new Set<unknown>();
+let timersPatched = false;
+const nativeSetTimeout = globalThis.setTimeout as unknown as (
+  fn: (...args: unknown[]) => void,
+  ms?: number,
+  ...args: unknown[]
+) => unknown;
+const nativeClearTimeout = globalThis.clearTimeout as unknown as (
+  id: unknown,
+) => void;
+
+export function clearKitTimers() {
+  for (const id of trackedTimers) nativeClearTimeout(id);
+  trackedTimers.clear();
+}
+
 export const alerts: string[] = [];
 
 let confirmAnswer = true;
@@ -59,6 +99,22 @@ export function setConfirmAnswer(answer: boolean) {
 
 export function installDom(): JSDOM["window"] {
   if (dom) return dom.window;
+  if (!timersPatched) {
+    timersPatched = true;
+    globalThis.setTimeout = ((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      const id = nativeSetTimeout(fn, ms, ...args);
+      trackedTimers.add(id);
+      return id;
+    }) as unknown as typeof setTimeout;
+    globalThis.clearTimeout = ((id?: unknown) => {
+      if (id !== undefined && id !== null) trackedTimers.delete(id);
+      nativeClearTimeout(id);
+    }) as unknown as typeof clearTimeout;
+  }
   dom = new JSDOM("<!doctype html><html><head></head><body></body></html>", {
     url: "https://app.example.test/dashboard",
     pretendToBeVisual: true,
@@ -199,6 +255,30 @@ export async function click(el: Element | null | undefined, label = "target") {
       ),
     );
   });
+}
+
+/** Type into a controlled input the way React's onChange expects. */
+export async function typeText(el: Element | null | undefined, value: string, label = "input") {
+  if (!el) throw new Error(`typeText: ${label} not found in the rendered page`);
+  const view = (el.ownerDocument ??
+    (globalThis as { document: Document }).document)
+    .defaultView as unknown as {
+    HTMLInputElement: { prototype: object };
+    Event: typeof Event;
+  };
+  const setter = Object.getOwnPropertyDescriptor(
+    view.HTMLInputElement.prototype,
+    "value",
+  )?.set as (this: HTMLInputElement, value: string) => void;
+  await interact(() => {
+    setter.call(el as HTMLInputElement, value);
+    el.dispatchEvent(new view.Event("input", { bubbles: true }));
+  });
+}
+
+/** Text of document.body - covers portal-rendered dialogs and toasts. */
+export function bodyText(): string {
+  return (globalThis as { document: Document }).document.body.textContent ?? "";
 }
 
 export async function setState(fn: () => void) {

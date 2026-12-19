@@ -1,24 +1,14 @@
-import { equal, ok } from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { equal } from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { effectiveRole, isManagerOrAdmin } from "./effective-role.ts";
 
-// PO-ROLE-UI-1 R1: the Settings admin card and the project document
-// upload/delete controls used to gate on the GLOBAL user.role (document-list
-// read it straight out of localStorage), so a buyer - STAFF globally,
-// workspace OWNER and therefore effective ADMIN - was hidden features the
-// backend grants them (roles.guard.ts judges by the effective role). Both
-// pages must gate on useEffectiveRole() instead.
-
-const settingsSource = readFileSync(
-  fileURLToPath(new URL("../app/dashboard/settings/page.tsx", import.meta.url)),
-  "utf8",
-);
-const documentListSource = readFileSync(
-  fileURLToPath(new URL("../components/documents/document-list.tsx", import.meta.url)),
-  "utf8",
-);
+// PO-ROLE-UI-1 R1 (pure part): the Settings admin card and the project
+// document upload/delete controls must gate on the EFFECTIVE workspace role,
+// not the GLOBAL user.role. A buyer is STAFF globally but OWNER -> effective
+// ADMIN, and the backend RolesGuard accepts their admin calls.
+// BEHAVIOR lives in the render tests that mount the real components:
+// role-ui-settings-admin-links.test.tsx (admin card + P1-a links) and
+// role-ui-document-list.test.tsx (upload / delete per role).
 
 test("a buyer (global STAFF + workspace OWNER = effective ADMIN) sees the gated features", () => {
   const role = effectiveRole("STAFF", "OWNER");
@@ -32,15 +22,4 @@ test("an effective STAFF keeps the admin card and document delete hidden", () =>
   equal(isManagerOrAdmin(role), false);
   // Upload stays open to STAFF (the backend allows it).
   equal(["ADMIN", "MANAGER", "STAFF"].includes(role as string), true);
-});
-
-test("the Settings page gates the admin card on the effective role", () => {
-  ok(settingsSource.includes("useEffectiveRole"));
-  ok(!settingsSource.includes('user?.role === "ADMIN"'));
-});
-
-test("document-list gates on the effective role, not the localStorage global role", () => {
-  ok(documentListSource.includes("useEffectiveRole"));
-  ok(!documentListSource.includes("getItem('userRole')"));
-  ok(documentListSource.includes("isManagerOrAdmin(role)"));
 });

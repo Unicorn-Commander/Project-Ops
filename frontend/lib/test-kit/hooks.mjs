@@ -1,7 +1,8 @@
 // Module customization hooks for the test kit (see register.mjs).
 // Registered by `npm test`; harmless for the plain node:test files, which
 // never import .tsx or "@/".
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -31,7 +32,20 @@ const STUBBED_TARGETS = new Map([
   ],
 ]);
 
+// Render tests touch a per-PID marker file (see render.ts
+// enableRenderStubs) before (dynamic-)importing any component; the rest of
+// the suite keeps the REAL modules: some legacy tests drive the real axios
+// instance with their own transports and must not be re-pointed at the
+// stub. The hook runs on its own thread and sees only an env snapshot, so
+// the flag is a FILE, keyed by PID - and each test file is its own process.
+const STUB_MARKER = path.join(os.tmpdir(), `po-render-stubs-${process.pid}`);
+
+function stubsEnabled() {
+  return existsSync(STUB_MARKER);
+}
+
 function toStub(file) {
+  if (!stubsEnabled()) return pathToFileURL(file).href;
   const target = STUBBED_TARGETS.get(file);
   return target ? pathToFileURL(target).href : pathToFileURL(file).href;
 }
@@ -79,7 +93,7 @@ export async function resolve(specifier, context, nextResolve) {
       // Extension-full relative import (e.g. "./effective-role.ts"): still
       // route through the target stubs so './api' with an extension is caught.
       const direct = path.resolve(parentDir, specifier);
-      if (STUBBED_TARGETS.has(direct)) {
+      if (stubsEnabled() && STUBBED_TARGETS.has(direct)) {
         return { url: toStub(direct), shortCircuit: true };
       }
     }
