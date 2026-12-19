@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { useToast } from "@/components/ui/use-toast";
@@ -147,7 +148,7 @@ export default function UsersPage() {
   });
 
   // True when any filter is narrowing the list — drives the empty-state
-  // copy + CTA (offer "Clear filters" vs "Invite user").
+  // copy + CTA (offer "Clear filters" vs "Invite a teammate").
   const isFiltered =
     searchTerm.trim() !== "" || filterRole !== "ALL" || filterActive !== "ALL";
 
@@ -520,7 +521,7 @@ export default function UsersPage() {
               body={
                 isFiltered
                   ? "Try a different search term, or clear the filters."
-                  : "Invite teammates to give them access. Roles control what each one can see and edit."
+                  : "Invite teammates from the workspace invite panel in Settings to give them access. Roles control what each one can see and edit."
               }
               action={
                 isFiltered ? (
@@ -528,10 +529,25 @@ export default function UsersPage() {
                     Clear filters
                   </Button>
                 ) : (
-                  <Button onClick={() => setIsCreateModalOpen(true)}>
-                    <UserPlus className="mr-2 h-4 w-4" />
-                    Invite user
-                  </Button>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {/* PO-FIRST-RUN-BATCH-1 P1: real team invites live in
+                        Settings > Workspaces (workspace invite panel), not
+                        here. This page's modal creates a non-SSO password
+                        account, so it stays as a clearly-labelled secondary
+                        action. */}
+                    <Link href="/dashboard/settings">
+                      <Button>
+                        <UserPlus className="mr-2 h-4 w-4" />
+                        Invite a teammate
+                      </Button>
+                    </Link>
+                    <Button
+                      variant="outline"
+                      onClick={() => setIsCreateModalOpen(true)}
+                    >
+                      Create a password account (no SSO)
+                    </Button>
+                  </div>
                 )
               }
               className="border-0"
