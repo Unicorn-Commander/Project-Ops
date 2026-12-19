@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   FORBIDDEN_ACTION_MESSAGE,
+  FORBIDDEN_ADMIN_ONLY_MESSAGE,
   actionErrorCopy,
   isForbiddenError,
 } from "./role-refusal.ts";
@@ -34,6 +35,33 @@ test("a 403 reads as the role sentence, never the raw Forbidden", () => {
   equal(copy, FORBIDDEN_ACTION_MESSAGE);
   equal(copy, "Only managers and admins can do this.");
   ok(isForbiddenError(axiosLike(403, "Forbidden")));
+});
+
+test("P2: an ADMIN-only action says only admins; the default stays managers and admins", () => {
+  // DELETE /organizations/:id is ADMIN only: the refusal names admins.
+  equal(FORBIDDEN_ADMIN_ONLY_MESSAGE, "Only admins can do this.");
+  equal(
+    actionErrorCopy(
+      axiosLike(403, "Forbidden"),
+      "Failed to delete organization. Please try again.",
+      FORBIDDEN_ADMIN_ONLY_MESSAGE,
+    ),
+    "Only admins can do this.",
+  );
+  // ADMIN/MANAGER actions keep the existing sentence by default.
+  equal(
+    actionErrorCopy(axiosLike(403, "Forbidden"), "Failed to create organization"),
+    "Only managers and admins can do this.",
+  );
+  // The admin variant only ever replaces the copy on a 403.
+  equal(
+    actionErrorCopy(
+      axiosLike(404, "Organization not found"),
+      "Failed to delete organization",
+      FORBIDDEN_ADMIN_ONLY_MESSAGE,
+    ),
+    "Organization not found",
+  );
 });
 
 test("other failures keep the server message or the fallback, unchanged", () => {

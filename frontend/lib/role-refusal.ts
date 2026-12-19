@@ -9,6 +9,13 @@
 export const FORBIDDEN_ACTION_MESSAGE =
   "Only managers and admins can do this.";
 
+// PO-ROLE-UI-1 P2 (send-back): one sentence for every refusal overstates
+// the fix for ADMIN-only actions - DELETE /organizations/:id is ADMIN only
+// (organizations.controller.ts:207-208), so telling a MANAGER "only
+// managers and admins" points them at someone who cannot help. ADMIN-only
+// callers pass this variant instead.
+export const FORBIDDEN_ADMIN_ONLY_MESSAGE = "Only admins can do this.";
+
 /** True when the caught axios error is a 403 role refusal. */
 export function isForbiddenError(error: unknown): boolean {
   return (
@@ -24,8 +31,12 @@ export function isForbiddenError(error: unknown): boolean {
  * keeps the server's own message when it has one, else the caller's
  * fallback.
  */
-export function actionErrorCopy(error: unknown, fallback: string): string {
-  if (isForbiddenError(error)) return FORBIDDEN_ACTION_MESSAGE;
+export function actionErrorCopy(
+  error: unknown,
+  fallback: string,
+  forbiddenMessage: string = FORBIDDEN_ACTION_MESSAGE,
+): string {
+  if (isForbiddenError(error)) return forbiddenMessage;
   const message = (error as { response?: { data?: { message?: unknown } } })
     ?.response?.data?.message;
   return typeof message === "string" && message.length > 0 ? message : fallback;

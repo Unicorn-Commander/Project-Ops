@@ -29,7 +29,10 @@ import api from '@/lib/api';
 import { logSafeError } from '@/lib/log-safe-error';
 import { useEffectiveRole } from '@/hooks/use-effective-role';
 import { isManagerOrAdmin } from '@/lib/effective-role';
-import { actionErrorCopy } from '@/lib/role-refusal';
+import {
+  actionErrorCopy,
+  FORBIDDEN_ADMIN_ONLY_MESSAGE,
+} from '@/lib/role-refusal';
 
 const TYPE_OPTIONS: FilterOption[] = [
   { value: 'ALL', label: 'All types' },
@@ -188,7 +191,15 @@ export default function OrganizationsPage() {
       console.error('Failed to delete organization:', logSafeError(err));
       // PO-ROLE-UI-1 R4: a 403 is a role refusal, not a hiccup - say so,
       // with no "Please try again" prompt a retry cannot fix.
-      alert(actionErrorCopy(err, 'Failed to delete organization. Please try again.'));
+      // P2 (send-back): DELETE /organizations/:id is ADMIN only, so the
+      // refusal names admins, not "managers and admins".
+      alert(
+        actionErrorCopy(
+          err,
+          'Failed to delete organization. Please try again.',
+          FORBIDDEN_ADMIN_ONLY_MESSAGE,
+        ),
+      );
     }
   }
 

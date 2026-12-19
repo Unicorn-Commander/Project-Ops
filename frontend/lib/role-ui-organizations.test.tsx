@@ -10,9 +10,10 @@ import {
   setState,
   text,
   byAriaLabel,
+  alerts,
   type RenderHandle,
 } from "./test-kit/render.ts";
-import { signIn, signOut } from "./test-kit/roles.ts";
+import { httpError, signIn, signOut } from "./test-kit/roles.ts";
 import { setTestWorkspace } from "./test-kit/stubs/workspace-provider.ts";
 import { apiStub, type ApiCall } from "./test-kit/stubs/api.ts";
 
@@ -130,4 +131,72 @@ test("role resolves after first render: an effective STAFF never requests stats 
   ok(calls("GET", "/organizations").length >= 1, "GET /organizations allows STAFF");
   ok(text(container).includes("Acme Books LLC"), "no blank page for STAFF");
   ok(!text(container).includes("Total Organizations"), "no stats cards for STAFF");
+});
+
+// PO-ROLE-UI-1 P2 (send-back): DELETE /organizations/:id is ADMIN only, so
+// a 403 on row Delete must read "Only admins can do this." - not the
+// managers-and-admins sentence (which sends a MANAGER to someone who cannot
+// help) and never the raw "Forbidden". A genuine failure keeps the retry
+// sentence.
+
+test("row Delete refused with 403 alerts the admin-only sentence, no retry prompt (effective ADMIN)", async () => {
+  setTestWorkspace({ id: "ws-1", name: "Acme Books LLC", role: "ADMIN", isOperator: true });
+  signIn("ADMIN");
+  apiStub.handler = async (method: string, url: string) => {
+    if (method === "DELETE") throw httpError(403, "Forbidden");
+    if (url.startsWith("/organizations/stats")) {
+      return { data: { total: 1, active: 1, byType: { agency: 0, business: 1, individual: 0 } } };
+    }
+    return {
+      data: [
+        {
+          id: "org-acme",
+          name: "Acme Books LLC",
+          type: "BUSINESS",
+          isActive: true,
+          createdAt: "2026-01-02T00:00:00.000Z",
+          updatedAt: "2026-01-02T00:00:00.000Z",
+          _count: { contacts: 0, projects: 0 },
+        },
+      ],
+    };
+  };
+  handle = await render(<OrganizationsPage />);
+  await flush();
+  await click(byAriaLabel(handle.container, "Delete Acme Books LLC"), "row Delete");
+  ok(alerts.length >= 1, "the refusal was surfaced to the user");
+  equal(alerts[alerts.length - 1], "Only admins can do this.");
+  ok(!alerts[alerts.length - 1].includes("Forbidden"), "never the raw Forbidden");
+  ok(!alerts[alerts.length - 1].toLowerCase().includes("try again"));
+});
+
+test("row Delete with a genuine network failure keeps the retry sentence (effective ADMIN)", async () => {
+  setTestWorkspace({ id: "ws-1", name: "Acme Books LLC", role: "ADMIN", isOperator: true });
+  signIn("ADMIN");
+  apiStub.handler = async (method: string, url: string) => {
+    if (method === "DELETE") throw new Error("Network Error");
+    if (url.startsWith("/organizations/stats")) {
+      return { data: { total: 1, active: 1, byType: { agency: 0, business: 1, individual: 0 } } };
+    }
+    return {
+      data: [
+        {
+          id: "org-acme",
+          name: "Acme Books LLC",
+          type: "BUSINESS",
+          isActive: true,
+          createdAt: "2026-01-02T00:00:00.000Z",
+          updatedAt: "2026-01-02T00:00:00.000Z",
+          _count: { contacts: 0, projects: 0 },
+        },
+      ],
+    };
+  };
+  handle = await render(<OrganizationsPage />);
+  await flush();
+  await click(byAriaLabel(handle.container, "Delete Acme Books LLC"), "row Delete");
+  equal(
+    alerts[alerts.length - 1],
+    "Failed to delete organization. Please try again.",
+  );
 });
