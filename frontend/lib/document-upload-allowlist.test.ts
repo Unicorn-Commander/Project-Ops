@@ -22,12 +22,34 @@ const serverKeys = readFileSync(
   "utf8",
 );
 
-test("the shared label names exactly PDF, DOC, DOCX, JPG, PNG", () => {
-  assert.equal(DOCUMENT_UPLOAD_LABEL, "PDF, DOC, DOCX, JPG, PNG");
+// F415-1: the set must stay EXACTLY the one validateFile admitted on main
+// (its ALLOWED_TYPES). This PR aligns label and picker with what the uploader
+// accepts; it neither widens nor narrows what users can upload.
+test("the shared label names every type the uploader accepts", () => {
+  assert.equal(DOCUMENT_UPLOAD_LABEL, "PDF, DOC, DOCX, XLS, XLSX, JPG, PNG, TXT, CSV");
 });
 
 test("the shared accept list is exactly the label's extensions", () => {
-  assert.equal(DOCUMENT_UPLOAD_ACCEPT, ".pdf,.doc,.docx,.jpg,.jpeg,.png");
+  assert.equal(
+    DOCUMENT_UPLOAD_ACCEPT,
+    ".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.txt,.csv",
+  );
+});
+
+test("the shared list still admits the mimes validateFile admitted on main", () => {
+  for (const mime of [
+    "application/pdf",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "image/jpeg",
+    "image/png",
+    "text/plain",
+    "text/csv",
+  ]) {
+    assert.ok(DOCUMENT_UPLOAD_MIME_TYPES.includes(mime), `dropped ${mime}`);
+  }
 });
 
 test("the picker's accept attribute comes from the shared constant", () => {
@@ -40,9 +62,9 @@ test("the picker's Supported label comes from the shared constant", () => {
   assert.doesNotMatch(dropZone, /Supported: PDF/);
 });
 
-test("validateFile checks the shared mime list and no longer admits txt/csv/xlsx", () => {
+test("validateFile checks the shared mime list and its error names every type", () => {
   assert.match(uploadService, /DOCUMENT_UPLOAD_MIME_TYPES\.includes\(file\.type\)/);
-  assert.doesNotMatch(uploadService, /'text\/plain'|'text\/csv'|application\/vnd\.ms-excel|spreadsheetml\.sheet/);
+  assert.doesNotMatch(uploadService, /const ALLOWED_TYPES = \[/);
   assert.match(uploadService, /Please upload \$\{DOCUMENT_UPLOAD_LABEL\} files\./);
 });
 

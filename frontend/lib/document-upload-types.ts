@@ -3,7 +3,9 @@
  * picker's accept attribute, the "Supported" label text and validateFile's
  * client-side type check. Before this, the label said PDF/DOC/DOCX/JPG/PNG
  * while validateFile also allowed TXT, CSV, XLS and XLSX, so a dropped .txt
- * was accepted despite the label.
+ * was accepted despite the label. The fix names ALL of them in the label:
+ * this list is exactly the set validateFile admitted before this change
+ * (F415-1), so the lane neither widens nor narrows what users can upload.
  *
  * The backend POST /documents/upload route does NOT use an allow-list: it
  * refuses a deny-list of browser-rendered types only (DANGEROUS_MIME and
@@ -32,8 +34,16 @@ export const DOCUMENT_UPLOAD_TYPES: readonly DocumentUploadType[] = [
     mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     extensions: ['.docx'],
   },
+  { name: 'XLS', mime: 'application/vnd.ms-excel', extensions: ['.xls'] },
+  {
+    name: 'XLSX',
+    mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    extensions: ['.xlsx'],
+  },
   { name: 'JPG', mime: 'image/jpeg', extensions: ['.jpg', '.jpeg'] },
   { name: 'PNG', mime: 'image/png', extensions: ['.png'] },
+  { name: 'TXT', mime: 'text/plain', extensions: ['.txt'] },
+  { name: 'CSV', mime: 'text/csv', extensions: ['.csv'] },
 ] as const;
 
 /** The file input's accept attribute, built from the shared list. */

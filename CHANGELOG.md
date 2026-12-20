@@ -193,9 +193,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   TXT, CSV, XLS and XLSX, so a dropped `.txt` was accepted despite the label.
   A new frontend constant `DOCUMENT_UPLOAD_TYPES`
   (`lib/document-upload-types.ts`) now drives the picker's `accept` attribute,
-  the label text and `validateFile`'s mime check, and a test asserts every
-  advertised type is one the backend accepts (the backend check is a
-  deny-list of browser-rendered types, unchanged in this fix).
+  the label text and `validateFile`'s mime check, so the label and picker now
+  list every type the uploader accepts (PDF, DOC, DOCX, XLS, XLSX, JPG, PNG,
+  TXT, CSV: exactly the set admitted before this fix; nothing gained or lost).
+  A test asserts every advertised type is one the backend accepts (the backend
+  check is a deny-list of browser-rendered types, unchanged in this fix).
 
 - **The no-workspace screen's plan link builds and resolves (PO-NOACCESS-2).**
   The frontend Dockerfile had no `ARG`/`ENV` for
