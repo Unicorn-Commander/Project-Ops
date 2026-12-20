@@ -353,7 +353,7 @@ function CreateTokenModal({
             id="pat-name"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="Claude Code on Aaron's Mac"
+            placeholder="My AI assistant"
             disabled={submitting}
             maxLength={100}
           />
