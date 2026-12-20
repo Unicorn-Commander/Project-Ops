@@ -1,6 +1,7 @@
 import type { AxiosError } from 'axios';
 import { api } from './api';
 import { logSafeError } from './log-safe-error';
+import { DOCUMENT_UPLOAD_LABEL, DOCUMENT_UPLOAD_MIME_TYPES } from './document-upload-types';
 
 /**
  * PO-SEAT-3: the backend refuses document work with 503 + a stable code when
@@ -76,18 +77,6 @@ export async function uploadFile(
  * Validate file before upload
  */
 export function validateFile(file: File): { valid: boolean; error?: string } {
-  const ALLOWED_TYPES = [
-    'application/pdf',
-    'application/msword',
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'application/vnd.ms-excel',
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    'image/jpeg',
-    'image/png',
-    'text/plain',
-    'text/csv',
-  ];
-
   if (file.size > DOCUMENT_UPLOAD_LIMIT_MB * MEBIBYTE) {
     return {
       valid: false,
@@ -95,10 +84,10 @@ export function validateFile(file: File): { valid: boolean; error?: string } {
     };
   }
 
-  if (!ALLOWED_TYPES.includes(file.type)) {
+  if (!DOCUMENT_UPLOAD_MIME_TYPES.includes(file.type)) {
     return {
       valid: false,
-      error: `File type not allowed. Please upload PDF, DOC, DOCX, XLS, XLSX, JPG, PNG, TXT, or CSV files.`,
+      error: `File type not allowed. Please upload ${DOCUMENT_UPLOAD_LABEL} files.`,
     };
   }
 

@@ -4,6 +4,7 @@ import React, { useCallback, useState } from 'react';
 import { Upload, FileText } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { DOCUMENT_UPLOAD_LIMIT_LABEL, validateFile } from '@/lib/upload-service';
+import { DOCUMENT_UPLOAD_ACCEPT, DOCUMENT_UPLOAD_LABEL } from '@/lib/document-upload-types';
 
 export interface DropZoneProps {
   onFilesSelected: (files: File[]) => void;
@@ -121,7 +122,7 @@ const DropZone: React.FC<DropZoneProps> = ({
         multiple={multiple}
         onChange={handleFileInputChange}
         className="hidden"
-        accept=".pdf,.doc,.docx,.jpg,.jpeg,.png"
+        accept={DOCUMENT_UPLOAD_ACCEPT}
         disabled={disabled}
       />
 
@@ -147,7 +148,7 @@ const DropZone: React.FC<DropZoneProps> = ({
         </div>
 
         <div className="text-xs text-muted-foreground space-y-1">
-          <p>Supported: PDF, DOC, DOCX, JPG, PNG</p>
+          <p>Supported: {DOCUMENT_UPLOAD_LABEL}</p>
           <p>Maximum size: {DOCUMENT_UPLOAD_LIMIT_LABEL} per file</p>
         </div>
       </div>
