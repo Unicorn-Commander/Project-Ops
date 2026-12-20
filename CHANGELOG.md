@@ -187,6 +187,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **The document upload picker, label and validator share one list
+  (PO-UPLOAD-ACCEPT-LIST-1).** The upload drop-zone's label said "Supported:
+  PDF, DOC, DOCX, JPG, PNG" while the client-side `validateFile` also admitted
+  TXT, CSV, XLS and XLSX, so a dropped `.txt` was accepted despite the label.
+  A new frontend constant `DOCUMENT_UPLOAD_TYPES`
+  (`lib/document-upload-types.ts`) now drives the picker's `accept` attribute,
+  the label text and `validateFile`'s mime check, and a test asserts every
+  advertised type is one the backend accepts (the backend check is a
+  deny-list of browser-rendered types, unchanged in this fix).
+
 - **The no-workspace screen's plan link builds and resolves (PO-NOACCESS-2).**
   The frontend Dockerfile had no `ARG`/`ENV` for
   `NEXT_PUBLIC_OPS_CENTER_URL`, so a production build could never inline the
