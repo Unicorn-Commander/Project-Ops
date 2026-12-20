@@ -35,6 +35,9 @@ import { CheckSquare as CheckSquareIcon, ToggleLeft, ToggleRight, Star as StarIc
 import api from "@/lib/api";
 import { ExportCsvButton } from "@/components/ui/export-csv-button";
 import { useStarred } from "@/lib/starred";
+import { useEffectiveRole } from "@/hooks/use-effective-role";
+import { isManagerOrAdmin } from "@/lib/effective-role";
+import { actionErrorCopy } from "@/lib/role-refusal";
 import {
   Search,
   Plus,
@@ -85,6 +88,12 @@ export default function ContactsPage() {
   const [skip, setSkip] = useState(0);
   const [take] = useState(50);
   const { toast } = useToast();
+  // PO-ROLE-UI-1 R5: DELETE /contacts/:id is ADMIN/MANAGER
+  // (contacts.controller.ts:114-115). Hide the Delete affordance for
+  // effective roles below MANAGER (useEffectiveRole = the backend rule),
+  // and reword a late 403 into a sentence.
+  const role = useEffectiveRole();
+  const canDelete = isManagerOrAdmin(role);
 
   useEffect(() => {
     fetchContacts();
@@ -142,8 +151,8 @@ export default function ContactsPage() {
     } catch (error: any) {
       toast({
         title: "Error",
-        description:
-          error.response?.data?.message || "Failed to delete contact",
+        // PO-ROLE-UI-1 R5: a 403 body is 'Forbidden'; read it as a sentence.
+        description: actionErrorCopy(error, "Failed to delete contact"),
         variant: "destructive",
       });
     } finally {
@@ -665,19 +674,21 @@ export default function ContactsPage() {
                           >
                             <Edit className="w-4 h-4" />
                           </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteClick(contact);
-                            }}
-                            className="text-rose-600 hover:text-rose-700 hover:bg-rose-500/10"
-                            aria-label={`Delete ${contact.firstName} ${contact.lastName}`}
-                            title="Delete"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </Button>
+                          {canDelete && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteClick(contact);
+                              }}
+                              className="text-rose-600 hover:text-rose-700 hover:bg-rose-500/10"
+                              aria-label={`Delete ${contact.firstName} ${contact.lastName}`}
+                              title="Delete"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </Button>
+                          )}
                         </div>
                       </td>
                     </tr>

@@ -27,6 +27,12 @@ import { ExportCsvButton } from '@/components/ui/export-csv-button';
 import { BulkActionBar, BulkActionButton, useBulkRunner } from '@/components/ui/bulk-action-bar';
 import api from '@/lib/api';
 import { logSafeError } from '@/lib/log-safe-error';
+import { useEffectiveRole } from '@/hooks/use-effective-role';
+import { isManagerOrAdmin } from '@/lib/effective-role';
+import {
+  actionErrorCopy,
+  FORBIDDEN_ADMIN_ONLY_MESSAGE,
+} from '@/lib/role-refusal';
 
 const TYPE_OPTIONS: FilterOption[] = [
   { value: 'ALL', label: 'All types' },
@@ -51,6 +57,23 @@ const SORT_OPTIONS = [
 
 export default function OrganizationsPage() {
   const router = useRouter();
+  // PO-ROLE-UI-1 R2: GET /organizations/stats is ADMIN/MANAGER only
+  // (organizations.controller.ts), while GET /organizations also allows
+  // STAFF. Gate on the EFFECTIVE role (useEffectiveRole, same rule as the
+  // backend RolesGuard): STAFF never requests stats, and a refused stats
+  // call can no longer blank the list.
+  const role = useEffectiveRole();
+  const canSeeStats = isManagerOrAdmin(role);
+  // PO-ROLE-UI-1 R3: POST /organizations is ADMIN/MANAGER only
+  // (organizations.controller.ts:42-43), so New Organization is hidden for
+  // effective roles below MANAGER instead of offering a guaranteed 403.
+  const canManage = isManagerOrAdmin(role);
+  // PO-ROLE-UI-1 R4: PATCH /organizations/:id is ADMIN/MANAGER, DELETE is
+  // ADMIN only (organizations.controller.ts:178-179, :207-208). Row Edit /
+  // Delete and the bulk Activate / Deactivate / Delete actions are hidden
+  // when the EFFECTIVE role cannot perform them; the backend stays the
+  // authority and a late 403 still reads as a sentence (lib/role-refusal).
+  const canDeleteAdmin = role === 'ADMIN';
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [stats, setStats] = useState<OrganizationStats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -104,15 +127,27 @@ export default function OrganizationsPage() {
   });
 
   useEffect(() => {
+    // PO-ROLE-UI-1 P1-b (send-back): on a hard load the FIRST render has no
+    // user yet (role undefined, canSeeStats false), and with deps [filters]
+    // the load ran once with that stale answer (or never ran the stats for
+    // a caller whose role resolves after mount). Depend on the role and skip
+    // until it is known - the same shape profitability-section.tsx uses - so
+    // the stats request is decided by the RESOLVED role. `loading` stays
+    // true meanwhile, so the skeleton holds instead of an empty table.
+    if (role === undefined) return;
     loadData();
-  }, [filters]);
+  }, [filters, role, canSeeStats]);
 
   async function loadData() {
     setLoading(true);
     try {
       const [orgsData, statsData] = await Promise.all([
         getOrganizations(filters),
-        getOrganizationStats(),
+        // A 403 (or any stats failure) yields null so the list still
+        // renders; only a failing list load blanks the page.
+        canSeeStats
+          ? getOrganizationStats().catch(() => null)
+          : Promise.resolve(null),
       ]);
       setOrganizations(orgsData);
       setStats(statsData);
@@ -154,7 +189,17 @@ export default function OrganizationsPage() {
       await loadData();
     } catch (err) {
       console.error('Failed to delete organization:', logSafeError(err));
-      alert('Failed to delete organization. Please try again.');
+      // PO-ROLE-UI-1 R4: a 403 is a role refusal, not a hiccup - say so,
+      // with no "Please try again" prompt a retry cannot fix.
+      // P2 (send-back): DELETE /organizations/:id is ADMIN only, so the
+      // refusal names admins, not "managers and admins".
+      alert(
+        actionErrorCopy(
+          err,
+          'Failed to delete organization. Please try again.',
+          FORBIDDEN_ADMIN_ONLY_MESSAGE,
+        ),
+      );
     }
   }
 
@@ -208,13 +253,15 @@ export default function OrganizationsPage() {
                 : '',
             ]}
           />
-          <button
-            onClick={() => setShowCreateModal(true)}
-            className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition-colors"
-          >
-            <Plus className="h-5 w-5" />
-            New Organization
-          </button>
+          {canManage && (
+            <button
+              onClick={() => setShowCreateModal(true)}
+              className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition-colors"
+            >
+              <Plus className="h-5 w-5" />
+              New Organization
+            </button>
+          )}
         </div>
       </div>
 
@@ -340,6 +387,11 @@ export default function OrganizationsPage() {
         <table className="w-full">
           <thead className="bg-muted/50 border-b border-border">
             <tr>
+              {/* PO-ROLE-UI-1 P3-a (send-back): effective STAFF has no bulk
+                  action at all (Activate/Deactivate need MANAGER, Delete
+                  needs ADMIN), so the selection column and the bulk bar are
+                  hidden instead of offering checkboxes that do nothing. */}
+              {canManage && (
               <th className="pl-4 pr-2 py-3 w-10">
                 <button
                   type="button"
@@ -363,6 +415,7 @@ export default function OrganizationsPage() {
                     )}
                 </button>
               </th>
+              )}
               <th className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider">
                 Organization
               </th>
@@ -390,9 +443,11 @@ export default function OrganizationsPage() {
             {loading ? (
               Array.from({ length: 6 }).map((_, i) => (
                 <tr key={i}>
+                  {canManage && (
                   <td className="pl-4 pr-2 py-4 w-10">
                     <Skeleton className="h-5 w-5 rounded" />
                   </td>
+                  )}
                   <td className="px-6 py-4">
                     <div className="flex items-center gap-3">
                       <Skeleton className="h-9 w-9 rounded-lg shrink-0" />
@@ -423,7 +478,7 @@ export default function OrganizationsPage() {
               ))
             ) : organizations.length === 0 ? (
               <tr>
-                <td colSpan={8} className="p-0">
+                <td colSpan={canManage ? 8 : 7} className="p-0">
                   <EmptyState
                     icon={Building2}
                     iconTone="emerald"
@@ -438,12 +493,12 @@ export default function OrganizationsPage() {
                         <Button variant="outline" onClick={clearFilters}>
                           Clear filters
                         </Button>
-                      ) : (
+                      ) : canManage ? (
                         <Button onClick={() => setShowCreateModal(true)}>
                           <Plus className="mr-2 h-4 w-4" />
                           New organization
                         </Button>
-                      )
+                      ) : undefined
                     }
                     className="m-4 border-0"
                   />
@@ -464,6 +519,7 @@ export default function OrganizationsPage() {
                   onClick={() => handleRowClick(org)}
                   className={`hover:bg-muted/30 cursor-pointer transition-colors ${isSelected ? 'bg-primary/5' : ''}`}
                 >
+                  {canManage && (
                   <td className="pl-4 pr-2 py-4 w-10">
                     <button
                       type="button"
@@ -479,6 +535,7 @@ export default function OrganizationsPage() {
                       )}
                     </button>
                   </td>
+                  )}
                   <td className={`px-6 py-4 border-l-4 ${oc.borderLeft} ${oc.cardWash}`}>
                     <div className="flex items-center gap-3">
                       <button
@@ -548,22 +605,26 @@ export default function OrganizationsPage() {
                       >
                         <Network className="h-4 w-4" />
                       </button>
-                      <button
-                        onClick={(e) => handleEdit(org, e)}
-                        className="p-2 text-muted-foreground hover:text-primary hover:bg-primary/10 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
-                        title="Edit"
-                        aria-label={`Edit ${org.name}`}
-                      >
-                        <Edit className="h-4 w-4" />
-                      </button>
-                      <button
-                        onClick={(e) => handleDelete(org, e)}
-                        className="p-2 text-muted-foreground hover:text-rose-600 hover:bg-rose-500/10 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
-                        title="Delete"
-                        aria-label={`Delete ${org.name}`}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      {canManage && (
+                        <button
+                          onClick={(e) => handleEdit(org, e)}
+                          className="p-2 text-muted-foreground hover:text-primary hover:bg-primary/10 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+                          title="Edit"
+                          aria-label={`Edit ${org.name}`}
+                        >
+                          <Edit className="h-4 w-4" />
+                        </button>
+                      )}
+                      {canDeleteAdmin && (
+                        <button
+                          onClick={(e) => handleDelete(org, e)}
+                          className="p-2 text-muted-foreground hover:text-rose-600 hover:bg-rose-500/10 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+                          title="Delete"
+                          aria-label={`Delete ${org.name}`}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -598,42 +659,50 @@ export default function OrganizationsPage() {
         />
       )}
 
+      {canManage && (
       <BulkActionBar
         selectedCount={selectedIds.size}
         entityLabel="organization"
         onClear={() => setSelectedIds(new Set())}
       >
-        <BulkActionButton
-          icon={ToggleRight}
-          pending={bulkActivate.pending}
-          onClick={() => bulkActivate.run([...selectedIds])}
-        >
-          Activate
-        </BulkActionButton>
-        <BulkActionButton
-          icon={ToggleLeft}
-          pending={bulkDeactivate.pending}
-          onClick={() => bulkDeactivate.run([...selectedIds])}
-        >
-          Deactivate
-        </BulkActionButton>
-        <BulkActionButton
-          icon={Trash2}
-          pending={bulkDelete.pending}
-          onClick={() => {
-            if (
-              window.confirm(
-                `Delete ${selectedIds.size} organization${selectedIds.size === 1 ? '' : 's'}? This will deactivate them (soft delete).`,
-              )
-            ) {
-              bulkDelete.run([...selectedIds]);
-            }
-          }}
-          destructive
-        >
-          Delete
-        </BulkActionButton>
+        {canManage && (
+          <BulkActionButton
+            icon={ToggleRight}
+            pending={bulkActivate.pending}
+            onClick={() => bulkActivate.run([...selectedIds])}
+          >
+            Activate
+          </BulkActionButton>
+        )}
+        {canManage && (
+          <BulkActionButton
+            icon={ToggleLeft}
+            pending={bulkDeactivate.pending}
+            onClick={() => bulkDeactivate.run([...selectedIds])}
+          >
+            Deactivate
+          </BulkActionButton>
+        )}
+        {canDeleteAdmin && (
+          <BulkActionButton
+            icon={Trash2}
+            pending={bulkDelete.pending}
+            onClick={() => {
+              if (
+                window.confirm(
+                  `Delete ${selectedIds.size} organization${selectedIds.size === 1 ? '' : 's'}? This will deactivate them (soft delete).`,
+                )
+              ) {
+                bulkDelete.run([...selectedIds]);
+              }
+            }}
+            destructive
+          >
+            Delete
+          </BulkActionButton>
+        )}
       </BulkActionBar>
+      )}
     </div>
   );
 }

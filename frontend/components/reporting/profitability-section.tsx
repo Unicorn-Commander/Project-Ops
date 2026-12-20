@@ -59,6 +59,9 @@ import {
   Lock,
 } from "lucide-react";
 import { logSafeError } from '@/lib/log-safe-error';
+import { useEffectiveRole } from '@/hooks/use-effective-role';
+import { isManagerOrAdmin } from '@/lib/effective-role';
+import { isForbiddenError } from '@/lib/role-refusal';
 
 // Truncate a long project title for an axis tick.
 function shortTitle(title: string): string {
@@ -68,15 +71,32 @@ function shortTitle(title: string): string {
 export function ProfitabilitySection() {
   const { toast } = useToast();
   const { activeClientId } = useClient();
+  // PO-ROLE-UI-1 R6: GET /reports/profitability is ADMIN/MANAGER only
+  // (reporting.controller.ts:39-40), so for an effective STAFF the fetch
+  // answered 403 and the section showed "Couldn't load profitability ...
+  // Check your connection". Detect the refusal (the effective-role rule and
+  // the 403 itself) and show the designed locked card (the one the
+  // null-money response already renders) instead.
+  const role = useEffectiveRole();
   const [range, setRange] = useState<RangeKey>("ytd");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  const [forbidden, setForbidden] = useState(false);
   const [report, setReport] = useState<ProfitabilityReport | null>(null);
 
   const fetchData = useCallback(
     async (key: RangeKey) => {
       setLoading(true);
       setError(false);
+      setForbidden(false);
+      if (role !== undefined && !isManagerOrAdmin(role)) {
+        // The endpoint is ADMIN/MANAGER only: do not send a request the
+        // effective role is certain to lose; go straight to the Lock state.
+        setReport(null);
+        setForbidden(true);
+        setLoading(false);
+        return;
+      }
       // resolveRange() reads new Date() — safe here (effect/handler, not render).
       const { from, to } = resolveRange(key);
       try {
@@ -88,13 +108,19 @@ export function ProfitabilitySection() {
           }),
         );
       } catch (err) {
-        console.error("Error loading profitability report:", logSafeError(err));
-        setError(true);
+        // A 403 (role drift, or the role was still unknown at fetch time)
+        // is a refusal, not a connection failure: same Lock state.
+        if (isForbiddenError(err)) {
+          setForbidden(true);
+        } else {
+          console.error("Error loading profitability report:", logSafeError(err));
+          setError(true);
+        }
       } finally {
         setLoading(false);
       }
     },
-    [activeClientId],
+    [activeClientId, role],
   );
 
   useEffect(() => {
@@ -132,6 +158,17 @@ export function ProfitabilitySection() {
 
   if (loading) return <ProfitabilitySkeleton range={range} onChange={setRange} />;
 
+  // PO-ROLE-UI-1 R6: a refused read is not a connection failure. Show the
+  // designed Lock state (the same card a null-money response renders).
+  if (forbidden) {
+    return (
+      <div className="space-y-6">
+        <Header range={range} onChange={setRange} />
+        <MoneyLockedCard />
+      </div>
+    );
+  }
+
   if (error) {
     return (
       <div className="space-y-6">
@@ -160,14 +197,7 @@ export function ProfitabilitySection() {
       <Header range={range} onChange={setRange} />
 
       {!moneyVisible ? (
-        <Card className="p-6">
-          <EmptyState
-            icon={Lock}
-            iconTone="amber"
-            title="No financial visibility"
-            body="Profitability figures are limited to managers and admins. Ask a workspace admin if you need access to billing and cost data."
-          />
-        </Card>
+        <MoneyLockedCard />
       ) : (
         <>
           {/* Totals tiles */}
@@ -422,6 +452,21 @@ export function ProfitabilitySection() {
         </>
       )}
     </div>
+  );
+}
+
+// The designed "no financial visibility" Lock card, shared by the
+// null-money response and by a certain 403 (PO-ROLE-UI-1 R6).
+function MoneyLockedCard() {
+  return (
+    <Card className="p-6">
+      <EmptyState
+        icon={Lock}
+        iconTone="amber"
+        title="No financial visibility"
+        body="Profitability figures are limited to managers and admins. Ask a workspace admin if you need access to billing and cost data."
+      />
+    </Card>
   );
 }
 
