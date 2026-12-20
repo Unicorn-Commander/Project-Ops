@@ -164,6 +164,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **The MCP server speaks to a new customer's agent (PO-MCP-INSTRUCTIONS-1,
+  MCP-401-TOKEN-HINT-1).** The `initialize` instructions are rewritten as
+  customer-facing product copy (where work belongs, which tool to start with,
+  what stays with a person, which neighbouring app owns what), and every 401
+  on `/api/v1/mcp` gains one body line saying where a token comes from.
+  Status, headers and existing body fields are unchanged.
+
 - **A suspended or archived workspace refuses every workspace request, reads
   included, with a stable code.** The membership guard used to check the
   workspace status only for writes, so a suspended workspace still let its

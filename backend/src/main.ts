@@ -17,6 +17,7 @@ import { SentryFilter } from './common/filters/sentry.filter';
 import { PublicUserInterceptor } from './common/serialization/public-user.interceptor';
 import { createBodyParserMiddleware } from './common/http/body-limits';
 import { createMcpCorsMiddleware } from './auth/oauth-discovery/mcp-cors';
+import { createMcpTokenHintMiddleware } from './auth/oauth-discovery/mcp-401-hint';
 import { logProjectOpsControls } from './config/boot-controls';
 import { getApiPrefix } from './config/api-prefix';
 
@@ -51,6 +52,12 @@ async function bootstrap() {
   // guards so preflight can answer without authentication and disallowed
   // browser origins are rejected without revealing auth state.
   app.use(createMcpCorsMiddleware(configService));
+
+  // MCP-401-TOKEN-HINT-1: every 401 body on the MCP path gains one line saying
+  // where a token comes from. Status and headers (incl. WWW-Authenticate) are
+  // untouched; the hint rides along with the JSON body however that 401 was
+  // produced (guard, filter or the controller's own refusal).
+  app.use(createMcpTokenHintMiddleware());
 
   // CORS
   app.enableCors({

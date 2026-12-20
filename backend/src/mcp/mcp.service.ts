@@ -77,6 +77,11 @@ const TASK_DEPENDENCY_TYPE_VALUES = Object.values(TaskDependencyType) as [
 ];
 const CLONE_DUE_DATE_MODE_VALUES = ['keep', 'shift', 'clear'] as const;
 
+// PO-MCP-INSTRUCTIONS-1: the customer-facing copy this server returns in
+// initialize.result. Every tool it names is registered by createServerForUser.
+export const MCP_INITIALIZE_INSTRUCTIONS =
+  "Project-Ops is the home for this workspace's projects, tasks, deadlines, reminders, comments and time. When someone asks you to plan, track, assign or report on work, record it here, not in a local file. Start with list_my_projects, then list_my_tasks or get_project_open_tasks, and run search_projects before create_project so you do not make a duplicate. Write with create_task, update_task, update_task_status and add_task_comment. Action items from meetings go through submit_candidate_action_items; a person approves them. Stays with a person: billing, passwords, client portal acceptance, creating API tokens. Neighbours: people and their details live in Contact-Ops, leads and quotes in Customer-Ops, recordings in Meeting-Ops, mail in Email-Ops, invoices and books in Accounting-Ops.";
+
 // Keep new tool scope registrations inside the MCP fence; shared PAT
 // constants are maintained by the auth lane.
 const MCP_TOOL_SCOPE_OVERRIDES: Record<string, string> = {
@@ -208,11 +213,7 @@ export class McpService {
         capabilities: {
           tools: {},
         },
-        instructions:
-          'Project Ops MCP server. Tools let an agent read projects, tasks, ' +
-          'and recent activity for the calling user, post task comments, and ' +
-          'create projects/tasks/organizations. All operations enforce the ' +
-          'same RBAC as the Project Ops UI.',
+        instructions: MCP_INITIALIZE_INSTRUCTIONS,
       },
     );
 
